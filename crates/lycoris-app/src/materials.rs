@@ -2247,6 +2247,94 @@ pub struct SceneLight {
     pub base: lycoris_assets::lights::BaseParameters,
 }
 
+/// One CLensFlare (FSS 0x1E) of a tree this manager list was built from.
+#[derive(Debug, Clone)]
+pub struct SceneLensFlare {
+    /// The tree's owner, as the light notes name it; with the tree offset
+    /// and node it keys the flare's coverage investigator.
+    pub owner: String,
+    pub tree_offset: usize,
+    pub node_index: usize,
+    /// The flare's world translation.
+    pub position: [f32; 3],
+    /// Index into [`LightBindings::lights`] when the FSS parent is a light.
+    pub parent_light: Option<usize>,
+    /// That light's `+0x220..+0x228` colour and `+0x22C` intensity as this
+    /// tick holds them; PrepareForRendering 1DBC6C copies both every frame.
+    pub parent: Option<([f32; 3], f32)>,
+    pub definition: std::sync::Arc<lycoris_formats::lens_flare::LensFlare>,
+    /// MakeFlare's streak layouts, from the engine's CreateTree state.
+    pub streaks: Option<std::sync::Arc<[Option<lycoris_engine::lens_flare::FlareLayout>]>>,
+}
+
+/// What one frame's lens flare pass draws for one flare.
+#[derive(Debug, Clone)]
+pub struct LensFlareSource {
+    pub key: (String, usize, usize),
+    pub light: lycoris_render::lens_flare::FlareLight,
+    pub flare: lycoris_engine::lens_flare::LensFlarePresentation,
+}
+
+/// Every lens flare node of one tree, its parent resolved against the
+/// light rows `bound` was pushed as (starting at `first_light`).
+#[allow(clippy::too_many_arguments)]
+fn tree_lens_flares(
+    owner: &str,
+    tree: &lycoris_formats::ssf::Tree<'_>,
+    segments: &[Segment<'_>],
+    tree_offset: usize,
+    worlds: &[Option<lycoris_assets::transform::NodeMatrices>],
+    bound: &[lycoris_assets::lights::BoundLight<'_>],
+    first_light: usize,
+    lights: &[SceneLight],
+) -> io::Result<Vec<SceneLensFlare>> {
+    let mut flares = Vec::new();
+    for (index, node) in tree.nodes.iter().enumerate() {
+        if node.node_type() != lycoris_formats::lens_flare::NODE_LENS_FLARE {
+            continue;
+        }
+        let Some(target) = node.referenced_segment(segments)? else {
+            continue;
+        };
+        let payload = segments
+            .get(target)
+            .and_then(|segment| segment.data.get(16..))
+            .ok_or_else(|| io::Error::other("lens flare segment outside its package"))?;
+        let definition = lycoris_formats::lens_flare::parse(payload)?;
+        let world = worlds
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or_else(|| io::Error::other("lens flare pose unresolved"))?
+            .world;
+        let parent_light = usize::try_from(node.parent()?)
+            .ok()
+            .and_then(|parent| bound.iter().position(|light| light.node_index == parent))
+            .map(|position| first_light + position);
+        let parent = parent_light
+            .and_then(|light| lights.get(light))
+            .map(|light| (light.record.colour, light.record.intensity));
+        flares.try_reserve(1).map_err(io::Error::other)?;
+        flares.push(SceneLensFlare {
+            owner: owner.to_owned(),
+            tree_offset,
+            node_index: index,
+            position: [world[0][3], world[1][3], world[2][3]],
+            parent_light,
+            parent,
+            definition: std::sync::Arc::new(definition),
+            streaks: None,
+        });
+    }
+    Ok(flares)
+}
+
+fn has_lens_flare(tree: &lycoris_formats::ssf::Tree<'_>) -> bool {
+    tree.nodes
+        .iter()
+        .any(|node| node.node_type() == lycoris_formats::lens_flare::NODE_LENS_FLARE)
+}
+
 #[derive(Debug, Clone)]
 pub struct LightBindings {
     /// VFS addresses the bindings were read from, for the capture report.
@@ -2276,6 +2364,8 @@ pub struct LightBindings {
     pub camera_colour_rate: [f32; 3],
 
     pub live: Option<lycoris_render::lighting::LiveLightRates>,
+    /// The trees' CLensFlare nodes, in tree and node order.
+    pub lens_flares: Vec<SceneLensFlare>,
 }
 
 /// What one object's shading resolved to.
@@ -2322,15 +2412,17 @@ impl LightBindings {
         policy: lycoris_render::map_scene::ScaleFlagPolicy,
     ) -> io::Result<Option<Self>> {
         let mut lights: Vec<SceneLight> = Vec::new();
+        let mut lens_flares: Vec<SceneLensFlare> = Vec::new();
         for package in packages {
             let segments = lycoris_formats::chain::segments(package, 65536)?;
             let scale_flags = package_scale_flag_mode(&segments, policy)?;
             for segment in segments.iter().filter(|s| s.magic == *b"FSS\0") {
                 let tree = lycoris_formats::ssf::parse(segment, 65536, 65536)?;
                 let bound = lycoris_assets::lights::bind(&tree, &segments, 65536)?;
-                if bound.is_empty() {
+                if bound.is_empty() && !has_lens_flare(&tree) {
                     continue;
                 }
+                let first_light = lights.len();
                 let worlds = lycoris_assets::lights::evaluate_tree(
                     &tree,
                     &segments,
@@ -2341,7 +2433,7 @@ impl LightBindings {
                     scale_flags,
                     65536,
                 )?;
-                for light in bound {
+                for light in &bound {
                     let world = worlds
                         .get(light.node_index)
                         .copied()
@@ -2360,12 +2452,24 @@ impl LightBindings {
                         base: lycoris_assets::lights::BaseParameters::from_world(&world)?,
                     });
                 }
+                lens_flares.extend(tree_lens_flares(
+                    label,
+                    &tree,
+                    &segments,
+                    segment.offset,
+                    &worlds,
+                    &bound,
+                    first_light,
+                    &lights,
+                )?);
             }
         }
-        if lights.is_empty() {
+        if lights.is_empty() && lens_flares.is_empty() {
             return Ok(None);
         }
-        Self::new(label.to_owned(), lights).map(Some)
+        let mut bindings = Self::new(label.to_owned(), lights)?;
+        bindings.lens_flares = lens_flares;
+        Ok(Some(bindings))
     }
 
     pub fn light_node_count(package: &[u8]) -> io::Result<usize> {
@@ -2374,6 +2478,11 @@ impl LightBindings {
         for segment in segments.iter().filter(|s| s.magic == *b"FSS\0") {
             let tree = lycoris_formats::ssf::parse(segment, 65536, 65536)?;
             count += lycoris_assets::lights::bind(&tree, &segments, 65536)?.len();
+            count += tree
+                .nodes
+                .iter()
+                .filter(|node| node.node_type() == lycoris_formats::lens_flare::NODE_LENS_FLARE)
+                .count();
         }
         Ok(count)
     }
@@ -2394,6 +2503,7 @@ impl LightBindings {
             max_manager_lights: 65536,
             camera_colour_rate: [1.0; 3],
             live: None,
+            lens_flares: Vec::new(),
         }
     }
 
@@ -2425,9 +2535,10 @@ impl LightBindings {
         for segment in segments.iter().filter(|s| s.magic == *b"FSS\0") {
             let tree = lycoris_formats::ssf::parse(segment, 65536, 65536)?;
             let bound = lycoris_assets::lights::bind(&tree, &segments, 65536)?;
-            if bound.is_empty() {
+            if bound.is_empty() && !has_lens_flare(&tree) {
                 continue;
             }
+            let first_light = self.lights.len();
             let pose = pose.filter(|pose| pose.applies_to(segment.offset));
             let worlds = lycoris_assets::lights::evaluate_tree_with(
                 &tree,
@@ -2442,7 +2553,7 @@ impl LightBindings {
                     })
                 },
             )?;
-            for light in bound {
+            for light in &bound {
                 let world = worlds
                     .get(light.node_index)
                     .copied()
@@ -2519,6 +2630,34 @@ impl LightBindings {
                 self.prepared.push(prepared);
                 self.shading.push(shading);
             }
+            let flares = tree_lens_flares(
+                owner,
+                &tree,
+                &segments,
+                segment.offset,
+                &worlds,
+                &bound,
+                first_light,
+                &self.lights,
+            )?;
+            for flare in &flares {
+                notes.try_reserve(1).map_err(io::Error::other)?;
+                notes.push((
+                    format!("{owner}|lens flare|{}", flare.node_index),
+                    format!(
+                        "lighting: {owner} lens flare node {} at {:?}, parent light {:?}, {} \
+                         elements",
+                        flare.node_index,
+                        flare.position,
+                        flare.parent_light,
+                        flare.definition.elements.len(),
+                    ),
+                ));
+            }
+            self.lens_flares
+                .try_reserve(flares.len())
+                .map_err(io::Error::other)?;
+            self.lens_flares.extend(flares);
         }
         Ok(notes)
     }
@@ -2559,7 +2698,74 @@ impl LightBindings {
             max_manager_lights: 65536,
             camera_colour_rate: [1.0; 3],
             live: None,
+            lens_flares: Vec::new(),
         })
+    }
+
+    /// Hand each of `owner`'s lens flares the streak layouts the engine's
+    /// CreateTree state drew for the same tree node.
+    pub fn attach_lens_flare_streaks(
+        &mut self,
+        owner: &str,
+        rows: &[lycoris_engine::lens_flare::LensFlarePresentation],
+    ) {
+        for flare in self
+            .lens_flares
+            .iter_mut()
+            .filter(|flare| flare.owner == owner)
+        {
+            flare.streaks = rows
+                .iter()
+                .find(|row| {
+                    row.id.tree_offset == flare.tree_offset && row.id.node == flare.node_index
+                })
+                .map(|row| std::sync::Arc::clone(&row.streaks));
+        }
+    }
+
+    /// This tick's lens flares as the pass draws them: `+0x23D` takes the
+    /// parent light's colour and intensity when the parent is a light.
+    /// A flare with a CFlare element whose layout never arrived is left out.
+    #[must_use]
+    pub fn lens_flare_sources(&self) -> Vec<LensFlareSource> {
+        self.lens_flares
+            .iter()
+            .filter_map(|flare| {
+                let elements = flare.definition.elements.len();
+                let streaks = match &flare.streaks {
+                    Some(streaks) if streaks.len() == elements => std::sync::Arc::clone(streaks),
+                    _ if flare.definition.elements.iter().any(|element| {
+                        matches!(element.shape, lycoris_formats::lens_flare::Shape::Flare(_))
+                    }) =>
+                    {
+                        return None;
+                    }
+                    _ => vec![None; elements].into(),
+                };
+                let (colour, intensity) = match flare.parent {
+                    Some((colour, intensity)) => {
+                        (lycoris_render::lens_flare::light_colour(colour), intensity)
+                    }
+                    None => (flare.definition.colour, flare.definition.intensity),
+                };
+                Some(LensFlareSource {
+                    key: (flare.owner.clone(), flare.tree_offset, flare.node_index),
+                    light: lycoris_render::lens_flare::FlareLight {
+                        position: flare.position,
+                        colour,
+                        intensity,
+                    },
+                    flare: lycoris_engine::lens_flare::LensFlarePresentation {
+                        id: lycoris_engine::animation_colour::ColourObjectId {
+                            tree_offset: flare.tree_offset,
+                            node: flare.node_index,
+                        },
+                        definition: std::sync::Arc::clone(&flare.definition),
+                        streaks,
+                    },
+                })
+            })
+            .collect()
     }
 
     #[must_use]
@@ -2602,6 +2808,30 @@ impl LightBindings {
         hash
     }
 
+    /// Reseed every light's shadow flag from its TGIL record, then replay the
+    /// event's SetLightShadowEnable writes in order (`background.rs`).
+    pub fn apply_light_shadows(
+        &mut self,
+        requests: &[lycoris_engine::background::LightShadowRequest],
+    ) {
+        for (light, prepared) in self.lights.iter().zip(&mut self.prepared) {
+            prepared.casts_shadow = light.record.casts_shadow != 0;
+        }
+        for request in requests {
+            request.apply(
+                self.lights
+                    .iter()
+                    .zip(&mut self.prepared)
+                    .map(|(light, prepared)| {
+                        (
+                            light.name.as_deref().unwrap_or("").as_bytes(),
+                            &mut prepared.casts_shadow,
+                        )
+                    }),
+            );
+        }
+    }
+
     pub fn apply_map_pose(&mut self, pose: &lycoris_render::map_pose::MapPose) -> io::Result<()> {
         for (index, light) in self.lights.iter_mut().enumerate() {
             if !pose
@@ -2628,6 +2858,12 @@ impl LightBindings {
                 .ok_or_else(|| io::Error::other("light shading row"))?;
             shading.world_position = std::array::from_fn(|lane| base.position[lane]);
             shading.cached_direction = std::array::from_fn(|lane| base.direction[lane]);
+        }
+        for flare in &mut self.lens_flares {
+            if let Some(matrix) = pose.matrices.get(flare.node_index).and_then(Option::as_ref) {
+                let world = matrix.world;
+                flare.position = [world[0][3], world[1][3], world[2][3]];
+            }
         }
         Ok(())
     }
@@ -2668,6 +2904,13 @@ impl LightBindings {
                 prepared.intensity = intensity;
 
                 prepared.eligibility.active = intensity.abs() >= f32::from_bits(0x38d1_b717);
+                for flare in &mut self.lens_flares {
+                    if flare.parent_light == Some(index)
+                        && let Some(parent) = flare.parent.as_mut()
+                    {
+                        parent.1 = intensity;
+                    }
+                }
             }
             let shading = self
                 .shading
@@ -2678,6 +2921,13 @@ impl LightBindings {
             for (lane, value) in authored.iter_mut().zip(row.colour_lanes) {
                 if let Some(value) = value {
                     *lane = value;
+                }
+            }
+            for flare in &mut self.lens_flares {
+                if flare.parent_light == Some(index)
+                    && let Some(parent) = flare.parent.as_mut()
+                {
+                    parent.0 = authored;
                 }
             }
             let modulated: [f32; 3] =

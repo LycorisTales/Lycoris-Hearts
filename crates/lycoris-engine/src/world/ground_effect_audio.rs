@@ -10,6 +10,33 @@ const FOOT_NODES: [[u8; crate::animation_driver::TRACK_NAME_BYTES]; 4] = [
 ];
 const CONTACT_DISTANCE: f32 = 3.0;
 const RUN_SPEED: f32 = 8.0;
+/// USA290190..2901A4 writes 3 into the ground class's F0 bits 3..4, the
+/// counter ChrGroundEffectRun2945E8..294614 spends before any foot test.
+const INHIBITION_WARMUP: u8 = 3;
+
+/// USA CCharacterManager::InhibitionCharacter290110..2901AC, which every
+/// placement calls: SettingMap's hero placement (274A48) and the script
+/// position commands. Collision+64 becomes -1e7 (the old floor height is
+/// void), and the ground class gets three resting Runs and an empty foot
+/// history (+E0 = 0). A foot left airborne by the previous pose therefore
+/// cannot "land" at the new position and play a step (294978..294FB0).
+pub(super) fn inhibition_character(actor: &mut crate::actors::Actor) {
+    actor.floor.last_height = crate::movement::FOLLOW_OFF_HEIGHT;
+    actor.ground_airborne_mask = 0;
+    actor.ground_effect_warmup = INHIBITION_WARMUP;
+}
+
+/// USA ChrGroundEffectRun2948C8..2948F4 reads the Move class's FallControl
+/// (CCharacterMove+160, as FallProc2981E4 passes it) section byte +84
+/// (ChangeSection2B24F4). Sections 2..6 branch to 294FD0, which drops the
+/// 4-bit foot history (+E0, stored back at 295D48) like a lost floor contact,
+/// so a foot that left the ground in a jump or fall cannot sound on landing.
+fn jumping_or_falling(actor: &crate::actors::Actor) -> bool {
+    actor
+        .fall
+        .as_ref()
+        .is_some_and(|fall| (2..=6).contains(&fall.section))
+}
 
 /// ChrGroundEffectRun2946F0..294750 captures the current world position and
 /// local yaw once, before audio and effect callbacks can alter actor state.
@@ -207,7 +234,8 @@ impl World {
                             && (only.is_some() || actor.render.drawn(actor.data_attached))
                             && actor.floor.attribute & 2 != 0
                             && actor.floor_hit
-                            && flags & 0x40 == 0,
+                            && flags & 0x40 == 0
+                            && !jumping_or_falling(actor),
                         actor.ground_airborne_mask,
                         (actor.floor.land_normal & 0x0f) as u8,
                         (flags >> 3) & 7,
@@ -223,8 +251,9 @@ impl World {
                 continue;
             };
             if !eligible {
-                // USA294910 tests ch+08 bit19. Losing ground contact clears
-                // foot history (294FD0), so a new scene cannot emit old steps.
+                // USA294910 tests ch+08 bit19. Losing ground contact, or a
+                // jump/fall section (2948C8), clears foot history (294FD0),
+                // so a new scene or a landing cannot emit old steps.
                 if let Some(actor) = self.actors.get_mut(actor) {
                     actor.ground_airborne_mask = 0;
                 }

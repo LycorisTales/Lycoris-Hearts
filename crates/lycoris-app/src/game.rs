@@ -133,9 +133,15 @@ struct Args {
     /// Explicitly replace an occupied ordinary save slot.
     #[arg(long, requires = "save_game_slot")]
     overwrite_save_game: bool,
-    /// Explicit inspection mode: continue through known unsupported behavior.
+    /// Keep playing through behavior this port cannot finish, logging it and
+    /// showing a notice. This is the default; the flag is kept for old
+    /// launch scripts.
     #[arg(long)]
     accuracy_preview: bool,
+    /// Stop at the first behavior this port does not support, for accuracy
+    /// work. The default keeps playing.
+    #[arg(long, conflicts_with_all = ["accuracy_preview", "playtest"])]
+    accuracy_strict: bool,
     /// Record accuracy issues and replay states; uses Preview for this launch.
     #[arg(long)]
     playtest: bool,
@@ -507,6 +513,7 @@ struct Game {
     /// Battle Camera chosen in New Game's initial settings. Native writes the
     /// live config byte0 bits6..7 there; ResetAllConfig 0x2B47A0 keeps it.
     new_game_battle_camera_homing: Option<bool>,
+    new_game_vibration: Option<bool>,
     title_load_menu: Option<crate::title_load_menu::TitleLoadMenu>,
     retained_title_audio: Option<(audio_lane::AudioLane, Option<i32>)>,
     field_save_menu: Option<crate::field_save_menu::FieldSaveMenu>,
@@ -516,6 +523,8 @@ struct Game {
     error: Option<String>,
     controllers: Option<InputManager>,
     motor_gate: vibration::MotorGate,
+    haptics: vibration::HapticRoute,
+    vibration_preview: vibration::VibrationPreview,
     devices: Vec<ControllerDeviceView>,
     next_devices: Instant,
     keyboard: u16,
@@ -601,7 +610,9 @@ impl Game {
                     AspectRatio::Wide16x9
                 }
             }),
-            accuracy_preview: (args.accuracy_preview || args.playtest).then_some(true),
+            // A player-facing launch never stops on a gap; `--accuracy-strict`
+            // opts back into halting.
+            accuracy_preview: Some(args.accuracy_preview || args.playtest || !args.accuracy_strict),
             ..Default::default()
         });
         Self::with_settings(args, service)
@@ -796,6 +807,7 @@ impl Game {
             paused: false,
             endpoint: None,
             new_game_battle_camera_homing: None,
+            new_game_vibration: None,
             title_load_menu: None,
             retained_title_audio: None,
             field_save_menu: None,
@@ -805,6 +817,8 @@ impl Game {
             error: None,
             controllers: None,
             motor_gate: vibration::MotorGate::default(),
+            haptics: vibration::HapticRoute::default(),
+            vibration_preview: vibration::VibrationPreview::default(),
             devices: Vec::new(),
             next_devices: Instant::now(),
             keyboard: 0,
@@ -1162,11 +1176,13 @@ impl Game {
         };
         // CTitle::InitialSetting edits the live config, then the New Game
         // reset keeps byte0 (ResetAllConfig 0x2B47A0). The fresh seed's
-        // cleared config already holds Manual (boot memset 0x2B61E4).
+        // cleared config already holds Manual and vibration off (boot memset
+        // 0x2B61E4), so only an enabled choice needs writing.
         let new_game_homing = self.new_game_battle_camera_homing.take();
+        let new_game_vibration = self.new_game_vibration.take();
         if field == Some(lycoris_engine::game_state::SeedSource::NewGame)
             && session_seed.is_none()
-            && new_game_homing == Some(true)
+            && (new_game_homing == Some(true) || new_game_vibration == Some(true))
         {
             let seeded = assets
                 .session_initializer_assets()
@@ -1178,7 +1194,12 @@ impl Game {
                         .ok_or_else(|| {
                             std::io::Error::other("New Game initializer did not finish")
                         })?;
-                    ready.state.config.set_battle_camera_homing(true);
+                    if new_game_homing == Some(true) {
+                        ready.state.config.set_battle_camera_homing(true);
+                    }
+                    if new_game_vibration == Some(true) {
+                        ready.state.config.set_vibration_enabled(true);
+                    }
                     Ok(seed)
                 });
             match seeded {
@@ -2152,6 +2173,16 @@ impl Game {
                     .map_or(PlaybackPhase::Paused, |runtime| runtime.game_status().phase)
             };
         self.movies.sync_script_phase(Some(&media_phase));
+        if let Some(runtime) = &self.runtime
+            && let Err(error) = self
+                .media
+                .client()
+                .set_music_current(runtime.game_status().music_current)
+            && self.media.client().attached()
+        {
+            self.error = Some(format!("movie audio output: {error}"));
+            return;
+        }
         self.movies.poll_playback(&self.ctx);
         // Movie ownership hides the event picture, but the picture worker
         // still needs its bounded packet buffers returned to consume snapshots.
@@ -2236,6 +2267,8 @@ impl Game {
             return Ok(());
         }
         let vibration_available = self.native_vibration_available();
+        let rumble_device_selected = self.rumble_device_selected();
+        let haptics_unavailable = self.haptics_unavailable().map(str::to_owned);
         let battle_camera_available = self.native_battle_camera_available();
         self.presenter
             .set_texture_filter(self.playback_settings.texture_filter);
@@ -2563,6 +2596,8 @@ impl Game {
                                 message_font_supported: self.normal_save_build.is_none_or(|build|
                                     lycoris_render::font_glyphs::switchable(build).is_ok()),
                                 vibration_available,
+                                rumble_device_selected,
+                                haptics_unavailable: haptics_unavailable.as_deref(),
                                 battle_camera_available,
                                 error: self.controller_error.as_deref(),
                             });

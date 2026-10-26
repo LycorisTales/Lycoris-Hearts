@@ -890,6 +890,20 @@ impl PublishedPoses {
         Ok(())
     }
 
+    pub fn apply_waves(
+        &mut self,
+        index: usize,
+        waves: &[lycoris_engine::wave_modifier::WavePresentation],
+    ) -> io::Result<()> {
+        if index >= self.live {
+            return Err(invalid("wave pose index outside live poses"));
+        }
+        self.poses
+            .get_mut(index)
+            .ok_or_else(|| invalid("wave pose slot vanished"))?
+            .push_waves(waves)
+    }
+
     fn next_slot(&mut self) -> io::Result<&mut ScenePose> {
         if self.live == self.poses.len() {
             self.poses.try_reserve(1).map_err(io::Error::other)?;

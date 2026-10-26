@@ -293,3 +293,31 @@ fn positioning_flag_bypasses_only_teammates_and_unconditional_cleanup_restores_c
     );
     Ok(())
 }
+
+#[test]
+fn ready_link_deletes_only_the_showing_banter_line() -> io::Result<()> {
+    // CBtlFormationManager::Process USA 0x3C5534..0x3C5540 calls the
+    // conversation manager's DeleteShowing(true), which ends a showing line
+    // only (0x3BDA80..0x3BDAC4); waiting lines stay queued.
+    let mut world = world();
+    world.battle_request_conversation(&mut NoAssets, None, id(1), 0xc9)?;
+    world.battle_request_conversation(&mut NoAssets, None, id(2), 0xd2)?;
+    let mut random = EngineRandom::from_seed(5);
+    world.battle_apply_formation_output(
+        &mut NoAssets,
+        FormationOutput {
+            commands: vec![FormationCommand::DeleteShowingBanter],
+            accepted: true,
+        },
+        &mut random,
+    )?;
+    let queued: Vec<_> = world
+        .battle
+        .conversation
+        .requests()
+        .iter()
+        .map(|request| (request.speaker, request.id))
+        .collect();
+    assert_eq!(queued, [(id(1), 0xc9), (id(2), 0xd2)]);
+    Ok(())
+}

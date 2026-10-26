@@ -1357,26 +1357,40 @@ impl World {
                 self.battle_struggle_feedback(assets, *actor)?
             }
             EffectCommand::Analyze { target } => {
-                self.battle_window_message(0x15, 0x3ED)?;
-                self.battle_window_message(4, 1)?;
-                self.battle_window_parameter(
-                    assets,
-                    4,
-                    &crate::message::window::WindowParam::BattleAnalysis {
-                        character: target.character as u16,
-                        variant: target.instance as u16,
-                    },
-                )?;
-                self.battle_window_message(4, 0xB)?;
+                self.battle_analyze_effect(assets, None, *target)?
             }
             _ => return Ok(false),
         }
         Ok(true)
     }
 
-    pub(crate) fn battle_window_parameter(
+    /// Analysis Ball, SE 0x7B in ExecuteSpecialEffect_Main (USA 2E391C..2E398C):
+    /// SendMessage(0x15, 0x3ED), then window 4 Start, SetParam and FrameIn.
+    /// Start's winInit finishes a showing banter line, which needs the script
+    /// owner; the effect flush hands in its interpreter when it has one.
+    pub(super) fn battle_analyze_effect(
         &mut self,
         assets: &mut dyn EventAssets,
+        interpreter: Option<&mut Interpreter>,
+        target: crate::combat::effects::EffectActor,
+    ) -> io::Result<()> {
+        self.battle_window_message(0x15, 0x3ED)?;
+        self.battle_window_message_with_scripts(assets, interpreter, 4, 1)?;
+        self.battle_window_parameter(
+            assets,
+            4,
+            &crate::message::window::WindowParam::BattleAnalysis {
+                character: target.character as u16,
+                variant: target.instance as u16,
+            },
+        )?;
+        self.battle_window_message(4, 0xB)?;
+        Ok(())
+    }
+
+    pub(crate) fn battle_window_parameter(
+        &mut self,
+        _assets: &mut dyn EventAssets,
         window: u16,
         parameter: &crate::message::window::WindowParam,
     ) -> io::Result<()> {
@@ -1399,7 +1413,7 @@ impl World {
                 }
             }
             WindowParam::BattleAnalysis { .. } => {
-                self.battle_analysis_window_parameter(assets, parameter)?
+                self.battle_analysis_window_parameter(parameter)?
             }
             WindowParam::VoltyDamage {
                 amount,

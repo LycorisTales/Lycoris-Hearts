@@ -11,7 +11,11 @@ fn usa_manager_append_order_interleaves_retained_mosaics_with_later_bucket8_obje
     let objects = [(0, 1, 0), (8, 3, 2), (8, 3, 2), (8, 7, 0), (9, 2, 0)];
     let filters = [(4, 5), (8, 1)];
     assert_eq!(
-        registered_order(&objects, &filters, Some(&frame)),
+        registered_order(
+            &objects,
+            &filters,
+            &frame.registrations().collect::<Vec<_>>()
+        ),
         Order {
             capture_at: 1,
             after: vec![

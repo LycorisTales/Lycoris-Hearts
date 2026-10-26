@@ -265,8 +265,22 @@ impl World {
         Ok(kods.raw(selected, true)? as i16)
     }
     pub(super) fn battle_analysis_window_message(&mut self, message: u32) -> io::Result<i32> {
+        self.battle_analysis_window_message_with_scripts(&mut NoAssets, None, message)
+    }
+    /// Start constructs the manager; winInit 3E1B70 calls SetPause(true)
+    /// 3E15C0, whose 3E161C DeleteShowing(true) 3BDA20 finishes a showing
+    /// banter line. FinishShow 3BD1C0 stops that line's mode-13 script through
+    /// the global gpCScript (StopScript 2C5E90), so the caller supplies the
+    /// live interpreter. winSetParam 3E1A00 only stores the subject.
+    pub(super) fn battle_analysis_window_message_with_scripts(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: Option<&mut Interpreter>,
+        message: u32,
+    ) -> io::Result<i32> {
         if message == 1 {
             if self.battle.presentation.analysis.is_none() {
+                self.battle_delete_showing_conversation(assets, interpreter, true)?;
                 self.set_battle_menu_pause(true, 1, 4)?;
                 let mut manager = AnalysisWindowManager::default();
                 manager.paused = true;
@@ -320,7 +334,6 @@ impl World {
     }
     pub(super) fn battle_analysis_window_parameter(
         &mut self,
-        assets: &mut dyn EventAssets,
         parameter: &crate::message::window::WindowParam,
     ) -> io::Result<()> {
         let crate::message::window::WindowParam::BattleAnalysis { character, variant } = parameter
@@ -330,7 +343,6 @@ impl World {
         if self.battle.presentation.analysis.is_none() {
             return Ok(());
         }
-        self.battle_delete_showing_conversation(assets, None, true)?;
         let tables = self.battle_effect_tables()?;
         let manager =
             self.battle.presentation.analysis.as_mut().ok_or_else(|| {

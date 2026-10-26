@@ -649,3 +649,40 @@ fn reported_device_loss_recovers_once_and_failure_is_explicit()
     assert_eq!(client.counters().device_failures, 1);
     Ok(())
 }
+
+#[test]
+fn a_sac_movie_waits_for_the_current_music_to_clear_then_stays_started()
+-> Result<(), Box<dyn std::error::Error>> {
+    let facts = Arc::new(FakeFacts::default());
+    let output = MediaOutput::with_sink(
+        FakeSink::new(Arc::clone(&facts), 16),
+        MediaOutputConfig::default(),
+    );
+    let client = output.client();
+    client.claim_movie_with_config(7, MediaOutputConfig::default())?;
+    let block = |start, value| movie_frames_block(7, start, 1, value, MovieAudioCodec::Sac, true);
+    // Music is current: CAudioDecoder::Send does not start the SAC stream.
+    client.set_music_current(true)?;
+    assert_eq!(
+        client.submit_movie(&block(0, 22))?,
+        MovieSubmit::Accepted { frames: 1 }
+    );
+    // No music: the stream starts, and stays started when music returns.
+    client.set_music_current(false)?;
+    assert_eq!(
+        client.submit_movie(&block(1, 33))?,
+        MovieSubmit::Accepted { frames: 1 }
+    );
+    client.set_music_current(true)?;
+    assert_eq!(
+        client.submit_movie(&block(2, 44))?,
+        MovieSubmit::Accepted { frames: 1 }
+    );
+    let samples = facts
+        .samples
+        .lock()
+        .map_err(|_| io::Error::other("fake sample state poisoned"))?;
+    assert_eq!(samples.as_slice(), &[[0, 0], [33, -33], [44, -44]]);
+    assert_eq!(client.counters().sac_movie_frames_held, 1);
+    Ok(())
+}

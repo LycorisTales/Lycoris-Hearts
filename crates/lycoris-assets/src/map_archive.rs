@@ -93,7 +93,10 @@ impl PreparedMapArchive {
         for (index, attachment) in attachments.iter_mut().enumerate() {
             let slot = index + 1;
             if slot < archive.count {
-                *attachment = archive.internal_address(slot)?;
+                // GetKodsAddress (USA 0x304DD0) resolves each slot on its own:
+                // one pointing past the archive (a modded one, say) has no
+                // bytes here and stays absent without failing the others.
+                *attachment = archive.internal_address(slot).ok().flatten();
             }
         }
         Ok(Self {

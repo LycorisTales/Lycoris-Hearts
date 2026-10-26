@@ -314,6 +314,8 @@ pub struct ScenePose {
     bindings: Vec<TrackBinding>,
     cursor: usize,
     morph: Vec<MorphWrite>,
+    /// Wave modifier grids published by the engine's level-11 Run.
+    waves: Vec<lycoris_engine::wave_modifier::WavePresentation>,
     texture: Vec<TextureWrite>,
     palette: Vec<PaletteWrite>,
     diagnostics: Vec<PoseDiagnostic>,
@@ -773,6 +775,21 @@ impl ScenePose {
         &self.morph
     }
 
+    pub fn push_waves(
+        &mut self,
+        waves: &[lycoris_engine::wave_modifier::WavePresentation],
+    ) -> io::Result<()> {
+        self.waves
+            .try_reserve(waves.len())
+            .map_err(io::Error::other)?;
+        self.waves.extend_from_slice(waves);
+        Ok(())
+    }
+
+    pub fn wave_writes(&self) -> &[lycoris_engine::wave_modifier::WavePresentation] {
+        &self.waves
+    }
+
     pub fn texture_writes(&self) -> &[TextureWrite] {
         &self.texture
     }
@@ -1052,6 +1069,7 @@ impl ScenePose {
             bindings: bindings.tracks,
             cursor: bindings.cursor,
             morph: Vec::new(),
+            waves: Vec::new(),
             texture: Vec::new(),
             palette: Vec::new(),
             diagnostics: Vec::new(),
@@ -1614,20 +1632,29 @@ pub fn reflect_selected_records(
     let mut selected = Vec::new();
     for (child, node) in tree.nodes.iter().enumerate() {
         if hierarchy.parents.get(child).copied().flatten() != Some(source)
-            || node.node_type() != physique::NODE_REFLECT
+            || !matches!(
+                node.node_type(),
+                physique::NODE_REFLECT | physique::NODE_REFRACT
+            )
         {
             continue;
         }
         let segment_index = node
             .referenced_segment(segments)?
             .ok_or_else(|| invalid("reflect attachment not found"))?;
-        let modifier = physique::parse_reflect(
-            segments
-                .get(segment_index)
-                .ok_or_else(|| invalid("reflect segment out of range"))?,
-            physique::ModifierLimits::default(),
-        )?;
-        selected.extend(modifier.selection.selected()?);
+        let segment = segments
+            .get(segment_index)
+            .ok_or_else(|| invalid("reflect segment out of range"))?;
+        let limits = physique::ModifierLimits::default();
+        selected.extend(if node.node_type() == physique::NODE_REFLECT {
+            physique::parse_reflect(segment, limits)?
+                .selection
+                .selected()?
+        } else {
+            physique::parse_refract(segment, limits)?
+                .selection
+                .selected()?
+        });
     }
     selected.sort_unstable();
     selected.dedup();
@@ -1787,6 +1814,15 @@ fn prepare_posed_staged<'a>(
                 &tree,
                 &hierarchy,
                 segments,
+                source_index,
+                pose,
+                &mut prepared,
+            )?;
+            apply_wave_modifiers(
+                &tree,
+                &hierarchy,
+                segments,
+                fss.offset,
                 source_index,
                 pose,
                 &mut prepared,
@@ -2049,6 +2085,80 @@ fn apply_morph_modifiers(
                 Some(normals) => apply_morph(positions, normals, &deltas, weight),
                 None => apply_morph(positions, &mut [], &deltas, weight),
             };
+        }
+    }
+    Ok(())
+}
+
+/// CWaveModifier::ApplyModifier 26D0C0 replaces each vertex's y and normal
+/// from its cell; CNormalWaveModifier::ApplyModifier 1EF540 replaces the
+/// normal. Each record's cells come from GetNeedDataPointer in record order.
+fn apply_wave_modifiers(
+    tree: &ssf::Tree<'_>,
+    hierarchy: &lycoris_formats::ssf::Hierarchy,
+    segments: &[lycoris_formats::chain::Segment<'_>],
+    tree_offset: usize,
+    node: usize,
+    pose: &ScenePose,
+    prepared: &mut lycoris_formats::model::Prepared<'_>,
+) -> io::Result<()> {
+    use lycoris_engine::wave_modifier::WaveKind;
+    use lycoris_formats::physique;
+    if pose.waves.is_empty() {
+        return Ok(());
+    }
+    for (child, candidate) in tree.nodes.iter().enumerate() {
+        if hierarchy.parents.get(child).copied().flatten() != Some(node)
+            || !matches!(
+                candidate.node_type(),
+                physique::NODE_WAVE | physique::NODE_NORMAL_WAVE
+            )
+        {
+            continue;
+        }
+        let Some(grid) = pose.waves.iter().find(|wave| {
+            wave.mesh.tree_offset == tree_offset
+                && wave.mesh.node == node
+                && wave.modifier_node == child
+        }) else {
+            continue;
+        };
+        let Some(target_segment) = candidate.referenced_segment(segments)? else {
+            continue;
+        };
+        let segment = segments
+            .get(target_segment)
+            .ok_or_else(|| invalid("wave modifier segment out of range"))?;
+        let wave = physique::parse_wave(segment, physique::ModifierLimits::default())?;
+        let counts: Vec<usize> = prepared
+            .meshes
+            .iter()
+            .map(|mesh| mesh.geometry.positions.len())
+            .collect();
+        for (mesh, cells) in prepared.meshes.iter_mut().zip(wave.record_cells(&counts)?) {
+            let lycoris_formats::fps::Geometry {
+                positions, normals, ..
+            } = &mut mesh.geometry;
+            for (index, cell) in cells.into_iter().enumerate() {
+                let cell = usize::from(cell);
+                let field = *grid
+                    .field
+                    .get(cell)
+                    .ok_or_else(|| invalid("wave cell outside its published grid"))?;
+                let normal = match grid.kind {
+                    WaveKind::Height => {
+                        positions[index][1] = field[0];
+                        *grid
+                            .normals
+                            .get(cell)
+                            .ok_or_else(|| invalid("wave normal outside its published grid"))?
+                    }
+                    WaveKind::Normal => field,
+                };
+                if let Some(normals) = normals.as_mut() {
+                    normals[index] = [normal[0], normal[1], normal[2]];
+                }
+            }
         }
     }
     Ok(())
@@ -2550,6 +2660,7 @@ impl ScenePose {
         self.nodes.resize(node_count, NodePose::default());
         self.dynamics.clear();
         self.bindings.clear();
+        self.waves.clear();
         self.morph.clear();
         self.texture.clear();
         self.palette.clear();
@@ -2565,6 +2676,7 @@ impl ScenePose {
     /// counterpart of `ScenePose::stored()` for an actor the animation stage
     /// sampled nothing for.
     pub(crate) fn restart_stored(&mut self) {
+        self.waves.clear();
         self.tree_offset = None;
         self.background_runtime_root = None;
         self.nodes.clear();

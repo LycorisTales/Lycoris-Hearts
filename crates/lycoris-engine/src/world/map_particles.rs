@@ -190,6 +190,7 @@ impl ParticleWrite {
 
 impl World {
     pub(super) fn map_particle_frames(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        self.staged_particle_frames(assets)?;
         let Some(owner) = self.map_particle_owner.as_mut() else {
             return Ok(());
         };
@@ -210,7 +211,7 @@ impl World {
         let frames = assets.sample_map_particles_with_camera(
             &owner.pack,
             self.map.animation.evaluated_frame(),
-            self.map.background_phase()?,
+            Some(self.map.background_phase()?),
             &self.map.object_animation.frames,
             &mut owner.locals,
             &mut owner.euler,
@@ -258,6 +259,66 @@ impl World {
                     .and_then(|entry| self.particles.engines.get(entry.engine))
                     .is_some_and(|engine| engine.draw_flags & 0x41 != 0),
             );
+        }
+        Ok(())
+    }
+}
+
+impl World {
+    /// Staged trees run with their CreateTree attachment matrices: the map
+    /// SAF clock, object frames and Root placement this session carries
+    /// belong to the displayed slot. SetNoRenderFlag hides every engine.
+    /// BackGroundProcess (2721E8..2721F8) runs SetValues only on the displayed
+    /// slot's controller, so a staged tree has no SAF clock at all, not even
+    /// the WLD_ day walk; only the engines' own camera posture Run applies.
+    fn staged_particle_frames(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        let camera = self
+            .camera_system
+            .frame
+            .map(|frame| crate::particles::frame::CameraFrame::from_world(&frame.world));
+        for index in 0..self.staged_particle_owners.len() {
+            let active: Vec<_> = self.staged_particle_owners[index]
+                .1
+                .emitters
+                .iter()
+                .map(|&emitter| {
+                    self.particles.emitters.get(emitter).is_some_and(|entry| {
+                        entry.alive && self.particles.engines.get(entry.engine).is_some()
+                    })
+                })
+                .collect();
+            let owner = &mut self.staged_particle_owners[index].1;
+            let frames = assets.sample_map_particles_with_camera(
+                &owner.pack,
+                None,
+                None,
+                &[],
+                &mut owner.locals,
+                &mut owner.euler,
+                None,
+                camera,
+                &active,
+            )?;
+            for frame in frames {
+                let Some(emitter) = owner.emitters.get(frame.slot).copied() else {
+                    return Err(io::Error::other(
+                        "SetValues 0x002879E8 staged particle slot outside tree",
+                    ));
+                };
+                self.particles
+                    .set_live_frame(emitter, frame.emitter, frame.engine);
+                if let Some(mesh) = frame.mesh {
+                    self.particles.set_mesh_frame(emitter, mesh);
+                }
+                for write in frame.writes {
+                    write.apply_to(&mut self.particles, emitter);
+                }
+            }
+            owner.hidden.clear();
+            for &emitter in &owner.emitters {
+                self.particles.set_engine_visibility(emitter, 1);
+                owner.hidden.push(true);
+            }
         }
         Ok(())
     }

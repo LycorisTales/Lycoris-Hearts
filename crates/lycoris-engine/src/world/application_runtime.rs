@@ -418,6 +418,9 @@ impl World {
                     }
                 }
             }
+            CampItemsFocus::Action if self.game_mode.menu.items_book.is_some() => {
+                self.run_camp_book(pad.pressed, sync)?;
+            }
             CampItemsFocus::Action => {
                 // ActWindow OnPush407BF0: Circle plays Cancel (+0xD0 vtC); Use
                 // and Discard play OK once their child opens, else Warning.
@@ -434,7 +437,21 @@ impl World {
                     }
                 } else if pad.pressed & crate::pad::CROSS != 0 {
                     let action = self.game_mode.menu.items_action.unwrap();
-                    if action.selected == 2 {
+                    let book = (action.selected != 2)
+                        .then(|| {
+                            super::camp_book::CampBook::open(
+                                action.facts.item,
+                                action.facts.kind,
+                                action.facts.can_use,
+                            )
+                        })
+                        .flatten();
+                    if let Some((book, effect)) = book {
+                        // OnPush 0x407E60..0x407E9C: fade, +0xF8, vt+0x20.
+                        self.apply_camp_book_effect(effect)?;
+                        self.play_camp_sound(CampSound::BookOpen);
+                        self.game_mode.menu.items_book = Some(book);
+                    } else if action.selected == 2 {
                         let sound = if self.game_mode.menu.start_items_count() {
                             CampSound::Ok
                         } else {
@@ -621,6 +638,7 @@ impl World {
         if let Some(map) = self.game_mode.menu.map.as_mut() {
             map.cursor_orbit
                 .run(map.cursor_draw_position(), map.home.is_some());
+            map.run_floor_number(sync);
         }
         if cancelled {
             self.play_camp_sound(super::game_mode::CampSound::Cancel);
@@ -740,6 +758,72 @@ impl World {
     }
 
     /// Session-owned OtherData 8 read for the map camp display's Init.
+    /// `state_Loading` 0x3F7650..0x3F76EC: the talk slot's data and its
+    /// packet count. Absent data leaves the view loading, as CTalk would.
+    pub fn load_camp_book(&mut self, assets: &mut dyn super::EventAssets) -> io::Result<()> {
+        let Some(book) = self.game_mode.menu.items_book.as_ref() else {
+            return Ok(());
+        };
+        if book.stage != super::camp_book::CampBookStage::Loading || book.pages.is_some() {
+            return Ok(());
+        }
+        let Some(bytes) = assets.prepare_fixed_message_data(book.message())? else {
+            return Ok(());
+        };
+        let pages = super::camp_book::rmf_packet_count(&bytes).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "camp book message {} has no RMF packet table",
+                    book.message()
+                ),
+            )
+        })?;
+        if let Some(book) = self.game_mode.menu.items_book.as_mut() {
+            book.admit_pages(pages);
+        }
+        Ok(())
+    }
+
+    fn apply_camp_book_effect(
+        &mut self,
+        effect: super::camp_book::CampBookEffect,
+    ) -> io::Result<()> {
+        use super::camp_book::{CampBookEffect, FADE_FLAGS, FADE_FRAMES};
+        match effect {
+            CampBookEffect::Fade { from, to } => self.fade.replace(
+                0,
+                crate::fade::ColorFade::new(from, to, FADE_FRAMES, FADE_FLAGS, 0)?,
+            )?,
+            CampBookEffect::PageSound => {
+                self.play_camp_sound(super::game_mode::CampSound::BookOpen)
+            }
+            // Window visibility and the cursor hold are read from the book's
+            // stage by the presentation and the Items input owner.
+            CampBookEffect::Created | CampBookEffect::Deleted => {}
+        }
+        Ok(())
+    }
+
+    /// Act Work 0x4076C0 and, once created, the view's Run.
+    fn run_camp_book(&mut self, pressed: u16, sync: f32) -> io::Result<()> {
+        let fade_working = self
+            .fade
+            .get(0)
+            .is_some_and(|fade| crate::fade::FadeEffect::working(fade) == 1);
+        let Some(book) = self.game_mode.menu.items_book.as_mut() else {
+            return Ok(());
+        };
+        let (effects, finished) = book.run(fade_working, pressed, sync)?;
+        for effect in effects {
+            self.apply_camp_book_effect(effect)?;
+        }
+        if finished {
+            self.game_mode.menu.items_book = None;
+        }
+        Ok(())
+    }
+
     pub fn fill_map_camp_points(&mut self, assets: &mut dyn super::EventAssets) -> io::Result<()> {
         let Some(map) = self.game_mode.menu.map else {
             return Ok(());
@@ -1096,6 +1180,7 @@ impl World {
                 // possession change and flag 437.
                 self.play_camp_sound(CampSound::Ok);
                 self.game_mode.menu.items_action = None;
+                self.game_mode.menu.no_exit_shortcut = false;
                 self.game_mode.menu.items_focus = Some(CampItemsFocus::List);
                 self.refresh_camp_presentations(Some(&interpreter.flags))?;
                 Ok(true)

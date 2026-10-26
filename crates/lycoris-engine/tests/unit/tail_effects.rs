@@ -142,3 +142,21 @@ fn clear_retains_head_counter_material_and_checkpoint_replay() {
     }
     assert_eq!(digest(&store), digest(&replay));
 }
+
+#[test]
+fn character_mosaic_defaults_clamp_and_draw_after_the_second_run() {
+    let mut mosaic = CharacterMosaic::new(owner(), 7, *b"Root\0\0\0\0\0\0\0\0\0\0\0\0", 0, 41);
+    // CMosaicFilter ctor 3068A0: intensity 1, distance 50, level 2.
+    assert_eq!(
+        (mosaic.level, mosaic.distance, mosaic.intensity),
+        (2, 50.0, 1.0)
+    );
+    mosaic.set_level(9);
+    assert_eq!(mosaic.level, 2, "SetMosaicLevel takes 2 above 2");
+    mosaic.set_level(0);
+    mosaic.position = Some([1.0, 2.0, 3.0]);
+    assert_eq!(mosaic.draw(), None, "InitObject's hide flag holds two Runs");
+    mosaic.warmup = 0;
+    let draw = mosaic.draw().unwrap();
+    assert_eq!((draw.mask, draw.registration, draw.shape), (0x1FD, 41, 0));
+}

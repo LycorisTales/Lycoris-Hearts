@@ -438,6 +438,25 @@ fn command_01_replaces_an_arbitrary_slot_and_restores_the_lineage() -> std::io::
     Ok(())
 }
 
+/// A modded 0x01 whose count is 0 still names its target: USA Command_01
+/// reads word 0 through the cursor (0x2CDD98) without testing the count, so
+/// the word after the header is the script it replaces itself with.
+#[test]
+fn command_01_with_a_short_count_reads_its_word_from_the_stream() -> std::io::Result<()> {
+    let mut host = TestHost::default();
+    let source = evd(&[0, 0, header(0x01, 0, 1, false), 13]);
+    let target = evd(&[0, 0, header(0x10, 1, 0, false), 701 | (1 << 16)]);
+    let mut interpreter = start(source, &mut host)?;
+    host.payloads.push(Arc::from(target.as_slice()));
+    interpreter.run(&mut host)?;
+    assert_eq!(interpreter.slot(0).map(|slot| slot.script_number), Some(13));
+    assert!(
+        interpreter.flags.get(701),
+        "the replacement executes at once"
+    );
+    Ok(())
+}
+
 #[test]
 fn stop_script_skips_itself_and_stops_one() -> std::io::Result<()> {
     let mut host = TestHost::default();

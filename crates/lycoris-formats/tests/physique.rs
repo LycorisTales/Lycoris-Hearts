@@ -315,3 +315,35 @@ fn reflect_reads_a_word_count_and_a_mask_at_0x10() -> std::io::Result<()> {
     assert!(parse_reflect(&segment(&idom(&payload)), limits).is_err());
     Ok(())
 }
+
+#[test]
+fn wave_header_mask_and_record_cell_lists_follow_attach_modifier_data() -> std::io::Result<()> {
+    use lycoris_formats::physique;
+    // 1 x 1 interior: a 3 x 3 grid, 9 mask words, lists from 0x20 + 12*4.
+    let mut payload = vec![0u8; 0x20 + 12 * 4 + 16 + 16];
+    payload[0..4].copy_from_slice(&1u32.to_le_bytes());
+    payload[4..8].copy_from_slice(&1u32.to_le_bytes());
+    payload[0x10..0x14].copy_from_slice(&2.0f32.to_le_bytes());
+    payload[0x14..0x18].copy_from_slice(&0.5f32.to_le_bytes());
+    payload[0x18..0x1c].copy_from_slice(&0.25f32.to_le_bytes());
+    payload[0x1c] = 1;
+    payload[0x1d] = 0;
+    payload[0x20 + 4 * 4..0x20 + 5 * 4].copy_from_slice(&1.0f32.to_le_bytes());
+    let lists = 0x20 + 12 * 4;
+    // Record 0 has three vertices (6 bytes, padded to 16); record 1 one.
+    for (index, cell) in [4u16, 3, 5].into_iter().enumerate() {
+        payload[lists + index * 2..lists + index * 2 + 2].copy_from_slice(&cell.to_le_bytes());
+    }
+    payload[lists + 16..lists + 18].copy_from_slice(&8u16.to_le_bytes());
+    let data = idom(&payload);
+    let wave = physique::parse_wave(&segment(&data), physique::ModifierLimits::default())?;
+    assert_eq!(
+        (wave.width, wave.height, wave.stride(), wave.cells()),
+        (1, 1, 3, 9)
+    );
+    assert_eq!((wave.scale, wave.speed, wave.drop), (2.0, 0.5, 0.25));
+    assert!(wave.random_drop && !wave.unmasked);
+    assert_eq!(wave.mask_word(4)?, 1.0f32.to_bits());
+    assert_eq!(wave.record_cells(&[3, 1])?, vec![vec![4, 3, 5], vec![8]]);
+    Ok(())
+}

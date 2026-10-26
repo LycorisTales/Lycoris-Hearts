@@ -1876,6 +1876,8 @@ struct TreeLightRequest {
     root: lycoris_assets::transform::NodeMatrices,
     drives: Vec<lycoris_render::lighting::TreeLightDrive>,
     pose: Option<usize>,
+    /// The model's CLensFlare elements as the engine built them.
+    lens_flares: std::sync::Arc<[lycoris_engine::lens_flare::LensFlarePresentation]>,
 }
 
 fn push_tree_light_drive(
@@ -2867,6 +2869,11 @@ impl Picture {
                     light_notes.extend(notes);
                     bindings
                 });
+                // CreateTree's MakeFlare layouts live in the engine's map state.
+                if let Some(bindings) = lights.as_mut() {
+                    let owner = bindings.source.clone();
+                    bindings.attach_lens_flare_streaks(&owner, &snapshot.map.lens_flares);
+                }
 
                 if let (Some(retained), Some(bindings)) = (snapshot.map.ambient, lights.as_mut()) {
                     bindings.ambient = retained;
@@ -2902,14 +2909,52 @@ impl Picture {
                         )],
                     ),
                 };
+                // Wave modifiers write the tree's vertices every Run, so a map
+                // with any keeps a live pose even without a slot-4 animation.
+                let mut pose_notes = pose_notes;
+                let (pose, wave_pose) = if snapshot.map.waves.is_empty() {
+                    (pose, None)
+                } else {
+                    match pose {
+                        Some(sampled) => {
+                            let mut sampled = (*sampled).clone();
+                            match sampled.pose.push_waves(&snapshot.map.waves) {
+                                Ok(()) => (Some(std::sync::Arc::new(sampled)), None),
+                                Err(error) => {
+                                    pose_notes.push(format!(
+                                        "picture: the map's wave modifier grids could not be attached ({error})"
+                                    ));
+                                    (Some(std::sync::Arc::new(sampled)), None)
+                                }
+                            }
+                        }
+                        None => {
+                            let mut stored = lycoris_render::pose::ScenePose::stored();
+                            match stored.push_waves(&snapshot.map.waves) {
+                                Ok(()) => (None, Some(std::sync::Arc::new(stored))),
+                                Err(error) => {
+                                    pose_notes.push(format!(
+                                        "picture: the map's wave modifier grids could not be attached ({error})"
+                                    ));
+                                    (None, None)
+                                }
+                            }
+                        }
+                    }
+                };
                 let pose_digest = pose
                     .as_ref()
-                    .map_or(0, |pose| lycoris_render::map_pose::pose_digest(&pose.pose));
+                    .map(|pose| &pose.pose)
+                    .or(wave_pose.as_deref())
+                    .map_or(0, lycoris_render::map_pose::pose_digest);
                 let pose_parts = pose
                     .as_ref()
-                    .map_or_else(lycoris_render::map_pose::PoseDigestParts::default, |pose| {
-                        lycoris_render::map_pose::pose_digest_parts(&pose.pose)
-                    });
+                    .map(|pose| &pose.pose)
+                    .or(wave_pose.as_deref())
+                    .map_or_else(
+                        lycoris_render::map_pose::PoseDigestParts::default,
+                        lycoris_render::map_pose::pose_digest_parts,
+                    );
                 let hidden_nodes = scene.prepared.live_hidden_nodes(
                     &snapshot.map.visibility,
                     &snapshot.map.landscape_visibility,
@@ -2953,6 +2998,15 @@ impl Picture {
                             .push(format!("lighting: animated light matrix refused ({error})"));
                     }
                 }
+                let light_shadows = snapshot.map.visibility.light_shadows();
+                if !light_shadows.is_empty() {
+                    if lights.is_none() {
+                        lights = scene.lights.clone();
+                    }
+                    if let Some(bindings) = &mut lights {
+                        bindings.apply_light_shadows(light_shadows);
+                    }
+                }
                 self.map_facts.pose_tracks = pose.as_ref().map(|pose| pose.animated_tracks());
                 self.map_facts.day_frame = Some(snapshot.map.day_frame());
                 self.map_facts.live_ambient = live_ambient;
@@ -2976,9 +3030,11 @@ impl Picture {
                     renderer_constructor_flags_59d: snapshot.map.renderer_constructor_flags_59d,
                     object_alphas: snapshot.map.object_display.clone(),
                     object_rates: snapshot.map.object_rates.clone(),
+                    palette_morphs: snapshot.map.palette_morphs.clone(),
                     lights,
                     animation_frame,
                     pose,
+                    wave_pose,
                     pose_digest,
                     pose_parts,
                     map,
@@ -3215,6 +3271,7 @@ impl Picture {
             sources.push(crate::scene_pass::ParticleSourceDraws {
                 pack: std::sync::Arc::clone(source.pack),
                 draws,
+                persistence_flags_59d: snapshot.map.renderer_constructor_flags_59d,
             });
         }
         // Drop the draw facts of any owner this tick no longer names, so the
@@ -3324,6 +3381,8 @@ impl Picture {
         packet.dissolve = snapshot.dissolve;
         packet.battle_in = snapshot.battle_in;
         packet.myopia = snapshot.myopia;
+        packet.mosaics.clone_from(&snapshot.mosaics);
+        packet.light_filters = Some(snapshot.map.light_filters);
         packet
             .overlay
             .script_sprites
@@ -3419,6 +3478,7 @@ impl Picture {
                 node_colour_rates: actor.node_colour_rates.clone(),
                 node_palette_morphs: actor.node_palette_morphs.clone(),
                 texture_modifiers: actor.texture_modifiers.clone(),
+                waves: actor.waves.clone(),
                 shadow_colour_rate: {
                     let mut rate = actor.colour_rate;
                     rate[3] = actor.camera_alpha;
@@ -3510,6 +3570,7 @@ impl Picture {
                             root,
                             drives,
                             pose: None,
+                            lens_flares: Arc::clone(&actor.lens_flares),
                         });
                     }
 
@@ -3526,6 +3587,7 @@ impl Picture {
                         &actor.node_scales,
                         &actor.node_visibility,
                         &actor.texture_modifiers,
+                        &actor.waves,
                         &mut packet.poses,
                     ) {
                         Ok(posed) => posed,
@@ -3752,6 +3814,7 @@ impl Picture {
                     self.tree_lights_absent.insert(request.key);
                 }
                 Ok(rows) => {
+                    bindings.attach_lens_flare_streaks(&request.owner, &request.lens_flares);
                     for (identity, note) in rows {
                         identities.push(identity);
                         notes.push(format!("tick {}: {note}", packet.tick.0));
@@ -3872,6 +3935,7 @@ fn apply_pose(
     node_scales: &[lycoris_engine::session::NodeScalePresentation],
     node_visibility: &[lycoris_engine::session::NodeVisibilityPresentation],
     texture_modifiers: &[lycoris_engine::session::NodeTextureModifierPresentation],
+    waves: &[lycoris_engine::wave_modifier::WavePresentation],
     poses: &mut lycoris_render::published::PublishedPoses,
 ) -> io::Result<PosedPlacement> {
     let segments = lycoris_formats::chain::segments(bytes, 65536)?;
@@ -3923,6 +3987,7 @@ fn apply_pose(
             node_scales.iter().map(|row| (row.node, row.value)),
         )?;
         poses.apply_uv_modifiers(pose, tree_offset, tree.nodes.len(), &uv_modifiers)?;
+        poses.apply_waves(pose, waves)?;
         if let Some(output) = eye_uv {
             poses.apply_eye_uv(pose, &tree, tree_offset, output)?;
         }
@@ -3967,6 +4032,7 @@ fn apply_pose(
         node_scales.iter().map(|row| (row.node, row.value)),
     )?;
     poses.apply_uv_modifiers(pose, tree_offset, tree.nodes.len(), &uv_modifiers)?;
+    poses.apply_waves(pose, waves)?;
     if let Some(output) = eye_uv {
         poses.apply_eye_uv(pose, &tree, tree_offset, output)?;
     }

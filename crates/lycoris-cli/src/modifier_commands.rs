@@ -131,6 +131,9 @@ struct Report {
     trees: u64,
     modifier_nodes: u64,
     nodes_by_kind: BTreeMap<String, u64>,
+    /// Every FSS node in the 0x40..=0x4F modifier band by type, including the
+    /// types this tool has no reader for (Refract 0x43, Wave 0x46, ...).
+    modifier_band_by_type: BTreeMap<String, u64>,
     /// A modifier node naming a package offset no segment starts at.
     unresolved_segments: u64,
     /// A modifier node naming a segment that is not `IDOM`.
@@ -140,6 +143,8 @@ struct Report {
     /// A modifier whose parent's segment is not an `FPS`.
     parent_not_mesh: u64,
     physiques: u64,
+    refracts: u64,
+    waves: u64,
     morphs: Morphs,
     reflects: Reflects,
     rgbas: Rgbas,
@@ -256,6 +261,7 @@ impl Report {
             "fss_trees": self.trees,
             "modifier_nodes": self.modifier_nodes,
             "modifier_nodes_by_kind": self.nodes_by_kind,
+            "modifier_band_by_type": self.modifier_band_by_type,
             "unresolved_modifier_segments": self.unresolved_segments,
             "non_idom_modifier_segments": self.non_idom_segments,
             "modifier_nodes_without_parent": self.parentless,
@@ -269,6 +275,8 @@ impl Report {
             "renderer_verified": false,
             "corpus": structure,
             "physique": {"modifiers": self.physiques},
+            "refract": {"modifiers": self.refracts},
+            "wave": {"modifiers": self.waves},
             "morph": self.morph_json(),
             "reflect": self.reflect_json(),
             "rgba": self.rgba_json(),
@@ -303,6 +311,15 @@ fn absorb_modifiers(report: &mut Report, address: &str, package: &[u8]) {
             }
         };
         report.trees += 1;
+        for node in &tree.nodes {
+            let node_type = node.node_type();
+            if (0x40..=0x4f).contains(&node_type) {
+                *report
+                    .modifier_band_by_type
+                    .entry(format!("{node_type:#04x}"))
+                    .or_default() += 1;
+            }
+        }
         let nodes = match model::modifier_nodes(&tree) {
             Ok(nodes) => nodes,
             Err(error) => {
@@ -371,6 +388,8 @@ fn absorb_one(
 ) -> Result<(), String> {
     match modifier {
         model::Modifier::Physique(_) => report.physiques += 1,
+        model::Modifier::Refract(_) => report.refracts += 1,
+        model::Modifier::Wave(_) | model::Modifier::NormalWave(_) => report.waves += 1,
         model::Modifier::Morph(target) => {
             let morphs = &mut report.morphs;
             morphs.targets += 1;

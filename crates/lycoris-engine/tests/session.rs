@@ -87,11 +87,12 @@ fn the_run_order_is_explicit_and_publication_is_last() -> io::Result<()> {
             RunPhase::FormationPause,
             RunPhase::BattleVisuals,
             RunPhase::CharacterTails,
+            RunPhase::Modifiers,
             RunPhase::BattleVisualTail,
             RunPhase::Publication,
         ]
     );
-    assert_eq!(RUN_ORDER.len(), 20);
+    assert_eq!(RUN_ORDER.len(), 21);
     Ok(())
 }
 
@@ -251,6 +252,8 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
                 dynamics_overrides: 0,
                 dynamics_applied: 0,
                 face: lycoris_engine::actors::FaceState::default(),
+                waves: Vec::new(),
+                lens_flares: std::sync::Arc::from([]),
                 palette_morph: lycoris_formats::palette_morph::LiveParameters::default(),
                 colour_rate: [1.0; 4],
                 node_colour_rates: Vec::new(),
@@ -294,6 +297,9 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             environment_phases: None,
             object_display: Vec::new(),
             object_rates: Vec::new(),
+            palette_morphs: Vec::new(),
+            waves: Vec::new(),
+            lens_flares: std::sync::Arc::from([]),
             focus: lycoris_engine::depth_of_field::FocusDepthState::off(),
             visibility: Default::default(),
             landscape_visibility: Default::default(),
@@ -308,12 +314,14 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             environment_colour: None,
             ambient: None,
             environment_colour_animation_active: false,
+            light_filters: Default::default(),
             field_landscape_digest: None,
         },
         fade: [None; 3],
         dissolve: None,
         battle_in: None,
         myopia: None,
+        mosaics: Vec::new(),
         battle_windows: None,
         script_sprites: Vec::new(),
         particles: lycoris_engine::session::ParticlePresentation::default(),
@@ -1057,6 +1065,45 @@ fn discovery_reports_dynamic_operands_instead_of_dropping_them() -> io::Result<(
     assert_eq!(prepared.discovery.unresolved.len(), 2);
     assert!(!prepared.discovery.truncated);
     assert!(prepared.discovery.commands_walked >= 5);
+    Ok(())
+}
+
+/// StepProcess (USA 0x2C59D0..0x2C5A54) never tests a command's count:
+/// Command_06 and Command_04 load their words from the stream, so a short
+/// count reads the words after it. Discovery sees the same targets the
+/// interpreter will run, while still walking by the declared count.
+#[test]
+fn discovery_reads_short_counted_targets_from_the_stream() -> io::Result<()> {
+    let mut words = vec![0, 0];
+    // Declared count 0; the next header doubles as the event file word (64).
+    words.extend(command(0x06, 0x00, &[]));
+    words.extend(command(0x40, 0x80, &[]));
+    // Mode-1 start, declared count 0; the next header is script 64.
+    words.extend(command(0x04, 0x01, &[]));
+    words.extend(command(0x40, 0x80, &[]));
+    words.extend(command(0x00, 0, &[]));
+    let payload = evd(&words);
+    let prepared = PreparedEvent::discover(
+        PreparedIdentity {
+            source_revision: "test".to_owned(),
+            build: GameBuild::Usa,
+            semantic_version: "test",
+            layout_version: LAYOUT_VERSION,
+        },
+        EventEntry {
+            file: 0,
+            script: 1,
+            mode: 1,
+            schedule_percent: 0.0,
+        },
+        Arc::from(payload.as_slice()),
+        Default::default(),
+        |_, _| None,
+    )?;
+    assert_eq!(prepared.dependencies.event_files, vec![64]);
+    assert_eq!(prepared.dependencies.scripts, vec![(1, 64)]);
+    // Every header is still walked as its own command.
+    assert_eq!(prepared.discovery.commands_walked, 5);
     Ok(())
 }
 

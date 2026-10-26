@@ -839,6 +839,10 @@ enum Command {
 
         #[arg(long, default_value = "profile", value_parser = ["on", "off", "profile"])]
         debug_block: String,
+        /// `preview` continues past renderer-owned forms a headless run cannot
+        /// qualify (CPersistence, AA history); `strict` stops on them.
+        #[arg(long, default_value = "strict", value_parser = ["strict", "preview"])]
+        accuracy: String,
 
         #[arg(long, default_value_t = -1, allow_negative_numbers = true)]
         debug_pad_press: i64,
@@ -1026,6 +1030,7 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             message_auto_advance,
             voice_source_2,
             dual_voice_wait,
+            accuracy,
         } => session_commands::run(
             &game_path,
             &event,
@@ -1056,6 +1061,7 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             message_auto_advance,
             voice_source_2.as_ref(),
             dual_voice_wait,
+            accuracy == "preview",
         )?,
         Command::EventEntryCensus { game_path, report } => {
             let result = event_entry_census::run(&game_path)?;

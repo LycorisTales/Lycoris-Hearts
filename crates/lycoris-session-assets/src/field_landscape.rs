@@ -300,6 +300,12 @@ impl Binding {
         }
         for (index, state) in states.iter_mut().enumerate() {
             *state = self.authored[index];
+            // Command_49's SetPosition replaces the header origin.
+            if let Some(op) = landscape_visibility.positions().iter().find(|op| {
+                op.slot == 0 && op.kind == (state.flags & 7) as u8 && op.id == self.group_ids[index]
+            }) {
+                state.origin = op.position();
+            }
             let hidden = landscape_visibility
                 .ops()
                 .iter()

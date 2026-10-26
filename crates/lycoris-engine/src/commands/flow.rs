@@ -6,6 +6,38 @@
 use super::DecodedCommand;
 use std::io;
 
+/// Operand words the engine's handler for `opcode` reads straight from the
+/// script stream, whatever the header's count says; zero for every opcode
+/// this module does not decode. The interpreter hands these handlers a
+/// [`DecodedCommand::reading_stream`] view of that many words, so a modded
+/// command whose count is shorter than its header bits ask for decodes as
+/// it does on the console. None of these handlers tests the count in `t0`
+/// for its reads.
+pub fn stream_words(opcode: u8) -> usize {
+    match opcode {
+        // USA Command_01 0x2CDD98 / Command_04 0x2CD670: word 0; the
+        // condition pair when its top byte is set (0x2CDDAC / 0x2CD684); the
+        // character word with argument bit 4 (0x2CDDCC / 0x2CD6A4).
+        0x01 | 0x04 => 4,
+        // USA Command_0b: word 0 0x2CD374, condition pair 0x2CD388, character
+        // word 0x2CD40C.
+        0x0b => 4,
+        // USA Command_03: word 0 0x2CD9B0, word 1 0x2CDA18, and the inline
+        // object name whose address (word 1 on) 0x2CDABC passes to the node
+        // search; `inline_object_name` takes its first 16 bytes.
+        0x03 => 5,
+        // USA Command_05 0x2CD5B8..0x2CD5BC: the condition pair when the
+        // argument is set. The count is only passed on to Command_00.
+        0x05 => 2,
+        // USA Command_06 0x2CD550, Command_1d 0x2CA50C, Command_0d word 0 by
+        // selector (0x2CD164, 0x2CD168, 0x2CD1C4). Command_0d's resume cursor
+        // does use the count (kept in s7 from 0x2CD100), which
+        // `operand_count` still carries.
+        0x06 | 0x1d | 0x0d => 1,
+        _ => 0,
+    }
+}
+
 fn expect(command: &DecodedCommand, opcode: u8) -> io::Result<()> {
     if command.opcode != opcode {
         return Err(io::Error::new(
@@ -104,7 +136,11 @@ pub fn start_script(command: &DecodedCommand) -> io::Result<StartScript> {
         condition,
         character_word,
         wait_for_started: command.argument & 0x80 != 0,
-        extra_words: command.operands.len().saturating_sub(index),
+        // Declared words only: a stream view's borrowed words are not the
+        // command's own.
+        extra_words: usize::from(command.operand_count)
+            .min(command.operands.len())
+            .saturating_sub(index),
     })
 }
 

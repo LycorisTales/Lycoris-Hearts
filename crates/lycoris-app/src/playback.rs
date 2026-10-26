@@ -1581,6 +1581,8 @@ pub struct ScenePlacement {
     pub node_colour_rates: Vec<lycoris_engine::session::NodeColourRatePresentation>,
     pub node_palette_morphs: Vec<lycoris_engine::session::NodePaletteMorphPresentation>,
     pub texture_modifiers: Vec<lycoris_engine::session::NodeTextureModifierPresentation>,
+    /// The model's wave modifier grids for this Run.
+    pub waves: Vec<lycoris_engine::wave_modifier::WavePresentation>,
     /// Full actor programmable rate for non-mesh handler objects. Mesh alpha
     /// already rides the pose; a retained shadow needs the same alpha once.
     pub shadow_colour_rate: [f32; 4],
@@ -1608,6 +1610,8 @@ pub struct MapPlacement {
     pub object_alphas: Vec<(usize, f32)>,
     /// The background manager's per-object colour, visibility and scale.
     pub object_rates: Vec<lycoris_engine::world::map_display::ObjectRate>,
+    /// Palette fields written by the background manager's named records.
+    pub palette_morphs: Vec<lycoris_engine::session::NodePaletteMorphPresentation>,
     pub map: u32,
     /// `GetMapFileNumber`'s disk for this map.
     pub disk: u32,
@@ -1639,6 +1643,8 @@ pub struct MapPlacement {
     pub animation_frame: Option<f32>,
 
     pub pose: Option<std::sync::Arc<lycoris_render::map_pose::MapPose>>,
+    /// A static map's stored pose carrying only its wave modifier grids.
+    pub wave_pose: Option<std::sync::Arc<lycoris_render::pose::ScenePose>>,
     /// [`lycoris_render::map_pose::pose_digest`] of [`Self::pose`], computed
     /// once where the pose is sampled. [`FramePacket::content_word`] folds it,
     /// so it is this picture's own pose identity.
@@ -1660,7 +1666,11 @@ impl MapPlacement {
         &lycoris_render::pose::ScenePose,
         lycoris_render::map_pose::PoseDigestParts,
     )> {
-        self.pose.as_ref().map(|pose| (&pose.pose, self.pose_parts))
+        self.pose
+            .as_ref()
+            .map(|pose| &pose.pose)
+            .or(self.wave_pose.as_deref())
+            .map(|pose| (pose, self.pose_parts))
     }
 }
 
@@ -1777,6 +1787,9 @@ pub struct FramePacket {
     pub dissolve: Option<lycoris_engine::fade::DissolveFrame>,
     pub battle_in: Option<lycoris_engine::combat::presentation::BattleInFrame>,
     pub myopia: Option<lycoris_engine::combat::myopia::MyopiaFrame>,
+    pub mosaics: Vec<lycoris_engine::tail_effects::MosaicDraw>,
+    /// The live CLightGlare/CLightFlare state (ObjectManager +0x4470/+0x4474).
+    pub light_filters: Option<lycoris_engine::world::background_environment::LightSnapshot>,
     /// Exclusive milliseconds the preparation stage spent on this packet.
     pub preparation_ms: f64,
     /// Placements still waiting for the loading service.
@@ -1841,6 +1854,8 @@ impl Default for FramePacket {
             dissolve: None,
             battle_in: None,
             myopia: None,
+            mosaics: Vec::new(),
+            light_filters: None,
             preparation_ms: 0.0,
             buffering: 0,
             diagnostics: Vec::new(),
@@ -1875,6 +1890,7 @@ impl FramePacket {
         self.dissolve = None;
         self.battle_in = None;
         self.myopia = None;
+        self.mosaics.clear();
         self.overlay.script_sprites.clear();
         self.overlay.unresolved_message_commands = 0;
         self.overlay.message = None;

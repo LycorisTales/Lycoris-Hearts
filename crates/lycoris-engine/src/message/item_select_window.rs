@@ -131,10 +131,114 @@ pub enum ItemSelectAction {
 pub enum ItemSelectSound {
     Cursor,
     Decide,
+    /// CCampSound PlayWinMoveSound (+0xD0 vt4C), id 15.
+    WinMove,
     Cancel,
     Warning,
     MoneyUp,
     MoneyDown,
+}
+
+/// The shop's right-hand panel: CShopSInfo (+0x2FC, PAF 82/84/86) or, after
+/// R1, CShopChrParamWindow (+0x304, PAF 0x8C/0x8E/0x90).
+/// CShopWindowBase::SwitchParamWindow 2FA360 deletes the live one (its exit
+/// plays) and creates the other (its entry plays).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShopPanel {
+    pub param: bool,
+    clock_bits: u32,
+}
+
+impl ShopPanel {
+    #[must_use]
+    pub fn clock(self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+}
+
+/// The panels' entry and exit PAFs each last 9 frames.
+pub const SHOP_PANEL_FRAMES: f32 = 9.0;
+pub const SHOP_PARAM_SETUP: u16 = 0x8C;
+pub const SHOP_PARAM_ENTRY: u16 = 0x8E;
+pub const SHOP_PARAM_EXIT: u16 = 0x90;
+
+/// The customer's live facts behind CShopChrParamWindow::Update 2F6EE0.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShopParamFacts {
+    /// Character record +0xC and its ceiling: SetGauge / SetNumber2 (obj 4/9).
+    pub hp: i32,
+    pub ceiling: i32,
+    /// GetStrAttack / GetDefense with item -1 (equipped).
+    pub attack: i32,
+    pub defense: i32,
+    /// The +14/+16 and +18/+1A halfword sums, before any item.
+    pub attack_base: i32,
+    pub defense_base: i32,
+    /// The +1C/+1E and +20/+22 sums, clamped 0..999 (objects 12 and 14).
+    pub raw: [i32; 2],
+    /// Per listed item: its kind and GetItemParam value for that kind.
+    pub try_on: Vec<(u16, u8, i32)>,
+}
+
+/// What Update writes for one tried-on item (+0xF0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShopParamNumbers {
+    pub hp: i32,
+    pub ceiling: i32,
+    pub attack: i32,
+    pub attack_colour: u32,
+    pub defense: i32,
+    pub defense_colour: u32,
+    pub raw: [i32; 2],
+}
+
+impl ShopParamFacts {
+    /// 2F7068..2F7164: GetStrAttack/GetDefense(item) add the item's value
+    /// only when its kind matches, so a non-equipment item shows the bare
+    /// sums. A weapon shows its attack (red when lower, blue when higher)
+    /// beside the live defense; armour the reverse. Item 0 keeps both live.
+    #[must_use]
+    pub fn numbers(&self, item: u16) -> Option<ShopParamNumbers> {
+        const LOWER: u32 = 0x8050_0A00;
+        const HIGHER: u32 = 0x8005_0F69;
+        let colour = |now: i32, tried: i32| match tried.cmp(&now) {
+            std::cmp::Ordering::Less => LOWER,
+            std::cmp::Ordering::Greater => HIGHER,
+            std::cmp::Ordering::Equal => u32::MAX,
+        };
+        let clamp = |value: i32| value.clamp(0, 999);
+        let (attack, attack_colour, defense, defense_colour) = if item == 0 {
+            (self.attack, u32::MAX, self.defense, u32::MAX)
+        } else {
+            let &(_, kind, value) = self.try_on.iter().find(|(held, ..)| *held == item)?;
+            let tried_attack = clamp(self.attack_base + if kind == 1 { value } else { 0 });
+            let tried_defense = clamp(self.defense_base + if kind == 2 { value } else { 0 });
+            match kind {
+                1 => (
+                    tried_attack,
+                    colour(self.attack, tried_attack),
+                    self.defense,
+                    u32::MAX,
+                ),
+                2 => (
+                    self.attack,
+                    u32::MAX,
+                    tried_defense,
+                    colour(self.defense, tried_defense),
+                ),
+                _ => (tried_attack, u32::MAX, tried_defense, u32::MAX),
+            }
+        };
+        Some(ShopParamNumbers {
+            hp: self.hp,
+            ceiling: self.ceiling,
+            attack,
+            attack_colour,
+            defense,
+            defense_colour,
+            raw: self.raw,
+        })
+    }
 }
 
 /// Values belong to the dismissed card, even after the transaction updates inventory.
@@ -149,7 +253,8 @@ pub struct ItemSelectModalValues {
     pub money: i64,
 }
 
-/// The shop's read-only CCampDtlCmtWinBase child retains its selected item.
+/// The read-only CCampDtlCmtWinBase child (CShopDtlCmtWindow, or
+/// CPresentDtlCmtWindow for every CPresentItemList kind) retains its item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemSelectDetail {
     pub item: u16,
@@ -180,6 +285,10 @@ pub struct ItemSelectSnapshot {
     outgoing_focus_clock_bits: u32,
     pub detail: Option<ItemSelectDetail>,
     pub detail_exit: Option<ItemSelectDetail>,
+    /// `None` until the first R1: the setup's own CShopSInfo.
+    pub panel: Option<ShopPanel>,
+    pub panel_exit: Option<ShopPanel>,
+    pub param_facts: Option<ShopParamFacts>,
     pub cursor: usize,
     pub first: usize,
     pub rows: Vec<ItemSelectRow>,
@@ -202,6 +311,13 @@ pub struct ItemSelectSnapshot {
 }
 
 impl ItemSelectSnapshot {
+    /// Update's numbers for the item under the cursor (TryOnItem 2F6E90).
+    #[must_use]
+    pub fn param_numbers(&self) -> Option<ShopParamNumbers> {
+        let item = self.rows.get(self.cursor).map_or(0, |row| row.item);
+        self.param_facts.as_ref()?.numbers(item)
+    }
+
     #[must_use]
     pub fn phase_clock(&self) -> f32 {
         f32::from_bits(self.phase_clock_bits)
@@ -239,6 +355,10 @@ pub struct ItemSelectWindow {
     outgoing_focus_clock_bits: u32,
     pub detail: Option<ItemSelectDetail>,
     pub detail_exit: Option<ItemSelectDetail>,
+    /// `None` until the first R1: the setup's own CShopSInfo.
+    pub panel: Option<ShopPanel>,
+    pub panel_exit: Option<ShopPanel>,
+    pub param_facts: Option<ShopParamFacts>,
     pub cursor: usize,
     pub first: usize,
     pub rows: Vec<ItemSelectRow>,
@@ -289,6 +409,9 @@ impl Default for ItemSelectWindow {
             outgoing_focus_clock_bits: 0.0f32.to_bits(),
             detail: None,
             detail_exit: None,
+            panel: None,
+            panel_exit: None,
+            param_facts: None,
             cursor: 0,
             first: 0,
             rows: Vec::new(),
@@ -366,6 +489,8 @@ impl ItemSelectWindow {
         self.outgoing_focus_clock_bits = 0.0f32.to_bits();
         self.detail = None;
         self.detail_exit = None;
+        self.panel = None;
+        self.panel_exit = None;
         self.cursor = 0;
         self.first = 0;
         self.quantity = 1;
@@ -507,8 +632,9 @@ impl ItemSelectWindow {
             if let Some(detail) = &mut self.detail {
                 detail.clock_bits = (detail.clock() + sync.max(0.0)).to_bits();
             }
-            // USA2F8D48: every fresh button except R3 closes the child.
-            // The close press never reaches the retained list/transaction.
+            // USA2F8D48 / 39A910: every fresh button except R3 closes the
+            // child. The close press never reaches the retained list or
+            // transaction. Only the shop plays a sound on the close.
             if admitted
                 && pressed & 0xfffb != 0
                 && let Some(detail) = self.detail.take()
@@ -517,20 +643,25 @@ impl ItemSelectWindow {
                     item: detail.item,
                     clock_bits: 0.0f32.to_bits(),
                 });
-                if pressed & 0xff0f != 0 {
+                if self.kind() == ItemSelectKind::Shop && pressed & 0xff0f != 0 {
                     self.pending_sounds.push(ItemSelectSound::Decide);
                 }
             }
             return admitted && (input.is_some() || pressed != 0);
         }
         let opening = admitted
-            && self.kind() == ItemSelectKind::Shop
+            && self.kind() != ItemSelectKind::Invalid
             && self.focus == ItemSelectFocus::List
             && pressed & SQUARE != 0
-            && pressed & (CROSS | CIRCLE) == 0;
+            && pressed & (CROSS | CIRCLE) == 0
+            // CPresentItemList::OnPush 39A738: window type 6 has no detail
+            // for its first row.
+            && !(self.subtype == 6 && self.cursor == 0);
         self.run_base(sync, if opening { None } else { input });
         if opening && let Some(row) = self.rows.get(self.cursor).filter(|row| row.item != 0) {
-            // USA2F8B48..2F8C58 accepts a disabled sale row as read-only data.
+            // USA2F8B48..2F8C58 accepts a disabled sale row as read-only data;
+            // 39A7B0..39A86C opens the present detail for any nonzero item,
+            // holds the cursor (+470) and plays +D0 vt8.
             self.detail = Some(ItemSelectDetail {
                 item: row.item,
                 clock_bits: 0.0f32.to_bits(),
@@ -540,9 +671,37 @@ impl ItemSelectWindow {
         opening
     }
 
+    /// CShopWindowBase::SwitchParamWindow 2FA360.
+    fn switch_panel(&mut self) {
+        let param = self.panel.is_some_and(|panel| panel.param);
+        self.panel_exit = Some(ShopPanel {
+            param,
+            clock_bits: 0.0f32.to_bits(),
+        });
+        self.panel = Some(ShopPanel {
+            param: !param,
+            clock_bits: 0.0f32.to_bits(),
+        });
+        self.pending_sounds.push(ItemSelectSound::WinMove);
+    }
+
+    pub fn set_param_facts(&mut self, facts: Option<ShopParamFacts>) {
+        self.param_facts = facts;
+    }
+
     fn run_base(&mut self, sync: f32, input: Option<WindowInput>) {
         if self.suspended {
             return;
+        }
+        let step = sync.max(0.0);
+        if let Some(panel) = &mut self.panel {
+            panel.clock_bits = (panel.clock() + step).to_bits();
+        }
+        if let Some(panel) = &mut self.panel_exit {
+            panel.clock_bits = (panel.clock() + step).to_bits();
+            if panel.clock() >= SHOP_PANEL_FRAMES {
+                self.panel_exit = None;
+            }
         }
 
         if self.kind() == ItemSelectKind::Shop
@@ -684,15 +843,19 @@ impl ItemSelectWindow {
                 }
                 (true, false)
             }
-            // Square (2F8B48, 39A718): the shop opens its detail in
-            // run_with_pads and holds the cursor; the present detail
-            // (CPresentDtlCmtWindow) is not ported, so it only blocks the page.
+            // Square (2F8B48, 39A718): run_with_pads opens the detail and
+            // holds the cursor; the press never pages.
             _ if self.fresh_pad & SQUARE != 0 => (
                 true,
-                shop && self.rows.get(self.cursor).is_none_or(|row| row.item == 0),
+                (self.subtype == 6 && self.cursor == 0)
+                    || self.rows.get(self.cursor).is_none_or(|row| row.item == 0),
             ),
-            // R1 2F8C60: SwitchParamWindow (not ported) keeps the cursor.
-            _ if shop && self.fresh_pad & crate::pad::R1 != 0 => (true, true),
+            // R1 2F8C60: SwitchParamWindow swaps the right-hand panel and
+            // plays PlayWinMoveSound; the cursor stays.
+            _ if shop && self.fresh_pad & crate::pad::R1 != 0 => {
+                self.switch_panel();
+                (true, true)
+            }
             _ => (false, true),
         };
         if let Some((next, fresh)) = page
@@ -1097,6 +1260,9 @@ impl ItemSelectWindow {
             outgoing_focus_clock_bits: self.outgoing_focus_clock_bits,
             detail: self.detail,
             detail_exit: self.detail_exit,
+            panel: self.panel,
+            panel_exit: self.panel_exit,
+            param_facts: self.param_facts.clone(),
             cursor: self.cursor,
             first: self.first,
             rows: self.rows.clone(),

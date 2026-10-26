@@ -62,6 +62,8 @@ mod host_aa_pass;
 mod hud;
 mod inspection_camera;
 mod item_window_draw;
+mod lens_flare_pass;
+mod light_flare_pass;
 mod link_camp_draw;
 mod live_actors;
 mod live_message;

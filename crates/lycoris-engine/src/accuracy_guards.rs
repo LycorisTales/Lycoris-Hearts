@@ -28,19 +28,13 @@ pub fn command_gap(command: &DecodedCommand) -> Option<(&'static str, &'static s
         0x4d => {
             let [b0, b1, b2, _] = word0.to_le_bytes();
             let selected = b0 & 0x42 != 0 || b1 & 0x48 != 0 || b2 & 0x02 != 0;
-            let named = matches!((arg >> 1) & 3, 1 | 2);
             let word1 = command.operands.get(1).copied().unwrap_or(0);
-            let stop = (word1 as i32) < 0;
-            if !selected {
+            // The stop arm (named or not) stops by kind on every object.
+            let stop = arg & 0x10 == 0 && (word1 as i32) < 0;
+            if !selected || stop {
                 None
-            } else if arg & 0x10 != 0 {
-                Some(("CB05", "event-value background rate"))
-            } else if named && stop {
-                Some(("CB05", "named background auto-rate stop"))
-            } else if named && b1 & 0x40 != 0 {
-                Some(("CB05", "named background palette-morph rate"))
-            } else if !named && (b0 & 0x40 != 0 || b1 & 0x48 != 0 || b2 & 0x02 != 0) {
-                Some(("CB05", "background non-color auto-rate element"))
+            } else if b1 & 0x40 != 0 {
+                Some(("CB05", "background palette-morph rate"))
             } else {
                 None
             }

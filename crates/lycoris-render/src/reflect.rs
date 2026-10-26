@@ -6,61 +6,107 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+/// Which `CStModifier` produced a block. Both share PrepareModifier and the
+/// ApplyModifier walk; only their VU0 program-1 routine differs (Reflect
+/// `vcallms 0x76`, Refract `vcallms 0xb6` with vf29.x = the coefficient).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CameraUvKind {
+    Reflect,
+    Refract { coefficient: f32 },
+}
+
+/// One selected record's (index, group) pairs from one camera-UV modifier.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CameraUvBlock {
+    pub kind: CameraUvKind,
+    /// Payload `+0x0C`: PrepareModifier multiplies the basis by `m_mPoleMatrix`.
+    pub pole: bool,
+    pub pairs: Vec<[u8; 2]>,
+}
+
+impl CameraUvBlock {
+    #[must_use]
+    pub fn reflect(pairs: Vec<[u8; 2]>) -> Self {
+        Self {
+            kind: CameraUvKind::Reflect,
+            pole: false,
+            pairs,
+        }
+    }
+}
+
+fn block_pairs(block: &physique::ModifierBlock<'_>) -> io::Result<Vec<[u8; 2]>> {
+    let count = usize::try_from(block.count).map_err(io::Error::other)?;
+    let bytes = block
+        .payload
+        .get(
+            ..count
+                .checked_mul(2)
+                .ok_or_else(|| invalid("camera UV pair overflow"))?,
+        )
+        .ok_or_else(|| invalid("camera UV pair list is short"))?;
+    let mut pairs = Vec::new();
+    pairs.try_reserve(count).map_err(io::Error::other)?;
+    pairs.extend(bytes.chunks_exact(2).map(|pair| [pair[0], pair[1]]));
+    Ok(pairs)
+}
+
 pub fn record_blocks(
     segments: &[Segment<'_>],
     attachment: AttachmentSource,
     record: usize,
-) -> io::Result<Vec<Vec<[u8; 2]>>> {
+) -> io::Result<Vec<CameraUvBlock>> {
     let fss = segments
         .get(attachment.tree_segment)
         .ok_or_else(|| invalid("reflect tree outside package"))?;
     let tree = ssf::parse(fss, 65536, 65536)?;
     let source = tree.spf_attachment_source(attachment.node)?;
     let hierarchy = tree.hierarchy()?;
+    let limits = physique::ModifierLimits::default();
     let mut blocks = Vec::new();
     for (child, node) in tree.nodes.iter().enumerate() {
         if hierarchy.parents.get(child).copied().flatten() != Some(source)
-            || node.node_type() != physique::NODE_REFLECT
+            || !matches!(
+                node.node_type(),
+                physique::NODE_REFLECT | physique::NODE_REFRACT
+            )
         {
             continue;
         }
         let target = node
             .referenced_segment(segments)?
-            .ok_or_else(|| invalid("reflect attachment missing"))?;
-        let modifier = physique::parse_reflect(
-            segments
-                .get(target)
-                .ok_or_else(|| invalid("reflect segment missing"))?,
-            physique::ModifierLimits::default(),
-        )?;
-        if modifier.unknown_0c != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Reflect global basis (payload +0x0c) is not supplied by this renderer",
-            ));
-        }
-        for (selected, block) in modifier
-            .selection
-            .selected()?
-            .into_iter()
-            .zip(modifier.blocks(physique::ModifierLimits::default())?)
-        {
+            .ok_or_else(|| invalid("camera UV attachment missing"))?;
+        let segment = segments
+            .get(target)
+            .ok_or_else(|| invalid("camera UV segment missing"))?;
+        let (kind, pole, selected, list) = if node.node_type() == physique::NODE_REFLECT {
+            let modifier = physique::parse_reflect(segment, limits)?;
+            (
+                CameraUvKind::Reflect,
+                modifier.unknown_0c != 0,
+                modifier.selection.selected()?,
+                modifier.blocks(limits)?,
+            )
+        } else {
+            let modifier = physique::parse_refract(segment, limits)?;
+            (
+                CameraUvKind::Refract {
+                    coefficient: modifier.coefficient,
+                },
+                modifier.pole != 0,
+                modifier.selection.selected()?,
+                modifier.blocks(limits)?,
+            )
+        };
+        for (selected, block) in selected.into_iter().zip(list) {
             if selected != record {
                 continue;
             }
-            let count = usize::try_from(block.count).map_err(io::Error::other)?;
-            let bytes = block
-                .payload
-                .get(
-                    ..count
-                        .checked_mul(2)
-                        .ok_or_else(|| invalid("reflect pair overflow"))?,
-                )
-                .ok_or_else(|| invalid("reflect pair list is short"))?;
-            let mut pairs = Vec::new();
-            pairs.try_reserve(count).map_err(io::Error::other)?;
-            pairs.extend(bytes.chunks_exact(2).map(|pair| [pair[0], pair[1]]));
-            blocks.push(pairs);
+            blocks.push(CameraUvBlock {
+                kind,
+                pole,
+                pairs: block_pairs(&block)?,
+            });
         }
     }
     Ok(blocks)
@@ -70,11 +116,12 @@ pub fn record_blocks(
 pub fn package_has_reflect(segments: &[Segment<'_>]) -> io::Result<bool> {
     for fss in segments.iter().filter(|segment| segment.magic == *b"FSS\0") {
         let tree = ssf::parse(fss, 65536, 65536)?;
-        if tree
-            .nodes
-            .iter()
-            .any(|node| node.node_type() == physique::NODE_REFLECT)
-        {
+        if tree.nodes.iter().any(|node| {
+            matches!(
+                node.node_type(),
+                physique::NODE_REFLECT | physique::NODE_REFRACT
+            )
+        }) {
             return Ok(true);
         }
     }
@@ -160,6 +207,23 @@ fn native_inverse(matrix: &MatrixRows) -> io::Result<MatrixRows> {
     Ok(out)
 }
 
+/// `m_mPoleMatrix` (constructors 2187B0/218EA0): identity with row 1 =
+/// (0, 0, -1) and row 2 = (0, 1, 0).
+const POLE: [[f32; 3]; 3] = [[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]];
+
+/// PrepareModifier 218D18: `basis.MulMatrix(m_mPoleMatrix)` (VU0 0x4a),
+/// before the transpose that Apply's column walk undoes.
+fn pole_basis(basis: &MatrixRows) -> MatrixRows {
+    let mut out = *basis;
+    for row in 0..3 {
+        for column in 0..3 {
+            out[row][column] = (basis[row][0] * POLE[0][column] + basis[row][1] * POLE[1][column])
+                + basis[row][2] * POLE[2][column];
+        }
+    }
+    out
+}
+
 fn normalized_basis(world: &MatrixRows) -> io::Result<MatrixRows> {
     let mut basis = *world;
     for column in 0..3 {
@@ -199,16 +263,48 @@ fn reflected_uv_with_basis(
     eye: [f32; 3],
     basis: &MatrixRows,
 ) -> io::Result<[f32; 2]> {
+    camera_uv(CameraUvKind::Reflect, position, normal, eye, basis)
+}
+
+fn camera_uv(
+    kind: CameraUvKind,
+    position: [f32; 3],
+    normal: [f32; 3],
+    eye: [f32; 3],
+    basis: &MatrixRows,
+) -> io::Result<[f32; 2]> {
     let d = std::array::from_fn::<_, 3, _>(|i| eye[i] - position[i]);
     let length = d.iter().map(|lane| lane * lane).sum::<f32>().sqrt();
     if !length.is_finite() || length <= 0.0 {
         return Err(invalid("reflect eye coincides with a vertex"));
     }
     let dot = d.iter().zip(normal).map(|(a, b)| a * b).sum::<f32>();
-    // ENG3285A8..3285B0: (-D) + N * (2 dot(N,D)).
-    let r = std::array::from_fn::<_, 3, _>(|i| (2.0 * dot * normal[i] - d[i]) / length);
-    let [x, y, z] = transform(basis, r, false);
-    let v = 0.5 + (18.0 / 49.0) * (y + y * y * y / 6.0);
+    let (x, y, z) = match kind {
+        CameraUvKind::Reflect => {
+            // ENG3285A8..3285B0: (-D) + N * (2 dot(N,D)).
+            let r = std::array::from_fn::<_, 3, _>(|i| (2.0 * dot * normal[i] - d[i]) / length);
+            let [x, y, z] = transform(basis, r, false);
+            (x, y, z)
+        }
+        CameraUvKind::Refract { coefficient } => {
+            // VU0 program 1 5B0..650: R = (D + N * k dot(N,D)) / |D|, turned by
+            // the basis and then scaled by R's own reciprocal length.
+            let scale = coefficient * dot;
+            let r = std::array::from_fn::<_, 3, _>(|i| (d[i] + normal[i] * scale) / length);
+            let turned = transform(basis, r, false);
+            let norm = r.iter().map(|lane| lane * lane).sum::<f32>().sqrt();
+            if !norm.is_finite() || norm <= 0.0 {
+                return Err(invalid("refract view vector vanished"));
+            }
+            (turned[0] / norm, turned[1] / norm, turned[2] / norm)
+        }
+    };
+    // 670..6B0: Refract negates Reflect's vertical term.
+    let vertical = (18.0 / 49.0) * (y + y * y * y / 6.0);
+    let v = match kind {
+        CameraUvKind::Reflect => 0.5 + vertical,
+        CameraUvKind::Refract { .. } => 0.5 - vertical,
+    };
     let (t, base, sign) = if z.abs() >= x.abs() {
         (
             if z == 0.0 { 0.0 } else { x / z },
@@ -255,13 +351,14 @@ fn seam_u(raw_u: f32, group: u8, last_group: &mut u8, last_u: &mut f32, carry: &
 /// `positions` and `normals` are the already posed world streams uploaded by
 /// the scene pass; the same instance world recovers their local-frame inputs.
 pub fn apply_record(
-    pairs: &[[u8; 2]],
+    block: &CameraUvBlock,
     positions: &[[f32; 3]],
     normals: &[[f32; 3]],
     uvs: &mut [[f32; 2]],
     world: &MatrixRows,
     camera_eye: [f32; 3],
 ) -> io::Result<usize> {
+    let pairs = block.pairs.as_slice();
     if pairs.is_empty() {
         return Ok(0);
     }
@@ -273,6 +370,11 @@ pub fn apply_record(
     let inverse = inverse_affine(world)?;
     let eye = transform(&native_inverse(world)?, camera_eye, true);
     let basis = normalized_basis(world)?;
+    let basis = if block.pole {
+        pole_basis(&basis)
+    } else {
+        basis
+    };
     let mut last_group = 0u8;
     let mut last_u = 0.0;
     let mut carry = 0.0;
@@ -292,7 +394,7 @@ pub fn apply_record(
                 .ok_or_else(|| invalid("reflect normal index outside record"))?,
             false,
         );
-        let uv = reflected_uv_with_basis(position, normal, eye, &basis)?;
+        let uv = camera_uv(block.kind, position, normal, eye, &basis)?;
         let u = seam_u(uv[0], group, &mut last_group, &mut last_u, &mut carry);
         let slot = uvs
             .get_mut(index)

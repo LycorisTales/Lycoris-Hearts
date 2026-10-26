@@ -887,11 +887,15 @@ fn native_battle_camera_change_survives_host_save_and_discard_keeps_the_original
         SettingsOverrides::default(),
     );
     service.set_capability(SettingId::BattleCamera, SettingCapability::live());
+    service.set_capability(SettingId::Vibration, SettingCapability::live());
     let mut effects = Effects::new(&service);
     let mut session = service.begin_session(SettingsCaller::Camp);
     session.bind_native_battle_camera(0);
+    session.bind_native_vibration(false);
     session.draft.game.battle_camera_homing = true;
     session.mark_edited(SettingId::BattleCamera);
+    session.draft.game.vibration = true;
+    session.mark_edited(SettingId::Vibration);
     assert_eq!(
         session.request_close(CloseIntent::Back),
         CloseRequest::ConfirmBack
@@ -905,6 +909,10 @@ fn native_battle_camera_change_survives_host_save_and_discard_keeps_the_original
     assert!(
         session.native_battle_camera_changed(),
         "native completion follows host save"
+    );
+    assert!(
+        session.native_vibration_changed(),
+        "a saved vibration edit still reaches the Camp completion"
     );
     session.bind_native_battle_camera_epoch(19);
     assert_eq!(session.native_battle_camera_epoch(), Some(19));
@@ -926,9 +934,16 @@ fn native_battle_camera_change_survives_host_save_and_discard_keeps_the_original
         !session.native_battle_camera_changed(),
         "an existing native mode is untouched until edited"
     );
+    session.bind_native_vibration(true);
     session.draft.game.battle_camera_homing = false;
     session.mark_edited(SettingId::BattleCamera);
+    session.draft.game.vibration = false;
+    session.mark_edited(SettingId::Vibration);
     service.discard(&mut session, &mut effects).unwrap();
     assert!(session.draft.game.battle_camera_homing);
     assert!(!session.native_battle_camera_changed());
+    assert!(
+        !session.native_vibration_changed(),
+        "a discarded edit is not sent"
+    );
 }

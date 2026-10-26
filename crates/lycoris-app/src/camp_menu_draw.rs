@@ -81,7 +81,7 @@ pub struct CampMenuPage {
     status_enter: paf::Paf,
     personal: Option<crate::camp_personal_draw::CampPersonalPage>,
     personal_error: Option<String>,
-    pages: [(u16, paf::TexturePageImage); 4],
+    pages: [(u16, paf::TexturePageImage); 7],
     texture_cache: CampTextureCache,
     aliases: Vec<i16>,
     dynamic: Option<crate::camp_dynamic_draw::CampDynamicPage>,
@@ -224,6 +224,10 @@ impl CampMenuPage {
             (10, read_texture_page(source, 0, 31)?),
             (11, read_texture_page(source, 0, 35)?),
             (12, read_texture_page(source, 0, 36)?),
+            // CCampBookViewWindow::Init 0x3F79D8..0x3F7A08: files 0x2B..0x2D.
+            (13, read_texture_page(source, 0, 0x2B)?),
+            (14, read_texture_page(source, 0, 0x2C)?),
+            (15, read_texture_page(source, 0, 0x2D)?),
         ];
         let (dynamic, dynamic_error) =
             match crate::camp_dynamic_draw::CampDynamicPage::load(source, build) {

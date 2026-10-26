@@ -10,25 +10,46 @@ use std::{collections::BTreeMap, io, ops::Range};
 
 const PROMPTS: [u16; 7] = [1, 5, 7, 10, 13, 17, 18];
 
+/// The platform wording edits, by prompt. A prompt whose text is not the
+/// shipped wording (a translation or a mod's rewrite) has nothing to edit and
+/// keeps its source packet, which is exactly what the console draws.
 pub(crate) fn adapt_prompts(menu: &[u8], font: &Font) -> io::Result<BTreeMap<u16, Vec<u8>>> {
-    PROMPTS
-        .into_iter()
-        .map(|id| {
-            let asset = lycoris_session_assets::message_asset_from_rmf(menu, id, font.build())?
-                .ok_or_else(|| invalid("Save/Load source prompt absent"))?;
-            let prompt = Prompt::parse(&asset.packet)?;
-            let edits = match font.build() {
-                GameBuild::Usa => {
-                    english_edits(&prompt, id, |code| font.glyph_for_shift_jis(code))?
-                }
-                GameBuild::Japan => {
-                    japanese_edits(&prompt, id, |code| font.glyph_for_shift_jis(code))?
-                }
-                _ => return Err(invalid("Save/Load prompt layout unsupported")),
+    let build = font.build();
+    if !matches!(build, GameBuild::Usa | GameBuild::Japan) {
+        return Err(invalid("Save/Load prompt layout unsupported"));
+    }
+    let mut adapted = BTreeMap::new();
+    for id in PROMPTS {
+        let asset = lycoris_session_assets::message_asset_from_rmf(menu, id, build)?
+            .ok_or_else(|| invalid("Save/Load source prompt absent"))?;
+        let packet = Prompt::parse(&asset.packet).and_then(|prompt| {
+            if (prompt.declared as usize) < prompt.glyphs {
+                crate::accuracy_log::record(&format!(
+                    "Save/Load prompt {id}: its header counts {} glyphs but its stream draws \
+                     {}. The console sizes TextOut's sprite buffers from that count (USA \
+                     0x2B9A20..0x2B9A34) and can run out of primitives; every glyph is drawn \
+                     here",
+                    prompt.declared, prompt.glyphs
+                ));
+            }
+            let glyph = |code: u16| font.glyph_for_shift_jis(code);
+            let edits = if build == GameBuild::Usa {
+                english_edits(&prompt, id, glyph)?
+            } else {
+                japanese_edits(&prompt, id, glyph)?
             };
-            Ok((id, prompt.edit(&edits)?))
-        })
-        .collect()
+            prompt.edit(&edits)
+        });
+        match packet {
+            Ok(packet) => {
+                adapted.insert(id, packet);
+            }
+            Err(error) => {
+                eprintln!("Save/Load prompt {id} keeps its source text: {error}");
+            }
+        }
+    }
+    Ok(adapted)
 }
 
 struct Prompt<'a> {
@@ -38,6 +59,10 @@ struct Prompt<'a> {
     tokens: Vec<Token<'a>>,
     /// Glyphs, spaces, and line breaks only; formatting records have no index.
     words: Vec<u16>,
+    /// The header's glyph count (`packet+0x00`).
+    declared: u32,
+    /// Glyph words the stream draws.
+    glyphs: usize,
 }
 
 struct Edit {
@@ -94,18 +119,21 @@ impl<'a> Prompt<'a> {
             }
         }
         let end = end.ok_or_else(|| invalid("Save/Load prompt lacks native End"))?;
-        let count = words.iter().filter(|&&word| is_glyph(word)).count();
-        if u32::from_le_bytes(header[..4].try_into().unwrap()) as usize != count {
-            return Err(invalid(
-                "Save/Load prompt glyph count disagrees with stream",
-            ));
-        }
+        // The header count is not checked against the stream. `RmfStartSimple`
+        // loads it (USA 0x2EC0C4) and hands it to `TextOut` (called at
+        // 0x2EC10C), which only sizes its two sprite buffers from it
+        // (`count*10 + 1`, 0x2B9A20..0x2B9A34); `PutText` draws whatever the
+        // stream holds. Edited text often counts differently (Radiata Stories
+        // ReMiX counts spaces too), and the console draws it all the same.
+        let glyphs = words.iter().filter(|&&word| is_glyph(word)).count();
         Ok(Self {
             raw,
             start,
             end,
             tokens,
             words,
+            declared: u32::from_le_bytes(header[..4].try_into().unwrap()),
+            glyphs,
         })
     }
 

@@ -297,3 +297,66 @@ fn the_modifier_multiplies_then_truncates_to_whole_bytes() {
         assert_eq!(modifier_quantise(f32::from(byte), 1.0), f32::from(byte));
     }
 }
+
+#[test]
+fn a_lens_flare_takes_its_parent_lights_colour_and_needs_its_streaks() {
+    use lycoris_formats::lens_flare::{Element, FlareShape, LensFlare, Shape};
+    let ghost = Element {
+        position: 0.5,
+        alpha: 1.0,
+        shape: Shape::Iris {
+            colour: 0x0080_8080,
+            sides: 6,
+            radius: 4.0,
+            soft: 1.0,
+        },
+    };
+    let flare = |elements: Vec<Element>, parent: Option<([f32; 3], f32)>| SceneLensFlare {
+        owner: "map".to_owned(),
+        tree_offset: 16,
+        node_index: 3,
+        position: [1.0, 2.0, 3.0],
+        parent_light: parent.map(|_| 0),
+        parent,
+        definition: std::sync::Arc::new(LensFlare {
+            colour: 0x0011_2233,
+            intensity: 0.25,
+            flag_23c: false,
+            screen_wash: true,
+            elements,
+        }),
+        streaks: None,
+    };
+    let mut bindings = LightBindings::empty("lens flare".to_owned());
+    bindings.lens_flares = vec![
+        flare(vec![ghost.clone()], Some(([1.0, 0.5, 0.0], 2.0))),
+        flare(vec![ghost.clone()], None),
+        flare(
+            vec![Element {
+                position: 0.0,
+                alpha: 1.0,
+                shape: Shape::Flare(FlareShape {
+                    centre: 0,
+                    edge: 0,
+                    streaks: 1,
+                    rays: 1,
+                    length: [1.0; 2],
+                    width: [1.0; 2],
+                    length_jitter: 0.0,
+                    width_jitter: 0.0,
+                    step: 0.0,
+                }),
+            }],
+            None,
+        ),
+    ];
+    let sources = bindings.lens_flare_sources();
+    // The streak flare has no MakeFlare layout yet and is left out.
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources[0].light.colour, 0x0000_7FFF);
+    assert_eq!(sources[0].light.intensity, 2.0);
+    assert_eq!(sources[1].light.colour, 0x0011_2233);
+    assert_eq!(sources[1].light.intensity, 0.25);
+    assert_eq!(sources[1].key, ("map".to_owned(), 16, 3));
+    assert_eq!(sources[1].light.position, [1.0, 2.0, 3.0]);
+}

@@ -4758,6 +4758,20 @@ pub fn compose_presented_with_name_asset(
                 warp,
                 &mut out.diagnostics,
             )?;
+            if warp.region == 2
+                && let Some(number) = warp
+                    .base
+                    .as_ref()
+                    .and_then(|base| base.floor_number.as_ref())
+            {
+                crate::warp_window_draw::draw_castle_floor(
+                    &mut out.items,
+                    &mut out.images,
+                    page,
+                    number,
+                    &mut out.diagnostics,
+                )?;
+            }
             if let Some(lycoris_engine::world::game_mode::MapName::Field(field)) =
                 warp.base.as_ref().and_then(|base| base.name())
             {
@@ -4913,6 +4927,38 @@ pub fn compose_presented_with_name_asset(
     crate::camp_dynamic_draw::widen_plane_items(&mut out.items[squeeze_from..], mode);
     // The shared CCampDtlCmtWinBase applies its own source bit27 squeeze and
     // Kods aliases, just as the same card does in Camp equipment.
+    // CEvItemGet_MyItemList's Square detail is the same CPresentDtlCmtWindow.
+    if let Some(detail) = snapshot
+        .windows
+        .event_item_replacement
+        .as_ref()
+        .and_then(|replacement| replacement.detail())
+    {
+        if let (Some(source), Some(textures)) =
+            (assets.camp_items.as_ref(), assets.camp_menu.as_ref())
+        {
+            let before = out.items.len();
+            let mut detail_sequence = 0x1c000;
+            crate::camp_items_draw::draw_item_detail(
+                &mut out.items,
+                &mut out.images,
+                source,
+                textures,
+                Some(detail),
+                mode,
+                &assets.font,
+                assets.glyph_raster().as_ref(),
+                28,
+                &mut detail_sequence,
+                &mut out.diagnostics,
+            )?;
+            shop_detail_in_front(&mut out.items[before..]);
+            out.item_card_quads += out.items.len() - before;
+        } else {
+            out.diagnostics
+                .push("[overlay.event-item-detail-not-drawn] detail source unavailable".to_owned());
+        }
+    }
     if let Some(window) = snapshot.windows.item_select.as_ref() {
         let detail = window
             .detail
@@ -4937,6 +4983,13 @@ pub fn compose_presented_with_name_asset(
                     mode,
                     &assets.font,
                     assets.glyph_raster().as_ref(),
+                    if window.kind
+                        == lycoris_engine::message::item_select_window::ItemSelectKind::Shop
+                    {
+                        32
+                    } else {
+                        28
+                    },
                     &mut detail_sequence,
                     &mut out.diagnostics,
                 )?;

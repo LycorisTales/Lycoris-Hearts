@@ -654,3 +654,130 @@ fn builtin_decoder_cancel_mid_stream_stops_promptly() -> Result<(), Box<dyn Erro
     assert_eq!(backend.outcome.as_deref(), Some("cancelled"));
     Ok(())
 }
+
+#[test]
+fn picture_start_codes_are_counted_across_packet_boundaries() {
+    // A sequence header, three pictures, a slice, and zero stuffing before
+    // the second picture.
+    let stream: Vec<u8> = [
+        &[0, 0, 1, 0xb3, 1, 2][..],
+        &[0, 0, 1, 0, 9, 9, 0, 0, 1, 1, 7][..],
+        &[0, 0, 0, 1, 0, 5][..],
+        &[0, 0, 1, 0][..],
+    ]
+    .concat();
+    assert_eq!(PictureStartCounter::default().push(&stream), 3);
+    for first in 0..=stream.len() {
+        for second in first..=stream.len() {
+            let mut counter = PictureStartCounter::default();
+            let counted = counter.push(&stream[..first])
+                + counter.push(&stream[first..second])
+                + counter.push(&stream[second..]);
+            assert_eq!(counted, 3, "packets split at {first} and {second}");
+        }
+    }
+}
+
+#[test]
+fn decoded_audio_waits_aside_only_while_the_decoder_is_short_of_pictures() {
+    // Fewer compressed pictures than the lead: the worker keeps reading.
+    assert!(audio_may_wait_for_video(10, 0, 0));
+    assert!(audio_may_wait_for_video(
+        MOVIE_VIDEO_LEAD_PICTURES - 1,
+        0,
+        MOVIE_AUDIO_BACKLOG_FRAMES
+    ));
+    // Enough pictures in hand: wait for audio room, as before.
+    assert!(!audio_may_wait_for_video(MOVIE_VIDEO_LEAD_PICTURES, 0, 0));
+    assert!(!audio_may_wait_for_video(
+        400 + MOVIE_VIDEO_LEAD_PICTURES,
+        400,
+        0
+    ));
+    // The set-aside audio is bounded whatever the video needs.
+    assert!(!audio_may_wait_for_video(
+        0,
+        0,
+        MOVIE_AUDIO_BACKLOG_FRAMES + 1
+    ));
+    // A decoder count ahead of the source's never underflows.
+    assert!(audio_may_wait_for_video(3, 5, 0));
+}
+
+/// Retail movies 8 and 9 carry their SAC audio up to 39 s ahead of their
+/// pictures. A full decoded-audio queue must not stop the source worker while
+/// the decoder needs pictures, and nothing set aside may be lost or reordered.
+#[test]
+fn a_full_audio_queue_does_not_stop_the_source_while_the_decoder_needs_pictures()
+-> Result<(), Box<dyn Error>> {
+    let cancel = AtomicBool::new(false);
+    let paused = AtomicBool::new(false);
+    let shared = SharedProgress::new();
+    let (sender, receiver) = tracked_channel(1);
+    let mut publisher = AudioPublisher::new(3, None, sender);
+    // The decoder has no compressed pictures in hand.
+    for value in 1..=3_i16 {
+        publisher.publish(
+            MovieAudioCodec::Sac,
+            &[[value, -value]; 4],
+            &cancel,
+            &paused,
+            &shared,
+            true,
+        )?;
+    }
+    assert_eq!(publisher.backlog.len(), 2);
+    assert_eq!(publisher.backlog_frames, 8);
+    let mut heard = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while heard.len() < 3 {
+        if Instant::now() >= deadline {
+            return Err("set-aside audio never reached the queue".into());
+        }
+        while let Ok(block) = receiver.try_recv() {
+            heard.push(block);
+        }
+        publisher.flush_backlog()?;
+    }
+    assert_eq!(
+        heard
+            .iter()
+            .map(|block| (block.start_sample, block.frames[0]))
+            .collect::<Vec<_>>(),
+        [(0, [1, -1]), (4, [2, -2]), (8, [3, -3])]
+    );
+    assert!(publisher.backlog.is_empty());
+    assert_eq!(publisher.backlog_frames, 0);
+
+    // With the decoder's lead in hand, a full queue stops the worker again.
+    shared
+        .demuxed_pictures
+        .store(MOVIE_VIDEO_LEAD_PICTURES, Ordering::Release);
+    publisher.publish(
+        MovieAudioCodec::Sac,
+        &[[4, -4]; 4],
+        &cancel,
+        &paused,
+        &shared,
+        true,
+    )?;
+    let waited = thread::scope(|scope| {
+        let _canceller = scope.spawn(|| {
+            thread::sleep(Duration::from_millis(50));
+            cancel.store(true, Ordering::Release);
+        });
+        publisher.publish(
+            MovieAudioCodec::Sac,
+            &[[5, -5]; 4],
+            &cancel,
+            &paused,
+            &shared,
+            true,
+        )
+    });
+    assert!(
+        waited.is_err(),
+        "a decoder with pictures in hand must not let audio pile up"
+    );
+    Ok(())
+}

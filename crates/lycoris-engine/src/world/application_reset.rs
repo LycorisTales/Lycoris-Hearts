@@ -290,6 +290,7 @@ impl World {
                         ..Default::default()
                     };
                     self.map_particle_owner = None;
+                    self.staged_particle_owners.clear();
                     self.map_wind = Default::default();
                     self.particle_observed_map = None;
                     // ResetAllConfig2B47A0 preserves config+0..1, including

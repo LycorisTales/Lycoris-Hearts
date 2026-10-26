@@ -50,10 +50,11 @@ impl DecodedCommand {
         })
     }
 
-    /// Operand word `index`, or an error naming the command. Handlers in the
-    /// engine read past the end of a short command without checking; this port
-    /// refuses instead, because the bytes it would read are a different
-    /// command rather than the engine's live allocation.
+    /// Operand word `index`, or an error naming the command. A handler that
+    /// reads its words straight from the script stream, whatever the count,
+    /// is handed a [`Self::reading_stream`] view, so the words past a short
+    /// count are the stream's, as on the console; an index past that view
+    /// (past the script itself) is refused.
     pub fn word(&self, index: usize) -> io::Result<u32> {
         self.operands.get(index).copied().ok_or_else(|| {
             io::Error::new(
@@ -66,6 +67,42 @@ impl DecodedCommand {
                 ),
             )
         })
+    }
+
+    /// This command as a handler that ignores the count reads it.
+    ///
+    /// `StepProcess` (USA `0x2C59D0`..`0x2C5A54`) steps the cursor past the
+    /// header, calls the handler with the count in `t0` and the cursor on the
+    /// first operand, and adds `count * 4` only after the handler returns.
+    /// Handlers such as `Command_01` (`0x2CDD94`..`0x2CDDCC`) load their words
+    /// through that cursor and never test `t0`, so a command whose count is
+    /// shorter than what its header bits ask for reads the words that follow
+    /// it in the script. The view holds at least `words` operand words when
+    /// the script has them: the declared ones, then the stream words after
+    /// them, never a byte past `payload`. `operand_count` and the header keep
+    /// the declared count, and the interpreter still advances by it.
+    pub fn reading_stream(&self, payload: &[u8], words: usize) -> Self {
+        let mut view = self.clone();
+        if self.opcode >= 0xf0 {
+            return view;
+        }
+        let reader = Reader::new(payload);
+        while view.operands.len() < words {
+            let Some(at) = view
+                .operands
+                .len()
+                .checked_mul(4)
+                .and_then(|bytes| bytes.checked_add(4))
+                .and_then(|bytes| self.offset.checked_add(bytes))
+            else {
+                break;
+            };
+            let Ok(word) = reader.u32(at) else {
+                break;
+            };
+            view.operands.push(word);
+        }
+        view
     }
 
     /// The 64-bit condition payload the callers load with one `ld`: word `n`

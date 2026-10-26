@@ -1554,6 +1554,30 @@ impl World {
                     None => Vector3::new(0.0, 0.0, 0.0),
                 }
             }
+            // GetPosisionCode30_38 2CE280..2CE2F8: SearchName on the
+            // displayed map handler, "Root" for a NULL name. No background
+            // or no such node leaves the zero point standing, as for a
+            // character's missing node.
+            (PositionSource::BackgroundNode, _, _) => {
+                let mut name = node_bytes(&request.name);
+                if name[0] == 0 {
+                    name = [0; 16];
+                    name[..4].copy_from_slice(b"Root");
+                }
+                if let Some(map) = self.map.data_map() {
+                    source_matrix = assets.background_node_matrix(
+                        map,
+                        &name,
+                        self.map.animation.evaluated_frame(),
+                        self.map.background_phase()?,
+                        &self.map.object_animation.frames,
+                        &mut self.map.background_pose,
+                    )?;
+                }
+                source_matrix.map_or(Vector3::new(0.0, 0.0, 0.0), |matrix| {
+                    Vector3::new(matrix[0][3], matrix[1][3], matrix[2][3])
+                })
+            }
             (source, _, _) => return Ok(ResolvedPosition::SourceUnowned(source)),
         };
         let mut position = base;
@@ -2218,9 +2242,7 @@ impl World {
                     entry.render.inhibited = true;
                     // USA290110: a scripted placement invalidates the old
                     // floor height and arms three ground-effect Runs of rest.
-                    entry.floor.last_height = crate::movement::FOLLOW_OFF_HEIGHT;
-                    entry.ground_airborne_mask = 0;
-                    entry.ground_effect_warmup = 3;
+                    super::ground_effect_audio::inhibition_character(entry);
                 }
                 Ok(true)
             }
@@ -2819,15 +2841,23 @@ impl World {
                 };
                 Ok(result == 0)
             }
-            Call::SetPersistenceAll { .. } | Call::SetPersistenceWithChild { .. } => {
-                self.note_once(
-                    "session.actor.persistence_unowned",
-                    format!(
-                        "The persistence command writes the scene asset handler's per-node persistence flags; this session owns no FSS tree"
-                    ),
-                    Some(0x2c),
-                );
-                Ok(false)
+            // Command_2c: CSsfHandler2::SetPersistenceAll (311D50) on the
+            // character's handler, or CCharacter::SetPersistenceWithChild
+            // (28ABB0), which also walks every child class. The name operand
+            // is passed through but SetPersistenceAll searches with NULL.
+            Call::SetPersistenceAll { actor, value } => {
+                let Some(id) = self.resolve_ref(actor, *created) else {
+                    return Ok(false);
+                };
+                self.set_actor_persistence(assets, id, value, false)?;
+                Ok(true)
+            }
+            Call::SetPersistenceWithChild { actor, value, .. } => {
+                let Some(id) = self.resolve_ref(actor, *created) else {
+                    return Ok(false);
+                };
+                self.set_actor_persistence(assets, id, value, true)?;
+                Ok(true)
             }
             Call::Rotate { actor, request, .. } => {
                 let Some(id) = self.resolve_ref(actor, *created) else {

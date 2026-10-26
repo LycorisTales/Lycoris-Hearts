@@ -271,6 +271,96 @@ fn lethal_periodic_damage_keeps_the_new_death_control_and_shared_rng_order() -> 
     Ok(())
 }
 
+#[test]
+fn attach_time_order_ailment_builds_a_silent_control() -> io::Result<()> {
+    use crate::combat::{
+        ailments::{AilmentObservation, AilmentOp},
+        runtime::BattlePhase,
+    };
+    // QueerState BtlStart USA 2E9B90..2E9D34 passes task4's setup state as
+    // MakeQueerControl's flag. Attach2's SetQueerState(order ailment, -1)
+    // (the Tsuchinoko's Poison) runs in AttachEtcStart, so Poison::Process
+    // never reaches its onset PlaySe(0x4C).
+    for (phase, silent) in [
+        (BattlePhase::AttachEtcStart, true),
+        (BattlePhase::AttachPartyStart, true),
+        (BattlePhase::BattleStart, true),
+        (BattlePhase::BattleLoop, false),
+    ] {
+        let (mut world, _) = timer_world();
+        world.battle.runtime = Some(BattleRuntime::test_at_phase(BattleSetup::default(), phase));
+        assert_eq!(world.battle_effect_frame(false).during_setup, silent, "{phase:?}");
+    }
+    let (mut world, mut interpreter) = timer_world();
+    world.battle.runtime = None;
+    assert!(!world.battle_effect_frame(false).during_setup);
+    world.battle.runtime = Some(BattleRuntime::test_at_phase(
+        BattleSetup::default(),
+        BattlePhase::AttachEtcStart,
+    ));
+    let actor = id(1);
+    world.battle_set_ailment(&mut NoAssets, actor, 6, -1.0)?;
+    world.battle_flush_effects_with_scripts(&mut NoAssets, &mut interpreter)?;
+    let control = world.battle.ailments[&actor].clone();
+    assert_eq!(control.ailment, 6);
+    assert!(control.carried_from_field);
+    let ops = control.clone().run_onset(AilmentObservation::default());
+    assert!(ops.contains(&AilmentOp::MakeEffect {
+        number: 0xfa8,
+        animation: 1
+    }));
+    assert!(!ops.iter().any(|op| matches!(op, AilmentOp::Sound(_))));
+    // The same onset outside setup announces itself.
+    let mut loud = crate::combat::ailments::AilmentControl::new(6, false)?;
+    assert!(
+        loud.run_onset(AilmentObservation::default())
+            .contains(&AilmentOp::Sound(0x4c))
+    );
+    Ok(())
+}
+
+#[test]
+fn mid_battle_attach_battle_start_builds_an_audible_control() -> io::Result<()> {
+    use crate::{
+        combat::runtime::BattlePhase,
+        world::special_effects::{CharacterEffects, SpecialEffectCollection, SpecialEffectElement},
+    };
+    // CBtlCharacter::Attach USA 38A808..38A810 calls each element's BtlStart
+    // with no flag; QueerState BtlStart 2E9B90..2E9D34 takes the silent byte
+    // from task4's state alone. The attach therefore passes `false`, and a
+    // character attached during BattleLoop gets an ordinary (audible) onset.
+    for (phase, silent) in [
+        (BattlePhase::AttachPartyStart, true),
+        (BattlePhase::BattleLoop, false),
+    ] {
+        let (mut world, mut interpreter) = timer_world();
+        world.battle.runtime = Some(BattleRuntime::test_at_phase(BattleSetup::default(), phase));
+        world.special_effects = Some(SpecialEffectCollection {
+            equipment_owned: true,
+            owners: vec![CharacterEffects {
+                character: 1,
+                variant: 0,
+                elements: vec![SpecialEffectElement {
+                    id: 0x9006,
+                    value: (-1.0f32).to_bits(),
+                    runtime: [0; 2],
+                }],
+            }],
+            ..Default::default()
+        });
+        world.battle_character_battle_start_effects(
+            &mut NoAssets,
+            id(1),
+            &mut interpreter.random,
+            false,
+        )?;
+        let control = &world.battle.ailments[&id(1)];
+        assert_eq!(control.ailment, 6, "{phase:?}");
+        assert_eq!(control.carried_from_field, silent, "{phase:?}");
+    }
+    Ok(())
+}
+
 mod ailment_reentrancy {
     use super::*;
     include!(concat!(

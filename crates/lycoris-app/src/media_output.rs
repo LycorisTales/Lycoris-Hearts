@@ -161,6 +161,9 @@ pub struct MediaOutputCounters {
     pub device_missing_frames: u64,
     pub device_underrun_chunks: u64,
     pub movie_prime_failures: u64,
+    /// SAC-movie frames output as silence because a music track was current
+    /// when CAudioDecoder::Send would have started the movie's stream.
+    pub sac_movie_frames_held: u64,
 }
 
 impl MediaOutputCounters {
@@ -197,6 +200,9 @@ impl MediaOutputCounters {
             device_missing_frames: self
                 .device_missing_frames
                 .saturating_sub(baseline.device_missing_frames),
+            sac_movie_frames_held: self
+                .sac_movie_frames_held
+                .saturating_sub(baseline.sac_movie_frames_held),
             device_underrun_chunks: self
                 .device_underrun_chunks
                 .saturating_sub(baseline.device_underrun_chunks),
@@ -459,6 +465,10 @@ struct MovieRoute {
     /// endpoint completion marker: the event audio running under it keeps
     /// the endpoint fed past its end, and the movie hands the same stream back.
     end: Option<u64>,
+    /// CAudioDecoder `+0x31`: a SAC movie's stream has started. Until then
+    /// Send (1AD2C0..1AD37C) retries every call and starts it only when the
+    /// sound manager has no current music (`+0x38 < 0`).
+    sac_admitted: bool,
 }
 
 struct Core {
@@ -490,6 +500,9 @@ struct Core {
     movie_event_base: u64,
     movie_sample_base: u64,
     sink_pristine: bool,
+    /// The event lane has a current music track (CSoundManager `+0x38 >= 0`),
+    /// as the last completed Run left it.
+    music_current: bool,
 }
 
 impl Default for Core {
@@ -516,6 +529,7 @@ impl Default for Core {
             movie_event_base: 0,
             movie_sample_base: 0,
             sink_pristine: true,
+            music_current: false,
         }
     }
 }
@@ -579,6 +593,13 @@ impl std::fmt::Debug for MediaOutputClient {
 }
 
 impl MediaOutputClient {
+    /// Whether the event lane has a current music track this Run; a SAC
+    /// movie's audio waits for it to clear before it starts.
+    pub fn set_music_current(&self, current: bool) -> io::Result<()> {
+        lock_core(self.shared()?)?.music_current = current;
+        Ok(())
+    }
+
     /// Shared with the explicit recording endpoint. It remains the same
     /// handle across loss/recovery and producer ownership changes.
     pub fn listener_control(&self) -> io::Result<ListenerControl> {
@@ -775,6 +796,7 @@ impl MediaOutputClient {
             source_primed: false,
             finished: false,
             end: None,
+            sac_admitted: false,
         });
         core.movie_pcm.clear();
         core.movie_mix_sample = 0;
@@ -848,6 +870,9 @@ impl MediaOutputClient {
             core.movie_mix_sample = block.start_sample;
             core.reprime_selected(block.start_sample)?;
         }
+        if let Some(movie) = core.movie.as_mut() {
+            movie.codec.get_or_insert(block.codec);
+        }
         core.recover_if_needed()?;
         core.flush_movie_mix()?;
         let report = if core.event.is_some() {
@@ -866,6 +891,14 @@ impl MediaOutputClient {
                     clipped: 0,
                 }
             }
+        } else if core.sac_movie_held() {
+            let silent = vec![[0; 2]; block.frames.len()];
+            let report = core.submit_scaled(&silent)?;
+            core.counters.sac_movie_frames_held = core
+                .counters
+                .sac_movie_frames_held
+                .saturating_add(report.timeline_frames as u64);
+            report
         } else {
             core.submit_scaled(&block.frames)?
         };
@@ -1695,6 +1728,8 @@ impl Core {
                 .is_some_and(|event| !event.paused && !event.finished);
             let available = self.event_pcm.len().saturating_sub(offset);
             let movie_frames = self.movie_pcm.len().min(MAX_MEDIA_BLOCK_FRAMES);
+            // The video and the event lane go on under a held SAC stream.
+            let held = self.sac_movie_held();
             let count = if movie_frames != 0 {
                 movie_frames.min(if event_running { available } else { usize::MAX })
             } else if event_running {
@@ -1707,7 +1742,11 @@ impl Core {
             }
             let block: Vec<_> = (0..count)
                 .map(|index| {
-                    let movie = self.movie_pcm.get(index).copied().unwrap_or([0; 2]);
+                    let movie = if held {
+                        [0; 2]
+                    } else {
+                        self.movie_pcm.get(index).copied().unwrap_or([0; 2])
+                    };
                     let event = self
                         .event_pcm
                         .get(offset + index)
@@ -1723,6 +1762,12 @@ impl Core {
                 break;
             }
             let movie_frames = count.min(self.movie_pcm.len());
+            if held {
+                self.counters.sac_movie_frames_held = self
+                    .counters
+                    .sac_movie_frames_held
+                    .saturating_add(movie_frames as u64);
+            }
             self.movie_pcm.drain(..movie_frames);
             self.movie_mix_sample = self.movie_mix_sample.saturating_add(count as u64);
             self.counters.event_frames_mixed = self
@@ -1731,6 +1776,22 @@ impl Core {
                 .saturating_add(movie_frames.min(available) as u64);
         }
         self.start_primed_movie()
+    }
+
+    /// A SAC movie (6..9) plays on the SAC channel on-memory music uses:
+    /// CAudioDecoder::Send starts its stream only once no music is current
+    /// (CSoundManager `+0x38 < 0`), and from then on it stays started.
+    fn sac_movie_held(&mut self) -> bool {
+        match self.movie.as_mut() {
+            Some(movie)
+                if movie.codec == Some(crate::movie_service::MovieAudioCodec::Sac)
+                    && !movie.sac_admitted =>
+            {
+                movie.sac_admitted = !self.music_current;
+                self.music_current
+            }
+            _ => false,
+        }
     }
 
     fn start_primed_movie(&mut self) -> io::Result<()> {

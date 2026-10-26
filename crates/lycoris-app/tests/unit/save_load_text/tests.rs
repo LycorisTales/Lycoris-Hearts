@@ -71,21 +71,32 @@ fn invalid_ranges_and_control_replacements_are_rejected() {
 }
 
 #[test]
-fn malformed_headers_counts_and_truncated_records_are_rejected() {
+fn malformed_headers_and_truncated_records_are_rejected() {
     let source = packet(&word_bytes(&[0x20]));
-    let mut bad_count = source.clone();
-    bad_count[..4].copy_from_slice(&2u32.to_le_bytes());
     let mut bad_speakers = source.clone();
     bad_speakers[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
     let mut truncated = source[..12].to_vec();
     truncated.extend_from_slice(&[3, 0x20, 0, 12]);
-    for raw in [
-        vec![0; 7],
-        bad_count,
-        bad_speakers,
-        truncated,
-        source[..14].to_vec(),
-    ] {
+    for raw in [vec![0; 7], bad_speakers, truncated, source[..14].to_vec()] {
         assert!(Prompt::parse(&raw).is_err());
     }
+}
+
+/// `TextOut` only sizes its sprite buffers from `packet+0` (USA
+/// 0x2B9A20..0x2B9A34); `PutText` draws the stream. A header that also
+/// counts spaces, as edited text often does, parses, and an edit writes the
+/// count of what it leaves.
+#[test]
+fn header_glyph_count_is_not_checked_against_the_stream() {
+    let mut raw = packet(&word_bytes(&[0x20, 1, 0x21]));
+    raw[..4].copy_from_slice(&3u32.to_le_bytes());
+    let prompt = Prompt::parse(&raw).unwrap();
+    assert_eq!((prompt.declared, prompt.glyphs), (3, 2));
+    assert_eq!(prompt.words, [0x20, 1, 0x21]);
+    let edited = prompt.edit(&[Edit::remove(1..2)]).unwrap();
+    assert_eq!(u32::from_le_bytes(edited[..4].try_into().unwrap()), 2);
+    // A count short of the stream parses too; adapt_prompts logs that one.
+    raw[..4].copy_from_slice(&1u32.to_le_bytes());
+    let short = Prompt::parse(&raw).unwrap();
+    assert_eq!((short.declared, short.glyphs), (1, 2));
 }

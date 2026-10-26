@@ -278,7 +278,14 @@ impl AilmentControl {
                 _ => {}
             }
         }
-        if self.ailment == 8 {
+        // Myopia::Process places its effect only while the LOOK pointer +0x24
+        // is live (USA 3B1FA0..3B1FB4). ModelingChanged 3B5C20 clears it and
+        // ModelingChangeFinished 3B5C50 resolves it again only after base
+        // Process sees the owner reattached (3B56A0..3B56CC).
+        if self.ailment == 8
+            && !self.model_changed
+            && self.model_generation == observation.owner_model_generation
+        {
             out.push(AilmentOp::VisualRun(8));
         }
         out
@@ -322,7 +329,9 @@ impl AilmentControl {
                         immediate: true,
                     });
                 }
-                4 | 8 => out.push(AilmentOp::VisualSetup(self.ailment)),
+                // Myopia's ModelingChangeFinished (USA 3B5C50) only resolves
+                // LOOK again; its mosaic filter belongs to stage0 alone.
+                4 => out.push(AilmentOp::VisualSetup(self.ailment)),
                 _ => {}
             }
         }
@@ -355,7 +364,8 @@ impl AilmentControl {
                     immediate: true,
                 });
             }
-            8 => out.push(AilmentOp::VisualRun(8)),
+            // Myopia::SetNeglect (USA 3B1C90) toggles only its filter's
+            // +0x6C bit0 (VisualNeglect); it does not place the effect.
             _ => {}
         }
         out

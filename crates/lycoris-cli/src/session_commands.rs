@@ -741,6 +741,7 @@ pub fn run(
     message_auto_advance: bool,
     voice_source_2: Option<&PathBuf>,
     dual_voice_wait: bool,
+    accuracy_preview: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = report
         && path.exists()
@@ -914,10 +915,17 @@ pub fn run(
         // console timing: with it a voiced page holds until **both** lanes'
         // clips have ended.
         dual_voice_wait,
+        // `--accuracy preview`: continue past renderer-owned command forms a
+        // headless run cannot qualify. Continuation is not native acceptance.
+        accuracy: if accuracy_preview {
+            lycoris_engine::accuracy::AccuracyPolicy::Preview
+        } else {
+            lycoris_engine::accuracy::AccuracyPolicy::Strict
+        },
         ..PlaybackPolicy::default()
     };
     let policy_json = serde_json::json!({
-        "accuracy": "strict",
+        "accuracy": if accuracy_preview { "preview" } else { "strict" },
         "unowned_condition_handler_result": policy.unowned_condition_handler_result,
         "unowned_loading_bits_hold": policy.unowned_loading_bits_hold,
         "loading_wait_runs": policy.loading_wait_runs,

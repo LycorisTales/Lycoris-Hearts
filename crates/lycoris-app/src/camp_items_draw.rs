@@ -23,6 +23,9 @@ use crate::{
     live_message::{GlyphRaster, MAX_TOKENS},
 };
 
+/// Item ids 0x2A1..0x2D2 are kind 4 (books).
+const BOOK_COUNT: u16 = 50;
+
 pub struct CampItemsPage {
     members: BTreeMap<u16, paf::Paf>,
     aliases: Vec<i16>,
@@ -42,6 +45,9 @@ pub struct CampItemsPage {
 
     ctrl_info_text: Vec<u8>,
     ctrl_info_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
+    /// Book message data 10.. (`CCampBookMsg`), indexed by book; one RMF page
+    /// per packet. A book whose data is absent or malformed is `None`.
+    books: Vec<Option<ItemDescriptions>>,
 }
 
 impl CampItemsPage {
@@ -61,7 +67,7 @@ impl CampItemsPage {
             .collect::<io::Result<Vec<_>>>()?;
         let mut members = BTreeMap::new();
         for id in (70..=141).chain(370..=381).chain([
-            4, 5, 6, 8, 350, 352, 516, 518, 520, 522, 524, 758, 759, 760, 761,
+            4, 5, 6, 8, 350, 352, 516, 518, 520, 522, 524, 758, 759, 760, 761, 470, 472, 474,
         ]) {
             if let Some(member) = archive.member(id, &limits)? {
                 members.insert(id as u16, member);
@@ -144,6 +150,16 @@ impl CampItemsPage {
             label_tiles,
             ctrl_info_text: ctrl_info.packet.to_vec(),
             ctrl_info_tiles: ctrl_info.local_tiles.clone(),
+            books: (0..BOOK_COUNT)
+                .map(|book| {
+                    lycoris_session_assets::item_window::read_message_data(
+                        source,
+                        lycoris_engine::world::camp_book::BOOK_MESSAGE_BASE + book,
+                    )
+                    .and_then(|bytes| ItemDescriptions::from_rmf(&bytes, build))
+                    .ok()
+                })
+                .collect(),
         })
     }
 
@@ -671,6 +687,7 @@ pub fn draw(
                 mode,
                 font,
                 raster,
+                32,
                 &mut 0x1A000,
                 diagnostics,
             )?;
@@ -968,6 +985,7 @@ pub fn draw(
         mode,
         font,
         raster,
+        32,
         &mut sequence,
         diagnostics,
     )?;
@@ -1745,6 +1763,9 @@ pub(crate) fn draw_item_detail(
     mode: DisplayMode,
     font: &Font,
     raster: Option<&GlyphRaster<'_>>,
+    // Object 5's vt+0x80 line pitch: 0x20 for the camp and shop cards,
+    // 0x1C for CPresentDtlCmtWindow::Update (USA 399418).
+    pitch: i32,
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
@@ -1818,7 +1839,7 @@ pub(crate) fn draw_item_detail(
             detail_shift,
             0xC51A_6100 + u64::from(detail_item),
             mode,
-            Some(32),
+            Some(pitch),
             sequence,
             diagnostics,
         )?;
@@ -1893,9 +1914,133 @@ fn draw_equipment_info(
             mode,
             font,
             raster,
+            32,
             &mut sequence,
             diagnostics,
         )?;
     }
     Ok(items.len() - before)
+}
+
+/// CCampBookViewWindow: window PAF 0x1D6, text object 4 showing the page
+/// (`Update` 0x3F77E0, `ChangeLinesPitch` 0x20) and the looping page arrows
+/// 0x1DA/0x1D8. Retail hides every other camp window while the view exists.
+///
+/// The window is 855 GS pixels across, which only the 16:9 squeeze fits; in
+/// 4:3 retail crops both outer panels. This port scales the whole book by
+/// 3/4 in 4:3, uniformly, so it shows the same art at the 16:9 layout's width.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_book(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    book: &lycoris_engine::world::camp_book::CampBook,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    use lycoris_engine::world::camp_book::{NEXT_ARROW_PAF, PREVIOUS_ARROW_PAF, WINDOW_PAF};
+    if !book.window_shown() {
+        return Ok(0);
+    }
+    let before = items.len();
+    let mut sequence = 0x1B00;
+    let window = source.member(WINDOW_PAF)?;
+    let shift = source.offset(WINDOW_PAF, mode);
+    camp_menu_draw::emit_source_member(
+        items,
+        images,
+        textures,
+        window,
+        WINDOW_PAF,
+        &mut sequence,
+        60,
+        shift,
+        mode,
+        &[],
+        &[3],
+        diagnostics,
+    )?;
+    let text = source
+        .books
+        .get(usize::from(book.index))
+        .and_then(Option::as_ref);
+    match text {
+        Some(pages) => {
+            draw_packet(
+                items,
+                images,
+                font,
+                raster,
+                window,
+                4,
+                pages.packet(book.page),
+                pages.local_tiles(),
+                shift,
+                0xB00C_0000 + (u64::from(book.index) << 16) + u64::from(book.page),
+                mode,
+                Some(0x20),
+                &mut sequence,
+                diagnostics,
+            )?;
+        }
+        None => diagnostics.push(format!(
+            "[overlay.camp-book-text-missing] book {} message data {} did not decode",
+            book.index,
+            book.message()
+        )),
+    }
+    let [previous, next] = book.arrow_clocks();
+    for (id, clock) in [(PREVIOUS_ARROW_PAF, previous), (NEXT_ARROW_PAF, next)] {
+        let Some(clock) = clock else {
+            continue;
+        };
+        let source_arrow = source.member(id)?;
+        // CCampPlayPafAnim with an end of FLT_MAX: the attribute-0x4000 track
+        // loops for as long as the arrow exists.
+        let duration = f32::from(source_arrow.duration.max(1));
+        let mut arrow = source_arrow.clone();
+        item_window_draw::replay_paf_animation(&mut arrow, source_arrow, clock % duration);
+        camp_menu_draw::emit_source_member(
+            items,
+            images,
+            textures,
+            &arrow,
+            id,
+            &mut sequence,
+            59,
+            source.offset(id, mode),
+            mode,
+            &[],
+            &[],
+            diagnostics,
+        )?;
+    }
+    if mode == DisplayMode::FourThree {
+        fit_book_to_four_three(&mut items[before..]);
+    }
+    Ok(items.len() - before)
+}
+
+/// Scale every plane coordinate of the book by 3/4 about the plane centre,
+/// including a rotated sprite's explicit corners.
+fn fit_book_to_four_three(items: &mut [OverlayItem]) {
+    const FIT: f64 = 0.75;
+    for item in items {
+        if item.space != lycoris_render::overlay::Space::Plane {
+            continue;
+        }
+        for value in &mut item.rect {
+            *value *= FIT;
+        }
+        if let lycoris_render::overlay::OverlayKind::ScriptSprite { points, .. } = &mut item.kind {
+            for point in points.iter_mut() {
+                for lane in point.iter_mut() {
+                    *lane = (f64::from_bits(*lane) * FIT).to_bits();
+                }
+            }
+        }
+    }
 }

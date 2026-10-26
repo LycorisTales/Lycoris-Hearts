@@ -528,6 +528,14 @@ impl WindowRuntime {
                 _ => None,
             })
     }
+    /// The shop customer's CShopChrParamWindow facts (R1 panel).
+    pub fn set_shop_param_facts(&mut self, facts: Option<item_select_window::ShopParamFacts>) {
+        for process in &mut self.processes {
+            if let WindowProcessState::ItemSelect(window) = &mut process.state {
+                window.set_param_facts(facts.clone());
+            }
+        }
+    }
     /// Supply current-character possession rows for all id-7 manager families.
     pub fn set_item_select_rows(&mut self, rows: &[item_select_window::ItemSelectRow], money: i64) {
         self.session_item_money = Some(money);
@@ -1677,6 +1685,9 @@ impl WindowRuntime {
                             }
                             item_select_window::ItemSelectSound::Decide => {
                                 (1, super::window::WindowSeReason::CampDecide)
+                            }
+                            item_select_window::ItemSelectSound::WinMove => {
+                                (15, super::window::WindowSeReason::CampWindowMove)
                             }
                             item_select_window::ItemSelectSound::Cancel => {
                                 (2, super::window::WindowSeReason::CampCancel)

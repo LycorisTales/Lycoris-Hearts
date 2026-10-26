@@ -408,3 +408,42 @@ fn chooser_child_exit_pauses_parent_and_survives_restore() {
         "no mutation before notice phases"
     );
 }
+
+#[test]
+fn castle_warp_base_steps_floors_and_slides_the_number() {
+    let mut window = CampStyleWindow::for_window(18);
+    window.frame = camp_state::ON;
+    window.result = CAMP_RESULT_RUNNING;
+    window.warp_region = Some(2);
+    let mut base = crate::world::game_mode::MapCamp::new(0);
+    base.region = Some(2);
+    base.floor = 1;
+    base.floor_number = Some(crate::world::game_mode::FloorNumber::new(1));
+    window.warp_base = Some(base);
+    let mut se = Vec::new();
+    window.run_warp(1.0, Some(WindowInput::Up), &mut se);
+    assert_eq!(
+        se.iter().map(|s| (s.bank, s.id)).collect::<Vec<_>>(),
+        [(0, 15)],
+        "PlayWinMoveSound"
+    );
+    let base = window.warp_base.unwrap();
+    assert_eq!(base.floor, 2);
+    let number = base.floor_number.unwrap();
+    assert_eq!((number.shown, number.wanted), (1, 2));
+    assert_eq!(number.slide().map(|(id, _)| id), Some(0x2A4));
+    assert_eq!(number.plan(), None);
+
+    // Town has no floors: Up is ignored by the base arm.
+    let mut window = CampStyleWindow::for_window(18);
+    window.frame = camp_state::ON;
+    window.result = CAMP_RESULT_RUNNING;
+    window.warp_region = Some(0);
+    let mut base = crate::world::game_mode::MapCamp::new(0);
+    base.region = Some(0);
+    window.warp_base = Some(base);
+    let mut se = Vec::new();
+    window.run_warp(1.0, Some(WindowInput::Up), &mut se);
+    assert!(se.is_empty());
+    assert_eq!(window.warp_base.unwrap().floor, 0);
+}

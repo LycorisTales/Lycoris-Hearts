@@ -205,6 +205,7 @@ pub struct WorldState {
     /// Which actor each live emitter was created for.
     pub particle_owners: Vec<crate::world::ParticleOwner>,
     pub map_particle_owner: Option<crate::world::MapParticleOwner>,
+    pub staged_particle_owners: Vec<(u32, crate::world::MapParticleOwner)>,
     pub map_wind: crate::world::world_wind::MapWindOwner,
 
     pub actor_particle_owners: Vec<crate::world::ActorParticleOwner>,
@@ -323,6 +324,7 @@ impl WorldState {
             particles: world.particles.clone(),
             particle_owners: world.particle_owners.clone(),
             map_particle_owner: world.map_particle_owner.clone(),
+            staged_particle_owners: world.staged_particle_owners.clone(),
             map_wind: world.map_wind.clone(),
             actor_particle_owners: world.actor_particle_owners.clone(),
             particle_observed_map: world.particle_observed_map,
@@ -454,6 +456,7 @@ impl WorldState {
         world.particles = self.particles.clone();
         world.particle_owners = self.particle_owners.clone();
         world.map_particle_owner = self.map_particle_owner.clone();
+        world.staged_particle_owners = self.staged_particle_owners.clone();
         world.map_wind = self.map_wind.clone();
         world.actor_particle_owners = self.actor_particle_owners.clone();
         world.particle_observed_map = self.particle_observed_map;
@@ -579,6 +582,11 @@ impl WorldState {
                 .map_particle_owner
                 .as_ref()
                 .map_or(0, crate::world::MapParticleOwner::retained_bytes)
+            + self
+                .staged_particle_owners
+                .iter()
+                .map(|(_, owner)| owner.retained_bytes())
+                .sum::<usize>()
             + self
                 .actor_particle_owners
                 .iter()

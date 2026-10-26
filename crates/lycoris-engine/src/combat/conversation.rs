@@ -1,5 +1,5 @@
 //! USA battle banter owner: GetConversationParam 0x3BC940, AddRequest
-//! 0x3BDE30, Process 0x3BE210 and request lifetime 0x3BCC40..0x3BD520.
+//! 0x3BDE30, Process 0x3BE210 and request lifetime 0x3BCC40..0x3BD7F4.
 //! Scripts, voice, portrait clones and projection remain with their existing
 //! World owners. In particular a line does not complete on a guessed voice or
 //! animation timer: its actual mode-13 script and action state are observed.
@@ -63,6 +63,9 @@ pub struct SpeakerFacts {
     pub fake_death: bool,
     pub targeting_non_effect: usize,
     pub last_bustup_base_signal: f32,
+    /// The speaker is the current hero's instance 0: the request destructor
+    /// (USA 0x3BD684..0x3BD6C4) compares character+A4 with Radi+164 +830.
+    pub current_hero: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -269,7 +272,56 @@ impl ConversationManager {
                 self.remembered_portrait = Some(request.speaker);
             }
         }
-        Ok(())
+        // The node is unlinked and FinishShow has run; its destructor follows
+        // (vtable+8 at 0x3BD970).
+        self.request_destroyed(host, &request)
+    }
+
+    /// ~CBtlConversationRequest (USA 0x3BD530). A 0xCD line, or a 0xC8 line
+    /// whose speaker is not the current hero (0x3BD684..0x3BD6C4), that
+    /// actually showed (+0x21 cleared by StartShow 0x3BD508) and leaves the
+    /// list empty (manager+0xC, the CManager count) asks one teammate to
+    /// answer with 0xDE / 0xDF. The searcher keeps team 0, non-effect
+    /// characters other than the speaker whose HP rate is not below one half
+    /// (0x3BD5E0..0x3BD614; SieveByHpLowerRate 0x3B85D0 with the invert byte
+    /// set), and draws only when one remains (0x3BD618..0x3BD64C).
+    fn request_destroyed(
+        &mut self,
+        host: &mut impl ConversationHost,
+        request: &ConversationRequest,
+    ) -> io::Result<()> {
+        let reply = match request.id {
+            0xcd => 0xde,
+            0xc8 => 0xdf,
+            _ => return Ok(()),
+        };
+        if request.waiting
+            || !self.requests.is_empty()
+            || (reply == 0xdf
+                && host
+                    .speaker(request.speaker)
+                    .is_some_and(|facts| facts.current_hero))
+        {
+            return Ok(());
+        }
+        let candidates: Vec<ActorId> = host
+            .team_zero_non_effect()
+            .into_iter()
+            .filter(|&candidate| {
+                candidate != request.speaker
+                    && host
+                        .speaker(candidate)
+                        .is_some_and(|facts| facts.hp_percent >= 0.5)
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let index = host.random(candidates.len() as u32)? as usize;
+        let speaker = *candidates
+            .get(index)
+            .ok_or_else(|| invalid("conversation reply random result outside roster"))?;
+        self.add_request(host, speaker, reply).map(|_| ())
     }
 
     pub fn delete_showing(
@@ -295,7 +347,10 @@ impl ConversationManager {
     }
 
     pub fn delete_all(&mut self, host: &mut impl ConversationHost) -> io::Result<()> {
-        while !self.requests.is_empty() {
+        // DeleteAllRequest (USA 0x3BDB10..0x3BDB30) saves each node's next
+        // pointer before DeleteRequest, so a reply the last node's destructor
+        // queues lands after the walk and survives it.
+        for _ in 0..self.requests.len() {
             self.delete_request(host, 0, false)?;
         }
         self.gap = GAP;

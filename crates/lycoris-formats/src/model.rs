@@ -567,7 +567,10 @@ pub enum Modifier<'a> {
     Physique(physique::Header<'a>),
     Morph(physique::MorphTarget<'a>),
     Reflect(physique::ReflectModifier<'a>),
+    Refract(physique::RefractModifier<'a>),
     Rgba(physique::RgbaModifier<'a>),
+    Wave(physique::WaveModifier<'a>),
+    NormalWave(physique::WaveModifier<'a>),
 }
 impl Modifier<'_> {
     pub fn node_type(&self) -> u8 {
@@ -575,7 +578,10 @@ impl Modifier<'_> {
             Self::Physique(_) => physique::NODE_PHYSIQUE,
             Self::Morph(_) => physique::NODE_MORPH,
             Self::Reflect(_) => physique::NODE_REFLECT,
+            Self::Refract(_) => physique::NODE_REFRACT,
             Self::Rgba(_) => physique::NODE_RGBA,
+            Self::Wave(_) => physique::NODE_WAVE,
+            Self::NormalWave(_) => physique::NODE_NORMAL_WAVE,
         }
     }
     /// A stable name for reports, so callers do not spell the numbers again.
@@ -584,7 +590,10 @@ impl Modifier<'_> {
             Self::Physique(_) => "physique",
             Self::Morph(_) => "morph",
             Self::Reflect(_) => "reflect",
+            Self::Refract(_) => "refract",
             Self::Rgba(_) => "rgba",
+            Self::Wave(_) => "wave",
+            Self::NormalWave(_) => "normal_wave",
         }
     }
 }
@@ -602,7 +611,12 @@ pub fn parse_modifier<'a>(
         )?)),
         physique::NODE_MORPH => Ok(Modifier::Morph(physique::parse_morph(segment, limits)?)),
         physique::NODE_REFLECT => Ok(Modifier::Reflect(physique::parse_reflect(segment, limits)?)),
+        physique::NODE_REFRACT => Ok(Modifier::Refract(physique::parse_refract(segment, limits)?)),
         physique::NODE_RGBA => Ok(Modifier::Rgba(physique::parse_rgba(segment, limits)?)),
+        physique::NODE_WAVE => Ok(Modifier::Wave(physique::parse_wave(segment, limits)?)),
+        physique::NODE_NORMAL_WAVE => {
+            Ok(Modifier::NormalWave(physique::parse_wave(segment, limits)?))
+        }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "FSS node type has no modifier reader",

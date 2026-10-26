@@ -20,6 +20,7 @@ use lycoris_movie::{
     MovieSelection, PssDemuxer, Timestamp90Khz, resolve_movie,
 };
 use std::{
+    collections::VecDeque,
     fmt,
     io::{self, Write},
     ops::ControlFlow,
@@ -48,6 +49,30 @@ pub const VIDEO_FRAME_QUEUE_DEPTH: usize = 8;
 pub const VIDEO_PACKET_QUEUE_DEPTH: usize = 2048;
 
 pub const AUDIO_BLOCK_QUEUE_DEPTH: usize = 384;
+
+/// Compressed pictures the source worker keeps queued ahead of the decoder
+/// before a full decoded-audio queue may stop it again: three seconds at the
+/// corpus's 30/1.
+///
+/// The single source worker reads the file in its own interleave order, and
+/// the long SAC movies do not keep their sound near their pictures: retail
+/// movies 8 and 9 (and the Remix ISO's 5, 7 and 9) carry their audio up to
+/// 39 s ahead of the video it accompanies, the lead rising steadily through
+/// the movie and falling back only in the final stretch, which is all video.
+/// A worker that waited for room in [`AUDIO_BLOCK_QUEUE_DEPTH`] (about 8 s of
+/// SAC) stopped reading pictures once that lead passed the queue: the decoder
+/// starved, the presenter fell further behind the audio clock every second and
+/// skipped, and it caught up only when the file's audio ran out near the end.
+/// While the decoder is short of compressed pictures the worker now sets the
+/// decoded audio aside and keeps reading; the endpoint still receives every
+/// block, in order.
+pub const MOVIE_VIDEO_LEAD_PICTURES: u64 = 90;
+
+/// Decoded audio frames the source worker may hold beyond the bounded queue
+/// while it reads ahead for pictures: 64 s, about 12 MiB, against the corpus's
+/// worst measured need of about 31 s. Past it the worker waits for audio room
+/// as it always did, so memory stays bounded for any stream.
+pub const MOVIE_AUDIO_BACKLOG_FRAMES: u64 = 48_000 * 64;
 
 pub const MOVIE_PCM_PRIME_BYTES: u64 = 0x14000;
 
@@ -720,6 +745,10 @@ struct SharedProgress {
     bytes_read: AtomicU64,
     video_packets: AtomicU64,
     audio_packets: AtomicU64,
+    /// Picture start codes the source worker has forwarded to the decoder.
+    /// Less `decoded_frames`, it is the compressed lead the decoder has in
+    /// hand; see [`MOVIE_VIDEO_LEAD_PICTURES`].
+    demuxed_pictures: AtomicU64,
     decoded_frames: AtomicU64,
     presented_frames: AtomicU64,
     decoded_audio_frames: AtomicU64,
@@ -756,6 +785,7 @@ impl SharedProgress {
             bytes_read: AtomicU64::new(0),
             video_packets: AtomicU64::new(0),
             audio_packets: AtomicU64::new(0),
+            demuxed_pictures: AtomicU64::new(0),
             decoded_frames: AtomicU64::new(0),
             presented_frames: AtomicU64::new(0),
             decoded_audio_frames: AtomicU64::new(0),
@@ -1358,6 +1388,7 @@ fn run_source(
     })?;
     let mut demux = PssDemuxer::retail();
     let mut audio = MovieAudioDecoder::new(epoch, seek_target, audio_sender)?;
+    let mut pictures = PictureStartCounter::default();
     let mut offset = 0_u64;
     while offset < size && !demux.has_program_end() {
         wait_until_running(cancel, paused)?;
@@ -1422,14 +1453,18 @@ fn run_source(
                         }
                     }
                     shared.video_packets.fetch_add(1, Ordering::AcqRel);
+                    shared
+                        .demuxed_pictures
+                        .fetch_add(pictures.push(&packet.data), Ordering::AcqRel);
                     dump_video_elementary_stream(&packet.data);
                     // The single source worker demuxes video and audio in one
                     // pass. Every microsecond it spends here is a microsecond
                     // it is not producing audio, so the wait is measured.
                     let waited = Instant::now();
-                    let sent = video_sender.send_until_open(packet.data, cancel, Some(paused));
+                    let sent =
+                        send_video_packet(&video_sender, packet.data, &mut audio, cancel, paused);
                     shared.source_video_backpressure.record_since(waited);
-                    sent.map_err(send_abort_failure)?;
+                    sent?;
                 }
                 DemuxEvent::Audio(packet) => {
                     shared.audio_packets.fetch_add(1, Ordering::AcqRel);
@@ -1447,11 +1482,101 @@ fn run_source(
         stage: MovieFailureStage::Demux,
         message: error.to_string(),
     })?;
+    // Audio set aside while the worker read ahead for pictures is delivered
+    // before the worker reports the source done.
+    audio.drain_backlog(cancel, paused, shared)?;
     audio.finish().map_err(|error| MovieFailure {
         stage: MovieFailureStage::Audio,
         message: error.to_string(),
     })?;
     Ok(())
+}
+
+/// Forward one compressed video packet, waiting for room in its bounded
+/// queue. Audio the worker set aside keeps moving into its own queue while it
+/// waits, so the endpoint is never starved behind a full picture pipeline.
+fn send_video_packet(
+    sender: &TrackedSender<Vec<u8>>,
+    mut data: Vec<u8>,
+    audio: &mut MovieAudioDecoder,
+    cancel: &AtomicBool,
+    paused: &AtomicBool,
+) -> Result<(), RankedFailure> {
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err(send_abort_failure(SendAbort::Cancelled));
+        }
+        if paused.load(Ordering::Acquire) {
+            thread::sleep(WORKER_POLL);
+            continue;
+        }
+        audio.flush_backlog()?;
+        match sender.try_send(data) {
+            Ok(()) => return Ok(()),
+            Err(TrySendError::Full(returned)) => {
+                data = returned;
+                thread::sleep(WORKER_POLL);
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                return Err(send_abort_failure(SendAbort::Disconnected));
+            }
+        }
+    }
+}
+
+/// Counts MPEG-2 picture start codes (`00 00 01 00`) in an elementary stream
+/// that arrives in packets, including a code split between two packets. MPEG-2
+/// forbids start-code emulation, so this is the stream's picture count.
+#[derive(Debug, Default)]
+struct PictureStartCounter {
+    /// The last bytes seen, oldest first; only the first `len` are valid.
+    tail: [u8; 3],
+    len: usize,
+}
+
+impl PictureStartCounter {
+    /// Pictures whose start code ends inside `data`.
+    fn push(&mut self, data: &[u8]) -> u64 {
+        const CODE: [u8; 4] = [0, 0, 1, 0];
+        let head = data.len().min(3);
+        let mut buffer = [0_u8; 6];
+        buffer[..self.len].copy_from_slice(&self.tail[..self.len]);
+        buffer[self.len..self.len + head].copy_from_slice(&data[..head]);
+        let joined = &buffer[..self.len + head];
+        // A code starting in the carried bytes ends in this packet.
+        let straddling = (0..self.len)
+            .filter(|&start| joined.get(start..start + 4) == Some(&CODE[..]))
+            .count();
+        let inside = data
+            .windows(4)
+            .filter(|window| window[..] == CODE[..])
+            .count();
+        let keep = (self.len + data.len()).min(3);
+        let mut tail = [0_u8; 3];
+        if data.len() >= 3 {
+            tail.copy_from_slice(&data[data.len() - 3..]);
+        } else {
+            // `joined` holds every carried byte and all of `data`.
+            tail[..keep].copy_from_slice(&joined[joined.len() - keep..]);
+        }
+        self.tail = tail;
+        self.len = keep;
+        (straddling + inside) as u64
+    }
+}
+
+/// Whether decoded audio the bounded queue has no room for may wait in the
+/// source worker's backlog instead of stopping it: only while the decoder has
+/// fewer than [`MOVIE_VIDEO_LEAD_PICTURES`] compressed pictures in hand, and
+/// only up to [`MOVIE_AUDIO_BACKLOG_FRAMES`]. Otherwise the worker waits for
+/// audio room, as every block did before.
+fn audio_may_wait_for_video(
+    demuxed_pictures: u64,
+    decoded_pictures: u64,
+    backlog_frames: u64,
+) -> bool {
+    backlog_frames <= MOVIE_AUDIO_BACKLOG_FRAMES
+        && demuxed_pictures.saturating_sub(decoded_pictures) < MOVIE_VIDEO_LEAD_PICTURES
 }
 
 fn wait_until_running(cancel: &AtomicBool, paused: &AtomicBool) -> Result<(), MovieFailure> {
@@ -1523,13 +1648,30 @@ impl MovieAudioDecoder {
         seek_target: Option<Timestamp90Khz>,
         sender: TrackedSender<MovieAudioBlock>,
     ) -> Result<Self, MovieFailure> {
-        Ok(Self::Empty(AudioPublisher {
-            epoch,
-            seek_target,
-            sender,
-            origin: None,
-            decoded_samples: 0,
-        }))
+        Ok(Self::Empty(AudioPublisher::new(epoch, seek_target, sender)))
+    }
+
+    fn publisher(&mut self) -> &mut AudioPublisher {
+        match self {
+            Self::Empty(publisher) | Self::Pcm { publisher, .. } | Self::Sac { publisher, .. } => {
+                publisher
+            }
+        }
+    }
+
+    /// Move set-aside audio into the bounded queue as far as it has room.
+    fn flush_backlog(&mut self) -> Result<(), MovieFailure> {
+        self.publisher().flush_backlog()
+    }
+
+    /// Deliver every set-aside block, waiting for room: the source's end.
+    fn drain_backlog(
+        &mut self,
+        cancel: &AtomicBool,
+        paused: &AtomicBool,
+        shared: &SharedProgress,
+    ) -> Result<(), MovieFailure> {
+        self.publisher().drain_backlog(cancel, paused, shared)
     }
 
     fn push(
@@ -1662,18 +1804,33 @@ struct AudioPublisher {
     sender: TrackedSender<MovieAudioBlock>,
     origin: Option<Timestamp90Khz>,
     decoded_samples: u64,
+    /// Decoded blocks waiting for room in `sender`, oldest first, while the
+    /// worker reads ahead for pictures. See [`MOVIE_VIDEO_LEAD_PICTURES`].
+    backlog: VecDeque<MovieAudioBlock>,
+    /// Frames held in `backlog`.
+    backlog_frames: u64,
 }
 
 impl AudioPublisher {
-    fn placeholder() -> Self {
-        let (sender, _receiver) = tracked_channel(1);
+    fn new(
+        epoch: u64,
+        seek_target: Option<Timestamp90Khz>,
+        sender: TrackedSender<MovieAudioBlock>,
+    ) -> Self {
         Self {
-            epoch: 0,
-            seek_target: None,
+            epoch,
+            seek_target,
             sender,
             origin: None,
             decoded_samples: 0,
+            backlog: VecDeque::new(),
+            backlog_frames: 0,
         }
+    }
+
+    fn placeholder() -> Self {
+        let (sender, _receiver) = tracked_channel(1);
+        Self::new(0, None, sender)
     }
 
     fn observe_packet_pts(&mut self, pts: Option<Timestamp90Khz>) {
@@ -1732,13 +1889,85 @@ impl AudioPublisher {
             source_primed,
             frames: published.to_vec().into_boxed_slice(),
         };
-        // The audio receiver lives in `Runtime` and is dropped only after
-        // `stop_internal` has joined both workers, so an audio disconnect is
-        // never the consequence-of-a-peer case the video queue has.
+        self.backlog_frames = self
+            .backlog_frames
+            .saturating_add(block.frames.len() as u64);
+        self.backlog.push_back(block);
         let waited = Instant::now();
-        let sent = self.sender.send_until_open(block, cancel, Some(paused));
+        let offered = self.offer_backlog(cancel, paused, shared);
         shared.source_audio_backpressure.record_since(waited);
-        sent.map_err(|abort| send_abort_failure(abort).failure)
+        offered
+    }
+
+    /// Queue whatever the bounded queue has room for, then return as soon as
+    /// the rest may wait ([`audio_may_wait_for_video`]); otherwise wait for
+    /// room. The audio receiver lives in `Runtime` and is dropped only after
+    /// `stop_internal` has joined both workers, so an audio disconnect is
+    /// never the consequence-of-a-peer case the video queue has.
+    fn offer_backlog(
+        &mut self,
+        cancel: &AtomicBool,
+        paused: &AtomicBool,
+        shared: &SharedProgress,
+    ) -> Result<(), MovieFailure> {
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(send_abort_failure(SendAbort::Cancelled).failure);
+            }
+            if paused.load(Ordering::Acquire) {
+                thread::sleep(WORKER_POLL);
+                continue;
+            }
+            self.flush_backlog()?;
+            if self.backlog.is_empty()
+                || audio_may_wait_for_video(
+                    shared.demuxed_pictures.load(Ordering::Acquire),
+                    shared.decoded_frames.load(Ordering::Acquire),
+                    self.backlog_frames,
+                )
+            {
+                return Ok(());
+            }
+            thread::sleep(WORKER_POLL);
+        }
+    }
+
+    /// Move set-aside blocks into the bounded queue, in order, until it is
+    /// full. Never waits.
+    fn flush_backlog(&mut self) -> Result<(), MovieFailure> {
+        while let Some(block) = self.backlog.pop_front() {
+            let frames = block.frames.len() as u64;
+            match self.sender.try_send(block) {
+                Ok(()) => self.backlog_frames = self.backlog_frames.saturating_sub(frames),
+                Err(TrySendError::Full(block)) => {
+                    self.backlog.push_front(block);
+                    break;
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    return Err(send_abort_failure(SendAbort::Disconnected).failure);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Deliver every set-aside block, waiting for room.
+    fn drain_backlog(
+        &mut self,
+        cancel: &AtomicBool,
+        paused: &AtomicBool,
+        shared: &SharedProgress,
+    ) -> Result<(), MovieFailure> {
+        while let Some(block) = self.backlog.pop_front() {
+            self.backlog_frames = self
+                .backlog_frames
+                .saturating_sub(block.frames.len() as u64);
+            let waited = Instant::now();
+            let sent = self.sender.send_until_open(block, cancel, Some(paused));
+            shared.source_audio_backpressure.record_since(waited);
+            sent.map_err(|abort| send_abort_failure(abort).failure)?;
+        }
+        Ok(())
     }
 }
 

@@ -2967,7 +2967,10 @@ impl World {
                     "battle-start effects need shared random owner",
                 )
             })?;
-            self.battle_character_battle_start_effects(assets, id, &mut live.random, true)?;
+            // Attach38A808..810 calls each element's BtlStart with no flag;
+            // QueerState's silent onset comes from task4's state alone
+            // (2E9B90..2E9D34), so a mid-battle attach is not "setup".
+            self.battle_character_battle_start_effects(assets, id, &mut live.random, false)?;
             self.battle
                 .plugins
                 .get_mut(&id)

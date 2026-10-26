@@ -3,6 +3,31 @@
 
 mod motors;
 pub use motors::{MotorCapability, MotorOutput};
+pub mod haptics;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod native_haptics;
+#[cfg(any(windows, test))]
+mod sony;
+#[cfg(windows)]
+pub use native::arm_dualsense_haptics;
+#[cfg(windows)]
+pub use native_haptics::HapticOutput;
+#[cfg(not(windows))]
+pub fn arm_dualsense_haptics() -> Result<usize, InputError> {
+    Ok(0)
+}
+#[cfg(not(windows))]
+pub struct HapticOutput {
+    pub name: String,
+}
+#[cfg(not(windows))]
+impl HapticOutput {
+    pub fn open() -> Result<Self, InputError> {
+        Err(InputError("DualSense haptics require Windows".into()))
+    }
+    pub fn set(&self, _: haptics::HapticTarget) {}
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceKind {
@@ -263,6 +288,7 @@ impl InputManager {
     pub fn stop_motors(&mut self) -> Result<(), InputError> {
         Ok(())
     }
+    pub fn set_hid_rumble(&mut self, _: bool) {}
 }
 
 #[cfg(test)]

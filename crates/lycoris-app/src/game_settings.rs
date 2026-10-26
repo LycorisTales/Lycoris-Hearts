@@ -115,6 +115,28 @@ impl Ps2Axis {
         }
     }
 }
+/// How a DualSense reproduces the game's two rumble motors (host-owned).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum DualSenseFeedback {
+    /// Voice-coil waveforms through the pad's USB audio endpoint.
+    #[default]
+    Haptics,
+    /// The pad's own rumble emulation (output report 0x02).
+    Rumble,
+}
+impl DualSenseFeedback {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Haptics => "HD Haptics",
+            Self::Rumble => "Classic Rumble",
+        }
+    }
+}
+pub(crate) const HAPTIC_STRENGTHS: [u8; 5] = [50, 75, 100, 125, 150];
+fn default_haptic_strength() -> u8 {
+    100
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ControlsMode {
     #[default]
@@ -747,6 +769,10 @@ pub(crate) struct GameSettings {
     pub remember_boot_source: bool,
     pub boot_source: Option<PathBuf>,
     pub audio_device: Option<String>,
+    pub dualsense_feedback: DualSenseFeedback,
+    /// Percent; one of HAPTIC_STRENGTHS.
+    #[serde(default = "default_haptic_strength")]
+    pub haptic_strength: u8,
 }
 impl Default for GameSettings {
     fn default() -> Self {
@@ -766,6 +792,8 @@ impl Default for GameSettings {
             remember_boot_source: true,
             boot_source: None,
             audio_device: None,
+            dualsense_feedback: DualSenseFeedback::Haptics,
+            haptic_strength: default_haptic_strength(),
         }
     }
 }

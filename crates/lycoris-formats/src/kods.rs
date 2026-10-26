@@ -82,21 +82,40 @@ impl<'a> Kods<'a> {
     fn sentinel(&self) -> u32 {
         if self.width == 2 { 0xffff } else { u32::MAX }
     }
-    pub fn internal_address(&self, index: usize) -> io::Result<Option<usize>> {
+    /// `GetKodsAddress` (USA `0x304DD0`): the table end plus `raw << shift`
+    /// (`0x304E80`..`0x304E90`, `0x304EE0`..`0x304EF0`), with no bound of any
+    /// kind on the pointer it returns. `None` is the sentinel slot.
+    fn unbounded_address(&self, index: usize) -> io::Result<Option<u64>> {
         let raw = self.raw(index, false)?;
         if raw == self.sentinel() {
             return Ok(None);
         }
         let delta = u64::from(raw) << self.shift;
-        let address = u64::try_from(self.payload_offset)
+        u64::try_from(self.payload_offset)
             .map_err(|_| invalid("Kods offset overflow"))?
             .checked_add(delta)
-            .ok_or_else(|| invalid("Kods offset overflow"))?;
-        let address = usize::try_from(address).map_err(|_| invalid("Kods offset overflow"))?;
-        if address >= self.bytes.len() {
-            return Err(invalid("Kods pointer outside payload"));
+            .map(Some)
+            .ok_or_else(|| invalid("Kods offset overflow"))
+    }
+
+    /// One internal slot's byte offset. `GetKodsAddress` never bounds the
+    /// pointer, so the buffer's own end is a valid answer: an empty member
+    /// with nothing behind it, which is what a packer writes for a trailing
+    /// empty slot. A pointer past the end addresses bytes this buffer does not
+    /// hold; reading them is undefined on the console too, so the slot that
+    /// asks for one is refused. Other slots are never affected.
+    pub fn internal_address(&self, index: usize) -> io::Result<Option<usize>> {
+        let Some(address) = self.unbounded_address(index)? else {
+            return Ok(None);
+        };
+        match usize::try_from(address) {
+            Ok(address) if address <= self.bytes.len() => Ok(Some(address)),
+            _ => Err(invalid(&format!(
+                "Kods pointer outside payload: slot {index} addresses byte {address:#x} \
+                 of a {}-byte buffer",
+                self.bytes.len()
+            ))),
         }
-        Ok(Some(address))
     }
     /// Internal slots sized to the next *distinct* live offset, in slot order.
     ///
@@ -105,14 +124,23 @@ impl<'a> Kods<'a> {
     /// drops it. `GetKodsAddress` answers with a pointer and no size, so every
     /// number of the run is a valid address for one payload; sizing to the next
     /// distinct offset hands that payload to all of them. Slots are never
-    /// renumbered and no slot is removed, because the number is the address.
+    /// renumbered and no slot that addresses this buffer is removed, because
+    /// the number is the address.
     /// `canonical` is the run's highest slot, which is the number the rest of
     /// the shipped data uses for it.
+    ///
+    /// A slot whose pointer lies past the buffer has no bytes here and is left
+    /// out, and it does not size anyone else: `GetKodsAddress` resolves only
+    /// the slot it is asked for, so one damaged entry (a modded archive's,
+    /// say) never takes its neighbours down with it.
     pub fn internal_slices(&self) -> io::Result<Vec<Slice>> {
         let mut live = Vec::new();
         live.try_reserve(self.count).map_err(io::Error::other)?;
         for slot in 0..self.count {
-            if let Some(offset) = self.internal_address(slot)? {
+            if let Some(offset) = self.unbounded_address(slot)?
+                && let Ok(offset) = usize::try_from(offset)
+                && offset <= self.bytes.len()
+            {
                 live.push((slot, offset));
             }
         }

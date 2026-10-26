@@ -288,12 +288,12 @@ impl World {
                     if let Some(interpreter) = interpreter.as_deref_mut() {
                         self.dispatch_pending_script_starts(assets, interpreter)?;
                     }
-                    self.play_field_kick_effect(assets, hero, number, interpreter.as_deref_mut())?;
+                    self.play_field_kick_contact(assets, hero, number, interpreter.as_deref_mut())?;
                     return Ok(true);
                 }
             }
             if let Some(number) = physical_hit {
-                self.play_field_kick_effect(assets, hero, number, interpreter.as_deref_mut())?;
+                self.play_field_kick_contact(assets, hero, number, interpreter.as_deref_mut())?;
             }
 
             let (s, c) = sin_cos(yaw);
@@ -381,8 +381,23 @@ impl World {
                 }
             }
         }
-        self.play_field_kick_effect(assets, hero, 1, interpreter)?;
+        self.play_field_kick_contact(assets, hero, 1, interpreter)?;
         Ok(true)
+    }
+
+    /// CheckKickChara 3870F8..387118 and CheckKickWall 3868C0..3868E0: the
+    /// rumble follows PlayEffectKick unconditionally, including when its
+    /// live-duplicate gate creates nothing.
+    fn play_field_kick_contact(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        hero: ActorId,
+        target: u16,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
+        self.play_field_kick_effect(assets, hero, target, interpreter)?;
+        self.vibration.direct_play(10, 200, 0);
+        Ok(())
     }
 
     fn play_field_kick_effect(

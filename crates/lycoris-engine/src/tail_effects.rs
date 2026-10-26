@@ -10,6 +10,110 @@ pub use textures::{
     NamedTexture, TextureDatabaseLayout, TextureHandler, TextureOwner, TextureRegistry,
 };
 
+/// `CMosaicFilter::SetMosaicLevel` (3065C0) CLAMP MINU/MINV by level; any
+/// level above 2 takes 2. REGION_REPEAT reads `coordinate & mask`.
+pub const MOSAIC_TEXEL_MASKS: [u16; 3] = [0x1FD, 0x1F8, 0x3F0];
+
+/// CMosaicEffectRadi from `CChrEffectManager::CreateMosaicFilter` (2BACF0):
+/// a CMosaicFilter whose `InitObject(shape)` (306610) built a 16-segment
+/// fan (0) or a rectangle (1), anchored on a character node (+0x278).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CharacterMosaic {
+    pub owner: ActorId,
+    /// +0x28A, the Command37 id the settings and delete arms search.
+    pub id: u16,
+    /// The anchor node's native name (CCharacter+5C for a NULL name).
+    pub node: [u8; 16],
+    /// +0x274.
+    pub shape: u8,
+    /// SetMosaicLevel's level; the constructor's default is 2.
+    pub level: u8,
+    /// +0x27C: the pull from the node toward the camera eye (default 50).
+    pub distance: f32,
+    /// +0x26C / +0x270 half extents (both 0 until the settings arm).
+    pub half: [f32; 2],
+    /// +0x268 (constructor 1.0): alpha `128 * intensity`, blended unless 1.
+    pub intensity: f32,
+    /// InitObject sets object flag 0x40 and +0x275 = 2; Run clears the flag
+    /// when the counter reaches 0, so the second Run is the first drawn.
+    pub warmup: u8,
+    /// The shared object-manager admission key, for paint ordering.
+    pub registration: u64,
+    /// Run's last placement (node + eye direction * distance).
+    pub position: Option<[f32; 3]>,
+}
+
+impl CharacterMosaic {
+    #[must_use]
+    pub fn new(owner: ActorId, id: u16, node: [u8; 16], shape: u8, registration: u64) -> Self {
+        Self {
+            owner,
+            id,
+            node,
+            shape,
+            level: 2,
+            distance: 50.0,
+            half: [0.0; 2],
+            intensity: 1.0,
+            warmup: 2,
+            registration,
+            position: None,
+        }
+    }
+
+    pub fn set_level(&mut self, level: u8) {
+        self.level = level.min(2);
+    }
+
+    #[must_use]
+    pub fn draw(&self) -> Option<MosaicDraw> {
+        (self.warmup == 0).then_some(())?;
+        Some(MosaicDraw {
+            owner: self.owner,
+            id: self.id,
+            registration: self.registration,
+            position: self.position?,
+            shape: self.shape,
+            half: self.half,
+            mask: MOSAIC_TEXEL_MASKS[usize::from(self.level.min(2))],
+            intensity: self.intensity,
+        })
+    }
+
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(u32::from(self.owner.index));
+        fold(self.owner.generation);
+        fold(u32::from(self.id));
+        for chunk in self.node.chunks_exact(4) {
+            fold(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        }
+        fold(u32::from(self.shape) | (u32::from(self.level) << 8) | (u32::from(self.warmup) << 16));
+        fold(self.distance.to_bits());
+        fold(self.half[0].to_bits());
+        fold(self.half[1].to_bits());
+        fold(self.intensity.to_bits());
+        fold(self.registration as u32);
+        fold((self.registration >> 32) as u32);
+        match self.position {
+            Some(position) => position.iter().for_each(|value| fold(value.to_bits())),
+            None => fold(u32::MAX),
+        }
+    }
+}
+
+/// One drawable character mosaic, as `PrepareForRendering` (306080) emits it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MosaicDraw {
+    pub owner: ActorId,
+    pub id: u16,
+    pub registration: u64,
+    pub position: [f32; 3],
+    pub shape: u8,
+    pub half: [f32; 2],
+    pub mask: u16,
+    pub intensity: f32,
+}
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }

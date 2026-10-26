@@ -195,6 +195,7 @@ fn particles(draws: Vec<EngineDraw>) -> SceneParticles {
         sources: vec![crate::scene_pass::ParticleSourceDraws {
             pack: source_pack("one"),
             draws,
+            persistence_flags_59d: None,
         }],
         tails: Vec::new(),
         notes: Vec::new(),
@@ -210,6 +211,7 @@ fn particles_from(sources: Vec<(&str, Vec<EngineDraw>)>) -> SceneParticles {
             .map(|(digest, draws)| crate::scene_pass::ParticleSourceDraws {
                 pack: source_pack(digest),
                 draws,
+                persistence_flags_59d: None,
             })
             .collect(),
         tails: Vec::new(),
@@ -263,6 +265,28 @@ fn two_owners_engines_both_submit_and_each_names_its_own_source() -> io::Result<
     // And the tail is one flat vertex space whichever owner contributed it.
     assert_eq!(build.positions.len(), 12);
     assert_eq!(build.items[1].vertex_base, 4);
+    Ok(())
+}
+
+#[test]
+fn particle_engines_take_fba_from_the_renderer_constructor() -> io::Result<()> {
+    // Console map 68/819 engines carry +59D = 0x0E: bit1 makes FBA_1 = 1, so
+    // particles never enter CPersistence's alpha-LESS-128 history capture.
+    let flags_for = |persistence: Option<u8>| -> io::Result<u32> {
+        let mut scene = particles(vec![engine_draw(37, &[[0.0, 0.0, 30.0]])]);
+        scene.sources[0].persistence_flags_59d = persistence;
+        let mut build = ParticleBuild::default();
+        build_particle_content(
+            &scene,
+            SceneOptions::default(),
+            None,
+            &mut Vec::new(),
+            &mut build,
+        )?;
+        Ok(build.flags[0])
+    };
+    assert_ne!(flags_for(Some(0x0e))? & FLAG_FRAMEBUFFER_ALPHA, 0);
+    assert_eq!(flags_for(Some(0x0c))? & FLAG_FRAMEBUFFER_ALPHA, 0);
     Ok(())
 }
 

@@ -46,7 +46,13 @@ pub struct Replacement {
     pub exiting: bool,
     pub confirm_closing: bool,
     pub leave_after_confirm: bool,
+    /// MyItemList +0x10C, CPresentDtlCmtWindow: its item and entry clock.
+    detail: Option<(u16, u32)>,
+    /// A closed detail playing its exit, with its exit clock.
+    detail_exit: Option<(u16, u32)>,
 }
+/// The CCampDtlCmtWinBase card's exit (camp items member 8) lasts 9 frames.
+const DETAIL_EXIT_FRAMES: f32 = 9.0;
 impl Replacement {
     pub fn new(
         incoming: &[(u16, u8)],
@@ -79,6 +85,8 @@ impl Replacement {
             exiting: false,
             confirm_closing: false,
             leave_after_confirm: false,
+            detail: None,
+            detail_exit: None,
         };
         this.incoming[..usize::from(this.incoming_len)]
             .copy_from_slice(&incoming[..usize::from(this.incoming_len)]);
@@ -116,6 +124,17 @@ impl Replacement {
         self.owned_cursor = self.owned_cursor.min(self.owned_len.saturating_sub(1));
         self.keep_owned_visible(false);
         Ok(())
+    }
+    /// The open detail (item, entry clock), else the closing one (item,
+    /// `f32::MAX`, exit clock), for the shared CCampDtlCmtWinBase card.
+    #[must_use]
+    pub fn detail(&self) -> Option<(u16, f32, Option<f32>)> {
+        self.detail
+            .map(|(item, bits)| (item, f32::from_bits(bits), None))
+            .or_else(|| {
+                self.detail_exit
+                    .map(|(item, bits)| (item, f32::MAX, Some(f32::from_bits(bits))))
+            })
     }
     pub fn panel_clock(&self) -> f32 {
         f32::from_bits(self.panel_clock_bits)
@@ -212,6 +231,15 @@ impl Replacement {
     pub fn advance(&mut self, sync: f32) {
         let sync = sync.max(0.0);
         self.panel_clock_bits = (self.panel_clock() + sync).to_bits();
+        if let Some((_, bits)) = &mut self.detail {
+            *bits = (f32::from_bits(*bits) + sync).to_bits();
+        }
+        if let Some((_, bits)) = &mut self.detail_exit {
+            *bits = (f32::from_bits(*bits) + sync).to_bits();
+            if f32::from_bits(*bits) >= DETAIL_EXIT_FRAMES {
+                self.detail_exit = None;
+            }
+        }
         if !self.exiting && self.focus_changed {
             self.focus_clock_bits = (self.focus_clock() + sync).min(5.0).to_bits();
         }
@@ -271,6 +299,15 @@ impl Replacement {
             self.leave_yes,
         );
         if self.phase == Phase::Owned {
+            // USA3961C0/3964A0: an open detail takes the OnPush. Every fresh
+            // button except R3 closes it, silently, and releases the cursor.
+            if let Some((item, _)) = self.detail {
+                if pressed & 0xfffb != 0 {
+                    self.detail = None;
+                    self.detail_exit = Some((item, 0f32.to_bits()));
+                }
+                return Vec::new();
+            }
             return self.input_owned(input, pressed, repeated, before);
         }
         let Some(input) = input else {
@@ -400,9 +437,22 @@ impl Replacement {
                 sounds.push(2);
                 (true, false)
             }
-            // Square 3962E0 opens CPresentDtlCmtWindow (not ported) and holds
-            // the cursor (+470).
-            _ if pressed & crate::pad::SQUARE != 0 => (true, false),
+            // Square 3962E0..396400: a nonzero item at the cursor opens
+            // CPresentDtlCmtWindow, holds the cursor (+470) and plays +D0 vt8.
+            // The guard is `index <= count` (0x396358), so the row one past
+            // the list reads as empty.
+            _ if pressed & crate::pad::SQUARE != 0 => {
+                let item = self
+                    .owned
+                    .get(usize::from(self.owned_cursor))
+                    .filter(|_| self.owned_cursor <= self.owned_len)
+                    .map_or(0, |row| row.item);
+                if item != 0 {
+                    self.detail = Some((item, 0f32.to_bits()));
+                    sounds.push(1);
+                }
+                (true, false)
+            }
             _ => (false, true),
         };
         let after = (

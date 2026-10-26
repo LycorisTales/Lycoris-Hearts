@@ -131,6 +131,84 @@ fn native_walk_sounds_pending_step_before_collision_and_consumes_differ() -> io:
     Ok(())
 }
 
+fn bank_eight_steps(world: &World) -> Vec<u32> {
+    world
+        .audio_requests
+        .iter()
+        .filter_map(|request| {
+            if let audio::AudioRequestKind::SePlay { bank: 8, id, .. } = request.kind {
+                Some(id)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn placed_hero_rests_so_its_previous_pose_sounds_no_step() -> io::Result<()> {
+    // Control: a foot the previous pose left airborne (bed, mid-stride) lands
+    // on the very next ground Run and plays a step.
+    let (mut world, _, mut assets) = foot_fixture()?;
+    native_walk(&mut world, &mut assets, 1.0)?;
+    assert_eq!(bank_eight_steps(&world), vec![0]);
+
+    // The time transition's ChangeMap re-runs SettingMap, whose placement arm
+    // calls InhibitionCharacter on the hero (USA274A48 -> 290110).
+    let (mut world, id, mut assets) = foot_fixture()?;
+    world.entry_stand = Some(crate::trigger_entry::EntryStand {
+        character: 1062,
+        stand: 0,
+        map: 14,
+        position: [0.0; 3],
+        rotation: [0.0; 3],
+        snapped: true,
+        ground: Some(crate::movement::GroundHit {
+            height: 0.0,
+            accepted: true,
+            payload: 1,
+            group: 0,
+            land_event: 0,
+            camera_payload: 0,
+        }),
+    });
+    world.apply_entry_stand();
+    let actor = world.actors.get(id).unwrap();
+    assert_eq!(actor.placement.position.x, 0.0);
+    assert_eq!(actor.floor.land_normal, 1, "the step surface stays valid");
+    assert_eq!(actor.ground_airborne_mask, 0);
+    assert_eq!(actor.ground_effect_warmup, INHIBITION_WARMUP);
+    assert_eq!(actor.floor.last_height, crate::movement::FOLLOW_OFF_HEIGHT);
+    for _ in 0..=INHIBITION_WARMUP {
+        native_walk(&mut world, &mut assets, 1.0)?;
+    }
+    assert_eq!(world.actors.get(id).unwrap().ground_effect_warmup, 0);
+    assert!(
+        bank_eight_steps(&world).is_empty(),
+        "a placed hero plays no step from the pose it had before the placement"
+    );
+    Ok(())
+}
+
+#[test]
+fn jump_and_fall_sections_drop_foot_history_before_landing() -> io::Result<()> {
+    // USA ChrGroundEffectRun2948C8..2948F4: FallControl (Move+160) section
+    // +84 in 2..6 branches to 294FD0, clearing the 4-bit foot history before
+    // the foot loop; sections outside it test the feet as usual.
+    for (section, steps) in [(1u8, vec![0u32]), (2, vec![]), (6, vec![]), (7, vec![0])] {
+        let (mut world, id, mut assets) = foot_fixture()?;
+        world.actors.get_mut(id).unwrap().fall = Some(crate::fall_control::FallController {
+            section,
+            ..crate::fall_control::FallController::fresh()
+        });
+        world.ground_effect_audio_stage(&mut assets)?;
+        assert_eq!(bank_eight_steps(&world), steps, "section {section}");
+        assert_eq!(assets.probes.is_empty(), steps.is_empty());
+        assert_eq!(world.actors.get(id).unwrap().ground_airborne_mask, 0);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_foot_sounds_once_when_an_authored_node_returns_to_the_landscape() {
     let foot = [Some([0.0, 10.0, 0.0]), None, None, None];

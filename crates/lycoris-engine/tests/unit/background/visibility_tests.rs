@@ -22,6 +22,34 @@ fn command_47_keeps_overlapping_writes_in_stream_order() -> io::Result<()> {
     state.push(command_47(&narrow, None)?, 8)?;
     assert_eq!(state.ops().len(), 2);
     assert_eq!(state.resolved(0, b"EVA_DOOR"), Some(1.0));
+
+    // The shipped `arg 0x53` form (events 414/1, 502/3, 508/1): hide the named
+    // object and SetLightShadowEnable(0, name). StrnCmp is exact over 16
+    // bytes, and a name stops at the first light it matches.
+    let shadow = command_47(
+        &command(0x47, 0x53, vec![u32::from_le_bytes(*b"Lt01"), 0]),
+        None,
+    )?;
+    assert_eq!(shadow.light_shadow_mode, Some(0));
+    let request = LightShadowRequest {
+        value: 0,
+        name: shadow.name,
+        name_len: shadow.name_len,
+    };
+    let names: [&[u8]; 4] = [b"Lt010", b"Lt01", b"Lt01\0junk", b"Lt02"];
+    let mut casts = [true; 4];
+    request.apply(names.iter().copied().zip(casts.iter_mut()));
+    assert_eq!(casts, [true, false, true, true]);
+    // A null name (the unnamed arm) walks every light.
+    let all = LightShadowRequest {
+        value: 1,
+        name: [0; VISIBILITY_NAME_BYTES],
+        name_len: 0,
+    };
+    all.apply(names.iter().copied().zip(casts.iter_mut()));
+    assert_eq!(casts, [true; 4]);
+    state.push_light_shadow(request, 8)?;
+    assert_eq!(state.light_shadows(), &[request]);
     Ok(())
 }
 
@@ -69,5 +97,60 @@ fn command_4d_takes_an_explicit_start_vector_and_reports_the_other_elements() ->
     );
     assert_eq!(request.scale, None);
     assert_eq!(request.palette_morph, None);
+    Ok(())
+}
+
+#[test]
+fn command_4d_stop_reads_no_elements_and_selects_by_the_start_bits() -> io::Result<()> {
+    // Colour index 2 (byte 0 bits 3..4), transparency, scale and visibility.
+    let word0 = u32::from_le_bytes([0x01 | 0x10 | 0x20 | 0x02, 0x04, 0x01, 0x00]);
+    let request = command_4d(&command(0x4d, 0x00, vec![word0, (-1i32) as u32]))?;
+    assert!(request.stop);
+    assert_eq!(
+        request.colour, None,
+        "the stop arm reads no element operand"
+    );
+    assert_eq!(
+        request.stop_elements,
+        Some(BackgroundAutoRateStop {
+            colour: Some(Some(2)),
+            transparency: Some(None),
+            scale: true,
+            palette_morph: false,
+            visibility: true,
+        })
+    );
+    // 2D4D58: argument bit 4 takes the rate from the resolved event value.
+    let event = command(0x4d, 0x10, vec![0x01, 5]);
+    assert!(command_4d(&event).is_err());
+    let request = command_4d_with_event_value(&event, Some((-3i32) as u32))?;
+    assert_eq!(
+        request.stop_elements.map(|stop| stop.colour),
+        Some(Some(None))
+    );
+    Ok(())
+}
+
+#[test]
+fn command_49_sets_one_group_origin_and_keeps_the_last_writer() -> io::Result<()> {
+    let words = |id: u32, position: [f32; 3]| {
+        let mut words = vec![id];
+        words.extend(position.map(f32::to_bits));
+        words
+    };
+    let first = command_49(&command(0x49, 0x02, words(0x0305, [1.0, 2.0, 3.0])))?;
+    assert_eq!((first.slot, first.kind, first.id), (0, 2, 5));
+    assert_eq!(first.position(), [1.0, 2.0, 3.0]);
+    let mut table = LandscapeVisibility::default();
+    table.push_position(first, 8)?;
+    table.push_position(
+        command_49(&command(0x49, 0x02, words(5, [4.0, 5.0, 6.0])))?,
+        8,
+    )?;
+    assert_eq!(table.positions().len(), 1);
+    assert_eq!(table.positions()[0].position(), [4.0, 5.0, 6.0]);
+    table.clear();
+    assert!(table.positions().is_empty());
+    assert!(command_49(&command(0x49, 0, vec![1, 0])).is_err());
     Ok(())
 }

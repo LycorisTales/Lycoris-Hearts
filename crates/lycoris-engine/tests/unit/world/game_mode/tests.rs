@@ -230,3 +230,94 @@ fn castle_floor_steps_skip_zero_wrap_on_press_and_stop_on_repeat() {
     assert!(map.step_floor(true, true));
     assert_eq!(map.floor, 1, "-1 steps past 0 to 1");
 }
+
+#[test]
+fn castle_floor_number_slides_out_then_in_and_recreates_the_plan() {
+    let mut number = FloorNumber::new(1);
+    assert_eq!(number.plan().map(|(floor, _)| floor), Some(1));
+    number.run(1.0);
+    assert_eq!(number.slide(), None);
+
+    // SetFloorNumber up: exit slide 0x2A4, plan deleted at once.
+    number.set_floor(2);
+    assert_eq!(number.slide(), Some((0x2A4, 0.0)));
+    assert_eq!(number.plan(), None);
+    assert_eq!(number.shown, 1);
+    for _ in 0..7 {
+        number.run(1.0);
+        assert_eq!(number.shown, 1);
+    }
+    // The exit slide reached 7 frames: the entry slide starts on this Run.
+    number.run(1.0);
+    assert_eq!(number.shown, 2);
+    assert_eq!(number.settled_slide, Some(0x2A4));
+    assert_eq!(number.slide(), Some((0x2A2, 1.0)));
+    assert_eq!(number.plan(), Some((2, 1.0)));
+
+    for _ in 0..7 {
+        number.run(1.0);
+    }
+    // Down: 0x2A8 out, then 0x2A6 in.
+    number.set_floor(1);
+    assert_eq!(number.slide(), Some((0x2A8, 0.0)));
+    for _ in 0..8 {
+        number.run(1.0);
+    }
+    assert_eq!(number.slide().map(|(id, _)| id), Some(0x2A6));
+    assert_eq!(number.shown, 1);
+}
+
+#[test]
+fn castle_floor_stepped_back_mid_slide_leaves_the_plan_deleted() {
+    let mut number = FloorNumber::new(1);
+    number.set_floor(2);
+    number.run(1.0);
+    number.set_floor(1);
+    for _ in 0..10 {
+        number.run(1.0);
+    }
+    assert_eq!(number.shown, 1);
+    assert_eq!(number.plan(), None);
+    assert_eq!(number.slide().map(|(id, _)| id), Some(0x2A4));
+}
+
+#[test]
+fn castle_floor_step_drives_the_number_display() {
+    let mut map = MapCamp::new(0);
+    map.floor = 1;
+    map.floor_number = Some(FloorNumber::new(1));
+    assert!(map.step_floor(true, true));
+    let number = map.floor_number.unwrap();
+    assert_eq!(number.wanted, 2);
+    assert_eq!(number.slide().map(|(id, _)| id), Some(0x2A4));
+}
+
+#[test]
+fn last_ask_yes_blocks_the_triangle_exit_until_the_action_child_is_deleted() {
+    let mut menu = CampMenu::default();
+    assert!(menu.start(3));
+    menu.active = true;
+    menu.page = CampPage::Items;
+    menu.items_focus = Some(CampItemsFocus::Count);
+    menu.items_action = Some(CampItemsAction::new(
+        crate::world::camp_item_actions::CampItemActions {
+            item: 1,
+            inventory_index: 0,
+            quantity: 2,
+            can_discard: true,
+            can_use: false,
+            kind: 0,
+            target_mode: 0,
+            effect: 0,
+        },
+    ));
+    assert!(menu.start_items_last_ask());
+    assert!(menu.finish_items_last_ask(true));
+    assert!(menu.no_exit_shortcut);
+    assert!(!menu.exit_shortcut(), "Run 0x4115D8 skips Triangle");
+    assert_eq!(menu.request, None);
+
+    // No leaves the flag alone; starting the camp clears it (state_Loading).
+    assert!(menu.start(3));
+    assert!(!menu.no_exit_shortcut);
+}

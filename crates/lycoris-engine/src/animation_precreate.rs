@@ -46,7 +46,10 @@ impl PrecreatedSourceTable {
         let mut offsets = Vec::new();
         offsets.try_reserve_exact(count).map_err(io::Error::other)?;
         for index in 0..count {
-            offsets.push(table.internal_address(index * 2)?);
+            // GetKodsAddress (USA 0x304DD0) resolves each row on its own; a
+            // row pointing past the table's bytes has nothing here and stays
+            // missing rather than failing every other row.
+            offsets.push(table.internal_address(index * 2).ok().flatten());
         }
         let mut states = Vec::new();
         states.try_reserve_exact(count).map_err(io::Error::other)?;

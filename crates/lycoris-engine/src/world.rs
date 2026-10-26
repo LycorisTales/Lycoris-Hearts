@@ -61,6 +61,7 @@ pub(crate) mod battle_visual_effects;
 mod battle_window_frame;
 mod bustup_anchor;
 pub mod camera;
+pub mod camp_book;
 pub mod camp_camera;
 pub mod camp_cursor_layout;
 pub mod camp_display;
@@ -1746,11 +1747,13 @@ pub trait EventAssets {
         clippy::too_many_arguments,
         reason = "Camera Run adds factual camera and live-emitter inputs to the existing native SetValues boundary."
     )]
+    /// `day` is the displayed map's day clock; `None` for a staged tree,
+    /// whose SAF BackGroundProcess (272080) never runs SetValues on.
     fn sample_map_particles_with_camera(
         &mut self,
         pack: &MapParticlePack,
         frame: Option<f32>,
-        day: f32,
+        day: Option<f32>,
         objects: &[map_object_animation::Frame],
         locals: &mut Vec<lycoris_formats::ssf::TransformChannels>,
         euler: &mut [f32; 3],
@@ -1770,6 +1773,7 @@ pub trait EventAssets {
                 "map particle camera fields have no prepared local hierarchy consumer",
             ));
         }
+        let day = day.unwrap_or_default();
         self.sample_map_particles_with_root(pack, frame, day, objects, locals, euler, root)
     }
 
@@ -1898,6 +1902,16 @@ pub trait EventAssets {
         selector: Option<u8>,
     ) -> io::Result<Option<Arc<crate::animation_precreate::collision::CollisionControllerLayout>>>
     {
+        let _ = (disk, selector);
+        Ok(None)
+    }
+
+    /// Selected model's wave modifiers (FSS 0x46/0x47).
+    fn actor_wave_layout(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::wave_modifier::WaveLayout>>> {
         let _ = (disk, selector);
         Ok(None)
     }
@@ -3009,6 +3023,8 @@ pub struct World {
 
     pub particle_owners: Vec<ParticleOwner>,
     pub map_particle_owner: Option<MapParticleOwner>,
+    /// Trees attached to slots 1..3 by map number: their engines run hidden.
+    pub staged_particle_owners: Vec<(u32, MapParticleOwner)>,
     pub map_wind: world_wind::MapWindOwner,
     /// One entry per actor whose package has been asked for its own effect
     /// tree, in actor-slot order. An entry with `pack: None` records the ask,
@@ -3173,18 +3189,55 @@ fn party_equipped_stat(
         if record.kind() != kind {
             continue;
         }
-        let bytes = record.bytes();
-        let value = match kind {
-            1 => {
-                (u32::from_le_bytes([bytes[0x18], bytes[0x19], bytes[0x1a], bytes[0x1b]]) >> 11)
-                    & 0xff
-            }
-            2 => (u32::from(u16::from_le_bytes([bytes[0x1a], bytes[0x1b]])) >> 7) & 0xff,
-            _ => 0,
-        };
-        return Ok(i32::try_from(value).unwrap_or(0));
+        return Ok(item_param_value(record.bytes(), kind));
     }
     Ok(0)
+}
+
+/// CCampCharaParam::GetItemParam 31A320's value for a record of `kind`:
+/// a weapon's attack (word +0x18 bits 11..18) or armour's defense
+/// (halfword +0x1A bits 7..14).
+fn item_param_value(bytes: &[u8], kind: u8) -> i32 {
+    let value = match kind {
+        1 => {
+            (u32::from_le_bytes([bytes[0x18], bytes[0x19], bytes[0x1a], bytes[0x1b]]) >> 11) & 0xff
+        }
+        2 => (u32::from(u16::from_le_bytes([bytes[0x1a], bytes[0x1b]])) >> 7) & 0xff,
+        _ => 0,
+    };
+    i32::try_from(value).unwrap_or(0)
+}
+
+/// CShopChrParamWindow::Update 2F6EE0's inputs for the shop customer.
+fn shop_param_facts(
+    person: &crate::personal::PersonalData,
+    items: &lycoris_formats::item_parameters::ItemParameters<'_>,
+    rows: &[crate::message::item_select_window::ItemSelectRow],
+) -> io::Result<crate::message::item_select_window::ShopParamFacts> {
+    let prefix = person.prefix();
+    let life = crate::world::camp_item_use::CampUseLife::from_prefix(prefix);
+    let [attack, defense, raw_1c, raw_20] =
+        crate::world::camp_item_use::ability_stats(person, items)?;
+    let pair = |offset: usize| party_i16(prefix, offset) + party_i16(prefix, offset + 2);
+    let mut try_on: Vec<(u16, u8, i32)> = Vec::with_capacity(rows.len());
+    for row in rows.iter().filter(|row| row.item != 0) {
+        if try_on.iter().any(|(item, ..)| *item == row.item) {
+            continue;
+        }
+        let record = items.record(u32::from(row.item))?;
+        let kind = record.kind();
+        try_on.push((row.item, kind, item_param_value(record.bytes(), kind)));
+    }
+    Ok(crate::message::item_select_window::ShopParamFacts {
+        hp: life.hp,
+        ceiling: life.ceiling(),
+        attack,
+        defense,
+        attack_base: pair(0x14),
+        defense_base: pair(0x18),
+        raw: [raw_1c, raw_20],
+        try_on,
+    })
 }
 
 fn training_window_session(
@@ -3400,6 +3453,7 @@ impl World {
             },
             particle_owners: Vec::new(),
             map_particle_owner: None,
+            staged_particle_owners: Vec::new(),
             map_wind: world_wind::MapWindOwner::default(),
             actor_particle_owners: Vec::new(),
             attach_graphs: Vec::new(),
@@ -5068,7 +5122,7 @@ impl World {
             || matches!(
                 opcode,
 
-0x42 | 0x43 | 0x44 | 0x45 | 0x46 | 0x47 | 0x48 | 0x4b | 0x4c | 0x4d | 0x4e | 0x4f
+0x42 | 0x43 | 0x44 | 0x45 | 0x46 | 0x47 | 0x48 | 0x49 | 0x4a | 0x4b | 0x4c | 0x4d | 0x4e | 0x4f
                 // camera family (`camera_runtime::decode_camera_command`)
                 | 0x50
                     ..=0x5a
@@ -5249,6 +5303,79 @@ impl World {
 
         self.map.auto_rate.run(sync);
         self.run_background_environment(assets)?;
+        Ok(())
+    }
+
+    /// CModifierManager::Run 1EC910 for the displayed map tree's wave
+    /// modifiers. Run returns before PrepareModifier while the object carries
+    /// `+0x6C & 0x59`; the tree-wide display flag is the part this session owns.
+    pub(crate) fn run_wave_modifiers(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        random: &mut crate::rng::EngineRandom,
+    ) -> io::Result<()> {
+        let Some(map) = self.map.data_map() else {
+            return Ok(());
+        };
+        let Some(pack) = assets.map_display_pack(map)? else {
+            return Ok(());
+        };
+        if !pack.waves.lens_flares.is_empty() {
+            self.map.object_display.attach(Arc::clone(&pack));
+            self.map.object_display.create_lens_flares(random);
+        }
+        if !pack.waves.owners.is_empty() && self.map.visibility.display(0) != Some(false) {
+            self.map.object_display.attach(pack);
+            self.map.object_display.run_waves(sync / 60.0, random);
+        }
+        self.run_actor_wave_modifiers(assets, sync, random)
+    }
+
+    /// The characters' modifier managers, in actor slot order. A hidden
+    /// character (`+0x6C & 0x59`) skips PrepareModifier.
+    fn run_actor_wave_modifiers(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        random: &mut crate::rng::EngineRandom,
+    ) -> io::Result<()> {
+        let ids: Vec<_> = self.actors.iter().map(|actor| actor.id).collect();
+        for id in ids {
+            let Some(actor) = self.actors.get(id) else {
+                continue;
+            };
+            let Some(file) = actor.file else {
+                continue;
+            };
+            if !actor.anim.data_attached() {
+                continue;
+            }
+            let selector = actor.modelling_selector;
+            let current = actor
+                .waves
+                .as_ref()
+                .is_some_and(|waves| waves.disk == file.disk && waves.selector == selector);
+            if !current {
+                let layout = assets
+                    .actor_wave_layout(file.disk, selector)?
+                    .unwrap_or_default();
+                if let Some(actor) = self.actors.get_mut(id) {
+                    actor.waves = Some(Box::new(crate::wave_modifier::WaveRuntime::new(
+                        file.disk, selector, layout, random,
+                    )));
+                }
+            }
+            let Some(actor) = self.actors.get_mut(id) else {
+                continue;
+            };
+            if !actor.render.drawn(actor.data_attached) {
+                continue;
+            }
+            if let Some(waves) = actor.waves.as_mut() {
+                waves.run(sync / 60.0, random);
+            }
+        }
         Ok(())
     }
 
@@ -6437,32 +6564,6 @@ impl World {
                     }
                     owner_native_noop = true;
                 }
-                if command.opcode == 0x49 {
-                    if self.map.data_map().is_none() {
-                        owner_native_noop = true;
-                    }
-                    if let (Some(map), Some(word)) = (self.map.data_map(), command.operands.first())
-                    {
-                        let lookup = assets.landscape_group_exists(
-                            map,
-                            command.argument & 3,
-                            *word as u8,
-                        )?;
-                        if lookup != Some(false) {
-                            let (finding, form) = if lookup == Some(true) {
-                                ("CB10a", "resolved landscape group position")
-                            } else {
-                                ("IN01", "landscape group lookup unavailable")
-                            };
-                            let mut fault =
-                                crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
-                            fault.opcode = Some(command.opcode);
-                            fault.offset = Some(command.offset);
-                            return Err(fault.into_error());
-                        }
-                        owner_native_noop = true;
-                    }
-                }
             }
         }
         self.record_request_seen(&request);
@@ -7564,6 +7665,10 @@ impl World {
         actor.placement.posture = posture;
 
         actor.rotate.set_chara_posture(posture);
+        // USA SettingMap274A48 follows SetCharaPosition/SetCharaPosture with
+        // InhibitionCharacter: the placed hero rests three ground Runs with
+        // no foot history, so the old pose cannot sound a step here.
+        ground_effect_audio::inhibition_character(actor);
         self.entry_stand = None;
         self.note(
             Severity::Info,
@@ -7670,7 +7775,25 @@ impl World {
                 self.executed();
             }
             0x4d => {
-                self.background_auto_rate(assets, command, default_name)?;
+                // 2D4D58: argument bit 4 reads the rate from an event value.
+                let event_value = match script_values {
+                    Some(values) if command.argument & 0x10 != 0 => {
+                        let id = command.operands.get(1).copied().unwrap_or(0) & 0xffff;
+                        Some(values.get(id as i32)?)
+                    }
+                    _ => None,
+                };
+                self.background_auto_rate(assets, command, default_name, event_value)?;
+            }
+            0x49 => {
+                // Command_49 2D5430: GetGroupHeader on the displayed
+                // landscape (none while gpBackGround+6 is 0x2000), then
+                // SetPosition; an unknown group is a no-op.
+                let request = background::command_49(command)?;
+                self.map
+                    .landscape_visibility
+                    .push_position(request, self.limits.background_visibility)?;
+                self.executed();
             }
             0x48 => {
                 let request = background::command_48(command)?;
@@ -8135,20 +8258,25 @@ impl World {
                 return Ok(());
             }
         }
-        if request.light_shadow_mode.is_some() {
-            self.note_once(
-                "session.background.light_shadow_unowned",
-                "opcode 0x47 bits 4-5 also call set light shadow enable(mode - 1, name) ; the light/shadow enable is not ported, so it is recorded beside the visibility this session did apply"
-                    .to_owned(),
-                Some(0x47),
-            );
+        if let Some(value) = request.light_shadow_mode {
+            // The unnamed arm passes a null name: every light changes.
+            let name_len = match request.target {
+                background::VisibilityTarget::Named => request.name_len,
+                _ => 0,
+            };
+            self.map.visibility.push_light_shadow(
+                background::LightShadowRequest {
+                    value,
+                    name: request.name,
+                    name_len,
+                },
+                self.limits.background_visibility,
+            )?;
         }
-        self.note_once(
-            "session.background.visibility_landscape_tail",
-            "set bg visibility's tail re-syncs the landscape group array from each attached object's object+0x6C bits 0x41 (, writing bit 15 of the group word); this session evaluates no scene graph, so the tail is reported and the group states are unchanged"
-                .to_owned(),
-            Some(0x47),
-        );
+        // SetBgVisibility's tail (0x274250..0x2742C4) re-syncs each attached
+        // landscape group's bit 15 from its object's +0x6C & 0x41. The field
+        // terrain binding evaluates the same rule from these ops at every
+        // query (session-assets field_landscape.rs update_query_targets).
         self.executed();
         Ok(())
     }
@@ -8158,8 +8286,19 @@ impl World {
         assets: &mut dyn EventAssets,
         command: &DecodedCommand,
         default_name: Option<[u8; 16]>,
+        event_value: Option<u32>,
     ) -> io::Result<()> {
-        let request = background::command_4d(command)?;
+        let request = background::command_4d_with_event_value(command, event_value)?;
+        // 2D50B8: the stop arm passes no name to StopAnimElement, so a named
+        // stop also stops the kind on every background element.
+        if let Some(stop) = request.stop_elements {
+            stop.apply(&mut self.map.auto_rate);
+            for rates in &mut self.map.object_display.rates {
+                stop.apply(rates);
+            }
+            self.executed();
+            return Ok(());
+        }
         // Command_4d 2D4D6C..2D4DBC: mode 1 names the inline words, mode 2
         // SCR_DATA+0x14 while status bit 7 is set. Otherwise the name is NULL
         // and each by-name overload walks the whole handler, which is the
@@ -8172,41 +8311,24 @@ impl World {
         if let Some(name) = name {
             return self.background_named_auto_rate(assets, command, &request, name);
         }
-        if request.unowned_elements != 0 {
-            if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
-                let mut fault = crate::accuracy::UnsupportedBehavior::new(
-                    "CB05",
-                    "background non-color auto-rate element",
-                    self.tick,
-                );
-                fault.opcode = Some(command.opcode);
-                fault.offset = Some(command.offset);
-                return Err(fault.into_error());
-            }
-            self.note_once(
-                "session.background.auto_rate_elements_unowned",
-                "opcode 0x4d also selected the transparency, scale, palette-morph or visibility element; each ends in a store this session does not own, so those elements are recorded and only the colour rate is played"
-                    .to_owned(),
-                Some(0x4d),
+        if let Some(arm) = request.colour {
+            self.map.auto_rate.play_colour_rate(
+                arm.flags,
+                arm.index,
+                request.duration,
+                arm.from,
+                arm.to,
             );
-            self.diagnosed();
         }
-        let Some(arm) = request.colour else {
-            self.executed();
-            return Ok(());
-        };
-        if request.stop {
-            self.map.auto_rate.stop_colour_rate(Some(arm.index));
-            self.executed();
-            return Ok(());
+        // The other NULL-name overloads (270380, 26F3E0, 26E6C0, 26ED10)
+        // walk every renderer entry of the map handler without recursion.
+        if request.unowned_elements != 0 {
+            let others = background::BackgroundAutoRateRequest {
+                colour: None,
+                ..request
+            };
+            return self.background_named_auto_rate(assets, command, &others, [0; 16]);
         }
-        self.map.auto_rate.play_colour_rate(
-            arm.flags,
-            arm.index,
-            request.duration,
-            arm.from,
-            arm.to,
-        );
         self.executed();
         Ok(())
     }
@@ -8228,16 +8350,6 @@ impl World {
         name: [u8; 16],
     ) -> io::Result<()> {
         use crate::commands::actor_requests::AutoRateChannel;
-        if request.stop {
-            self.note_once(
-                "session.background.auto_rate_named_stop",
-                "opcode 0x4d stop arm (2D50B8) passes no name: StopAnimElement(kind, mask, NULL) stops the kind on every background object; the named stop is recorded and nothing is stopped"
-                    .to_owned(),
-                Some(0x4d),
-            );
-            self.diagnosed();
-            return Ok(());
-        }
         // A detached background leaves the handler NULL and every overload
         // returns -1 before its walk.
         let Some(map) = self.map.data_map() else {
@@ -8292,6 +8404,9 @@ impl World {
         let scale = request
             .scale
             .map(|arm| (arm, select(arm.flags, AutoRateChannel::Scale)));
+        let palette = request
+            .palette_morph
+            .map(|arm| (arm, select(arm.flags, AutoRateChannel::PaletteMorph)));
         let visibility = request
             .visibility
             .map(|arm| (arm, select(arm.flags, AutoRateChannel::Visibility)));
@@ -8302,17 +8417,23 @@ impl World {
             self.accuracy_limitation(fault, "play the named rate on the qualified objects only")?;
             self.diagnosed();
         }
-        if request.palette_morph.is_some() {
-            self.note_once(
-                "session.background.auto_rate_named_palette_unowned",
-                "opcode 0x4d named palette morph (PlayPaletteMorphAnim 26E6C0) ends in the background objects' palette textures, which this session does not own; that element is recorded and not played"
-                    .to_owned(),
-                Some(0x4d),
-            );
-            self.diagnosed();
-        }
         self.map.object_display.attach(Arc::clone(&pack));
         let duration = request.duration;
+        // PlayPaletteMorphAnimOne 26E270: a negative start reads the object's
+        // current value; no ramp (duration <= 0) writes the end at once.
+        let palette = palette.map(|(arm, nodes)| {
+            let starts: Vec<f32> = nodes
+                .iter()
+                .map(|&node| {
+                    if arm.from < 0.0 {
+                        self.map.object_display.palette_value(node, arm.index)
+                    } else {
+                        arm.from
+                    }
+                })
+                .collect();
+            (arm, nodes, starts)
+        });
         let rates = &mut self.map.object_display.rates;
         // Native order: colour, transparency, scale, palette morph, visibility.
         if let Some((arm, nodes)) = colour {
@@ -8336,6 +8457,18 @@ impl World {
                 }
             }
         }
+        let mut immediate = Vec::new();
+        if let Some((arm, nodes, starts)) = palette {
+            for (node, start) in nodes.into_iter().zip(starts) {
+                if let Some(rate) = rates.get_mut(node) {
+                    if rate.play_palette_morph(arm.flags, arm.index, duration, Some(start), arm.to)
+                        && duration <= 0.0
+                    {
+                        immediate.push((node, arm.index, arm.to));
+                    }
+                }
+            }
+        }
         if let Some((arm, nodes)) = visibility {
             for node in nodes {
                 if let Some(rate) = rates.get_mut(node) {
@@ -8348,6 +8481,11 @@ impl World {
                     );
                 }
             }
+        }
+        for (node, index, value) in immediate {
+            self.map
+                .object_display
+                .set_palette_value(node, index, value);
         }
         self.executed();
         Ok(())
@@ -10855,8 +10993,9 @@ impl World {
         // integration, hover snap, L1/R1 and Cross/Circle. A free cursor
         // whose floats no native write has placed (the default point
         // excluded, so memory the constructors leave unwritten) stays outside
-        // it. Town/castle displays can only publish Circle's cancel; their
-        // cursor, snap and castle-floor presentation is not modelled.
+        // it. Town/castle displays run their own MapCamp base (cursor, snap,
+        // L1 shortcut, castle floors) inside the window; without that base
+        // they can only publish Circle's cancel.
         let mut unmodelled_town_view = false;
         let unowned_warp_selection =
             self.messages
@@ -10868,6 +11007,7 @@ impl World {
                             && !window.warp_blocked
                             && !window.warp_fade_working;
                         unmodelled_town_view = live
+                            && window.warp_base.is_none()
                             && matches!(window.warp_region, Some(0 | 2))
                             && (self.warp_axis != [0; 2]
                                 || input.is_some_and(|button| {
@@ -10981,6 +11121,7 @@ impl World {
             }
             None => ([0; 5], 0, Vec::new(), Vec::new(), 0),
         };
+        let mut param_facts = None;
         let (item_select_rows, item_select_money) = if let (
             Some((subtype, variant, characters)),
             Some(seed),
@@ -11024,6 +11165,14 @@ impl World {
                 .transpose()?
                 .unwrap_or_default();
             if matches!(subtype, 8 | 9) {
+                // CShopWindowBase +0x2D4 (CreateShopWindow 2FB3B4): buy reads
+                // OtherData +0x3E, sell +0x3C, i.e. the customer.
+                param_facts = seed
+                    .state
+                    .people
+                    .get(customer)
+                    .map(|person| shop_param_facts(person, &table, &rows))
+                    .transpose()?;
                 crate::message::item_select_data::set_collection_markers(
                     &mut rows,
                     &table,
@@ -11109,6 +11258,7 @@ impl World {
         self.messages
             .windows
             .set_item_select_rows(&item_select_rows, item_select_money);
+        self.messages.windows.set_shop_param_facts(param_facts);
         self.messages
             .windows
             .set_friend_dictionary_rows(&dictionary_rows);
@@ -13164,6 +13314,11 @@ impl World {
                 *emitter = remap(*emitter)?;
             }
         }
+        for (_, owner) in &mut self.staged_particle_owners {
+            for emitter in &mut owner.emitters {
+                *emitter = remap(*emitter)?;
+            }
+        }
         for (index, owner) in self.actor_particle_owners.iter_mut().enumerate() {
             if index == retiring_actor {
                 continue;
@@ -14776,6 +14931,14 @@ impl ScriptHost for WorldHost<'_> {
 
     fn accuracy_fault(&self) -> Option<crate::accuracy::UnsupportedBehavior> {
         self.world.accuracy_fault.clone()
+    }
+
+    fn accuracy_limitation(
+        &mut self,
+        fault: crate::accuracy::UnsupportedBehavior,
+        action: &str,
+    ) -> io::Result<()> {
+        self.world.accuracy_limitation(fault, action)
     }
 
     fn executes(&self, opcode: u8) -> bool {

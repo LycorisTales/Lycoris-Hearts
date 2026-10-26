@@ -49,7 +49,27 @@ impl World {
         control: &mut AilmentControl,
         op: AilmentOp,
     ) -> io::Result<()> {
-        let Some(effect) = control.effect.filter(|id| self.actors.get(*id).is_some()) else {
+        let effect = control.effect.filter(|id| self.actors.get(*id).is_some());
+        // Myopia's mosaic filter is the controller's own +0x28 object, not a
+        // part of its effect character +0xC: Process (USA 3B1D80..3B1E34)
+        // builds it without testing +0xC, and SetNeglect (3B1CA8) tests only
+        // +0x28 before the base no-render write.
+        if control.ailment == 8 {
+            match op {
+                AilmentOp::VisualSetup(8) => {
+                    return self.battle_myopia_setup(
+                        assets,
+                        owner,
+                        effect,
+                        control.carried_from_field,
+                        control.neglect,
+                    );
+                }
+                AilmentOp::VisualNeglect(value) => self.battle_myopia_neglect(owner, value),
+                _ => {}
+            }
+        }
+        let Some(effect) = effect else {
             return Ok(());
         };
         match op {
@@ -59,9 +79,6 @@ impl World {
                     .ok_or_else(|| io::Error::other("required battle actor disappeared"))?
                     .render
                     .no_render = value;
-                if control.ailment == 8 {
-                    self.battle_myopia_neglect(owner, value);
-                }
             }
             AilmentOp::VisualSetup(2 | 3) => {
                 if let Some(sync) = self.battle_visual_synchronizer_mut(effect) {
@@ -74,13 +91,6 @@ impl World {
             }
             AilmentOp::VisualSetup(4) => self.battle_fire_position(assets, owner, effect)?,
             AilmentOp::VisualSetup(5) => {} // stonebase01 is consumed by stage2.
-            AilmentOp::VisualSetup(8) => self.battle_myopia_setup(
-                assets,
-                owner,
-                effect,
-                control.carried_from_field,
-                control.neglect,
-            )?,
             AilmentOp::VisualSetup(9) => {
                 if let Some(actor) = self.actors.get(owner) {
                     let mut position = actor.placement.position.as_array();

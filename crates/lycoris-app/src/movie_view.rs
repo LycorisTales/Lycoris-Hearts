@@ -1596,11 +1596,12 @@ impl MovieWorkspace {
                     self.media.diagnostic_line(),
                 ));
                 movie_diagnostic(format!(
-                    "movie output interval epoch={epoch} phase={:?} natural_end={} movie_frames={} event_frames_mixed={} missing_frames={} underrun_chunks={} prime_failures={} device_failures={} device_recoveries={} missing_frames_total={} underrun_chunks_total={}",
+                    "movie output interval epoch={epoch} phase={:?} natural_end={} movie_frames={} event_frames_mixed={} sac_frames_held={} missing_frames={} underrun_chunks={} prime_failures={} device_failures={} device_recoveries={} missing_frames_total={} underrun_chunks_total={}",
                     status.phase,
                     status.phase == MoviePhase::Completed,
                     delta.movie_frames_submitted,
                     delta.event_frames_mixed,
+                    delta.sac_movie_frames_held,
                     delta.device_missing_frames,
                     delta.device_underrun_chunks,
                     delta.movie_prime_failures,

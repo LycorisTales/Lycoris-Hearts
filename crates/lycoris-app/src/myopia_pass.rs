@@ -1,14 +1,17 @@
-//! CMosaicFilterForMyopia consumes the shared native bucket8 filter texture.
+//! CMosaicFilterForMyopia and the character CMosaicEffectRadi filters both
+//! consume the shared native bucket8 filter texture.
 use egui_wgpu::wgpu;
 use lycoris_engine::combat::myopia::MyopiaFrame;
 use std::io;
 
 pub(crate) struct MyopiaPass {
     pipeline: wgpu::RenderPipeline,
+    /// The base CFrameFilter TEST (+0x244 clear): ZTST GEQUAL.
+    depth_pipeline: wgpu::RenderPipeline,
     source_bind: wgpu::BindGroup,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    draws: Vec<std::ops::Range<u32>>,
+    draws: Vec<(std::ops::Range<u32>, bool)>,
     mode: u8,
 }
 impl MyopiaPass {
@@ -56,61 +59,57 @@ impl MyopiaPass {
             ),
         });
         let attributes = wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x2,2=>Float32,3=>Uint32];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("native world-XY Myopia rectangle"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 32,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &attributes,
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: crate::scene_pass::COLOUR_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: crate::scene_pass::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: samples,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let vertices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Myopia retained filter vertices"),
-            size: 128 * lycoris_engine::actors::ACTOR_SLOTS as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let indices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Myopia retained strip kicks"),
-            size: 24 * lycoris_engine::actors::ACTOR_SLOTS as u64,
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let pipeline_for = |compare: wgpu::CompareFunction| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("native world-XY Myopia rectangle"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vertex"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 32,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &attributes,
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fragment"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: crate::scene_pass::COLOUR_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: crate::scene_pass::DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(compare),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        // Myopia's +0x244 TEST is ZTST ALWAYS; the base filter's is GEQUAL,
+        // a forward-depth LessEqual like the scene's.
+        let pipeline = pipeline_for(wgpu::CompareFunction::Always);
+        let depth_pipeline = pipeline_for(wgpu::CompareFunction::LessEqual);
+        let (vertices, indices) = buffers(device, 128 * lycoris_engine::actors::ACTOR_SLOTS as u64);
         Self {
             pipeline,
+            depth_pipeline,
             source_bind,
             vertices,
             indices,
@@ -121,13 +120,19 @@ impl MyopiaPass {
     pub(crate) fn mode(&self) -> u8 {
         self.mode
     }
+    /// Myopia entries first, then the character mosaics, in the order
+    /// [`registration_keys`] lists their admission keys.
     pub(crate) fn prepare(
         &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         camera: &lycoris_render::view::GameCamera,
-        frame: MyopiaFrame,
+        frame: Option<MyopiaFrame>,
+        mosaics: &[lycoris_engine::tail_effects::MosaicDraw],
     ) -> io::Result<()> {
-        if usize::from(frame.extra_count) > frame.extra_intensities.len() {
+        if let Some(frame) = frame
+            && usize::from(frame.extra_count) > frame.extra_intensities.len()
+        {
             return Err(io::Error::other(
                 "Myopia filter count exceeds the source actor pool",
             ));
@@ -135,18 +140,31 @@ impl MyopiaPass {
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
         let mut draws = Vec::new();
-        for (index, intensity) in frame.intensities().enumerate() {
-            let (points, triangles) = geometry(camera, MyopiaFrame::single(intensity), self.mode)?;
+        let mut push = |(points, triangles): (Vec<u8>, Vec<u8>), depth_tested: bool| {
+            let base = (vertices.len() / 32) as u32;
             let start = (indices.len() / 4) as u32;
             vertices.extend(points);
             for word in triangles.chunks_exact(4) {
-                indices.extend(
-                    (u32::from_le_bytes(word.try_into().unwrap()) + index as u32 * 4).to_le_bytes(),
-                );
+                indices.extend((u32::from_le_bytes(word.try_into().unwrap()) + base).to_le_bytes());
             }
-            draws.push(start..(indices.len() / 4) as u32);
+            draws.push((start..(indices.len() / 4) as u32, depth_tested));
+        };
+        for intensity in frame.iter().flat_map(MyopiaFrame::intensities) {
+            push(
+                geometry(camera, MyopiaFrame::single(intensity), self.mode)?,
+                false,
+            );
         }
-        queue.write_buffer(&self.vertices, 0, &vertices);
+        for mosaic in mosaics {
+            push(mosaic_geometry(camera, mosaic, self.mode)?, true);
+        }
+        let needed = vertices.len().max(indices.len()) as u64;
+        if needed > self.vertices.size().min(self.indices.size()) {
+            (self.vertices, self.indices) = buffers(device, needed.next_power_of_two());
+        }
+        if !vertices.is_empty() {
+            queue.write_buffer(&self.vertices, 0, &vertices);
+        }
         if !indices.is_empty() {
             queue.write_buffer(&self.indices, 0, &indices);
         }
@@ -162,11 +180,15 @@ impl MyopiaPass {
         feedback: &wgpu::BindGroup,
         index: usize,
     ) -> io::Result<()> {
-        let draw = self
+        let (draw, depth_tested) = self
             .draws
             .get(index)
             .ok_or_else(|| io::Error::other("Myopia draw index is absent"))?;
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(if *depth_tested {
+            &self.depth_pipeline
+        } else {
+            &self.pipeline
+        });
         pass.set_bind_group(0, &self.source_bind, &[]);
         pass.set_bind_group(1, feedback, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
@@ -174,6 +196,157 @@ impl MyopiaPass {
         pass.draw_indexed(draw.clone(), 0, 0..1);
         Ok(())
     }
+}
+
+fn buffers(device: &wgpu::Device, size: u64) -> (wgpu::Buffer, wgpu::Buffer) {
+    let size = size.max(256);
+    (
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Mosaic filter vertices"),
+            size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Mosaic filter triangles"),
+            size,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
+    )
+}
+
+/// The paint-order keys of [`MyopiaPass::prepare`]'s draws, in draw order.
+pub(crate) fn registration_keys(
+    frame: Option<&MyopiaFrame>,
+    mosaics: &[lycoris_engine::tail_effects::MosaicDraw],
+) -> Vec<u64> {
+    frame
+        .iter()
+        .flat_map(|frame| frame.registrations())
+        .chain(mosaics.iter().map(|mosaic| mosaic.registration))
+        .collect()
+}
+
+/// Myopia's SetMosaicLevel(1) mask, carried in the vertex flags like the
+/// character filters' own level.
+const MYOPIA_MASK: u32 = 0x1f8;
+
+/// `CMosaicFilter::PrepareForRendering` 306080: shape 0 is a fan of the
+/// centre, sixteen `(w sin, h cos)` ring points from InitObject's π/8
+/// precious_sincosf table (normalised by the larger half extent) and a
+/// closing `(0, max)` point; shape 1 is the `±w, ±h` strip. Both lie in the
+/// filter's local XY plane at Run's placement, with the base CFrameFilter
+/// texture scale 1.
+pub(crate) fn mosaic_geometry(
+    camera: &lycoris_render::view::GameCamera,
+    mosaic: &lycoris_engine::tail_effects::MosaicDraw,
+    mode: u8,
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    if !mosaic.intensity.is_finite() || !(0.0..=1.0).contains(&mosaic.intensity) {
+        return Err(io::Error::other(
+            "character mosaic intensity is out of range",
+        ));
+    }
+    let [width, height] = mosaic.half;
+    let points: Vec<[f32; 3]> = if mosaic.shape == 0 {
+        let (x_scale, y_scale, radius) = if height < width {
+            (1.0, height / width, width)
+        } else {
+            (width / height, 1.0, height)
+        };
+        let mut points = vec![[0.0; 3]];
+        for step in 0..16 {
+            let [cosine, sine] =
+                lycoris_assets::trig::precious_sincos(f32::from_bits(0x3ec9_0fdb) * step as f32)?;
+            points.push([radius * sine * x_scale, radius * cosine * y_scale, 0.0]);
+        }
+        points.push([0.0, radius, 0.0]);
+        points
+    } else {
+        vec![
+            [-width, -height, 0.0],
+            [width, -height, 0.0],
+            [-width, height, 0.0],
+            [width, height, 0.0],
+        ]
+    };
+    let triangles: Vec<[u32; 3]> = if mosaic.shape == 0 {
+        (1..17).map(|ring| [0, ring, ring + 1]).collect()
+    } else {
+        vec![[0, 1, 2], [2, 1, 3]]
+    };
+    let alpha = (128.0 * mosaic.intensity).round_ties_even();
+    let flags = u32::from(mosaic.intensity != 1.0)
+        | (u32::from(mode) << 8)
+        | (u32::from(mosaic.mask) << 16);
+    project(
+        camera,
+        mosaic.position,
+        &points,
+        &triangles,
+        1.0,
+        alpha,
+        flags,
+        mode,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project(
+    camera: &lycoris_render::view::GameCamera,
+    position: [f32; 3],
+    points: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    texture_scale: f32,
+    alpha: f32,
+    flags: u32,
+    mode: u8,
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let world = lycoris_engine::dynamics::root_matrix([0.0; 3], position);
+    let screen = lycoris_assets::transform::multiply_rows(&camera.screen_matrix()?, camera.view());
+    let matrix = lycoris_assets::transform::multiply_rows(&screen, &world);
+    let context = lycoris_render::wave_filter::ProjectionContext {
+        aa_size: lycoris_render::overlay::AA_SIZE.map(|value| value as f32),
+        depth_bounds: [camera.placement().depth_3cc, camera.placement().depth_3d0],
+        texture_scale: [texture_scale; 2],
+        capture_mode: mode,
+    };
+    let window = camera.window();
+    let depth = context.depth_bounds;
+    let mut vertices = Vec::with_capacity(points.len() * 32);
+    let mut rejected = vec![false; points.len()];
+    for (index, point) in points.iter().enumerate() {
+        let p = [point[0], point[1], point[2], 1.0];
+        let projected = std::array::from_fn::<_, 4, _>(|row| {
+            ((matrix[row][0] * p[0] + matrix[row][1] * p[1]) + matrix[row][2] * p[2])
+                + matrix[row][3]
+        });
+        let result = lycoris_render::wave_filter::project_vertex(projected, projected, &context)?;
+        rejected[index] = result.rejected;
+        let gs = result.destination_gs;
+        let position = [
+            (gs[0] - window[0]) / (window[2] - window[0]) * 2.0 - 1.0,
+            1.0 - (gs[1] - window[1]) / (window[3] - window[1]) * 2.0,
+            1.0 - (gs[2] - depth[0]) / (depth[1] - depth[0]),
+            1.0,
+        ];
+        vertices.extend(
+            position
+                .into_iter()
+                .chain(result.uv)
+                .chain([alpha])
+                .flat_map(f32::to_le_bytes),
+        );
+        vertices.extend(flags.to_le_bytes());
+    }
+    let mut indices = Vec::with_capacity(triangles.len() * 12);
+    for triangle in triangles {
+        if triangle.iter().all(|index| !rejected[*index as usize]) {
+            indices.extend(triangle.iter().flat_map(|index| index.to_le_bytes()));
+        }
+    }
+    Ok((vertices, indices))
 }
 
 pub(crate) fn geometry(
@@ -194,15 +367,6 @@ pub(crate) fn geometry(
     let distance = camera.screen_scales()[0];
     let point = lycoris_engine::dynamics::transform_point(camera.world(), [0.0, 0.0, distance]);
     // InitObject's PRS is identity; Run translates it without billboard rotation.
-    let world = lycoris_engine::dynamics::root_matrix([0.0; 3], point);
-    let screen = lycoris_assets::transform::multiply_rows(&camera.screen_matrix()?, camera.view());
-    let matrix = lycoris_assets::transform::multiply_rows(&screen, &world);
-    let context = lycoris_render::wave_filter::ProjectionContext {
-        aa_size: lycoris_render::overlay::AA_SIZE.map(|value| value as f32),
-        depth_bounds: [camera.placement().depth_3cc, camera.placement().depth_3d0],
-        texture_scale: [MyopiaFrame::UV_SCALE; 2],
-        capture_mode: mode,
-    };
     let half = MyopiaFrame::HALF_EXTENT;
     let points = [
         [-half, -half, 0.0],
@@ -210,42 +374,18 @@ pub(crate) fn geometry(
         [-half, half, 0.0],
         [half, half, 0.0],
     ];
-    let window = camera.window();
-    let depth = context.depth_bounds;
-    let mut vertices = Vec::with_capacity(128);
-    let mut rejected = [false; 4];
-    for (index, point) in points.into_iter().enumerate() {
-        let p = [point[0], point[1], point[2], 1.0];
-        let projected = std::array::from_fn::<_, 4, _>(|row| {
-            ((matrix[row][0] * p[0] + matrix[row][1] * p[1]) + matrix[row][2] * p[2])
-                + matrix[row][3]
-        });
-        let result = lycoris_render::wave_filter::project_vertex(projected, projected, &context)?;
-        rejected[index] = result.rejected;
-        let gs = result.destination_gs;
-        let position = [
-            (gs[0] - window[0]) / (window[2] - window[0]) * 2.0 - 1.0,
-            1.0 - (gs[1] - window[1]) / (window[3] - window[1]) * 2.0,
-            1.0 - (gs[2] - depth[0]) / (depth[1] - depth[0]),
-            1.0,
-        ];
-        vertices.extend(
-            position
-                .into_iter()
-                .chain(result.uv)
-                .chain([f32::from(frame.alpha())])
-                .flat_map(f32::to_le_bytes),
-        );
-        vertices.extend((u32::from(frame.blended()) | (u32::from(mode) << 8)).to_le_bytes());
-    }
-    let mut indices = Vec::with_capacity(24);
     // Rectangle mode1's triangle-strip ADC history uses the latest3 vertices.
-    for triangle in [[0u32, 1, 2], [2, 1, 3]] {
-        if triangle.iter().all(|index| !rejected[*index as usize]) {
-            indices.extend(triangle.into_iter().flat_map(u32::to_le_bytes));
-        }
-    }
-    Ok((vertices, indices))
+    let flags = u32::from(frame.blended()) | (u32::from(mode) << 8) | (MYOPIA_MASK << 16);
+    project(
+        camera,
+        point,
+        &points,
+        &[[0, 1, 2], [2, 1, 3]],
+        MyopiaFrame::UV_SCALE,
+        f32::from(frame.alpha()),
+        flags,
+        mode,
+    )
 }
 
 #[cfg(test)]

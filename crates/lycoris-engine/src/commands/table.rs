@@ -473,7 +473,7 @@ const ROWS: &[CommandInfo] = &[
         opcode: 0x49,
         name: "landscape_set_position",
         family: CommandFamily::Background,
-        route: CommandRoute::GenericUnowned,
+        route: CommandRoute::GenericWorldOwner,
     },
     CommandInfo {
         opcode: 0x4a,

@@ -364,6 +364,7 @@ fn preparing_worker_with_payload(
         clock: clock(),
         playing: true,
         strict_paused: false,
+        run_recoveries: Default::default(),
         awaiting_preparation: Some(epoch),
         first_picture_policy: FirstPicturePolicy::Unobserved,
         first_picture_armed: false,

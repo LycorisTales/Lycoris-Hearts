@@ -484,3 +484,44 @@ fn native_command_marker_requires_nonleader_hero_and_active_think_target() -> io
     );
     Ok(())
 }
+
+/// Event 32773 script 1 (the battle tutorial's lead-in), its Command 1B words
+/// in order: `(message << 16) | window`. The battle runtime opened the
+/// managers first; the tutorial frames them in, frames them out and ends them.
+#[test]
+fn the_battle_tutorial_window_words_reach_each_battle_manager() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    for window in [0x0E, 0x10, 0x15] {
+        world.battle_window_message(window, 1)?;
+    }
+    for word in [0x000B_000Eu32, 0x000B_0010, 0x000B_0015] {
+        world.battle_window_message((word & 0xffff) as u16, word >> 16)?;
+    }
+    assert_eq!(world.battle.presentation.windows[&0x0E].framing, 1);
+    assert_eq!(world.battle.presentation.windows[&0x10].framing, 1);
+    let tactics = world
+        .battle
+        .presentation
+        .tactics
+        .as_ref()
+        .expect("tactics open");
+    assert!(tactics.framing && tactics.pending_frame);
+    // The later 1B 5 query on 0x15 answers the manager's own result word.
+    let result = world.battle_window_message(0x15, 5)?;
+    assert_eq!(result, world.battle.presentation.tactics_result);
+    for word in [
+        0x000C_0008u32,
+        0x0002_000E,
+        0x000C_0010,
+        0x000C_0015,
+        0x0002_0008,
+        0x0002_0010,
+        0x0002_0015,
+    ] {
+        world.battle_window_message((word & 0xffff) as u16, word >> 16)?;
+    }
+    assert!(world.battle.presentation.windows.is_empty());
+    assert!(world.battle.presentation.tactics.is_none());
+    assert!(world.battle_window_frame().is_none());
+    Ok(())
+}

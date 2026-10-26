@@ -792,6 +792,10 @@ impl SceneParticles {
                 .iter()
                 .map(|source| (source.pack.content_digest.as_str(), source.draws.as_slice())),
         );
+        for source in &self.sources {
+            digest ^= source.persistence_flags_59d.map_or(0x100, u64::from);
+            digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
+        }
         if !self.tails.is_empty() {
             for tail in &self.tails {
                 tail.fold_digest(&mut |word| {
@@ -833,6 +837,11 @@ pub(crate) static PARTICLE_PROBE_FRAME: std::sync::atomic::AtomicU64 =
 pub struct ParticleSourceDraws {
     pub pack: Arc<lycoris_engine::world::MapParticlePack>,
     pub draws: Vec<EngineDraw>,
+    /// Engine +59D from the CRendererObject constructor. PrepareForRendering
+    /// 201E44..201E70 writes bit1 to the packet's FBA_1, so with the ordinary
+    /// MainLoop flag every particle pixel stores alpha >= 128 and
+    /// CPersistence's alpha-LESS-128 capture never takes it.
+    pub persistence_flags_59d: Option<u8>,
 }
 
 /// What one particle content block is a pure function of.
@@ -1130,7 +1139,8 @@ fn build_particle_content(
         // The same two functions every mesh submission uses, so a particle and
         // a record with the same state cannot end up on different pipelines.
         let key = PipelineKey::from_item(&paint, options.backface);
-        let mut flags = key.shader_flags(options.alpha_test);
+        let mut flags = key.shader_flags(options.alpha_test)
+            | framebuffer_alpha_flag(particles.sources[source_index].persistence_flags_59d);
         if draw.shape == particle_draw::ElementShape::Point {
             flags |= 128; // FLAG_PARTICLE_POINT: a GS raster pixel, after projection.
         }
@@ -2330,6 +2340,8 @@ pub struct ScenePass {
 
     bustup_camera_buffer: [wgpu::Buffer; 2],
     bustup_camera_bind: [wgpu::BindGroup; 2],
+    /// The manager list's CLensFlare objects as this content holds them.
+    lens_flares: Vec<materials::LensFlareSource>,
     /// Source-declared object-manager textures. Each target is rendered from
     /// its own camera immediately before the ordinary scene samples it.
     multipass: Vec<MultipassTarget>,
@@ -3157,6 +3169,7 @@ impl ScenePass {
             })
             .collect::<io::Result<Vec<_>>>()?;
         Ok(Self {
+            lens_flares: lights.map_or_else(Vec::new, materials::LightBindings::lens_flare_sources),
             pipelines,
             front_face: front_face(),
             camera_buffer,
@@ -3499,6 +3512,8 @@ impl ScenePass {
         if let Some(prepared) = prepared {
             self.options.polygon_alpha_cap_enabled = prepared.polygon_alpha_cap_enabled;
         }
+        self.lens_flares =
+            lights.map_or_else(Vec::new, materials::LightBindings::lens_flare_sources);
         if packages.len() != self.builds.len() {
             return Err(other(
                 "a content rewrite was handed a different number of packages than the uploaded \
@@ -5760,6 +5775,65 @@ impl ScenePass {
         Ok(state.draws.len())
     }
 
+    /// `MakePaintingListSub` paints lists 0..6 (`+0x43A8`, 1F2660..1F27A8),
+    /// then the unmasked CLightGlare and CLightGlarePrepare (1F27B0..1F2878),
+    /// then the depth-sorted list 7 (`+0x43C4`). Return the first draw of
+    /// list 7 or later.
+    pub(crate) fn light_prepare_boundary(&self) -> io::Result<usize> {
+        let state = self.clip.borrow();
+        for (position, (index, _, _)) in state.draws.iter().enumerate() {
+            let item = self
+                .list
+                .items
+                .get(*index)
+                .ok_or_else(|| other("light prepare boundary names no painted object"))?;
+            if item.bucket >= 7 {
+                return Ok(position);
+            }
+        }
+        Ok(state.draws.len())
+    }
+
+    pub(crate) fn lens_flares(&self) -> &[materials::LensFlareSource] {
+        &self.lens_flares
+    }
+
+    /// CLensFlare::IsTransparent 1DCC80 sets class 9, so it paints in list
+    /// `+0x43CC` (MakePaintingListSub files class n at `+0x43A8 + 4n`),
+    /// unsorted, in creation order. The flares were created with their tree
+    /// and are placed after every other class-9 object, before class 10.
+    pub(crate) fn lens_flare_boundary(&self) -> io::Result<usize> {
+        let state = self.clip.borrow();
+        for (position, (index, _, _)) in state.draws.iter().enumerate() {
+            let item = self
+                .list
+                .items
+                .get(*index)
+                .ok_or_else(|| other("lens flare boundary names no painted object"))?;
+            if item.bucket >= 10 {
+                return Ok(position);
+            }
+        }
+        Ok(state.draws.len())
+    }
+
+    /// CLightFlare paints after the transparent list (`MakePaintingListSub`
+    /// 0x1F2A38), before `CFilterTexture` and the bucket-8 list.
+    pub(crate) fn light_flare_boundary(&self) -> io::Result<usize> {
+        let state = self.clip.borrow();
+        for (position, (index, _, _)) in state.draws.iter().enumerate() {
+            let item = self
+                .list
+                .items
+                .get(*index)
+                .ok_or_else(|| other("light flare boundary names no painted object"))?;
+            if item.bucket >= 8 {
+                return Ok(position);
+            }
+        }
+        Ok(state.draws.len())
+    }
+
     /// Camera Setup programs TEX1_1=0x61 (USA1B55F4..1B5644). Fold the
     /// effective material packets in actual paint order up to CPersistence;
     /// clipping geometry does not remove a preceding GS register packet.
@@ -5841,14 +5915,16 @@ impl ScenePass {
         &self,
         filters: &[crate::wave_filter_pass::FrameFilter<'_>],
     ) -> io::Result<crate::wave_filter_pass::Order> {
-        self.filter_order_impl(filters, None)
+        self.filter_order_impl(filters, &[])
     }
+    /// `mosaics` are the Myopia and character mosaic admission keys in
+    /// `MyopiaPass` draw order.
     pub(crate) fn myopia_filter_order(
         &self,
         filters: &[crate::wave_filter_pass::FrameFilter<'_>],
-        myopia: &lycoris_engine::combat::myopia::MyopiaFrame,
+        mosaics: &[u64],
     ) -> io::Result<crate::wave_filter_pass::Order> {
-        self.filter_order_impl(filters, Some(myopia))
+        self.filter_order_impl(filters, mosaics)
     }
     pub(crate) fn set_registration_order(&self, orders: impl IntoIterator<Item = (u32, u64)>) {
         let mut retained = self.registration_order.borrow_mut();
@@ -5861,7 +5937,7 @@ impl ScenePass {
     fn filter_order_impl(
         &self,
         filters: &[crate::wave_filter_pass::FrameFilter<'_>],
-        myopia: Option<&lycoris_engine::combat::myopia::MyopiaFrame>,
+        mosaics: &[u64],
     ) -> io::Result<crate::wave_filter_pass::Order> {
         let state = self.clip.borrow();
         let registrations = self.registration_order.borrow();
@@ -5892,7 +5968,7 @@ impl ScenePass {
             })
             .collect::<io::Result<Vec<_>>>()?;
         Ok(crate::wave_filter_pass::registered_order(
-            &objects, &filters, myopia,
+            &objects, &filters, mosaics,
         ))
     }
 
@@ -6779,7 +6855,7 @@ struct ReflectRecord {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     world: lycoris_assets::skin::MatrixRows,
-    blocks: Vec<Vec<[u8; 2]>>,
+    blocks: Vec<lycoris_render::reflect::CameraUvBlock>,
     /// Selector 44 replaces alpha after the native lighting shader. Kept
     /// beside Reflect so a draw carrying both updates one vertex block once.
     fresnel: Option<lycoris_render::fresnel::Fresnel>,

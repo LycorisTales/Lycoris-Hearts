@@ -272,6 +272,8 @@ pub struct Actor {
     pub collision_stash: u32,
 
     pub face: FaceState,
+    /// The model's wave modifiers (FSS 0x46/0x47); `None` until asked.
+    pub waves: Option<Box<crate::wave_modifier::WaveRuntime>>,
 
     pub eye_uv_output: Option<crate::head_look::eye::EyeUvOutput>,
 
@@ -1217,6 +1219,7 @@ impl ActorStore {
                     collision_override: false,
                     collision_stash: 0,
                     face: FaceState::default(),
+                    waves: None,
                     eye_uv_output: None,
                     dynamics: None,
                     dynamics_asked: false,

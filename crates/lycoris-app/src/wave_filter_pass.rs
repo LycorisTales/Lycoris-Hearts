@@ -93,12 +93,10 @@ pub(crate) fn order(objects: &[(u8, u32, u32)], filters: &[FrameFilter<'_>]) -> 
 pub(crate) fn registered_order(
     objects: &[(u8, u64, u32)],
     filters: &[(u64, u32)],
-    myopia: Option<&lycoris_engine::combat::myopia::MyopiaFrame>,
+    mosaics: &[u64],
 ) -> Order {
     let mut keys = filters.to_vec();
-    if let Some(frame) = myopia {
-        keys.extend(frame.registrations().map(|serial| (serial, u32::MAX)));
-    }
+    keys.extend(mosaics.iter().map(|serial| (*serial, u32::MAX)));
     let mut order = order_keys(objects, &keys);
     for command in &mut order.after {
         if let Command::Filter(index) = *command {

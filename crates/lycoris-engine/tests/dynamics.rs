@@ -304,6 +304,57 @@ mod engine_derived {
         Ok(())
     }
 
+    /// USA 1BBF9C..1BC388 with CCdcSphere::TestIntersectionLocal 1BA8E0: the
+    /// centre enters the source node's frame and each lane is multiplied by
+    /// `(rl + rc) / divisor`, where the divisor is `sx*rl + rc`, `sy*rl` and
+    /// `sz*rl + delta.z` (the GPR lanes Run's earlier `lq` left behind).
+    #[test]
+    fn a_local_space_link_scales_the_sphere_centre_per_lane() -> io::Result<()> {
+        let channels = [
+            node_at([0., 0., 0.]),
+            node_at([10., 0., 0.]),
+            node_at([5., 0.5, 0.]),
+        ];
+        let skeleton = Skeleton::new(&channels, &[None, Some(0), Some(0)], dynamics::IDENTITY)?;
+        let mut link = string_link(0, 1);
+        link.radius = 1.0;
+        link.scale = [1.0; 3];
+        link.flags = link_flags::COLLISION | link_flags::LOCAL_SPACE;
+        let spec = ManagerSpec {
+            node: 0,
+            blend: 0.,
+            force: [0.; 3],
+            joints: vec![joint(0, true, 1), joint(1, false, 0)],
+            links: vec![link],
+            collisions: vec![ColliderSpec {
+                node: 2,
+                kind: ColliderKind::Sphere { radius: 2.0 },
+                friction: 0.5,
+            }],
+            constraints: Vec::new(),
+            ik_after_collision: false,
+            root: None,
+        };
+        let mut rig = Rig::new(vec![spec], skeleton, None)?;
+        rig.advance(Tick {
+            tick: 1,
+            ..Tick::default()
+        });
+        // y lane: 0.5 * 3 / 1 = 1.5 from the link, inside the reach of 3, so
+        // the tip is pushed away from the sphere (downward) and both joints
+        // take half the friction.
+        close(
+            rig.joint_friction(0, 1)
+                .ok_or_else(|| invalid("no joint"))?,
+            0.25,
+            0.0,
+            "target friction",
+        );
+        let position = joint_position(&rig, 0, 1)?;
+        assert!(position[1] < 0.0, "pushed off the sphere: {position:?}");
+        Ok(())
+    }
+
     #[test]
     fn the_limited_plane_refuses_a_contact_outside_its_window() {
         let origin = [0.0f32, 0., 0.];

@@ -1,6 +1,7 @@
 //! UI-owned eligibility and selected-endpoint fencing. No simulation clock lives here.
 use super::*;
-use lycoris_input_windows::{MotorCapability, MotorOutput};
+use crate::settings_service::SettingsCaller;
+use lycoris_input_windows::MotorOutput;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MotorDomain {
@@ -84,6 +85,75 @@ impl MotorGate {
         self.zeroed = false;
     }
 }
+/// DualSense HD haptics: the selected pad's audio endpoint replaces its HID
+/// rumble report. A failed open (Bluetooth, no endpoint, several pads) is
+/// retried slowly, and output falls back to nothing rather than to rumble,
+/// because rumble reports would disable the haptics the user chose.
+#[derive(Default)]
+pub(super) struct HapticRoute {
+    output: Option<lycoris_input_windows::HapticOutput>,
+    retry_after: Option<std::time::Instant>,
+    pub(super) status: Option<String>,
+}
+impl HapticRoute {
+    const RETRY: std::time::Duration = std::time::Duration::from_secs(3);
+    fn ensure(&mut self) -> bool {
+        if self.output.is_some() {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if self.retry_after.is_some_and(|after| now < after) {
+            return false;
+        }
+        match lycoris_input_windows::HapticOutput::open() {
+            Ok(output) => {
+                // Hand the actuators back from any earlier rumble report.
+                match lycoris_input_windows::arm_dualsense_haptics() {
+                    Ok(armed) => eprintln!("haptics: {} open, {armed} pad(s) armed", output.name),
+                    Err(error) => {
+                        eprintln!("haptics: {} open, arming failed: {error}", output.name)
+                    }
+                }
+                self.status = Some(format!("HD Haptics on {}", output.name));
+                self.output = Some(output);
+                self.retry_after = None;
+                true
+            }
+            Err(error) => {
+                let status = error.to_string();
+                if self.status.as_deref() != Some(status.as_str()) {
+                    eprintln!("haptics: DualSense HD Haptics unavailable: {status}");
+                }
+                self.status = Some(status);
+                self.retry_after = Some(now + Self::RETRY);
+                false
+            }
+        }
+    }
+    fn set(&self, output: MotorOutput, strength: u8) {
+        if let Some(haptics) = &self.output {
+            haptics.set(lycoris_input_windows::haptics::HapticTarget {
+                large: (output.low_frequency >> 8) as u8,
+                small: output.high_frequency != 0,
+                strength: f32::from(strength) / 100.0,
+            });
+        }
+    }
+    fn close(&mut self) {
+        self.output = None;
+        self.retry_after = None;
+    }
+}
+/// CConfigSetVibrationMode::Decide 0x419760 buzzes when On is chosen, inside
+/// the menu (SetConfigVibration's PlayVibration(0, 10, 192, 0) 0x277580).
+/// Host Settings pauses the game, so the host plays that buzz itself and the
+/// close applies the option without repeating it.
+#[derive(Default)]
+pub(super) struct VibrationPreview {
+    last: Option<bool>,
+    until: Option<std::time::Instant>,
+}
+const PREVIEW: std::time::Duration = std::time::Duration::from_micros(166_667);
 fn map_motors(pair: lycoris_engine::vibration::MotorPair) -> MotorOutput {
     MotorOutput {
         low_frequency: u16::from(pair.large) * 257,
@@ -92,6 +162,7 @@ fn map_motors(pair: lycoris_engine::vibration::MotorPair) -> MotorOutput {
 }
 impl Game {
     pub(super) fn stop_motor_output(&mut self, retire: bool) {
+        self.haptics.set(MotorOutput::ZERO, 0);
         if let Some(manager) = &mut self.controllers {
             if let Err(error) = manager.stop_motors() {
                 self.controller_error = Some(error.to_string());
@@ -103,7 +174,65 @@ impl Game {
             self.motor_gate.mute();
         }
     }
+    /// The selected pad is a DualSense and the user chose HD Haptics.
+    fn haptics_selected(&self) -> bool {
+        self.settings.dualsense_feedback == crate::game_settings::DualSenseFeedback::Haptics
+            && self
+                .settings
+                .selected_device
+                .as_ref()
+                .and_then(|id| self.devices.iter().find(|device| &device.id == id))
+                .is_some_and(|device| device.kind == lycoris_input_windows::DeviceKind::DualSense)
+    }
     pub(super) fn sync_motor_output(&mut self) {
+        self.sync_game_motor_output();
+        self.sync_vibration_preview();
+    }
+    fn sync_vibration_preview(&mut self) {
+        let draft = self
+            .settings_session
+            .as_ref()
+            .filter(|_| self.native_vibration_available())
+            .map(|session| session.draft.game.vibration);
+        let now = std::time::Instant::now();
+        if draft == Some(true) && self.vibration_preview.last == Some(false) {
+            self.vibration_preview.until = Some(now + PREVIEW);
+            self.play_preview(MotorOutput {
+                low_frequency: 192 * 257,
+                high_frequency: 0,
+            });
+        }
+        self.vibration_preview.last = draft;
+        if self
+            .vibration_preview
+            .until
+            .is_some_and(|until| now >= until)
+        {
+            self.vibration_preview.until = None;
+            self.play_preview(MotorOutput::ZERO);
+        }
+    }
+    fn play_preview(&mut self, output: MotorOutput) {
+        if self.haptics_selected() && self.haptics.ensure() {
+            self.haptics.set(output, self.settings.haptic_strength);
+        } else if let Some(manager) = &mut self.controllers
+            && manager.motor_capability().rumble()
+            && let Err(error) = manager.set_motors(output)
+        {
+            self.controller_error = Some(error.to_string());
+        }
+    }
+    fn sync_game_motor_output(&mut self) {
+        let haptics_selected = self.haptics_selected();
+        if let Some(manager) = &mut self.controllers {
+            manager.set_hid_rumble(!haptics_selected);
+        }
+        let haptics = if haptics_selected {
+            self.haptics.ensure()
+        } else {
+            self.haptics.close();
+            false
+        };
         let status = self
             .runtime
             .as_ref()
@@ -126,10 +255,11 @@ impl Game {
             && self.deferred_boot_picture.is_empty()
             && self.title_load_menu.is_none()
             && self.field_save_menu.is_none()
-            && self
-                .controllers
-                .as_ref()
-                .is_some_and(|m| m.motor_capability() == MotorCapability::XInputTwoMotor)
+            && (haptics
+                || self
+                    .controllers
+                    .as_ref()
+                    .is_some_and(|m| m.motor_capability().rumble()))
             && status.as_ref().is_some_and(|s| {
                 s.phase == PlaybackPhase::Playing
                     && s.unsupported_pause.is_none()
@@ -143,6 +273,15 @@ impl Game {
         let decision = self
             .motor_gate
             .decide(domain, publication, eligible, revision);
+        if haptics {
+            if decision.zero_first {
+                self.haptics.set(MotorOutput::ZERO, 0);
+            }
+            if let Some(output) = decision.submit {
+                self.haptics.set(output, self.settings.haptic_strength);
+            }
+            return;
+        }
         let Some(manager) = &mut self.controllers else {
             return;
         };
@@ -160,16 +299,31 @@ impl Game {
             self.controller_error = Some(error.to_string());
         }
     }
+    /// CConfigTopMenuWindow (r_InitialSetting.cpp) serves both native
+    /// callers: Camp's ConfigLoop and CTitle::InitialSetting. Its vibration
+    /// row (CConfigSetVibrationMode::Decide 0x419760) is never gated by the
+    /// pad, so a missing motor device only affects output, not the option.
     pub(super) fn native_vibration_available(&self) -> bool {
-        self.camp_settings_request.is_some()
-            && self
-                .runtime
-                .as_ref()
-                .is_some_and(|runtime| runtime.game_status().native_vibration.is_some())
-            && self
+        self.settings_session
+            .as_ref()
+            .is_some_and(|session| session.caller() == SettingsCaller::NewGame)
+            || (self.camp_settings_request.is_some()
+                && self
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.game_status().native_vibration.is_some()))
+    }
+    /// Why HD Haptics are chosen but silent, for the Settings row.
+    pub(super) fn haptics_unavailable(&self) -> Option<&str> {
+        (self.haptics_selected() && self.haptics.output.is_none())
+            .then(|| self.haptics.status.as_deref().unwrap_or("not opened yet"))
+    }
+    pub(super) fn rumble_device_selected(&self) -> bool {
+        (self.haptics_selected() && self.haptics.output.is_some())
+            || self
                 .controllers
                 .as_ref()
-                .is_some_and(|m| m.motor_capability() == MotorCapability::XInputTwoMotor)
+                .is_some_and(|m| m.motor_capability().rumble())
     }
 }
 #[cfg(test)]

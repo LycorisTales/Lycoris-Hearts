@@ -283,6 +283,8 @@ pub enum RunPhase {
     BattleVisuals,
     /// CTailEffectObjectRadi owns the default level9 task (USA2EA0D0).
     CharacterTails,
+    /// CModifierManager's level-11 tasks: wave modifiers' PrepareModifier.
+    Modifiers,
     /// Myopia cure emitter's level12 task continues while the scene is paused.
     BattleVisualTail,
     /// Copy the dynamic presentation inputs into a `TickSnapshot`.
@@ -319,6 +321,7 @@ impl RunPhase {
             | Self::FormationPause
             | Self::BattleVisuals
             | Self::CharacterTails
+            | Self::Modifiers
             | Self::BattleVisualTail => RunStage::ScriptWorld,
             Self::Actors => RunStage::AnimationDynamics,
             Self::Publication => RunStage::Publication,
@@ -327,7 +330,7 @@ impl RunPhase {
 }
 
 /// The Run order, walked by index.
-pub const RUN_ORDER: [RunPhase; 20] = [
+pub const RUN_ORDER: [RunPhase; 21] = [
     RunPhase::Sync,
     RunPhase::BattleScene,
     RunPhase::EquipmentEffects,
@@ -346,6 +349,7 @@ pub const RUN_ORDER: [RunPhase; 20] = [
     RunPhase::FormationPause,
     RunPhase::BattleVisuals,
     RunPhase::CharacterTails,
+    RunPhase::Modifiers,
     RunPhase::BattleVisualTail,
     RunPhase::Publication,
 ];
@@ -577,8 +581,15 @@ impl PreparedEvent {
                     break;
                 };
                 report.commands_walked += 1;
+                // StepProcess (USA 0x2C59D0..0x2C5A54) never tests the count:
+                // stream-reading handlers see the words a short count leaves
+                // out, while the walk still advances by the declared count.
+                let view = command.reading_stream(
+                    script.payload(),
+                    crate::commands::flow::stream_words(command.opcode),
+                );
                 collect(
-                    &command,
+                    &view,
                     &mut dependencies,
                     &mut report,
                     identity.build,
@@ -1017,6 +1028,10 @@ pub struct ActorPresentation {
     pub dynamics_applied: usize,
     /// The last request each face sub-system received.
     pub face: FaceState,
+    /// The model's wave modifier grids, as this Run's Apply writes them.
+    pub waves: Vec<crate::wave_modifier::WavePresentation>,
+    /// The model's CLensFlare elements, with their MakeFlare streaks.
+    pub lens_flares: Arc<[crate::lens_flare::LensFlarePresentation]>,
 
     pub palette_morph: lycoris_formats::palette_morph::LiveParameters,
 
@@ -1683,6 +1698,12 @@ pub struct MapPresentation {
     /// Per-object colour RGB, visibility and scale left by the background
     /// CAutoRateManager's named records; alpha is in `object_display`.
     pub object_rates: Vec<crate::world::map_display::ObjectRate>,
+    /// Palette-morph fields the background manager's named records wrote.
+    pub palette_morphs: Vec<NodePaletteMorphPresentation>,
+    /// The map tree's wave modifier grids, as this Run's Apply writes them.
+    pub waves: Vec<crate::wave_modifier::WavePresentation>,
+    /// The map tree's CLensFlare elements, with their MakeFlare streaks.
+    pub lens_flares: Arc<[crate::lens_flare::LensFlarePresentation]>,
     pub object_animation: crate::world::map_object_animation::State,
 
     pub environment_colour: Option<u32>,
@@ -1691,6 +1712,8 @@ pub struct MapPresentation {
     /// Whether the event still owns the colour; a released animation leaves
     /// its last word installed only until a map day channel writes again.
     pub environment_colour_animation_active: bool,
+    /// ObjectManager +0x4470/+0x4474 (CLightGlare/CLightFlare) +0xA0..+0xAF.
+    pub light_filters: crate::world::background_environment::LightSnapshot,
     pub visibility: crate::background::BackgroundVisibility,
 
     pub landscape_visibility: crate::background::LandscapeVisibility,
@@ -1836,6 +1859,8 @@ pub struct TickSnapshot {
     pub dissolve: Option<crate::fade::DissolveFrame>,
     pub battle_in: Option<crate::combat::presentation::BattleInFrame>,
     pub myopia: Option<crate::combat::myopia::MyopiaFrame>,
+    /// Character mosaic filters (Command37 family 2) ready to draw.
+    pub mosaics: Vec<crate::tail_effects::MosaicDraw>,
     pub battle_windows: Option<crate::combat::window_frame::BattleWindowFrame>,
     pub script_sprites: Vec<crate::script_sprites::PublishedSprite>,
     /// What the Particles stage produced this Run.
@@ -2177,6 +2202,14 @@ impl TickSnapshot {
                 word(value.to_bits());
             }
 
+            for wave in &actor.waves {
+                word(0x4600_0000);
+                wave.fold_digest(&mut word);
+            }
+            for flare in actor.lens_flares.iter() {
+                word(0x1e00_0000);
+                flare.fold_digest(&mut word);
+            }
             if !actor.palette_morph.is_empty() {
                 word(actor.palette_morph.entries().len() as u32);
                 for (index, quantised) in actor.palette_morph.entries() {
@@ -2550,6 +2583,19 @@ impl TickSnapshot {
                 word(lane.to_bits());
             }
         }
+        for wave in &self.map.waves {
+            word(0x4600_0000);
+            wave.fold_digest(&mut word);
+        }
+        for flare in self.map.lens_flares.iter() {
+            word(0x1e00_0000);
+            flare.fold_digest(&mut word);
+        }
+        for row in &self.map.palette_morphs {
+            word(0x4d02_0000 | row.mesh.node as u32);
+            word(row.record_offset as u32);
+            word(row.value.to_bits());
+        }
         for op in self.map.visibility.ops() {
             word(u32::from(op.slot));
             word(op.value.to_bits());
@@ -2560,9 +2606,23 @@ impl TickSnapshot {
                 word(u32::from_le_bytes(bytes));
             }
         }
+        for op in self.map.visibility.light_shadows() {
+            word(0x47_0000 | u32::from(op.value));
+            for chunk in op.prefix().chunks(4) {
+                let mut bytes = [0; 4];
+                bytes[..chunk.len()].copy_from_slice(chunk);
+                word(u32::from_le_bytes(bytes));
+            }
+        }
         for op in self.map.landscape_visibility.ops() {
             word(u32::from(op.slot) | (u32::from(op.kind) << 8) | (u32::from(op.id) << 16));
             word(u32::from(op.hidden));
+        }
+        for op in self.map.landscape_visibility.positions() {
+            word(u32::from(op.slot) | (u32::from(op.kind) << 8) | (u32::from(op.id) << 16));
+            for bits in op.position_bits {
+                word(bits);
+            }
         }
         word(0x4247_5031);
         word(self.map.background_owner.is_some() as u32);
@@ -4811,6 +4871,286 @@ impl PlaybackSession {
         }
     }
 
+    /// One gameplay task's Run. Preview keeps playing past a task this port
+    /// cannot finish ([`Self::recover_phase`]); the Run loop itself owns Sync,
+    /// Script, Sound and Publication.
+    fn run_gameplay_phase(
+        &mut self,
+        phase: RunPhase,
+        sync: f32,
+        session_field: bool,
+    ) -> io::Result<()> {
+        match phase {
+            RunPhase::BattleScene => {
+                self.world.run_title_mode()?;
+                if !self.world.native_reset_active() {
+                    self.world.run_battle_scene(
+                        self.assets.as_mut(),
+                        &mut self.interpreter,
+                        sync,
+                    )?;
+                }
+            }
+            RunPhase::EquipmentEffects => {
+                // Native global level2 SE task comes after Scene but before
+                // Script/actors. Its own gate still performs cleanup during
+                // pause, so this phase remains in the outer loop.
+                self.world.battle_tick_effects(
+                    self.assets.as_mut(),
+                    &mut self.interpreter,
+                    sync,
+                )?;
+                if let Some(seed) = self.world.session_seed.as_ref() {
+                    self.interpreter.values.global[52] = seed.state.global_values[52];
+                    self.interpreter.flags.set(914, seed.state.flags.get(914));
+                }
+            }
+            RunPhase::Background => {
+                #[cfg(feature = "step2-debug")]
+                self.world.debug_menu_latch_field_step();
+                self.world
+                    .run_time_transition_scripts(&mut self.interpreter, self.assets.as_mut())?;
+
+                self.world.map_script_running = self.interpreter.script_running(
+                    crate::world::map_change::MAP_SCRIPT_MODE,
+                    crate::world::map_change::MAP_SCRIPT_NUMBER,
+                );
+                let detach_state = self.world.map.transition.map(|transition| transition.state);
+                {
+                    let Self {
+                        world,
+                        assets,
+                        interpreter,
+                        ..
+                    } = self;
+                    world.run_background_with_scripts(assets.as_mut(), sync, Some(interpreter))?;
+                }
+
+                if detach_state == Some(4)
+                    && self.world.map.transition.map(|transition| transition.state) != Some(4)
+                {
+                    self.world
+                        .pending_script_starts
+                        .retain(|start| start.mode != crate::world::map_change::MAP_SCRIPT_MODE);
+                    let Self {
+                        interpreter,
+                        world,
+                        assets,
+                        ..
+                    } = self;
+                    let mut host = WorldHost {
+                        world,
+                        assets: assets.as_mut(),
+                    };
+                    interpreter.stop_mode(&mut host, crate::world::map_change::MAP_SCRIPT_MODE)?;
+                }
+
+                self.drain_pending_script_starts()?;
+            }
+            RunPhase::Actors => {
+                self.world.battle.pad = self.field_pad;
+                {
+                    let Self {
+                        world,
+                        assets,
+                        interpreter,
+                        ..
+                    } = self;
+                    if session_field && !world.battle.active() {
+                        // Derive script ownership before the actor manager consumes it.
+                        world.refresh_person_script_ownership(interpreter);
+                        world.sync_session_seed(&interpreter.flags, interpreter.values.global);
+                    } else if !world.battle.active()
+                        && (world.persons.requested_refresh || world.persons.rebuild_stage != 0)
+                    {
+                        crate::person::run_selection(world, assets.as_mut(), interpreter)?;
+                    }
+                    world.run_actors_with_scripts(assets.as_mut(), sync, Some(interpreter))?;
+                }
+                // Collision's immediate map starts precede CGame's pad control.
+                self.drain_pending_script_starts()?;
+            }
+            RunPhase::Camera => {
+                let Self { world, assets, .. } = self;
+                if !world.time_transition_camera_halted() {
+                    world.run_camera(assets.as_mut(), sync)?;
+                }
+                #[cfg(feature = "step2-debug")]
+                world.publish_debug_camera_output(sync)?;
+                world.update_spatial_audio(assets.as_mut())?;
+            }
+            RunPhase::PrimitiveAnimation => {
+                self.world.script_sprites.run(sync)?;
+                self.world.run_battle_presentation_primitives(sync)?;
+            }
+            RunPhase::Message => {
+                let Self {
+                    world,
+                    assets,
+                    interpreter,
+                    ..
+                } = self;
+                world.run_message_with_interpreter(assets.as_mut(), sync, interpreter)?;
+                world.run_battle_countdown_window(assets.as_mut(), interpreter)?;
+                world.run_battle_tactics_window(
+                    assets.as_mut(),
+                    world.battle.pad,
+                    sync,
+                    interpreter,
+                )?;
+                world.run_battle_results_window(
+                    assets.as_mut(),
+                    world.battle.pad,
+                    sync,
+                    interpreter,
+                )?;
+                world.run_battle_presentation_windows_with_assets(assets.as_mut(), sync)?;
+
+                world.run_experience(assets.as_mut(), sync)?;
+            }
+            RunPhase::Fade => {
+                self.world
+                    .run_battle_presentation_fade(sync, &mut self.interpreter.random)?;
+            }
+            RunPhase::ModelResources => self
+                .world
+                .run_shared_model_resources(self.assets.as_mut())?,
+            RunPhase::BattleMain => {
+                if !self.world.native_reset_active() {
+                    self.world.run_battle_main(
+                        self.assets.as_mut(),
+                        &mut self.interpreter,
+                        sync,
+                    )?;
+                }
+            }
+            RunPhase::FieldControl => {
+                {
+                    let Self {
+                        world,
+                        assets,
+                        interpreter,
+                        ..
+                    } = self;
+                    let field_starting = world.battle_field_starting();
+                    if world.battle.field_boot.is_some() {
+                        world.run_battle_field_return(assets.as_mut(), interpreter)?;
+                    }
+                    // USA GameTaskWatcher2B5174..5190 inserts CGame after
+                    // SceneAfter. In particular, Collision's map script gets
+                    // the Circle edge before CheckAround can start an NPC.
+                    if (session_field || world.field_active)
+                        && !world.battle.active()
+                        && !world.native_reset_active()
+                        && !field_starting
+                    {
+                        #[cfg(feature = "step2-debug")]
+                        world.poll_debug_map_change();
+                        world.refresh_person_script_ownership(interpreter);
+                        world.sync_session_seed(&interpreter.flags, interpreter.values.global);
+
+                        world.run_field_control(
+                            assets.as_mut(),
+                            sync,
+                            self.field_pad,
+                            interpreter,
+                        )?;
+                        world.run_hero_speed_smoke(sync, interpreter)?;
+                        world.refresh_person_script_ownership(interpreter);
+                        crate::person::run(world, assets.as_mut(), interpreter)?;
+                        world.sync_session_seed(&interpreter.flags, interpreter.values.global);
+                    }
+                    if (session_field || world.field_active)
+                        && !world.battle.active()
+                        && !field_starting
+                    {
+                        let hero = u32::from(world.policy.current_character);
+                        if let Some(player) = world.actors.find_any_variant(hero) {
+                            world.run_field_transition(
+                                assets.as_mut(),
+                                player,
+                                hero,
+                                |world, assets, condition| {
+                                    let mut host = WorldHost { world, assets };
+                                    let result = interpreter.field_condition(
+                                        &mut host,
+                                        condition.id,
+                                        condition.operand,
+                                    );
+                                    if let Some(diagnostic) = result.diagnostic {
+                                        return Err(io::Error::other(format!(
+                                            "field exit condition unavailable: {}",
+                                            diagnostic.message
+                                        )));
+                                    }
+                                    Ok(result.result)
+                                },
+                            )?;
+                        }
+                        for (flag, value) in std::mem::take(&mut world.field_transition_flags) {
+                            interpreter.flags.set(flag, value);
+                        }
+                    }
+                }
+                self.drain_pending_script_starts()?;
+            }
+            RunPhase::Vibration => self.world.run_vibration(sync, self.interpreter.tick())?,
+            RunPhase::FormationPause => self.world.battle_formation_pause_run(sync)?,
+            RunPhase::BattleVisuals => {
+                self.world
+                    .battle_run_visual_synchronizers(self.assets.as_mut())?;
+                self.world.battle_run_hitmark_rotation_tasks(
+                    self.assets.as_mut(),
+                    &mut self.interpreter.random,
+                )?;
+                self.world
+                    .battle_run_ailment_visual_tasks(self.assets.as_mut(), sync)?;
+                self.world
+                    .battle_myopia_mosaic_run(self.world.in_game_pause.last_mask != 0);
+            }
+            RunPhase::CharacterTails => self.world.run_character_tails(self.assets.as_mut())?,
+            RunPhase::Modifiers => self.world.run_wave_modifiers(
+                self.assets.as_mut(),
+                sync,
+                &mut self.interpreter.random,
+            )?,
+            RunPhase::BattleVisualTail => self.world.battle_myopia_cure_run()?,
+            RunPhase::Sync | RunPhase::Script | RunPhase::Sound | RunPhase::Publication => {}
+        }
+        Ok(())
+    }
+
+    /// Whether Preview keeps playing past this failure. Waits and
+    /// cancellations are control flow, not failures.
+    fn preview_recovers(&self, error: &io::Error) -> bool {
+        self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Preview
+            && !matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            )
+    }
+
+    /// Preview keeps playing past a gameplay task this port cannot finish:
+    /// the rest of that task's Run is skipped, the failure is logged (and
+    /// shown as a notice), and the Run continues with the next phase. Strict
+    /// stops, as before.
+    fn recover_phase(&mut self, phase: RunPhase, result: io::Result<()>) -> io::Result<()> {
+        let error = match result {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if !self.preview_recovers(&error) {
+            return Err(error);
+        }
+        let fault = crate::accuracy::UnsupportedBehavior::new(
+            "RC02",
+            format!("{phase:?} phase: {error}"),
+            self.world.tick(),
+        );
+        self.world
+            .accuracy_limitation(fault, "rest of the phase skipped for this Run")
+    }
+
     fn run_once_inner(&mut self) -> io::Result<(RunOutcome, RunTimings)> {
         if matches!(self.state, SessionState::Closed | SessionState::Failed) {
             return Err(io::Error::new(
@@ -5548,6 +5888,7 @@ impl PlaybackSession {
                     } else {
                         self.world.fill_camp_technique_costs(self.assets.as_mut())?;
                         self.world.fill_map_camp_points(self.assets.as_mut())?;
+                        self.world.load_camp_book(self.assets.as_mut())?;
                         self.world.prepare_camp_equipment_return_with_scripts(
                             self.assets.as_mut(),
                             Some(&mut self.interpreter),
@@ -5581,30 +5922,6 @@ impl PlaybackSession {
                             .advance_world_clock_gated(sync, &self.interpreter.flags);
                     }
                 }
-                RunPhase::BattleScene => {
-                    self.world.run_title_mode()?;
-                    if !self.world.native_reset_active() {
-                        self.world.run_battle_scene(
-                            self.assets.as_mut(),
-                            &mut self.interpreter,
-                            sync,
-                        )?;
-                    }
-                }
-                RunPhase::EquipmentEffects => {
-                    // Native global level2 SE task comes after Scene but before
-                    // Script/actors. Its own gate still performs cleanup during
-                    // pause, so this phase remains in the outer loop.
-                    self.world.battle_tick_effects(
-                        self.assets.as_mut(),
-                        &mut self.interpreter,
-                        sync,
-                    )?;
-                    if let Some(seed) = self.world.session_seed.as_ref() {
-                        self.interpreter.values.global[52] = seed.state.global_values[52];
-                        self.interpreter.flags.set(914, seed.state.flags.get(914));
-                    }
-                }
                 RunPhase::Script => {
                     let Self {
                         interpreter,
@@ -5619,10 +5936,19 @@ impl PlaybackSession {
                     report = match interpreter.run(&mut host) {
                         Ok(report) => report,
                         Err(error) => {
-                            if error.kind() != io::ErrorKind::Unsupported {
-                                self.state = SessionState::Failed;
+                            if !self.preview_recovers(&error) {
+                                if error.kind() != io::ErrorKind::Unsupported {
+                                    self.state = SessionState::Failed;
+                                }
+                                return Err(error);
                             }
-                            return Err(error);
+                            // Preview: the slots that ran keep their effects and the
+                            // rest of the frame still runs.
+                            self.recover_phase(RunPhase::Script, Err(error))?;
+                            RunReport {
+                                tick: self.interpreter.tick(),
+                                ..RunReport::default()
+                            }
                         }
                     };
 
@@ -5637,217 +5963,7 @@ impl PlaybackSession {
                     self.world.pending_event_values = parked;
                     self.world.pending_event_values.clear();
                 }
-                RunPhase::Background => {
-                    #[cfg(feature = "step2-debug")]
-                    self.world.debug_menu_latch_field_step();
-                    self.world
-                        .run_time_transition_scripts(&mut self.interpreter, self.assets.as_mut())?;
-
-                    self.world.map_script_running = self.interpreter.script_running(
-                        crate::world::map_change::MAP_SCRIPT_MODE,
-                        crate::world::map_change::MAP_SCRIPT_NUMBER,
-                    );
-                    let detach_state = self.world.map.transition.map(|transition| transition.state);
-                    {
-                        let Self {
-                            world,
-                            assets,
-                            interpreter,
-                            ..
-                        } = self;
-                        world.run_background_with_scripts(
-                            assets.as_mut(),
-                            sync,
-                            Some(interpreter),
-                        )?;
-                    }
-
-                    if detach_state == Some(4)
-                        && self.world.map.transition.map(|transition| transition.state) != Some(4)
-                    {
-                        self.world.pending_script_starts.retain(|start| {
-                            start.mode != crate::world::map_change::MAP_SCRIPT_MODE
-                        });
-                        let Self {
-                            interpreter,
-                            world,
-                            assets,
-                            ..
-                        } = self;
-                        let mut host = WorldHost {
-                            world,
-                            assets: assets.as_mut(),
-                        };
-                        interpreter
-                            .stop_mode(&mut host, crate::world::map_change::MAP_SCRIPT_MODE)?;
-                    }
-
-                    self.drain_pending_script_starts()?;
-                }
-                RunPhase::Actors => {
-                    self.world.battle.pad = self.field_pad;
-                    {
-                        let Self {
-                            world,
-                            assets,
-                            interpreter,
-                            ..
-                        } = self;
-                        if session_field && !world.battle.active() {
-                            // Derive script ownership before the actor manager consumes it.
-                            world.refresh_person_script_ownership(interpreter);
-                            world.sync_session_seed(&interpreter.flags, interpreter.values.global);
-                        } else if !world.battle.active()
-                            && (world.persons.requested_refresh || world.persons.rebuild_stage != 0)
-                        {
-                            crate::person::run_selection(world, assets.as_mut(), interpreter)?;
-                        }
-                        world.run_actors_with_scripts(assets.as_mut(), sync, Some(interpreter))?;
-                    }
-                    // Collision's immediate map starts precede CGame's pad control.
-                    self.drain_pending_script_starts()?;
-                }
-                RunPhase::Camera => {
-                    let Self { world, assets, .. } = self;
-                    if !world.time_transition_camera_halted() {
-                        world.run_camera(assets.as_mut(), sync)?;
-                    }
-                    #[cfg(feature = "step2-debug")]
-                    world.publish_debug_camera_output(sync)?;
-                    world.update_spatial_audio(assets.as_mut())?;
-                }
-                RunPhase::PrimitiveAnimation => {
-                    self.world.script_sprites.run(sync)?;
-                    self.world.run_battle_presentation_primitives(sync)?;
-                }
-                RunPhase::Message => {
-                    let Self {
-                        world,
-                        assets,
-                        interpreter,
-                        ..
-                    } = self;
-                    world.run_message_with_interpreter(assets.as_mut(), sync, interpreter)?;
-                    world.run_battle_countdown_window(assets.as_mut(), interpreter)?;
-                    world.run_battle_tactics_window(
-                        assets.as_mut(),
-                        world.battle.pad,
-                        sync,
-                        interpreter,
-                    )?;
-                    world.run_battle_results_window(
-                        assets.as_mut(),
-                        world.battle.pad,
-                        sync,
-                        interpreter,
-                    )?;
-                    world.run_battle_presentation_windows_with_assets(assets.as_mut(), sync)?;
-
-                    world.run_experience(assets.as_mut(), sync)?;
-                }
-                RunPhase::Fade => {
-                    self.world
-                        .run_battle_presentation_fade(sync, &mut self.interpreter.random)?;
-                }
                 RunPhase::Sound => self.run_native_bgm_sound(sync)?,
-                RunPhase::ModelResources => self
-                    .world
-                    .run_shared_model_resources(self.assets.as_mut())?,
-                RunPhase::BattleMain => {
-                    if !self.world.native_reset_active() {
-                        self.world.run_battle_main(
-                            self.assets.as_mut(),
-                            &mut self.interpreter,
-                            sync,
-                        )?;
-                    }
-                }
-                RunPhase::FieldControl => {
-                    {
-                        let Self {
-                            world,
-                            assets,
-                            interpreter,
-                            ..
-                        } = self;
-                        let field_starting = world.battle_field_starting();
-                        if world.battle.field_boot.is_some() {
-                            world.run_battle_field_return(assets.as_mut(), interpreter)?;
-                        }
-                        // USA GameTaskWatcher2B5174..5190 inserts CGame after
-                        // SceneAfter. In particular, Collision's map script gets
-                        // the Circle edge before CheckAround can start an NPC.
-                        if (session_field || world.field_active)
-                            && !world.battle.active()
-                            && !world.native_reset_active()
-                            && !field_starting
-                        {
-                            #[cfg(feature = "step2-debug")]
-                            world.poll_debug_map_change();
-                            world.refresh_person_script_ownership(interpreter);
-                            world.sync_session_seed(&interpreter.flags, interpreter.values.global);
-
-                            world.run_field_control(
-                                assets.as_mut(),
-                                sync,
-                                self.field_pad,
-                                interpreter,
-                            )?;
-                            world.run_hero_speed_smoke(sync, interpreter)?;
-                            world.refresh_person_script_ownership(interpreter);
-                            crate::person::run(world, assets.as_mut(), interpreter)?;
-                            world.sync_session_seed(&interpreter.flags, interpreter.values.global);
-                        }
-                        if (session_field || world.field_active)
-                            && !world.battle.active()
-                            && !field_starting
-                        {
-                            let hero = u32::from(world.policy.current_character);
-                            if let Some(player) = world.actors.find_any_variant(hero) {
-                                world.run_field_transition(
-                                    assets.as_mut(),
-                                    player,
-                                    hero,
-                                    |world, assets, condition| {
-                                        let mut host = WorldHost { world, assets };
-                                        let result = interpreter.field_condition(
-                                            &mut host,
-                                            condition.id,
-                                            condition.operand,
-                                        );
-                                        if let Some(diagnostic) = result.diagnostic {
-                                            return Err(io::Error::other(format!(
-                                                "field exit condition unavailable: {}",
-                                                diagnostic.message
-                                            )));
-                                        }
-                                        Ok(result.result)
-                                    },
-                                )?;
-                            }
-                            for (flag, value) in std::mem::take(&mut world.field_transition_flags) {
-                                interpreter.flags.set(flag, value);
-                            }
-                        }
-                    }
-                    self.drain_pending_script_starts()?;
-                }
-                RunPhase::Vibration => self.world.run_vibration(sync, self.interpreter.tick())?,
-                RunPhase::FormationPause => self.world.battle_formation_pause_run(sync)?,
-                RunPhase::BattleVisuals => {
-                    self.world
-                        .battle_run_visual_synchronizers(self.assets.as_mut())?;
-                    self.world.battle_run_hitmark_rotation_tasks(
-                        self.assets.as_mut(),
-                        &mut self.interpreter.random,
-                    )?;
-                    self.world
-                        .battle_run_ailment_visual_tasks(self.assets.as_mut(), sync)?;
-                    self.world
-                        .battle_myopia_mosaic_run(self.world.in_game_pause.last_mask != 0);
-                }
-                RunPhase::CharacterTails => self.world.run_character_tails(self.assets.as_mut())?,
-                RunPhase::BattleVisualTail => self.world.battle_myopia_cure_run()?,
                 RunPhase::Publication => {
                     if let Some(reset_step) = self
                         .world
@@ -6026,6 +6142,12 @@ impl PlaybackSession {
                     if let Some(probe) = &mut publication_probe {
                         probe.mark(11);
                     }
+                }
+                // Every other phase is a gameplay task; it must stay the last
+                // arm so it never shadows the ones above.
+                gameplay => {
+                    let result = self.run_gameplay_phase(gameplay, sync, session_field);
+                    self.recover_phase(gameplay, result)?;
                 }
             }
             if let Some(fault) = &self.world.accuracy_fault {
@@ -6438,6 +6560,9 @@ impl PlaybackSession {
                 root_position_before_animation: self.world.map.root_position_before_animation(),
                 object_display: self.world.map.object_display.alphas(),
                 object_rates: self.world.map.object_display.object_rates(),
+                palette_morphs: self.world.map.object_display.palette_rows(),
+                waves: self.world.map.object_display.wave_rows(),
+                lens_flares: self.world.map.object_display.lens_flare_rows(),
                 object_animation: self.world.map.object_animation.clone(),
                 environment_colour: self.world.map.environment_colour,
                 ambient: self.world.map.environment.manager_colour(),
@@ -6447,6 +6572,7 @@ impl PlaybackSession {
                     .system
                     .fog_colour_anim()
                     .is_some(),
+                light_filters: self.world.map.environment.lights,
                 visibility: self.world.map.visibility.clone(),
                 landscape_visibility: self.world.map.landscape_visibility.clone(),
                 field_landscape_digest: crate::world::field_landscape::digest(
@@ -6476,6 +6602,7 @@ impl PlaybackSession {
             dissolve: self.world.dissolve_frame,
             battle_in: self.world.battle.presentation.battle_in_frame(),
             myopia: self.world.battle_myopia_frame(),
+            mosaics: self.world.tails.mosaic_draws.clone(),
             battle_windows: self.world.battle_window_frame(),
             script_sprites: self.world.script_sprites.published(),
             particles: particle_state.0,
@@ -7183,6 +7310,14 @@ fn presentation(
             dynamics_overrides: actor.dynamics_overrides,
             dynamics_applied: actor.dynamics_applied,
             face: actor.face,
+            waves: actor
+                .waves
+                .as_ref()
+                .map_or_else(Vec::new, |waves| waves.rows()),
+            lens_flares: actor
+                .waves
+                .as_ref()
+                .map_or_else(|| Arc::from([]), |waves| Arc::clone(&waves.lens_flares)),
             palette_morph: {
                 let mut live = lycoris_formats::palette_morph::LiveParameters::default();
                 if !actor.animation.texture_modifiers.installed() {

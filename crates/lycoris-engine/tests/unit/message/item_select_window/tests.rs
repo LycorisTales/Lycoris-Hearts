@@ -282,3 +282,42 @@ fn shop_list_repeats_held_shoulders_and_runs_cross_before_the_page() {
     assert!(detail.detail.is_some());
     assert_eq!(page(&mut detail, None, (0, R2)), (0, 2));
 }
+
+#[test]
+fn present_list_square_opens_a_silent_closing_detail() {
+    use crate::pad::{CROSS, SQUARE};
+    let open = |subtype: u8| {
+        let mut window = ItemSelectWindow::default();
+        window.set_parameter(Some(&WindowParam::ItemSelect {
+            character_a: 1,
+            character_b: 48,
+            field_08: subtype,
+            field_09: 0,
+        }));
+        window.set_session(&[row(42, 5), row(43, 5)], 0);
+        window.send(11);
+        window.run(COMMON_TRANSITION_FRAMES, None);
+        window.take_sounds();
+        window
+    };
+    // CPresentItemList::OnPush 39A718: Square opens CPresentDtlCmtWindow.
+    let mut present = open(7);
+    assert!(present.run_with_pads(1.0, None, SQUARE, SQUARE));
+    assert_eq!(present.detail.map(|detail| detail.item), Some(42));
+    assert_eq!(present.take_sounds(), vec![ItemSelectSound::Decide]);
+    // 39A910: Cross closes it with no sound and never reaches the list.
+    present.run_with_pads(1.0, Some(WindowInput::Confirm), CROSS, CROSS);
+    assert!(present.detail.is_none());
+    assert_eq!(present.detail_exit.map(|detail| detail.item), Some(42));
+    assert!(present.take_sounds().is_empty());
+    assert_eq!(present.focus, ItemSelectFocus::List);
+
+    // Window type 6 has no detail for its first row.
+    let mut gramophone = open(6);
+    gramophone.run_with_pads(1.0, None, SQUARE, SQUARE);
+    assert!(gramophone.detail.is_none());
+    gramophone.cursor = 1;
+    gramophone.run_with_pads(1.0, None, SQUARE, SQUARE);
+    // Subtype 6 lists an empty first row, so the first item is row 1.
+    assert_eq!(gramophone.detail.map(|detail| detail.item), Some(42));
+}

@@ -3893,6 +3893,10 @@ impl World {
                         })?;
                         self.battle_revive_effect(assets, target, interpreter)?;
                     }
+                    EffectCommand::Analyze { target } => {
+                        // Window 4 Start stops a showing banter script (3BD1C0).
+                        self.battle_analyze_effect(assets, runtime.interpreter(), target)?;
+                    }
                     EffectCommand::PersonForm { target, form } => {
                         self.battle_person_form(assets, target, form, runtime.random())?;
                     }
@@ -5935,7 +5939,16 @@ impl World {
                 .runtime
                 .as_ref()
                 .is_some_and(|r| r.phase() == crate::combat::runtime::BattlePhase::BattleLoop),
-            during_setup,
+            // QueerState BtlStart (USA 2E9B90..2E9D34) derives MakeQueerControl's
+            // flag from task4's state, whatever path executed the element.
+            // Attach2's SetQueerState (order ailment, ambush Confusion) runs in
+            // AttachPartyStart/AttachEtcStart, so its onset is silent.
+            during_setup: during_setup
+                || self
+                    .battle
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|r| r.phase().is_battle_setup_state()),
         }
     }
     fn battle_hero(&self) -> u32 {

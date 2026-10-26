@@ -165,6 +165,12 @@ impl AutoRateModelLayout {
         if length == 0 && inverse {
             return Ok(Vec::new());
         }
+        // 270440: a NULL/empty name walks every entry without recursing.
+        let flags = if length == 0 {
+            flags & !0x0200_0000
+        } else {
+            flags
+        };
         let mut selected = Vec::new();
         for (index, node) in self.nodes.iter().enumerate() {
             // Named overload skips nonzero entry byte and source types outside

@@ -177,6 +177,30 @@ fn successful_contact_is_consumed_once_and_empty_space_keeps_authored_window() -
         world.pending_script_starts.is_empty(),
         "same contact cannot dispatch twice"
     );
+    assert_eq!(
+        world.vibration.player.state,
+        crate::vibration::VibState::Stopped,
+        "empty space and land events play no kick rumble"
+    );
+    // CheckKickWall/CheckKickChara: PlayVibration(0, 10, 200, 0) follows
+    // PlayEffectKick even when the effect itself creates nothing.
+    world.play_field_kick_contact(&mut assets, hero, 1, None)?;
+    assert_eq!(
+        world.vibration.player.state,
+        crate::vibration::VibState::Playing
+    );
+    assert_eq!(
+        world.vibration.player.direct_words,
+        [200, (10 << 16) | 0x8000_0000, 0]
+    );
+    world.vibration = Default::default();
+    world.vibration.player.initialized = false;
+    world.play_field_kick_contact(&mut assets, hero, 1, None)?;
+    assert_eq!(
+        world.vibration.player.state,
+        crate::vibration::VibState::Stopped,
+        "an uninitialized player (+0x34) ignores PlayVibration"
+    );
     Ok(())
 }
 

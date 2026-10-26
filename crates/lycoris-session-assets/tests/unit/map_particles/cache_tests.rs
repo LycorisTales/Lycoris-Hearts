@@ -3,15 +3,26 @@ use super::*;
 #[test]
 fn setting_map_00289e34_and_setonevalue_00233ff4_select_particle_clocks() {
     assert_eq!(
-        track_frame(b"WLD_particle", true, Some(45.0), 12.0, &[]),
+        track_frame(None, b"WLD_particle", true, Some(45.0), Some(12.0), &[]),
         Some(12.0)
     );
     assert_eq!(
-        track_frame(b"P_fire", false, Some(45.0), 12.0, &[]),
+        track_frame(None, b"P_fire", false, Some(45.0), Some(12.0), &[]),
         Some(45.0)
     );
-    assert_eq!(track_frame(b"P_fire", true, Some(45.0), 12.0, &[]), None);
-    assert_eq!(track_frame(b"P_fire", false, None, 12.0, &[]), None);
+    assert_eq!(
+        track_frame(None, b"P_fire", true, Some(45.0), Some(12.0), &[]),
+        None
+    );
+    assert_eq!(
+        track_frame(None, b"P_fire", false, None, Some(12.0), &[]),
+        None
+    );
+    // A staged tree has no SAF clock: BackGroundProcess sets only slot 0.
+    assert_eq!(
+        track_frame(None, b"WLD_particle", true, None, None, &[]),
+        None
+    );
     for name in [
         "EVA_x",
         "RailCam1",
@@ -26,10 +37,46 @@ fn setting_map_00289e34_and_setonevalue_00233ff4_select_particle_clocks() {
         "FogFar",
     ] {
         assert_eq!(
-            track_frame(name.as_bytes(), false, Some(45.0), 12.0, &[]),
+            track_frame(None, name.as_bytes(), false, Some(45.0), Some(12.0), &[]),
             None
         );
     }
+}
+
+#[test]
+fn play_table_row_drives_only_its_bound_node() {
+    // Map 68: EVA_Plight01 is authored twice; PlayAnimation resolved the copy
+    // at node 127, and the console leaves node 116's emitter at rate 0.
+    let mut name = [0u8; 16];
+    name[..12].copy_from_slice(b"EVA_Plight01");
+    let objects = [lycoris_engine::world::map_object_animation::Frame {
+        node: 127,
+        name,
+        frame: 102.0,
+        written_this_run: true,
+    }];
+    assert_eq!(
+        track_frame(
+            Some(127),
+            b"EVA_Plight01",
+            false,
+            Some(45.0),
+            Some(12.0),
+            &objects
+        ),
+        Some(102.0)
+    );
+    assert_eq!(
+        track_frame(
+            Some(116),
+            b"EVA_Plight01",
+            false,
+            Some(45.0),
+            Some(12.0),
+            &objects
+        ),
+        None
+    );
 }
 
 fn renderer_package(renderer: u8) -> Vec<u8> {

@@ -531,6 +531,15 @@ pub struct GeometryView {
     /// CFilterTexture's bucket-8 copy, allocated only once a record names it.
     filter_texture: Option<crate::wave_filter_pass::FilterTextureCapture>,
     myopia_state: std::cell::RefCell<Option<lycoris_engine::combat::myopia::MyopiaFrame>>,
+    /// CMosaicEffectRadi filters published by the session for this picture.
+    mosaic_state: std::cell::RefCell<Vec<lycoris_engine::tail_effects::MosaicDraw>>,
+    light_filters_state:
+        std::cell::Cell<Option<lycoris_engine::world::background_environment::LightSnapshot>>,
+    light_flare_pass: std::cell::RefCell<Option<crate::light_flare_pass::LightFlarePass>>,
+    /// CLensFlare's packets and coverage investigators.
+    lens_flare_pass: std::cell::RefCell<Option<crate::lens_flare_pass::LensFlarePass>>,
+    /// The active camera's `+0x244`, PrepareForRendering's axis distance.
+    lens_flare_axis: std::cell::Cell<f32>,
     myopia_pass: std::cell::RefCell<Option<crate::myopia_pass::MyopiaPass>>,
     persistence_state: std::cell::Cell<
         Option<lycoris_engine::world::global_visual::persistence::PersistenceState>,
@@ -646,7 +655,130 @@ pub(crate) fn pixel_diff_summary(before: &[u8], after: &[u8], width: u32) -> Str
     )
 }
 
+/// One light-filter packet in `MakePaintingListSub` order (0x1F27B0..0x1F2A38).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LightEffect {
+    /// CLightGlare with AF && !AE, right after the opaque lists.
+    Glare(crate::light_flare_pass::GlareSettings),
+    /// CLightGlarePrepare, when either filter is on in masked mode.
+    Prepare,
+    /// CLightFlare, after the transparent list.
+    Flare(crate::light_flare_pass::FlareSettings),
+    /// Every CLensFlare packet this frame prepared, in list `+0x43CC`.
+    LensFlares,
+}
+
+/// Pending effects as (draw position, effect), in paint order. An effect at
+/// position p is drawn before draw p; one at a span's end waits for the next
+/// span or the end of the scene, so it lands after shadows and persistence.
+fn light_segments(
+    events: &mut Vec<(usize, LightEffect)>,
+    range: std::ops::Range<usize>,
+) -> Vec<(std::ops::Range<usize>, Vec<LightEffect>)> {
+    let mut segments = Vec::new();
+    let mut start = range.start;
+    let mut before = Vec::new();
+    while let Some(&(at, effect)) = events.first() {
+        if at >= range.end {
+            break;
+        }
+        events.remove(0);
+        let at = at.max(start);
+        if at > start {
+            segments.push((start..at, std::mem::take(&mut before)));
+            start = at;
+        }
+        before.push(effect);
+    }
+    segments.push((start..range.end, before));
+    segments
+}
+
+/// Every pending effect at or before `at`, for a point between spans.
+fn light_flush(events: &mut Vec<(usize, LightEffect)>, at: usize) -> Vec<LightEffect> {
+    let split = events
+        .iter()
+        .take_while(|(position, _)| *position <= at)
+        .count();
+    events.drain(..split).map(|(_, effect)| effect).collect()
+}
+
 impl GeometryView {
+    pub(crate) fn set_light_filters(
+        &self,
+        state: Option<lycoris_engine::world::background_environment::LightSnapshot>,
+    ) {
+        self.light_filters_state.set(state);
+    }
+    pub(crate) fn set_lens_flare_axis(&self, distance: f32) {
+        self.lens_flare_axis.set(distance);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn encode_light_events(
+        &self,
+        effects: &[LightEffect],
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::BindGroup,
+        target: &wgpu::TextureView,
+        resolve: Option<&wgpu::TextureView>,
+        viewport: [u32; 4],
+    ) -> io::Result<()> {
+        if effects.is_empty() {
+            return Ok(());
+        }
+        let pass = self.light_flare_pass.borrow();
+        let filters = || {
+            pass.as_ref()
+                .ok_or_else(|| io::Error::other("light filter GPU owner is absent"))
+        };
+        for effect in effects {
+            if matches!(effect, LightEffect::LensFlares) {
+                if let Some(lens) = self.lens_flare_pass.borrow().as_ref() {
+                    lens.encode_draw(encoder, target, resolve, viewport);
+                }
+                continue;
+            }
+            let pass = filters()?;
+            match *effect {
+                LightEffect::LensFlares => {}
+                LightEffect::Prepare => pass.encode_prepare(encoder, target, resolve, viewport),
+                LightEffect::Glare(settings) => {
+                    self.blend_snapshot
+                        .capture(encoder, source, Some(viewport))?;
+                    pass.encode_glare(
+                        queue,
+                        encoder,
+                        self.blend_snapshot.feedback_bind(),
+                        target,
+                        resolve,
+                        viewport,
+                        settings,
+                    )?;
+                }
+                LightEffect::Flare(settings) => {
+                    self.blend_snapshot
+                        .capture(encoder, source, Some(viewport))?;
+                    pass.encode(
+                        queue,
+                        encoder,
+                        self.blend_snapshot.feedback_bind(),
+                        target,
+                        resolve,
+                        viewport,
+                        settings,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn set_mosaics(&self, mosaics: &[lycoris_engine::tail_effects::MosaicDraw]) {
+        let mut state = self.mosaic_state.borrow_mut();
+        state.clear();
+        state.extend_from_slice(mosaics);
+    }
+
     pub(crate) fn set_myopia(&self, frame: Option<lycoris_engine::combat::myopia::MyopiaFrame>) {
         *self.myopia_state.borrow_mut() = frame;
     }
@@ -1240,6 +1372,11 @@ impl GeometryView {
             wave_filter: std::cell::RefCell::new(None),
             filter_texture: None,
             myopia_state: std::cell::RefCell::new(None),
+            mosaic_state: std::cell::RefCell::new(Vec::new()),
+            light_filters_state: std::cell::Cell::new(None),
+            light_flare_pass: std::cell::RefCell::new(None),
+            lens_flare_pass: std::cell::RefCell::new(None),
+            lens_flare_axis: std::cell::Cell::new(0.0),
             myopia_pass: std::cell::RefCell::new(None),
             persistence_state: std::cell::Cell::new(None),
             persistence_pass: std::cell::RefCell::new(None),
@@ -1425,9 +1562,10 @@ impl GeometryView {
         };
         let filters = self.scene.frame_filters();
         let myopia = *self.myopia_state.borrow();
+        let mosaics = self.mosaic_state.borrow().clone();
         let mut wave_filter = self.wave_filter.borrow_mut();
         let mut myopia_pass = self.myopia_pass.borrow_mut();
-        let wave_frame = !filters.is_empty() || myopia.is_some();
+        let wave_frame = !filters.is_empty() || myopia.is_some() || !mosaics.is_empty();
         let filter_texture_frame = self
             .filter_texture
             .as_ref()
@@ -1464,7 +1602,7 @@ impl GeometryView {
                     target: [self.target.width, self.target.height],
                 },
             )?;
-            if let Some(frame) = myopia {
+            if myopia.is_some() || !mosaics.is_empty() {
                 let camera = request.camera.ok_or_else(|| {
                     io::Error::other("Myopia Draw requires its published native camera")
                 })?;
@@ -1483,8 +1621,9 @@ impl GeometryView {
                 myopia_pass
                     .as_mut()
                     .ok_or_else(|| io::Error::other("Myopia GPU owner is absent"))?
-                    .prepare(queue, camera, frame)?;
-                Some(self.scene.myopia_filter_order(&filters, &frame)?)
+                    .prepare(device, queue, camera, myopia, &mosaics)?;
+                let keys = crate::myopia_pass::registration_keys(myopia.as_ref(), &mosaics);
+                Some(self.scene.myopia_filter_order(&filters, &keys)?)
             } else {
                 Some(self.scene.filter_order(&filters)?)
             }
@@ -1515,6 +1654,94 @@ impl GeometryView {
         // writes the finished colour into `view` itself, because a one-sample
         // attachment has no resolve target. With no batch at all it draws
         // straight into `view`, which is what the GS does.
+        // CLightGlare / CLightGlarePrepare / CLightFlare: GS packets placed
+        // between the paint lists (0x1F27E8, 0x1F2820, 0x1F29FC, 0x1F2A38).
+        let light_state = self.light_filters_state.get();
+        let glare = light_state
+            .and_then(|state| state.glare)
+            .and_then(crate::light_flare_pass::GlareSettings::from_state);
+        let flare = light_state
+            .and_then(|state| state.flare)
+            .and_then(crate::light_flare_pass::FlareSettings::from_state);
+        let mut light_events = Vec::new();
+        if glare.is_some() || flare.is_some() {
+            // Lists 0..6 precede the unmasked glare and Prepare; the alpha
+            // clear keeps every one of them, particles included, out of the
+            // masked filters.
+            let opaque_end = self.scene.light_prepare_boundary()?;
+            let transparent_end = self.scene.light_flare_boundary()?;
+            if let Some(glare) = glare.filter(|glare| !glare.masked()) {
+                light_events.push((opaque_end, LightEffect::Glare(glare)));
+            }
+            if glare.is_some_and(|glare| glare.masked())
+                || flare.is_some_and(|flare| flare.masked())
+            {
+                light_events.push((opaque_end, LightEffect::Prepare));
+            }
+            // The masked glare needs a non-empty transparent list (0x1F29FC).
+            if let Some(glare) = glare.filter(|glare| glare.masked())
+                && transparent_end > opaque_end
+            {
+                light_events.push((transparent_end, LightEffect::Glare(glare)));
+            }
+            if let Some(flare) = flare {
+                light_events.push((transparent_end, LightEffect::Flare(flare)));
+            }
+        }
+        let flare_viewport =
+            request
+                .viewport
+                .unwrap_or([0, 0, self.target.width, self.target.height]);
+        let light_filters = !light_events.is_empty();
+        // CLensFlare: PrepareForRendering for each flare, the coverage
+        // investigators having run on the readback the last frame stored.
+        if let Some(camera) = request.camera
+            && !self.scene.lens_flares().is_empty()
+        {
+            let mut slot = self.lens_flare_pass.borrow_mut();
+            if slot
+                .as_ref()
+                .is_none_or(|pass| pass.samples() != self.target.sample_count)
+            {
+                *slot = Some(crate::lens_flare_pass::LensFlarePass::new(
+                    device,
+                    self.target.sample_count,
+                ));
+            }
+            let pass = slot
+                .as_mut()
+                .ok_or_else(|| io::Error::other("lens flare GPU owner is absent"))?;
+            let flare_camera = lycoris_render::lens_flare::FlareCamera::from_game_camera(
+                camera,
+                self.lens_flare_axis.get(),
+            )?;
+            if pass.prepare(
+                device,
+                queue,
+                self.scene.lens_flares(),
+                &flare_camera,
+                flare_viewport,
+                [self.target.width, self.target.height],
+            )? {
+                light_events.push((self.scene.lens_flare_boundary()?, LightEffect::LensFlares));
+            }
+        } else {
+            *self.lens_flare_pass.borrow_mut() = None;
+        }
+        if light_filters
+            && self
+                .light_flare_pass
+                .borrow()
+                .as_ref()
+                .is_none_or(|pass| pass.samples() != self.target.sample_count)
+        {
+            *self.light_flare_pass.borrow_mut() =
+                Some(crate::light_flare_pass::LightFlarePass::new(
+                    device,
+                    self.scene.feedback_layout(),
+                    self.target.sample_count,
+                ));
+        }
         let (colour_view, colour_source) = if multisampled || !shadows.is_empty() {
             (msaa_view, &self.blend_sources.msaa)
         } else {
@@ -1553,22 +1780,41 @@ impl GeometryView {
             submissions
         };
         let first_end = first_end.min(persistence_at.unwrap_or(submissions));
-        self.scene.encode_colour_range(
-            &mut encoder,
-            &self.blend_snapshot,
-            colour_source,
-            &crate::scene_pass::SceneColourTarget {
-                colour: colour_view,
-                resolve: (multisampled && !split).then_some(view),
-                depth: depth_view,
-                clear_colour: Some(request.background),
-                clear_depth: true,
-                viewport: request.viewport,
-                scissor: request.viewport,
-            },
-            0..first_end,
-            ordered_blends,
-        )?;
+        for (index, (segment, before)) in light_segments(&mut light_events, 0..first_end)
+            .into_iter()
+            .enumerate()
+        {
+            if !before.is_empty() {
+                self.encode_light_events(
+                    &before,
+                    queue,
+                    &mut encoder,
+                    colour_source,
+                    colour_view,
+                    (multisampled && !split).then_some(view),
+                    flare_viewport,
+                )?;
+            }
+            // The first span carries the clears even when it draws nothing.
+            if index == 0 || !segment.is_empty() {
+                self.scene.encode_colour_range(
+                    &mut encoder,
+                    &self.blend_snapshot,
+                    colour_source,
+                    &crate::scene_pass::SceneColourTarget {
+                        colour: colour_view,
+                        resolve: (multisampled && !split).then_some(view),
+                        depth: depth_view,
+                        clear_colour: (index == 0).then_some(request.background),
+                        clear_depth: index == 0,
+                        viewport: request.viewport,
+                        scissor: request.viewport,
+                    },
+                    segment,
+                    ordered_blends,
+                )?;
+            }
+        }
         let shadow_view = &self.views.shadow;
         self.scene.encode_projected_shadows(
             device,
@@ -1669,22 +1915,37 @@ impl GeometryView {
                     "native persistence boundary falls outside the post-shadow, pre-filter scene span",
                 ));
             }
-            self.scene.encode_colour_range(
-                &mut encoder,
-                &self.blend_snapshot,
-                continued_source,
-                &crate::scene_pass::SceneColourTarget {
-                    colour: continued_view,
-                    resolve: multisampled.then_some(view),
-                    depth: depth_view,
-                    clear_colour: None,
-                    clear_depth: false,
-                    viewport: request.viewport,
-                    scissor: request.viewport,
-                },
-                after_start..boundary,
-                ordered_blends,
-            )?;
+            for (segment, before) in light_segments(&mut light_events, after_start..boundary) {
+                if !before.is_empty() {
+                    self.encode_light_events(
+                        &before,
+                        queue,
+                        &mut encoder,
+                        continued_source,
+                        continued_view,
+                        multisampled.then_some(view),
+                        flare_viewport,
+                    )?;
+                }
+                if !segment.is_empty() {
+                    self.scene.encode_colour_range(
+                        &mut encoder,
+                        &self.blend_snapshot,
+                        continued_source,
+                        &crate::scene_pass::SceneColourTarget {
+                            colour: continued_view,
+                            resolve: multisampled.then_some(view),
+                            depth: depth_view,
+                            clear_colour: None,
+                            clear_depth: false,
+                            viewport: request.viewport,
+                            scissor: request.viewport,
+                        },
+                        segment,
+                        ordered_blends,
+                    )?;
+                }
+            }
             if let Some(state) = persistence {
                 persistence_pass
                     .as_mut()
@@ -1705,25 +1966,53 @@ impl GeometryView {
                     .map_err(io::Error::other)?;
             }
             if boundary < after_end {
-                self.scene.encode_colour_range(
-                    &mut encoder,
-                    &self.blend_snapshot,
-                    continued_source,
-                    &crate::scene_pass::SceneColourTarget {
-                        colour: continued_view,
-                        resolve: multisampled.then_some(view),
-                        depth: depth_view,
-                        clear_colour: None,
-                        clear_depth: false,
-                        viewport: request.viewport,
-                        scissor: request.viewport,
-                    },
-                    boundary..after_end,
-                    ordered_blends,
-                )?;
+                for (segment, before) in light_segments(&mut light_events, boundary..after_end) {
+                    if !before.is_empty() {
+                        self.encode_light_events(
+                            &before,
+                            queue,
+                            &mut encoder,
+                            continued_source,
+                            continued_view,
+                            multisampled.then_some(view),
+                            flare_viewport,
+                        )?;
+                    }
+                    if !segment.is_empty() {
+                        self.scene.encode_colour_range(
+                            &mut encoder,
+                            &self.blend_snapshot,
+                            continued_source,
+                            &crate::scene_pass::SceneColourTarget {
+                                colour: continued_view,
+                                resolve: multisampled.then_some(view),
+                                depth: depth_view,
+                                clear_colour: None,
+                                clear_depth: false,
+                                viewport: request.viewport,
+                                scissor: request.viewport,
+                            },
+                            segment,
+                            ordered_blends,
+                        )?;
+                    }
+                }
             }
         }
         if let Some(order) = &filter_order {
+            // CFilterTexture captures after CLightFlare (0x1F2A38 < 0x1F2A74).
+            let before = light_flush(&mut light_events, order.capture_at);
+            {
+                self.encode_light_events(
+                    &before,
+                    queue,
+                    &mut encoder,
+                    continued_source,
+                    continued_view,
+                    multisampled.then_some(view),
+                    flare_viewport,
+                )?;
+            }
             if wave_frame {
                 wave_filter
                     .as_ref()
@@ -1824,6 +2113,23 @@ impl GeometryView {
             }
         }
 
+        let before = light_flush(&mut light_events, usize::MAX);
+        {
+            self.encode_light_events(
+                &before,
+                queue,
+                &mut encoder,
+                continued_source,
+                continued_view,
+                multisampled.then_some(view),
+                flare_viewport,
+            )?;
+        }
+        // CFlareCoverageInvestigator's stores read the finished world's Z,
+        // before a portrait clears depth for its own draw.
+        if let Some(pass) = self.lens_flare_pass.borrow_mut().as_mut() {
+            pass.encode_coverage(device, &mut encoder, &self.views.depth_sample);
+        }
         let filter_before_bustup = bustups.iter().any(Option::is_some)
             && request
                 .focus

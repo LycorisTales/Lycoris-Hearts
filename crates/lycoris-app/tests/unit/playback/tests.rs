@@ -88,6 +88,7 @@ fn placement(model_index: u32, disk: u32, position: [f32; 3]) -> ScenePlacement 
         node_colour_rates: Vec::new(),
         node_palette_morphs: Vec::new(),
         texture_modifiers: Vec::new(),
+        waves: Vec::new(),
         shadow_colour_rate: [1.0; 4],
         bustup: None,
     }

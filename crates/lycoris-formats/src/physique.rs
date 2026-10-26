@@ -246,10 +246,24 @@ pub const NODE_PHYSIQUE: u8 = 0x40;
 pub const NODE_MORPH: u8 = 0x41;
 
 pub const NODE_REFLECT: u8 = 0x42;
+/// `CRefractModifier` (AttachModifierData 218E10). No disc model uses it.
+pub const NODE_REFRACT: u8 = 0x43;
 
 pub const NODE_RGBA: u8 = 0x45;
+/// `CWaveModifier` (factory 27). No disc model uses it.
+pub const NODE_WAVE: u8 = 0x46;
+/// `CNormalWaveModifier` (factory 46). No disc model uses it.
+pub const NODE_NORMAL_WAVE: u8 = 0x47;
 /// Every modifier node type with a reader here, in ascending order.
-pub const MODIFIER_NODE_TYPES: [u8; 4] = [NODE_PHYSIQUE, NODE_MORPH, NODE_REFLECT, NODE_RGBA];
+pub const MODIFIER_NODE_TYPES: [u8; 7] = [
+    NODE_PHYSIQUE,
+    NODE_MORPH,
+    NODE_REFLECT,
+    NODE_REFRACT,
+    NODE_RGBA,
+    NODE_WAVE,
+    NODE_NORMAL_WAVE,
+];
 
 /// Whole-segment budgets for the modifier readers. A segment that needs more
 /// than these is a finding, not a reason to widen them.
@@ -493,6 +507,28 @@ impl<'a> ReflectModifier<'a> {
     }
 }
 
+/// Reflect's layout with i16 counts (218E44) and the view coefficient that
+/// ApplyModifier 218920 hands VU0 in vf29.
+#[derive(Debug)]
+pub struct RefractModifier<'a> {
+    pub selection: RecordSelection,
+    /// Payload `+0x04`, relative to the payload.
+    pub list_offset: u32,
+    /// Payload `+0x08`.
+    pub coefficient: f32,
+    /// Payload `+0x0C`: PrepareModifier 218D04 applies `m_mPoleMatrix`.
+    pub pole: u32,
+    list: &'a [u8],
+}
+impl<'a> RefractModifier<'a> {
+    pub fn blocks(&self, limits: ModifierLimits) -> io::Result<Vec<ModifierBlock<'a>>> {
+        ModifierBlock::walk(self.list, self.selection.selected()?.len(), limits)
+    }
+    pub fn list(&self) -> &'a [u8] {
+        self.list
+    }
+}
+
 #[derive(Debug)]
 pub struct RgbaModifier<'a> {
     pub selection: RecordSelection,
@@ -517,6 +553,111 @@ impl<'a> RgbaModifier<'a> {
 }
 
 /// The `IDOM` payload the four readers share; the node type picks the layout.
+/// `CWaveModifier`/`CNormalWaveModifier` data (AttachModifierData 26D820 /
+/// 1EFE00): a `(W+2) x (H+2)` cell grid with a one-cell border, its mask, and
+/// one u16 cell index per vertex for every record of the mesh.
+#[derive(Debug, Clone, Copy)]
+pub struct WaveModifier<'a> {
+    /// Payload `+0x00`/`+0x04`: interior cells across and down.
+    pub width: u32,
+    pub height: u32,
+    /// Payload `+0x10`: Wave's normal y is `-scale` (26D564).
+    pub scale: f32,
+    /// Payload `+0x14`: the wave speed, multiplied by gfDt.
+    pub speed: f32,
+    /// Payload `+0x18`: the random drop's velocity.
+    pub drop: f32,
+    /// Payload `+0x1C`: one random drop per Prepare.
+    pub random_drop: bool,
+    /// Payload `+0x1D`: nonzero skips the mask in the velocity step.
+    pub unmasked: bool,
+    payload: &'a [u8],
+}
+
+impl<'a> WaveModifier<'a> {
+    /// Cells per row, border included.
+    #[must_use]
+    pub fn stride(&self) -> usize {
+        self.width as usize + 2
+    }
+    /// Every cell, border included.
+    #[must_use]
+    pub fn cells(&self) -> usize {
+        self.stride() * (self.height as usize + 2)
+    }
+    /// Payload `+0x20`: one raw word per cell. Wave compares it as an f32
+    /// (so -0.0 masks a cell); NormalWave tests the integer word.
+    pub fn mask_word(&self, cell: usize) -> io::Result<u32> {
+        let at = 0x20 + cell * 4;
+        let bytes = self
+            .payload
+            .get(at..at + 4)
+            .ok_or_else(|| invalid("wave mask outside payload"))?;
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+    /// The per-record cell lists, consumed in record order by
+    /// GetNeedDataPointer (26D6E0): `align16(count * 2)` bytes each.
+    pub fn record_cells(&self, vertex_counts: &[usize]) -> io::Result<Vec<Vec<u16>>> {
+        let mut at = 0x20 + ((self.cells() + 3) & !3) * 4;
+        let mut records = Vec::new();
+        records
+            .try_reserve(vertex_counts.len())
+            .map_err(io::Error::other)?;
+        for &count in vertex_counts {
+            let bytes = count
+                .checked_mul(2)
+                .ok_or_else(|| invalid("wave cell list overflow"))?;
+            let list = self
+                .payload
+                .get(at..at + bytes)
+                .ok_or_else(|| invalid("wave cell list outside payload"))?;
+            let mut cells = Vec::new();
+            cells.try_reserve(count).map_err(io::Error::other)?;
+            for pair in list.chunks_exact(2) {
+                let cell = u16::from_le_bytes([pair[0], pair[1]]);
+                if usize::from(cell) >= self.cells() {
+                    return Err(invalid("wave cell index outside the grid"));
+                }
+                cells.push(cell);
+            }
+            records.push(cells);
+            at += (bytes + 15) & !15;
+        }
+        Ok(records)
+    }
+}
+
+pub fn parse_wave<'a>(
+    segment: &Segment<'a>,
+    limits: ModifierLimits,
+) -> io::Result<WaveModifier<'a>> {
+    let payload = modifier_payload(segment)?;
+    let reader = Reader::new(payload);
+    let width = reader.u32(0).map_err(invalid)?;
+    let height = reader.u32(4).map_err(invalid)?;
+    let cells = (width as usize)
+        .checked_add(2)
+        .zip((height as usize).checked_add(2))
+        .and_then(|(across, down)| across.checked_mul(down))
+        .ok_or_else(|| invalid("wave grid overflow"))?;
+    if cells > limits.entries {
+        return Err(invalid("wave grid exceeds the entry budget"));
+    }
+    let flags = reader.u32(0x1c).map_err(invalid)?.to_le_bytes();
+    let modifier = WaveModifier {
+        width,
+        height,
+        scale: f32::from_bits(reader.u32(0x10).map_err(invalid)?),
+        speed: f32::from_bits(reader.u32(0x14).map_err(invalid)?),
+        drop: f32::from_bits(reader.u32(0x18).map_err(invalid)?),
+        random_drop: flags[0] != 0,
+        unmasked: flags[1] != 0,
+        payload,
+    };
+    modifier.mask_word(cells - 1)?;
+    Ok(modifier)
+}
+
 fn modifier_payload<'a>(segment: &Segment<'a>) -> io::Result<&'a [u8]> {
     if segment.magic != *b"IDOM" {
         return Err(invalid("expected an IDOM modifier segment"));
@@ -574,6 +715,30 @@ pub fn parse_reflect<'a>(
         selection: RecordSelection::read(reader, 0x10, count, set_count)?,
         list_offset,
         unknown_0c: reader.u32(0x0c).map_err(invalid)?,
+        list: block_list(payload, list_offset)?,
+    })
+}
+
+pub fn parse_refract<'a>(
+    segment: &Segment<'a>,
+    limits: ModifierLimits,
+) -> io::Result<RefractModifier<'a>> {
+    let payload = modifier_payload(segment)?;
+    let reader = Reader::new(payload);
+    let count = reader.u16(0).map_err(invalid)? as i16;
+    let set_count = reader.u16(2).map_err(invalid)? as i16;
+    let count = usize::try_from(count).map_err(|_| invalid("negative refract record count"))?;
+    let set_count =
+        usize::try_from(set_count).map_err(|_| invalid("negative refract set count"))?;
+    if count > limits.records || set_count > limits.records {
+        return Err(invalid("refract record budget exceeded"));
+    }
+    let list_offset = reader.u32(4).map_err(invalid)?;
+    Ok(RefractModifier {
+        selection: RecordSelection::read(reader, 0x10, count, set_count)?,
+        list_offset,
+        coefficient: f32::from_bits(reader.u32(8).map_err(invalid)?),
+        pole: reader.u32(0x0c).map_err(invalid)?,
         list: block_list(payload, list_offset)?,
     })
 }

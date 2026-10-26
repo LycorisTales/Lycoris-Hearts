@@ -51,6 +51,10 @@ pub(crate) struct NativeSettingsContext<'a> {
     pub audio_language_status: Option<&'a str>,
     pub message_font_supported: bool,
     pub vibration_available: bool,
+    /// Output only: the native option stays editable without a motor device.
+    pub rumble_device_selected: bool,
+    /// Set when HD Haptics are chosen but their audio endpoint is not open.
+    pub haptics_unavailable: Option<&'a str>,
     pub battle_camera_available: bool,
     pub error: Option<&'a str>,
 }
@@ -70,6 +74,8 @@ impl Default for NativeSettingsContext<'_> {
             audio_language_status: None,
             message_font_supported: true,
             vibration_available: false,
+            rumble_device_selected: false,
+            haptics_unavailable: None,
             battle_camera_available: false,
             error: None,
         }
@@ -558,18 +564,50 @@ impl NativeSettings {
                             Row::setting(
                                 "Vibration",
                                 if game.vibration { "On" } else { "Off" },
-                                "Apply the native vibration option when returning to Camp.",
+                                if context.rumble_device_selected {
+                                    "The game's own vibration option. It applies when Settings closes."
+                                } else {
+                                    "The game's own vibration option. It applies when Settings closes. The selected controller has no supported rumble output, so nothing will be felt."
+                                },
                                 "Feedback",
                                 SettingId::Vibration,
                             )
                         } else {
                             Row::unavailable(
                                 "Vibration",
-                                "Requires a native Camp caller and a selected controller with two-motor output.",
+                                "Vibration is set from Camp → Config or New Game setup, as in the original.",
                                 "Feedback",
                             )
                         },
                     ];
+                    if selected.is_some_and(|device| {
+                        device.kind == lycoris_input_windows::DeviceKind::DualSense
+                    }) {
+                        rows.push(Row::setting(
+                            "DualSense Feedback",
+                            match context.haptics_unavailable {
+                                Some(reason) => format!(
+                                    "{} (unavailable: {reason})",
+                                    game.dualsense_feedback.label()
+                                ),
+                                None => game.dualsense_feedback.label().to_owned(),
+                            },
+                            "HD Haptics plays the game's rumble as voice-coil waveforms (USB only). Classic Rumble uses the pad's rumble emulation.",
+                            "Feedback",
+                            SettingId::DualSenseFeedback,
+                        ));
+                        if game.dualsense_feedback
+                            == crate::game_settings::DualSenseFeedback::Haptics
+                        {
+                            rows.push(Row::setting(
+                                "Haptic Strength",
+                                format!("{}%", game.haptic_strength),
+                                "Scales the HD Haptics waveform.",
+                                "Feedback",
+                                SettingId::HapticStrength,
+                            ));
+                        }
+                    }
                     if game.controls_mode() == ControlsMode::Simple {
                         rows.retain(|row| {
                             !matches!(row.action, RowAction::Page(Page::Calibration))
@@ -1861,6 +1899,19 @@ impl NativeSettings {
                     SettingId::Vibration if context.vibration_available => {
                         game.vibration = !game.vibration
                     }
+                    SettingId::DualSenseFeedback => cycle(
+                        &mut game.dualsense_feedback,
+                        &[
+                            crate::game_settings::DualSenseFeedback::Haptics,
+                            crate::game_settings::DualSenseFeedback::Rumble,
+                        ],
+                        direction,
+                    ),
+                    SettingId::HapticStrength => cycle(
+                        &mut game.haptic_strength,
+                        &crate::game_settings::HAPTIC_STRENGTHS,
+                        direction,
+                    ),
                     SettingId::BattleCamera if context.battle_camera_available => {
                         game.battle_camera_homing = !game.battle_camera_homing;
                     }

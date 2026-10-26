@@ -66,6 +66,7 @@ pub mod history;
 mod immutable_digest;
 pub mod interpreter;
 pub mod inventory;
+pub mod lens_flare;
 pub mod life_controller;
 pub mod live_world;
 pub mod map_preloading;
@@ -99,6 +100,7 @@ pub mod timing;
 pub mod trigger_entry;
 pub mod vibration;
 pub mod wait;
+pub mod wave_modifier;
 pub mod world;
 
 pub mod animation_script;

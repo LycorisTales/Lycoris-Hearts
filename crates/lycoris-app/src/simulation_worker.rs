@@ -324,6 +324,8 @@ fn acknowledge_step_application(status: &mut SimulationStatus, step_budget: u32,
 #[derive(Debug, Clone)]
 pub struct SimulationStatus {
     pub input_context: lycoris_engine::pad::InputContext,
+    /// CSoundManager `+0x38 >= 0` after the last Run: a music track is current.
+    pub music_current: bool,
     pub battle_transition_sequence: u64,
     pub battle_unavailable: bool,
     pub(crate) preview_field_recovery: Option<Arc<crate::preview_recovery::PreviewFieldRecovery>>,
@@ -517,6 +519,7 @@ impl Default for SimulationStatus {
     fn default() -> Self {
         Self {
             input_context: Default::default(),
+            music_current: false,
             battle_transition_sequence: 0,
             battle_unavailable: false,
             preview_field_recovery: None,
@@ -915,6 +918,7 @@ impl SimulationWorker {
                         clock: FixedStepClock::new(TickRate::default()),
                         playing: false,
                         strict_paused: false,
+                        run_recoveries: Default::default(),
                         awaiting_preparation: None,
                         first_picture_policy,
                         first_picture_armed: false,
@@ -1329,6 +1333,8 @@ struct Worker {
     playing: bool,
     /// An Unsupported Run cannot be retried by Play, Step or Seek.
     strict_paused: bool,
+    /// Preview Runs that failed and were skipped, counted for the log.
+    run_recoveries: lycoris_engine::accuracy::PreviewLimitations,
     awaiting_preparation: Option<u64>,
     first_picture_policy: FirstPicturePolicy,
     first_picture_armed: bool,
@@ -2271,6 +2277,39 @@ impl Worker {
                     status.parsed_clip_cache = parsed_clip_cache;
                     status.particle_cache = particle_cache;
                 });
+                // Preview keeps playing: the failed Run is logged (once per
+                // doubling, with an on-screen notice) and the next Run starts
+                // on schedule. Waits and cancellations are control flow, and a
+                // session that refuses further Runs still stops.
+                if !strict
+                    && !matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    )
+                    && !matches!(session_state, SessionState::Failed | SessionState::Closed)
+                {
+                    if let Some(reply) = self.pending_normal_save_reply.take() {
+                        let _ = reply.try_send(Err(format!("normal save Run failed: {error}")));
+                    }
+                    if let Some(reply) = self.pending_native_save_reply.take() {
+                        let _ = reply.try_send(Err(format!("native save Run failed: {error}")));
+                    }
+                    let fault = lycoris_engine::accuracy::UnsupportedBehavior::new(
+                        "RC03",
+                        error.to_string(),
+                        session_tick.0,
+                    );
+                    if let Ok(Some(line)) = self.run_recoveries.encounter(
+                        lycoris_engine::accuracy::AccuracyPolicy::Preview,
+                        fault,
+                        boundary_map,
+                        "Run skipped; playback continues",
+                    ) {
+                        crate::accuracy_log::record(&line);
+                    }
+                    self.clock.completed();
+                    return true;
+                }
                 let message = if error.kind() == io::ErrorKind::Unsupported && !strict {
                     format!(
                         "mode=preview fatal continuation unavailable: {error}; no safe owner fallback is registered for this interrupted Run"
@@ -2435,6 +2474,7 @@ impl Worker {
                 )
             });
         let battle_transition_sequence = session.world().battle_transition.sequence;
+        let music_current = session.world().audio.bgm_playing_bank.is_some();
         let battle_unavailable = session.world().battle_transition.unavailable();
         let preview_field_recovery =
             crate::preview_recovery::PreviewFieldRecovery::battle_boundary(
@@ -2848,6 +2888,7 @@ impl Worker {
             control_changed = status.input_context != input_context;
             status.input_context = input_context;
             status.battle_transition_sequence = battle_transition_sequence;
+            status.music_current = music_current;
             status.battle_unavailable = battle_unavailable;
             if preview_field_recovery.is_some() {
                 status.preview_field_recovery = preview_field_recovery;
@@ -3307,6 +3348,7 @@ impl Worker {
             status.native_title_after_reset_prepared = false;
             status.native_reset_display_masked = false;
             status.input_context = Default::default();
+            status.music_current = false;
             status.battle_transition_sequence = 0;
             status.battle_unavailable = false;
             status.preview_field_recovery = None;
@@ -3681,6 +3723,7 @@ impl Worker {
         let movie_active = session.movie_state().state_4c;
         let input_context = session.world().input_context();
         let battle_transition_sequence = session.world().battle_transition.sequence;
+        let music_current = session.world().audio.bgm_playing_bank.is_some();
         let battle_unavailable = session.world().battle_transition.unavailable();
         let title_flags =
             lycoris_engine::boot::TitleScriptFlags::from_event_flags(&session.interpreter().flags);
@@ -3762,6 +3805,7 @@ impl Worker {
             status.native_reset_display_masked = native_reset_display_masked;
             status.input_context = input_context;
             status.battle_transition_sequence = battle_transition_sequence;
+            status.music_current = music_current;
             status.battle_unavailable = battle_unavailable;
             status.current_event = current_event;
             // Seek does not inherit a recovery captured from the old world.

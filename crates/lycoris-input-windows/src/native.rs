@@ -6,17 +6,21 @@ use std::{
 use windows::{
     Win32::{
         Devices::HumanInterfaceDevice::*,
-        Foundation::{HINSTANCE, HWND},
+        Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, HINSTANCE, HWND},
+        Storage::FileSystem::{
+            CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            OPEN_EXISTING, WriteFile,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::Input::XboxController::{
-            XINPUT_CAPABILITIES, XINPUT_CAPS_FFB_SUPPORTED, XINPUT_FLAG_ALL, XINPUT_GAMEPAD,
-            XINPUT_STATE, XINPUT_VIBRATION, XInputGetCapabilities, XInputGetState, XInputSetState,
+            XINPUT_CAPABILITIES, XINPUT_FLAG_ALL, XINPUT_GAMEPAD, XINPUT_STATE, XINPUT_VIBRATION,
+            XInputGetCapabilities, XInputGetState, XInputSetState,
         },
         UI::Input::{
             GetRawInputDeviceInfoW, GetRawInputDeviceList, RAWINPUTDEVICELIST, RIDI_DEVICENAME,
         },
     },
-    core::{BOOL, GUID, IUnknown, Interface},
+    core::{BOOL, GUID, HSTRING, IUnknown, Interface},
 };
 
 fn error(e: windows::core::Error) -> InputError {
@@ -26,11 +30,77 @@ struct Entry {
     info: DeviceInfo,
     guid: Option<GUID>,
     slot: Option<u32>,
+    /// The HID interface path of a recognized Sony pad, for its output reports.
+    hid_path: Option<String>,
 }
 
-struct XInputMotors;
-impl crate::motors::MotorTransport for XInputMotors {
-    fn capability(&mut self, slot: u32) -> Result<MotorCapability, InputError> {
+/// One opened Sony HID interface: its path, handle and report capability.
+struct HidOutput {
+    path: String,
+    handle: HANDLE,
+    capability: MotorCapability,
+}
+impl Drop for HidOutput {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.handle) };
+    }
+}
+
+#[derive(Default)]
+struct NativeMotors {
+    hid: Option<HidOutput>,
+}
+impl NativeMotors {
+    fn open_hid(&mut self, path: &str, kind: DeviceKind) -> Result<&HidOutput, InputError> {
+        if self.hid.as_ref().is_none_or(|hid| hid.path != path) {
+            self.hid = None;
+            let handle = unsafe {
+                CreateFileW(
+                    &HSTRING::from(path),
+                    (GENERIC_READ | GENERIC_WRITE).0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_FLAGS_AND_ATTRIBUTES(0),
+                    None,
+                )
+            }
+            .map_err(|e| InputError(format!("selected controller HID output open failed: {e}")))?;
+            // Wrap first so every exit below closes the handle.
+            let mut opened = HidOutput {
+                path: path.to_owned(),
+                handle,
+                capability: MotorCapability::Unsupported,
+            };
+            let mut preparsed = PHIDP_PREPARSED_DATA::default();
+            if unsafe { HidD_GetPreparsedData(handle, &mut preparsed) } {
+                let mut caps = HIDP_CAPS::default();
+                let status = unsafe { HidP_GetCaps(preparsed, &mut caps) };
+                let _ = unsafe { HidD_FreePreparsedData(preparsed) };
+                if status == HIDP_STATUS_SUCCESS {
+                    opened.capability =
+                        crate::sony::capability(kind, usize::from(caps.OutputReportByteLength));
+                }
+            }
+            self.hid = Some(opened);
+        }
+        self.hid
+            .as_ref()
+            .ok_or_else(|| InputError("selected controller HID output is closed".into()))
+    }
+}
+impl crate::motors::MotorTransport for NativeMotors {
+    fn capability(
+        &mut self,
+        endpoint: &crate::motors::MotorEndpoint,
+    ) -> Result<MotorCapability, InputError> {
+        let slot = match endpoint {
+            crate::motors::MotorEndpoint::XInput(slot) => *slot,
+            crate::motors::MotorEndpoint::Hid(path) => {
+                let (path, kind) = split_hid_endpoint(path)?;
+                return Ok(self.open_hid(path, kind)?.capability);
+            }
+        };
         let mut caps = XINPUT_CAPABILITIES::default();
         let status = unsafe { XInputGetCapabilities(slot, XINPUT_FLAG_ALL, &mut caps) };
         if status != 0 {
@@ -38,13 +108,36 @@ impl crate::motors::MotorTransport for XInputMotors {
                 "selected XInput capability failed: {status}"
             )));
         }
-        Ok(if caps.Flags.0 & XINPUT_CAPS_FFB_SUPPORTED.0 != 0 {
-            MotorCapability::XInputTwoMotor
-        } else {
-            MotorCapability::Unsupported
-        })
+        // Many pads and drivers leave both the FFB flag and caps.Vibration
+        // zero yet rumble; games simply call XInputSetState on any connected
+        // gamepad, so a successful capability query is enough.
+        let _ = caps;
+        Ok(MotorCapability::XInputTwoMotor)
     }
-    fn write(&mut self, slot: u32, output: MotorOutput) -> Result<(), InputError> {
+    fn write(
+        &mut self,
+        endpoint: &crate::motors::MotorEndpoint,
+        output: MotorOutput,
+    ) -> Result<(), InputError> {
+        let slot = match endpoint {
+            crate::motors::MotorEndpoint::XInput(slot) => *slot,
+            crate::motors::MotorEndpoint::Hid(path) => {
+                let (path, kind) = split_hid_endpoint(path)?;
+                let hid = self.open_hid(path, kind)?;
+                let report = crate::sony::report(hid.capability, output).ok_or_else(|| {
+                    InputError("selected controller HID output cannot rumble".into())
+                })?;
+                let written = unsafe { WriteFile(hid.handle, Some(&report), None, None) };
+                if let Err(e) = written {
+                    // A removed pad or a lost handle reopens on the next admission.
+                    self.hid = None;
+                    return Err(InputError(format!(
+                        "selected controller HID output write failed: {e}"
+                    )));
+                }
+                return Ok(());
+            }
+        };
         let vibration = XINPUT_VIBRATION {
             wLeftMotorSpeed: output.low_frequency,
             wRightMotorSpeed: output.high_frequency,
@@ -67,7 +160,10 @@ pub struct InputManager {
     selected: Option<String>,
     active: Option<IDirectInputDevice8W>,
     discovery: crate::discovery::Discovery<Entry>,
-    motors: crate::motors::SelectedMotors<XInputMotors>,
+    motors: crate::motors::SelectedMotors<NativeMotors>,
+    /// False while the host drives a DualSense's haptics: any HID rumble
+    /// report would switch the pad to rumble emulation.
+    hid_rumble: bool,
 }
 impl InputManager {
     /// `window_handle` is a live HWND owned by the caller. Invalid HWNDs produce
@@ -82,7 +178,10 @@ impl InputManager {
             selected: None,
             active: None,
             discovery,
-            motors: crate::motors::SelectedMotors::new(XInputMotors),
+            motors: crate::motors::SelectedMotors::new(NativeMotors::default()),
+            // Off until the host chooses: even a zero rumble report switches
+            // a DualSense from audio haptics to rumble emulation.
+            hid_rumble: false,
         };
         result.refresh_devices()?;
         Ok(result)
@@ -101,6 +200,45 @@ impl InputManager {
     }
     pub fn stop_motors(&mut self) -> Result<(), InputError> {
         self.motors.stop()
+    }
+    /// Allow or forbid HID rumble reports to the selected Sony pad.
+    pub fn set_hid_rumble(&mut self, enabled: bool) {
+        if self.hid_rumble == enabled {
+            return;
+        }
+        self.hid_rumble = enabled;
+        if self.slot_of_selected().is_none() {
+            let _ = self.motors.release();
+            self.admit_selected_hid();
+        }
+    }
+    fn slot_of_selected(&self) -> Option<u32> {
+        self.entries
+            .iter()
+            .find(|e| Some(e.info.id.as_str()) == self.selected.as_deref())
+            .and_then(|e| e.slot)
+    }
+    fn admit_selected_hid(&mut self) {
+        let endpoint = self
+            .entries
+            .iter()
+            .find(|e| Some(e.info.id.as_str()) == self.selected.as_deref())
+            .filter(|_| self.hid_rumble)
+            .and_then(|e| {
+                e.hid_path
+                    .as_deref()
+                    .map(|path| hid_endpoint(path, e.info.kind))
+            });
+        match endpoint {
+            // Motor failure (another app holding the pad exclusively) never
+            // blocks the DirectInput reader.
+            Some(endpoint) => {
+                if self.motors.admit(endpoint).is_err() {
+                    self.motors.unsupported_selected_backend();
+                }
+            }
+            None => self.motors.unsupported_selected_backend(),
+        }
     }
     pub fn refresh_devices(&mut self) -> Result<Vec<DeviceInfo>, InputError> {
         if let Some(entries) = self.discovery.refresh()? {
@@ -136,7 +274,9 @@ impl InputManager {
             .find(|e| Some(e.info.id.as_str()) == self.selected.as_deref())
             .and_then(|e| e.slot);
         if let Some(slot) = slot {
-            return self.motors.admit(slot);
+            return self
+                .motors
+                .admit(crate::motors::MotorEndpoint::XInput(slot));
         }
         let guid = self
             .entries
@@ -146,7 +286,7 @@ impl InputManager {
         let Some(guid) = guid else {
             return Ok(());
         };
-        self.motors.unsupported_selected_backend();
+        self.admit_selected_hid();
         let device = self.create(&guid)?;
         configure(&device, self.window)?;
         self.active = Some(device);
@@ -171,7 +311,9 @@ impl InputManager {
             let raw = xbox(slot);
             if raw.connected {
                 // Capability failure affects motors only, never connected input.
-                let _ = self.motors.admit(slot);
+                let _ = self
+                    .motors
+                    .admit(crate::motors::MotorEndpoint::XInput(slot));
             } else {
                 let _ = self.motors.release();
             }
@@ -313,6 +455,7 @@ fn discover_devices(direct: &mut IDirectInput8W) -> Result<Vec<Entry>, InputErro
                 },
                 guid: None,
                 slot: Some(slot),
+                hid_path: None,
             });
         }
     }
@@ -360,6 +503,11 @@ fn discover_devices(direct: &mut IDirectInput8W) -> Result<Vec<Entry>, InputErro
             continue;
         }
         controls.sort();
+        let kind =
+            classify_reported_device(vid, pid, &controls.axes, &controls.buttons, &controls.hats);
+        let hid_path = interface_path
+            .filter(|_| matches!(kind, DeviceKind::DualShock4 | DeviceKind::DualSense))
+            .map(|path| path.trim_end_matches('\0').to_owned());
         let len = instance
             .tszInstanceName
             .iter()
@@ -372,13 +520,7 @@ fn discover_devices(direct: &mut IDirectInput8W) -> Result<Vec<Entry>, InputErro
             info: DeviceInfo {
                 id: format!("directinput:{:?}", instance.guidInstance),
                 name: String::from_utf16_lossy(&instance.tszInstanceName[..len]),
-                kind: classify_reported_device(
-                    vid,
-                    pid,
-                    &controls.axes,
-                    &controls.buttons,
-                    &controls.hats,
-                ),
+                kind,
                 vendor_id: Some(vid),
                 product_id: Some(pid),
                 axis_count: axes.min(8),
@@ -390,6 +532,7 @@ fn discover_devices(direct: &mut IDirectInput8W) -> Result<Vec<Entry>, InputErro
             },
             guid: Some(instance.guidInstance),
             slot: None,
+            hid_path,
         });
     }
     Ok(entries)
@@ -605,7 +748,8 @@ fn decode_xinput_pad(pad: &XINPUT_GAMEPAD) -> RawInputState {
     result
 }
 
-fn xinput_products() -> Vec<(u16, u16)> {
+/// Every Raw Input device interface path, upper-cased.
+fn raw_input_names() -> Vec<String> {
     unsafe {
         let mut count = 0;
         let size = size_of::<RAWINPUTDEVICELIST>() as u32;
@@ -636,15 +780,51 @@ fn xinput_products() -> Vec<(u16, u16)> {
             {
                 continue;
             }
-            let name = String::from_utf16_lossy(&name).to_ascii_uppercase();
-            if !name.contains("IG_") {
-                continue;
-            }
-            if let (Some(vid), Some(pid)) = (hex_field(&name, "VID_"), hex_field(&name, "PID_")) {
-                products.push((vid, pid));
-            }
+            products.push(
+                String::from_utf16_lossy(&name)
+                    .trim_end_matches('\0')
+                    .to_ascii_uppercase(),
+            );
         }
         products
+    }
+}
+fn xinput_products() -> Vec<(u16, u16)> {
+    raw_input_names()
+        .iter()
+        .filter(|name| name.contains("IG_"))
+        .filter_map(|name| Some((hex_field(name, "VID_")?, hex_field(name, "PID_")?)))
+        .collect()
+}
+
+/// Send the all-clear report 0x02 to every USB DualSense, so its actuators
+/// follow the audio haptics again. Returns how many pads accepted it.
+pub fn arm_dualsense_haptics() -> Result<usize, InputError> {
+    let mut armed = 0;
+    let mut last_error = None;
+    for name in raw_input_names() {
+        let sony = hex_field(&name, "VID_") == Some(0x054c)
+            && matches!(hex_field(&name, "PID_"), Some(0x0ce6 | 0x0df2));
+        if !sony {
+            continue;
+        }
+        let mut motors = NativeMotors::default();
+        match motors.open_hid(&name, DeviceKind::DualSense) {
+            Ok(hid) if hid.capability == MotorCapability::DualSenseUsb => {
+                let report = crate::sony::dualsense_haptics_arm_report();
+                match unsafe { WriteFile(hid.handle, Some(&report), None, None) } {
+                    Ok(()) => armed += 1,
+                    Err(e) => last_error = Some(format!("DualSense arm write failed: {e}")),
+                }
+            }
+            // Other HID collections of the same pad, or a Bluetooth pad.
+            Ok(_) => {}
+            Err(e) => last_error = Some(e.0),
+        }
+    }
+    match (armed, last_error) {
+        (0, Some(error)) => Err(InputError(error)),
+        (armed, _) => Ok(armed),
     }
 }
 fn hex_field(name: &str, prefix: &str) -> Option<u16> {
@@ -655,3 +835,22 @@ fn hex_field(name: &str, prefix: &str) -> Option<u16> {
 #[cfg(test)]
 #[path = "../tests/unit/native/tests.rs"]
 mod tests;
+
+/// The endpoint carries the pad family so the transport can size its report.
+fn hid_endpoint(path: &str, kind: DeviceKind) -> crate::motors::MotorEndpoint {
+    let family = if kind == DeviceKind::DualSense {
+        "ds5"
+    } else {
+        "ds4"
+    };
+    crate::motors::MotorEndpoint::Hid(format!("{family}|{path}"))
+}
+fn split_hid_endpoint(endpoint: &str) -> Result<(&str, DeviceKind), InputError> {
+    match endpoint.split_once('|') {
+        Some(("ds5", path)) => Ok((path, DeviceKind::DualSense)),
+        Some(("ds4", path)) => Ok((path, DeviceKind::DualShock4)),
+        _ => Err(InputError(
+            "selected controller HID endpoint is malformed".into(),
+        )),
+    }
+}

@@ -15,10 +15,13 @@ impl World {
         number: u16,
         message: u32,
     ) -> io::Result<i32> {
-        if number != countdown::WINDOW {
-            return self.battle_window_message(number, message);
-        }
-        let result = self.battle_countdown_window_message(assets, interpreter, message);
+        // Window 4's Start finishes a showing banter line through the script
+        // owner (analysis winInit 3E1B70 -> DeleteShowing 3BDA20).
+        let result = match number {
+            countdown::WINDOW => self.battle_countdown_window_message(assets, interpreter, message),
+            4 => self.battle_analysis_window_message_with_scripts(assets, interpreter, message),
+            _ => return self.battle_window_message(number, message),
+        };
         self.window_list_changed();
         result
     }

@@ -218,3 +218,123 @@ fn tactics_frame_out_keeps_manager_children_until_body_deletion_and_end_destroys
     assert!(world.battle_tactics_menu_frames().is_empty());
     Ok(())
 }
+
+/// Drives the real banter manager's AddRequest/Process into its showing
+/// state; StartShow's script receipt names `slot`.
+struct ShowingLine {
+    slot: usize,
+}
+impl crate::combat::conversation::ConversationHost for ShowingLine {
+    fn speaker(&self, _actor: ActorId) -> Option<crate::combat::conversation::SpeakerFacts> {
+        Some(crate::combat::conversation::SpeakerFacts {
+            team: 0,
+            attached: true,
+            prohibit_mode: 0,
+            action_status: 0,
+            ailment: 0,
+            hp_percent: 1.0,
+            tactics_starting: false,
+            fake_death: false,
+            targeting_non_effect: 0,
+            last_bustup_base_signal: 0.0,
+            current_hero: false,
+        })
+    }
+    fn team_zero_non_effect(&self) -> Vec<ActorId> {
+        Vec::new()
+    }
+    fn random(&mut self, _upper: u32) -> io::Result<u32> {
+        Ok(0)
+    }
+    fn forbidden_area(&self) -> io::Result<bool> {
+        Ok(false)
+    }
+    fn rmf_exit(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn start_script(&mut self, _speaker: ActorId, _id: u16) -> io::Result<Option<usize>> {
+        Ok(Some(self.slot))
+    }
+    fn script_live(&self, _speaker: ActorId, _slot: usize) -> bool {
+        true
+    }
+    fn stop_script(&mut self, _slot: usize) -> io::Result<()> {
+        Ok(())
+    }
+    fn display_portrait(&mut self, _speaker: ActorId, _flags: u8, _fade: f32) -> io::Result<()> {
+        Ok(())
+    }
+    fn erase_portrait(&mut self, _speaker: ActorId, _fade: f32) -> io::Result<()> {
+        Ok(())
+    }
+    fn portrait_exists(&self, _speaker: ActorId) -> bool {
+        false
+    }
+}
+
+/// Analysis Ball (SE 0x7B) opens window 4 while a party line is showing.
+/// winInit's SetPause(true) DeleteShowing(true) must stop that line's mode-13
+/// script through the supplied owner, keep the waiting line, and open the
+/// window; it used to fail with "battle conversation stop has no interpreter
+/// owner" because the analysis path handed the manager no interpreter.
+#[test]
+fn analysis_start_finishes_the_showing_banter_line_through_the_script_owner() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(17),
+    );
+    // The speaker's mode-13 conversation script, parked on a yielding NOP.
+    let payload: Arc<[u8]> = [0x0144_5645u32, 0, 0, 0x0f, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>()
+        .into();
+    let slot = interpreter
+        .set_prepared_script_number(
+            &mut WorldHost {
+                world: &mut world,
+                assets: &mut NoAssets,
+            },
+            payload,
+            13,
+            0,
+            2,
+            0,
+            0.0,
+        )?
+        .slot
+        .ok_or_else(|| io::Error::other("conversation script was not installed"))?;
+    let speaker = ActorId {
+        index: 3,
+        generation: 1,
+    };
+    let mut host = ShowingLine { slot };
+    let mut manager = crate::combat::conversation::ConversationManager::default();
+    assert_eq!(manager.add_request(&mut host, speaker, 0xc9)?, 0);
+    manager.process(
+        &mut host,
+        crate::combat::conversation::ConversationFrame {
+            sync: 1.0,
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(manager.add_request(&mut host, speaker, 0xd2)?, 0);
+    assert_eq!(
+        manager.showing().and_then(|request| request.script_slot),
+        Some(slot)
+    );
+    world.battle.conversation = manager;
+
+    world.battle_window_message_with_scripts(&mut NoAssets, Some(&mut interpreter), 4, 1)?;
+
+    assert!(world.battle.presentation.analysis.is_some());
+    assert!(world.battle.conversation.showing().is_none());
+    let remaining = world.battle.conversation.requests();
+    assert_eq!(remaining.len(), 1);
+    assert!(remaining[0].waiting);
+    assert_eq!(remaining[0].id, 0xd2);
+    assert_eq!(world.battle.conversation.gap, 60.0);
+    assert!(!interpreter.slot(slot).is_some_and(|state| state.live()));
+    Ok(())
+}

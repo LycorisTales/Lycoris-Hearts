@@ -81,6 +81,8 @@ pub(crate) enum SettingId {
     ControllerDevice,
     ControlBindings,
     Vibration,
+    DualSenseFeedback,
+    HapticStrength,
     DialogueMode,
     MessageFont,
     MessageFontCut,
@@ -97,7 +99,7 @@ pub(crate) enum SettingId {
 }
 
 impl SettingId {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 30] = [
         Self::AspectRatio,
         Self::Fullscreen,
         Self::TextureFilter,
@@ -113,6 +115,8 @@ impl SettingId {
         Self::ControllerDevice,
         Self::ControlBindings,
         Self::Vibration,
+        Self::DualSenseFeedback,
+        Self::HapticStrength,
         Self::DialogueMode,
         Self::MessageFont,
         Self::MessageFontCut,
@@ -145,6 +149,8 @@ impl SettingId {
             Self::ControllerDevice => "controls.device",
             Self::ControlBindings => "controls.bindings",
             Self::Vibration => "controls.vibration",
+            Self::DualSenseFeedback => "controls.dualsense_feedback",
+            Self::HapticStrength => "controls.haptic_strength",
             Self::DialogueMode => "game.dialogue",
             Self::MessageFont => "game.message_font",
             Self::MessageFontCut => "game.message_font_cut",
@@ -175,9 +181,11 @@ impl SettingId {
             | Self::AudioOutputMode
             | Self::AudioLanguage
             | Self::AlternateAudioSource => SettingsTab::Sound,
-            Self::ControllerDevice | Self::ControlBindings | Self::Vibration => {
-                SettingsTab::Controls
-            }
+            Self::ControllerDevice
+            | Self::ControlBindings
+            | Self::Vibration
+            | Self::DualSenseFeedback
+            | Self::HapticStrength => SettingsTab::Controls,
             Self::DialogueMode
             | Self::MessageFont
             | Self::MessageFontCut
@@ -405,6 +413,9 @@ pub(crate) struct SettingsSession {
     opened_effective: SettingsBundle,
     native_battle_camera_opened: Option<bool>,
     native_battle_camera_epoch: Option<u64>,
+    /// The native option when Settings opened. Save refreshes `baseline`,
+    /// so the Camp completion compares with this instead (as Battle Camera).
+    native_vibration_opened: Option<bool>,
     touched: BTreeSet<SettingId>,
     caller: SettingsCaller,
     pending_outcome: Option<SettingsOutcome>,
@@ -417,6 +428,7 @@ pub(crate) struct SettingsSession {
 
 impl SettingsSession {
     pub fn bind_native_vibration(&mut self, enabled: bool) {
+        self.native_vibration_opened = Some(enabled);
         self.draft.game.vibration = enabled;
         self.baseline.game.vibration = enabled;
         self.configured_baseline.game.vibration = enabled;
@@ -448,7 +460,8 @@ impl SettingsSession {
             .is_some_and(|opened| self.draft.game.battle_camera_homing != opened)
     }
     pub fn native_vibration_changed(&self) -> bool {
-        self.draft.game.vibration != self.baseline.game.vibration
+        self.native_vibration_opened
+            .is_some_and(|opened| self.draft.game.vibration != opened)
     }
     pub fn dirty(&self) -> bool {
         self.draft != self.baseline
@@ -979,6 +992,7 @@ impl SettingsService {
             opened_effective: self.effective.clone(),
             native_battle_camera_opened: None,
             native_battle_camera_epoch: None,
+            native_vibration_opened: None,
             touched: BTreeSet::new(),
             caller,
             pending_outcome: None,
@@ -1531,6 +1545,10 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
         }
         SettingId::AccuracyPreview => target.app.accuracy_preview = source.app.accuracy_preview,
         SettingId::Vibration => target.game.vibration = source.game.vibration,
+        SettingId::DualSenseFeedback => {
+            target.game.dualsense_feedback = source.game.dualsense_feedback;
+        }
+        SettingId::HapticStrength => target.game.haptic_strength = source.game.haptic_strength,
         SettingId::BattleCamera => {
             target.game.battle_camera_homing = source.game.battle_camera_homing
         }
@@ -1566,7 +1584,7 @@ fn default_capability(id: SettingId) -> SettingCapability {
             "This preference applies when the next playback session is prepared.",
         ),
         SettingId::Vibration => SettingCapability::unsupported(
-            "Vibration requires a native Camp caller and a selected controller with two-motor output.",
+            "Vibration is set from Camp → Config or New Game setup, as in the original.",
         ),
         SettingId::BattleCamera => SettingCapability::unsupported(
             "Battle Camera is available while a game with native configuration is active.",
@@ -1667,6 +1685,16 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::DualVoiceWait => ("AppSettings.audio.dual_voice_wait", "On / Off", "Off"),
         SettingId::PreloadTriggerMap => ("AppSettings.preload_trigger_map", "On / Off", "On"),
         SettingId::AccuracyPreview => ("AppSettings.accuracy_preview", "On / Off", "Off"),
+        SettingId::DualSenseFeedback => (
+            "GameSettings.dualsense_feedback",
+            "HD Haptics / Classic Rumble",
+            "HD Haptics",
+        ),
+        SettingId::HapticStrength => (
+            "GameSettings.haptic_strength",
+            "50% / 75% / 100% / 125% / 150%",
+            "100%",
+        ),
         SettingId::Vibration => (
             "No host preference or verified native motor adapter",
             "Unavailable (intended On / Off)",
@@ -1710,6 +1738,8 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::PreloadTriggerMap => "settings.txt: preload_trigger_map",
         SettingId::AccuracyPreview => "settings.txt: accuracy_preview",
         SettingId::Vibration => "None; unavailable row cannot edit/save",
+        SettingId::DualSenseFeedback => "game-settings.json: dualsense_feedback",
+        SettingId::HapticStrength => "game-settings.json: haptic_strength",
         SettingId::BattleCamera => "Native game configuration and normal save",
     };
     let supported_contexts = match id {
@@ -1730,6 +1760,9 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         }
         SettingId::PreloadTriggerMap => "Viewer event launch only; no game-map effect",
         SettingId::Vibration => "Unavailable in all contexts",
+        SettingId::DualSenseFeedback | SettingId::HapticStrength => {
+            "Selected DualSense output; all native menu callers"
+        }
         SettingId::BattleCamera => {
             "Available from Camp and F1 in an active game, and from New Game for the new configuration"
         }
@@ -1791,6 +1824,9 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
             "Prepare PlayRequest.accuracy_preview and inverse accuracy_strict policy at next session"
         }
         SettingId::Vibration => "None; unsupported operation is disabled",
+        SettingId::DualSenseFeedback | SettingId::HapticStrength => {
+            "Game::sync_motor_output reselects haptic or rumble output on the next frame"
+        }
         SettingId::BattleCamera => {
             "Camp completion or F1 input -> recorded Sync -> ConfigState -> BattleCameraControl"
         }
@@ -1822,6 +1858,9 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
             "Restore opening startup metadata; never detach active source"
         }
         SettingId::Vibration => "None; native state was never changed",
+        SettingId::DualSenseFeedback | SettingId::HapticStrength => {
+            "Reapply the opening feedback mode and strength on the next frame"
+        }
         SettingId::BattleCamera => "Draft discard leaves native configuration unchanged",
         _ => {
             "Discard configured draft; active session stays attached; failed save restores both files and opening effective snapshot"

@@ -40,9 +40,12 @@ pub struct WarpWindowPage {
     cursor: paf::Paf,
 
     marks: Vec<(u16, paf::Paf)>,
-    /// Settled castle floor plans by `floor + 2`; index 2 (floor 0) is none.
-    castle_floors: [Option<paf::Paf>; 9],
+    /// Castle floor plans and their `plan + 2` fades by `floor + 2`; index 2
+    /// (floor 0) is none.
+    castle_floors: [Option<(paf::Paf, paf::Paf)>; 9],
     castle_floor_number: paf::Paf,
+    /// The number's slides, PAF5 0x2A2/0x2A4/0x2A6/0x2A8.
+    castle_floor_slides: Vec<(u16, paf::Paf)>,
     pages: [(u16, paf::TexturePageImage); 10],
     pub summary: String,
 }
@@ -88,17 +91,18 @@ impl WarpWindowPage {
         ] {
             marks.push((id, member(usize::from(id))?));
         }
-        let mut castle_floors: [Option<paf::Paf>; 9] = Default::default();
+        let mut castle_floors: [Option<(paf::Paf, paf::Paf)>; 9] = Default::default();
         for (slot, &plan) in CASTLE_FLOOR_PLANS.iter().enumerate() {
             if plan == 0 {
                 continue;
             }
-            let mut settled = member(plan)?;
-            let fade = member(plan + 2)?;
-            settled.compose_animation(&fade, f32::from(fade.duration));
-            castle_floors[slot] = Some(settled);
+            castle_floors[slot] = Some((member(plan)?, member(plan + 2)?));
         }
         let castle_floor_number = member(CASTLE_FLOOR_NUMBER)?;
+        let mut castle_floor_slides = Vec::with_capacity(4);
+        for id in [0x2A2u16, 0x2A4, 0x2A6, 0x2A8] {
+            castle_floor_slides.push((id, member(usize::from(id))?));
+        }
         let mut pages = Vec::with_capacity(10);
         pages.push((1, read_texture_page(source, 1, 1)?));
         for region in 0..3 {
@@ -113,7 +117,8 @@ impl WarpWindowPage {
             .try_into()
             .map_err(|_| io::Error::other("warp's cursor page and nine 2-D pages are required"))?;
         Ok(Self {
-            names, maps, icon, ring, cursor, marks, castle_floors, castle_floor_number, pages,
+            names, maps, icon, ring, cursor, marks, castle_floors, castle_floor_number,
+            castle_floor_slides, pages,
             summary: "warp internal regions 0 town/422, 1 world/410, 2 castle/622; world icon730/ring420; disc189 pages 50..58 in native slots26..34".to_owned(),
         })
     }
@@ -449,45 +454,72 @@ pub fn draw_warp_name(
 }
 
 /// CRadiCastleMapDisp::Init 415B50: a nonzero floor `[+0xF6]` creates
-/// CRadiCastleFloorNumberDisp, which creates CRadiCastleFloorMapDisp. The
-/// floor-change slides (0x2A2..0x2A8) are transitions and are not drawn here.
+/// CRadiCastleFloorNumberDisp, which owns CRadiCastleFloorMapDisp. The plan
+/// plays its `plan + 2` fade from creation; the number replays its slides
+/// (0x2A2..0x2A8) over the primitive pool, as PlayPafAnim edits it in place.
 pub fn draw_castle_floor(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
     source: &WarpWindowPage,
-    floor: i8,
+    number: &lycoris_engine::world::game_mode::FloorNumber,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
-    if floor == 0 {
-        return Ok(());
-    }
-    let Some(slot) = usize::try_from(i32::from(floor) + 2)
-        .ok()
-        .filter(|slot| *slot < CASTLE_FLOOR_PLANS.len())
-    else {
-        diagnostics.push(format!("[overlay.castle-floor-invalid] floor {floor}"));
-        return Ok(());
+    let slot_of = |floor: i8| {
+        usize::try_from(i32::from(floor) + 2)
+            .ok()
+            .filter(|slot| *slot < CASTLE_FLOOR_PLANS.len() && *slot != 2)
     };
     let mut sequence = 0x1B000;
-    if let Some(plan) = &source.castle_floors[slot] {
-        emit_member(
-            items,
-            images,
-            source,
-            plan,
-            CASTLE_FLOOR_PLANS[slot],
-            &mut sequence,
-            [0, 0],
-            |_| true,
-            &[],
-            diagnostics,
-        )?;
+    if let Some((floor, clock)) = number.plan() {
+        let Some(slot) = slot_of(floor) else {
+            diagnostics.push(format!("[overlay.castle-floor-invalid] plan floor {floor}"));
+            return Ok(());
+        };
+        if let Some((plan, fade)) = &source.castle_floors[slot] {
+            let mut posed = plan.clone();
+            posed.compose_animation(fade, clock.min(f32::from(fade.duration)));
+            emit_member(
+                items,
+                images,
+                source,
+                &posed,
+                CASTLE_FLOOR_PLANS[slot],
+                &mut sequence,
+                [0, 0],
+                |_| true,
+                &[],
+                diagnostics,
+            )?;
+        }
+    }
+    let Some(slot) = slot_of(number.shown) else {
+        diagnostics.push(format!(
+            "[overlay.castle-floor-invalid] number floor {}",
+            number.shown
+        ));
+        return Ok(());
+    };
+    let slide = |id: u16| {
+        source
+            .castle_floor_slides
+            .iter()
+            .find(|(held, _)| *held == id)
+            .map(|(_, paf)| paf)
+    };
+    let mut posed = source.castle_floor_number.clone();
+    if let Some(settled) = number.settled_slide.and_then(slide) {
+        posed.compose_animation(settled, f32::from(settled.duration));
+    }
+    if let Some((id, clock)) = number.slide()
+        && let Some(running) = slide(id)
+    {
+        posed.compose_animation(running, clock.min(f32::from(running.duration)));
     }
     emit_member_with_uv(
         items,
         images,
         source,
-        &source.castle_floor_number,
+        &posed,
         CASTLE_FLOOR_NUMBER,
         &mut sequence,
         [0, 0],

@@ -543,6 +543,7 @@ pub fn scene_particles(
         sources: vec![ParticleSourceDraws {
             pack: Arc::clone(pack),
             draws,
+            persistence_flags_59d: None,
         }],
         tails: Vec::new(),
         notes,

@@ -21,6 +21,13 @@ pub struct Pack {
     /// The same FSS tree as the background handler's entries, which the
     /// background CAutoRateManager's by-name overloads walk (Command_4d).
     pub auto_rate: AutoRateModelLayout,
+    /// The scene's SPF palette animations (kind 2), which
+    /// `CPolygonObject2::Get/SetPaletteMorphValue` (307D10/307D50) read and
+    /// write by id. Meshes are keyed by the first FSS segment's offset.
+    pub palette: crate::animation_texture_modifier::TextureModifierLayout,
+    pub palette_tree_offset: usize,
+    /// The scene's wave modifiers (FSS 0x46/0x47).
+    pub waves: crate::wave_modifier::WaveLayout,
 }
 impl Pack {
     pub fn decode(map: u32, scene: &[u8], collision: &[u8]) -> io::Result<Option<Self>> {
@@ -30,6 +37,17 @@ impl Pack {
             return Ok(None);
         };
         let auto_rate = AutoRateModelLayout::from_segment(segment)?;
+        let waves = crate::wave_modifier::WaveLayout::from_package(scene)?;
+        let palette_tree_offset = segment.offset;
+        let mut palette =
+            crate::animation_texture_modifier::TextureModifierLayout::from_package(scene)?;
+        palette.owners.retain(|owner| {
+            owner.mesh.tree_offset == palette_tree_offset
+                && matches!(
+                    owner.value,
+                    crate::animation_texture_modifier::TextureModifierValue::Palette { .. }
+                )
+        });
         let scene = ssf::parse(segment, 65536, 65536)?;
         let hierarchy = scene.hierarchy()?;
         let names: Vec<[u8; 16]> = scene
@@ -76,6 +94,9 @@ impl Pack {
             volumes: tree.volumes,
             descendants,
             auto_rate,
+            palette,
+            palette_tree_offset,
+            waves,
         }))
     }
 }
@@ -108,10 +129,23 @@ pub struct State {
     pub config: Option<Config>,
     pub force_visible: bool,
     pub rates: Vec<CharaAutoRate>,
+    /// Live +0x5C of each `Pack::palette` owner that a background palette
+    /// morph has written, in owner order; `None` keeps the authored record.
+    pub palette: Vec<Option<f32>>,
+    /// One live grid per `Pack::waves` owner.
+    pub waves: Vec<crate::wave_modifier::WaveState>,
+    /// The tree's CLensFlare elements, built once per attached map.
+    pub lens_flares: Option<Arc<[crate::lens_flare::LensFlarePresentation]>>,
 }
 impl State {
     pub fn retained_bytes(&self) -> usize {
         self.rates.capacity() * std::mem::size_of::<CharaAutoRate>()
+            + self.palette.capacity() * std::mem::size_of::<Option<f32>>()
+            + self
+                .waves
+                .iter()
+                .map(crate::wave_modifier::WaveState::retained_bytes)
+                .sum::<usize>()
             + self
                 .rates
                 .iter()
@@ -123,6 +157,13 @@ impl State {
             *self = Self::default();
             self.rates
                 .resize_with(pack.descendants.len(), Default::default);
+            self.palette = vec![None; pack.palette.owners.len()];
+            self.waves = pack
+                .waves
+                .owners
+                .iter()
+                .map(crate::wave_modifier::WaveState::new)
+                .collect();
         }
         self.pack = Some(pack);
     }
@@ -146,6 +187,103 @@ impl State {
         }
         self.config = None;
         self.force_visible = false;
+    }
+    /// GetPaletteMorphValue 307D10: the first kind-2 animation of the object
+    /// with this id, or -1 when it has none.
+    pub fn palette_value(&self, node: usize, index: u32) -> f32 {
+        let Some(pack) = &self.pack else {
+            return -1.0;
+        };
+        pack.palette
+            .owners
+            .iter()
+            .zip(&self.palette)
+            .find(|(owner, _)| owner.mesh.node == node && owner.id == index)
+            .map_or(-1.0, |(owner, live)| {
+                live.unwrap_or_else(|| match owner.value {
+                    crate::animation_texture_modifier::TextureModifierValue::Palette {
+                        parameter_bits,
+                        ..
+                    } => f32::from_bits(parameter_bits),
+                    _ => -1.0,
+                })
+            })
+    }
+    /// SetPaletteMorphValue 307D50: every kind-2 animation with this id.
+    pub fn set_palette_value(&mut self, node: usize, index: u32, value: f32) {
+        let Some(pack) = &self.pack else {
+            return;
+        };
+        for (owner, live) in pack.palette.owners.iter().zip(&mut self.palette) {
+            if owner.mesh.node == node && owner.id == index {
+                *live = Some(value);
+            }
+        }
+    }
+    /// Each wave modifier's Prepare, then Apply's state change.
+    pub fn run_waves(&mut self, dt: f32, random: &mut crate::rng::EngineRandom) {
+        let Some(pack) = &self.pack else {
+            return;
+        };
+        for (owner, state) in pack.waves.owners.iter().zip(&mut self.waves) {
+            state.run(owner, dt, random);
+        }
+    }
+    /// CreateTree's lens flare elements for the attached map. MakeFlare
+    /// draws each CFlare's streaks the first time the map is seen here.
+    pub fn create_lens_flares(&mut self, random: &mut crate::rng::EngineRandom) {
+        if self.lens_flares.is_some() {
+            return;
+        }
+        if let Some(pack) = &self.pack {
+            self.lens_flares = Some(crate::lens_flare::create(&pack.waves.lens_flares, random));
+        }
+    }
+    pub fn lens_flare_rows(&self) -> Arc<[crate::lens_flare::LensFlarePresentation]> {
+        self.lens_flares.clone().unwrap_or_else(|| Arc::from([]))
+    }
+    pub fn wave_rows(&self) -> Vec<crate::wave_modifier::WavePresentation> {
+        let Some(pack) = &self.pack else {
+            return Vec::new();
+        };
+        pack.waves
+            .owners
+            .iter()
+            .zip(&self.waves)
+            .filter_map(|(owner, state)| {
+                crate::wave_modifier::WavePresentation::publish(owner, state)
+            })
+            .collect()
+    }
+    /// The written palette fields, as the renderer's per-record live rows.
+    pub fn palette_rows(&self) -> Vec<crate::session::NodePaletteMorphPresentation> {
+        let Some(pack) = &self.pack else {
+            return Vec::new();
+        };
+        pack.palette
+            .owners
+            .iter()
+            .zip(&self.palette)
+            .filter_map(|(owner, live)| {
+                let value = (*live)?;
+                let crate::animation_texture_modifier::TextureModifierValue::Palette {
+                    variant,
+                    ..
+                } = owner.value
+                else {
+                    return None;
+                };
+                Some(crate::session::NodePaletteMorphPresentation {
+                    mesh: owner.mesh,
+                    segment_offset: owner.segment_offset,
+                    record_offset: owner.record_offset,
+                    slot: owner.slot,
+                    id: owner.id,
+                    variant,
+                    value,
+                })
+            })
+            .collect()
     }
     pub fn alphas(&self) -> Vec<(usize, f32)> {
         self.rates
@@ -223,6 +361,13 @@ impl State {
         }
         for rate in &mut self.rates {
             rate.run(sync);
+        }
+        // The palette element writes its object's field every Run it works.
+        for node in 0..self.rates.len() {
+            for channel in 0..self.rates[node].palette_morphs().len() {
+                let row = self.rates[node].palette_morphs()[channel];
+                self.set_palette_value(node, row.index, row.value);
+            }
         }
     }
 }

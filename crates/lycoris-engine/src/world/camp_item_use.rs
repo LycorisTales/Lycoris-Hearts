@@ -2772,6 +2772,13 @@ impl World {
         };
         let before = child.phase;
         let sound = child.input(pad.held, pad.pressed, directions, sync);
+        // LastAsk OnPush 0x408438: Yes calls SetNoExitShortCat(true).
+        if before == CampUsePhase::Asking
+            && child.phase == CampUsePhase::AskResult
+            && child.ask.as_ref().is_some_and(|ask| ask.result == 2)
+        {
+            self.game_mode.menu.no_exit_shortcut = true;
+        }
         // Work409EAC..409F80: the skip Updates the cards in the same Work
         // (not the ability window, which only the +148 expiry updates).
         if before == CampUsePhase::EffectVisible && child.phase == CampUsePhase::ReturnVisible {
@@ -2875,12 +2882,14 @@ impl World {
                         }
                         self.game_mode.menu.request = Some(super::game_mode::CampRequest::Exit);
                         self.game_mode.menu.items_action = None;
+                        self.game_mode.menu.no_exit_shortcut = false;
                         child.phase = CampUsePhase::Consumed;
                         return Ok(true);
                     }
                     let consumed = self.consume_camp_use(&mut child, flags)?;
                     if consumed {
                         self.game_mode.menu.items_action = None;
+                        self.game_mode.menu.no_exit_shortcut = false;
                         self.game_mode.menu.items_focus = Some(CampItemsFocus::List);
                         self.game_mode.menu.items_view.icons_armed = true;
                         self.refresh_camp_presentations(Some(flags))?;

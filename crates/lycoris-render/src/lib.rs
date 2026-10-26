@@ -7,6 +7,7 @@ pub mod depth_of_field;
 pub mod fog;
 pub mod font_glyphs;
 pub mod fresnel;
+pub mod lens_flare;
 pub mod lighting;
 pub mod map_material;
 pub mod map_pose;

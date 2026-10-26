@@ -80,3 +80,89 @@ fn camp_runs_keep_identical_local_glyph_ids_in_separate_resources() -> io::Resul
     assert_ne!(items[0].texture, items[1].texture);
     Ok(())
 }
+
+/// Source-backed: `LYCORIS_GAME_PATH=<iso> cargo test -p lycoris-app shop_param -- --ignored`.
+#[test]
+#[ignore = "reads the game source"]
+fn shop_r1_param_panel_draws_its_artwork_labels_and_numbers() -> io::Result<()> {
+    use lycoris_engine::message::item_select_window::{
+        ItemSelectRow, ItemSelectWindow, SHOP_TRANSITION_FRAMES, ShopParamFacts,
+    };
+    use lycoris_engine::message::window::WindowParam;
+    let Some(path) = std::env::var_os("LYCORIS_GAME_PATH") else {
+        return Ok(());
+    };
+    let source = lycoris_formats::source::open_source(
+        std::path::Path::new(&path),
+        lycoris_formats::source::DEFAULT_READ_LIMIT,
+    )?;
+    let build = lycoris_core::GameBuild::Usa;
+    let page = CampCardPage::load(source.as_ref(), build)?;
+    let font = lycoris_formats::font::Font::load(
+        source.as_ref(),
+        build,
+        &lycoris_formats::font::Limits::default(),
+    )?;
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 264,
+        character_b: 1,
+        field_08: 8,
+        field_09: 0,
+    }));
+    let row = ItemSelectRow {
+        item: 10,
+        count: 1,
+        maximum_quantity: 1,
+        source_slot: 0,
+        kind: 1,
+        price: 100,
+        owned: 0,
+        owned_marker: false,
+        enabled: true,
+    };
+    window.set_session(&[row], 1000);
+    window.send(11);
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    window.set_param_facts(Some(ShopParamFacts {
+        hp: 50,
+        ceiling: 100,
+        attack: 20,
+        defense: 15,
+        attack_base: 12,
+        defense_base: 15,
+        raw: [7, 9],
+        try_on: vec![(10, 1, 30)],
+    }));
+    let draw = |window: &ItemSelectWindow| -> io::Result<(usize, Vec<String>)> {
+        let (mut items, mut images, mut diagnostics) = (Vec::new(), Vec::new(), Vec::new());
+        draw_item_select(
+            &mut items,
+            &mut images,
+            &page,
+            &font,
+            None,
+            &window.publish(),
+            false,
+            &mut diagnostics,
+            None,
+        )?;
+        Ok((items.len(), diagnostics))
+    };
+    let (info_only, _) = draw(&window)?;
+    window.run_with_pads(1.0, None, lycoris_engine::pad::R1, lycoris_engine::pad::R1);
+    let numbers = window.publish().param_numbers().unwrap();
+    // A weapon of 30 over a bare 12 beats the live 20: blue.
+    assert_eq!((numbers.attack, numbers.attack_colour), (42, 0x8005_0F69));
+    assert_eq!((numbers.defense, numbers.defense_colour), (15, u32::MAX));
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    let (with_param, diagnostics) = draw(&window)?;
+    assert!(window.panel_exit.is_none() && window.panel.is_some_and(|panel| panel.param));
+    // The SInfo panel is gone; the param panel adds three plates, the gauge,
+    // HP 50/100 and four three-digit numbers.
+    assert!(
+        with_param > info_only,
+        "param {with_param} vs info {info_only}: {diagnostics:?}"
+    );
+    Ok(())
+}

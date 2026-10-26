@@ -1601,6 +1601,14 @@ impl CampStyleWindow {
             }
         }
         self.step_state(sync, input, list_pad, se);
+        // CRadiCastleFloorNumberDisp::Run 0x3A56F0, a manager child like the icons.
+        if self.program.is_some_and(|row| row.window == 18)
+            && self.state == BaseState::Run
+            && self.frame == camp_state::ON
+            && let Some(base) = &mut self.warp_base
+        {
+            base.run_floor_number(sync);
+        }
         if self.state == BaseState::Run && self.manager_retiring != 0 {
             self.manager_elements = self
                 .manager_elements
@@ -1844,6 +1852,19 @@ impl CampStyleWindow {
                         });
                     }
                     Some(WindowInput::PreviousTab) => base.shortcut_move(),
+                    // CRadiCastleMapDisp::OnPush 0x3A5CC0 (the field copy of
+                    // camp 0x4158D0): Up/Down step the shown floor; the push
+                    // plays CCampSound PlayWinMoveSound (vt+0x4C, id 15).
+                    Some(direction @ (WindowInput::Up | WindowInput::Down))
+                        if self.warp_region == Some(2)
+                            && base.step_floor(direction == WindowInput::Up, true) =>
+                    {
+                        se.push(WindowSe {
+                            bank: 0,
+                            id: 15,
+                            reason: WindowSeReason::CampWindowMove,
+                        });
+                    }
                     _ => {}
                 }
             }

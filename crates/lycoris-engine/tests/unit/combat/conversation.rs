@@ -19,6 +19,7 @@ fn facts() -> SpeakerFacts {
         fake_death: false,
         targeting_non_effect: 3,
         last_bustup_base_signal: 0.0,
+        current_hero: false,
     }
 }
 #[derive(Debug, PartialEq)]
@@ -186,5 +187,75 @@ fn long_battle_is_once_and_idle_chatter_uses_strict_six_hundred_threshold() -> i
     )?;
     assert_eq!(h.draws, [2, 300, 2]);
     assert_eq!(m.chatter_time, 1.0);
+    Ok(())
+}
+
+#[test]
+fn a_shown_low_hp_line_leaving_the_list_empty_asks_a_healthy_teammate() -> io::Result<()> {
+    // ~CBtlConversationRequest USA 0x3BD530: a 0xCD line that showed, with
+    // the list now empty, draws one team-0 non-effect teammate other than
+    // the speaker whose HP rate is not below one half (0x3BD5E0..0x3BD64C).
+    let mut h = Host::default();
+    h.speakers.get_mut(&actor(0)).unwrap().hp_percent = 0.1;
+    let mut hurt = facts();
+    hurt.hp_percent = 0.49;
+    h.speakers.insert(actor(2), hurt);
+    let mut m = ConversationManager::default();
+    m.add_request(&mut h, actor(0), 0xcd)?;
+    m.process(&mut h, frame(1.0))?;
+    assert!(m.showing().is_some_and(|request| request.id == 0xcd));
+    m.delete_showing(&mut h, false)?;
+    assert_eq!(h.draws, [1]);
+    assert_eq!(
+        m.requests
+            .iter()
+            .map(|r| (r.speaker, r.id, r.waiting))
+            .collect::<Vec<_>>(),
+        [(actor(1), 0xde, true)]
+    );
+    assert_eq!(m.gap, 60.0);
+
+    // Another queued line keeps the list non-empty: no reply, no draw.
+    let mut h = Host::default();
+    h.speakers.get_mut(&actor(0)).unwrap().hp_percent = 0.1;
+    let mut m = ConversationManager::default();
+    m.add_request(&mut h, actor(0), 0xcd)?;
+    m.process(&mut h, frame(1.0))?;
+    m.add_request(&mut h, actor(1), 0xd2)?;
+    m.delete_showing(&mut h, false)?;
+    assert!(h.draws.is_empty());
+    assert_eq!(m.requests.iter().map(|r| r.id).collect::<Vec<_>>(), [0xd2]);
+    // A line that never showed (+0x21 still set) asks for nothing either.
+    m.add_request(&mut h, actor(0), 0xcd)?;
+    m.delete_waiting(&mut h, actor(0), 0xcd)?;
+    m.delete_waiting(&mut h, actor(1), 0xd2)?;
+    assert!(m.requests.is_empty());
+    assert!(h.draws.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_shown_c8_line_queues_df_unless_the_current_hero_spoke_it() -> io::Result<()> {
+    for (hero, expected) in [(false, vec![(actor(1), 0xdfu16)]), (true, vec![])] {
+        let mut h = Host::default();
+        h.speakers.get_mut(&actor(0)).unwrap().current_hero = hero;
+        let mut m = ConversationManager::default();
+        m.add_request(&mut h, actor(0), 0xc8)?;
+        m.process(&mut h, frame(1.0))?;
+        assert!(m.showing().is_some_and(|request| request.id == 0xc8));
+        // DeleteAllRequest (0x3BDB10..0x3BDB30) saved the list sentinel as
+        // the next node, so the last destructor's reply survives the walk.
+        m.delete_all(&mut h)?;
+        assert_eq!(
+            m.requests
+                .iter()
+                .map(|r| (r.speaker, r.id))
+                .collect::<Vec<_>>(),
+            expected,
+            "hero {hero}"
+        );
+        assert_eq!(m.showing_time, -1.0);
+        assert_eq!(m.gap, 60.0);
+    }
     Ok(())
 }

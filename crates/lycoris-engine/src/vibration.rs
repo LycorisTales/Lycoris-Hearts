@@ -223,6 +223,10 @@ impl VibrationRuntime {
 
     /// USA315900: retain rate, selected section, attachment and raw descriptor.
     pub fn direct_play(&mut self, duration: u16, large: u8, small_flag: u8) {
+        // 315900..31590C: an uninitialized player (+0x34) ignores the request.
+        if !self.player.initialized {
+            return;
+        }
         self.player.direct_words = [
             (u32::from(small_flag & 1) << 8) | u32::from(large),
             (u32::from(duration) << 16) | 0x8000_0000,

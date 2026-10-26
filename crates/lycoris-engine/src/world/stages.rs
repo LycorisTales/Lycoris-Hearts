@@ -1419,29 +1419,66 @@ impl World {
         Ok(())
     }
 
+    /// The map trees' particle engines. CreateTree (AttachData_Main 2758F4)
+    /// registers every engine with the system task manager whatever slot the
+    /// tree attaches to; a staged slot only adds SetNoRenderFlag. So a tree
+    /// in slots 1..3 (status 0x40) simulates hidden from its attach, and the
+    /// displayed map keeps that simulation when the slot is swapped in.
     pub(super) fn map_particles_stage(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         let displayed = self.map.displayed;
-        if self
-            .map
-            .slots
-            .slots()
-            .iter()
-            .skip(1)
-            .any(|slot| slot.status & 0x40 != 0)
-        {
-            self.note_once("session.particles.staged_tree_unowned",
-                "attach data main/create tree can attach staged map trees; this particle owner follows the displayed slot only. Hidden staged-tree simulation timing is untranscribed; births before promotion are not claimed".to_owned(), None);
+        let mut staged: Vec<u32> = Vec::new();
+        for slot in self.map.slots.slots().iter().skip(1) {
+            if slot.status & 0x40 == 0 {
+                continue;
+            }
+            if let Some(resource) = slot.resource
+                && Some(resource.map) != displayed
+                && !staged.contains(&resource.map)
+            {
+                staged.push(resource.map);
+            }
         }
-        if displayed == self.particle_observed_map {
-            return Ok(());
+        // A deleted staged tree takes its engines with it.
+        let mut index = 0;
+        while index < self.staged_particle_owners.len() {
+            let map = self.staged_particle_owners[index].0;
+            if staged.contains(&map) || Some(map) == displayed {
+                index += 1;
+                continue;
+            }
+            let (_, owner) = self.staged_particle_owners.remove(index);
+            self.retire_map_tree_emitters(&owner.emitters)?;
         }
-        // Resolve before retiring anything; an I/O failure does not remove the
-        // old scene or mark an unanswered map as observed.
-        let pack = match displayed
-            .map(|map| assets.map_particle_pack(map))
-            .transpose()
-        {
-            Ok(pack) => pack.flatten(),
+        if displayed != self.particle_observed_map {
+            self.change_displayed_particle_tree(assets, displayed, &staged)?;
+        }
+        for map in staged {
+            if self
+                .staged_particle_owners
+                .iter()
+                .any(|(held, _)| *held == map)
+            {
+                continue;
+            }
+            if let Some(pack) = self.resolve_map_particle_pack(assets, Some(map))? {
+                let mut particles = self.particles.clone();
+                if let Some(owner) = self.install_map_particle_tree(&mut particles, pack)? {
+                    self.particles = particles;
+                    self.staged_particle_owners.push((map, owner));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `map_particle_pack` with the unsupported-tree policy applied.
+    fn resolve_map_particle_pack(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        map: Option<u32>,
+    ) -> io::Result<Option<std::sync::Arc<super::MapParticlePack>>> {
+        match map.map(|map| assets.map_particle_pack(map)).transpose() {
+            Ok(pack) => Ok(pack.flatten()),
             Err(error) => {
                 if error
                     .get_ref()
@@ -1451,9 +1488,9 @@ impl World {
                     return Err(error);
                 }
                 self.note_once_dynamic(
-                    format!("session.particles.unsupported_tree:{displayed:?}:{}", self.policy.particle_unsupported_tree_skip),
+                    format!("session.particles.unsupported_tree:{map:?}:{}", self.policy.particle_unsupported_tree_skip),
                     "session.particles.unsupported_tree",
-                    format!("map {displayed:?}: PlaybackPolicy::particle_unsupported_tree_skip={} (default true): {error}; {}. No substitute renderer or partial tree is installed; source and malformed-data errors always propagate",
+                    format!("map {map:?}: PlaybackPolicy::particle_unsupported_tree_skip={} (default true): {error}; {}. No substitute renderer or partial tree is installed; source and malformed-data errors always propagate",
                         self.policy.particle_unsupported_tree_skip,
                         if self.policy.particle_unsupported_tree_skip { "continuing session with this entire tree refused" } else { "returning the typed refusal" }),
                     None,
@@ -1461,95 +1498,152 @@ impl World {
                 if !self.policy.particle_unsupported_tree_skip {
                     return Err(error);
                 }
-                None
+                Ok(None)
             }
-        };
-        let mut particles = self.particles.clone();
-        let mut actor_owners = self.particle_owners.clone();
+        }
+    }
 
-        let mut actor_trees = self.actor_particle_owners.clone();
-        let mut map_owner = None;
-        if let Some(owner) = self.map_particle_owner.as_ref() {
-            let mapping = particles.remove_tree(&owner.emitters)?;
-            let remap =
-                |index: usize| -> io::Result<usize> {
-                    mapping.get(index).copied().flatten().ok_or_else(|| {
-                        io::Error::other("map particle teardown lost an emitter owner")
-                    })
-                };
-            for owner in &mut actor_owners {
-                owner.emitter = remap(owner.emitter)?;
+    fn change_displayed_particle_tree(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        displayed: Option<u32>,
+        staged: &[u32],
+    ) -> io::Result<()> {
+        // A tree that was staged already runs: swap it in.
+        let adopted = displayed.and_then(|map| {
+            self.staged_particle_owners
+                .iter()
+                .position(|(held, _)| *held == map)
+        });
+        // Resolve before retiring anything; an I/O failure does not remove the
+        // old scene or mark an unanswered map as observed.
+        let pack = if adopted.is_some() {
+            None
+        } else {
+            self.resolve_map_particle_pack(assets, displayed)?
+        };
+        // The previous displayed tree keeps running if its slot stays attached.
+        if let Some(owner) = self.map_particle_owner.take() {
+            if staged.contains(&owner.pack.map) {
+                self.staged_particle_owners.push((owner.pack.map, owner));
+            } else {
+                self.retire_map_tree_emitters(&owner.emitters)?;
             }
-            for tree in &mut actor_trees {
-                for emitter in &mut tree.emitters {
-                    *emitter = remap(*emitter)?;
-                }
-            }
+        }
+        if let Some(index) = adopted {
+            let (_, owner) = self.staged_particle_owners.remove(index);
+            self.map_particle_owner = Some(owner);
+            self.particle_observed_map = displayed;
+            return Ok(());
         }
         if let Some(pack) = pack {
             self.note_once("session.particles.authored_map_frames",
                 format!("PlaybackPolicy::particle_authored_map_frames={} (default true): create tree supplies initial attachment matrices, updated by map SAF set values and native particle camera-posture Run before hierarchy composition. {}",
                     self.policy.particle_authored_map_frames,
                     if self.policy.particle_authored_map_frames { "Using the admitted live local hierarchy." } else { "Refusing map particle installation; no identity matrix is substituted." }), None);
-            if !self.policy.particle_authored_map_frames {
+            let mut particles = self.particles.clone();
+            if let Some(owner) = self.install_map_particle_tree(&mut particles, pack)? {
                 self.particles = particles;
-                self.particle_owners = actor_owners;
-                self.actor_particle_owners = actor_trees;
-                self.map_particle_owner = None;
-                self.particle_observed_map = displayed;
-                return Ok(());
+                self.map_particle_owner = Some(owner);
             }
-            if particles.emitters.len().saturating_add(pack.tree.len())
-                > self.limits.particle_emitters
-            {
-                return Err(io::Error::other(
-                    "CreateTree 0x00250AA0 exceeds WorldLimits::particle_emitters",
-                ));
+        }
+        self.particle_observed_map = displayed;
+        Ok(())
+    }
+
+    /// CreateTree's particle engines for one map tree, added to `particles`.
+    fn install_map_particle_tree(
+        &mut self,
+        particles: &mut crate::particles::ParticleWorld,
+        pack: std::sync::Arc<super::MapParticlePack>,
+    ) -> io::Result<Option<super::MapParticleOwner>> {
+        if !self.policy.particle_authored_map_frames {
+            return Ok(None);
+        }
+        if particles.emitters.len().saturating_add(pack.tree.len()) > self.limits.particle_emitters
+        {
+            return Err(io::Error::other(
+                "CreateTree 0x00250AA0 exceeds WorldLimits::particle_emitters",
+            ));
+        }
+        let pool_slots = particles
+            .engines
+            .iter()
+            .map(|engine| engine.pool.capacity())
+            .sum::<usize>()
+            .saturating_add(
+                pack.tree
+                    .iter()
+                    .filter(|entry| !entry.parameters.together)
+                    .map(|entry| entry.parameters.pool_size.max(1) as usize)
+                    .sum::<usize>(),
+            );
+        if pool_slots > self.limits.particle_sprites {
+            return Err(io::Error::other(
+                "create particles exceeds WorldLimits::particle_sprites pool budget; no truncation performed",
+            ));
+        }
+        let emitters = particles.add_tree(&pack.tree)?;
+        self.subsystems.particle_emitters = self
+            .subsystems
+            .particle_emitters
+            .saturating_add(emitters.len() as u64);
+        for note in &pack.diagnostics {
+            self.note_once_dynamic(
+                format!("session.particles.map:{}:{note}", pack.map),
+                "session.particles.map",
+                note.clone(),
+                None,
+            );
+        }
+        let hidden = vec![false; pack.tree.len()];
+        Ok(Some(super::MapParticleOwner {
+            pack,
+            emitters,
+            locals: Vec::new(),
+            euler: [0.0; 3],
+            hidden,
+        }))
+    }
+
+    /// Remove one tree's emitters and renumber every other owner's indices.
+    fn retire_map_tree_emitters(&mut self, emitters: &[usize]) -> io::Result<()> {
+        let mut particles = self.particles.clone();
+        let mapping = particles.remove_tree(emitters)?;
+        let remap = |index: usize| -> io::Result<usize> {
+            mapping
+                .get(index)
+                .copied()
+                .flatten()
+                .ok_or_else(|| io::Error::other("map particle teardown lost an emitter owner"))
+        };
+        let mut actor_owners = self.particle_owners.clone();
+        for owner in &mut actor_owners {
+            owner.emitter = remap(owner.emitter)?;
+        }
+        let mut actor_trees = self.actor_particle_owners.clone();
+        for tree in &mut actor_trees {
+            for emitter in &mut tree.emitters {
+                *emitter = remap(*emitter)?;
             }
-            let pool_slots = particles
-                .engines
-                .iter()
-                .map(|engine| engine.pool.capacity())
-                .sum::<usize>()
-                .saturating_add(
-                    pack.tree
-                        .iter()
-                        .filter(|entry| !entry.parameters.together)
-                        .map(|entry| entry.parameters.pool_size.max(1) as usize)
-                        .sum::<usize>(),
-                );
-            if pool_slots > self.limits.particle_sprites {
-                return Err(io::Error::other(
-                    "create particles exceeds WorldLimits::particle_sprites pool budget; no truncation performed",
-                ));
+        }
+        let mut map_owner = self.map_particle_owner.clone();
+        if let Some(owner) = &mut map_owner {
+            for emitter in &mut owner.emitters {
+                *emitter = remap(*emitter)?;
             }
-            let emitters = particles.add_tree(&pack.tree)?;
-            self.subsystems.particle_emitters = self
-                .subsystems
-                .particle_emitters
-                .saturating_add(emitters.len() as u64);
-            for note in &pack.diagnostics {
-                self.note_once_dynamic(
-                    format!("session.particles.map:{}:{note}", pack.map),
-                    "session.particles.map",
-                    note.clone(),
-                    None,
-                );
+        }
+        let mut staged = self.staged_particle_owners.clone();
+        for (_, owner) in &mut staged {
+            for emitter in &mut owner.emitters {
+                *emitter = remap(*emitter)?;
             }
-            let hidden = vec![false; pack.tree.len()];
-            map_owner = Some(super::MapParticleOwner {
-                pack,
-                emitters,
-                locals: Vec::new(),
-                euler: [0.0; 3],
-                hidden,
-            });
         }
         self.particles = particles;
         self.particle_owners = actor_owners;
         self.actor_particle_owners = actor_trees;
         self.map_particle_owner = map_owner;
-        self.particle_observed_map = displayed;
+        self.staged_particle_owners = staged;
         Ok(())
     }
 

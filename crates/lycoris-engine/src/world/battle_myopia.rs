@@ -6,7 +6,9 @@ use crate::particles::{Matrix, parameters::Volume};
 #[derive(Debug, Clone)]
 pub struct MyopiaFilter {
     pub owner: ActorId,
-    pub effect: ActorId,
+    /// The controller's effect at construction; NULL does not prevent the
+    /// filter (USA 3B1D80..3B1E34 never tests controller +0xC).
+    pub effect: Option<ActorId>,
     pub registration: u64,
     pub mosaic: MyopiaMosaic,
 }
@@ -41,7 +43,13 @@ impl BattleMyopia {
         fold(self.filters.len() as u32);
         for filter in &self.filters {
             fold_actor(filter.owner, fold);
-            fold_actor(filter.effect, fold);
+            match filter.effect {
+                Some(effect) => fold_actor(effect, fold),
+                None => {
+                    fold(u32::MAX);
+                    fold(u32::MAX);
+                }
+            }
             fold(filter.registration as u32);
             fold((filter.registration >> 32) as u32);
             filter.mosaic.fold_digest(fold);
@@ -72,25 +80,19 @@ impl World {
         &mut self,
         _assets: &mut dyn EventAssets,
         owner: ActorId,
-        effect: ActorId,
+        effect: Option<ActorId>,
         _carried_from_field: bool,
         neglect: bool,
     ) -> io::Result<()> {
-        // Process 0x3B1DC0 constructs a filter only for current hero instance0.
-        // A model reattachment only restores the existing object's settings.
+        // Stage0 of Process (USA 3B1D80..3B1E34) runs once per controller and
+        // constructs that controller's own filter, only for current hero
+        // instance0. DeleteThis (3B2250) always deletes the previous one, so
+        // no earlier filter of this owner survives into a new controller.
         self.battle
             .myopia
             .filters
-            .retain(|filter| self.actors.get(filter.owner).is_some());
-        if let Some(filter) = self
-            .battle
-            .myopia
-            .filters
-            .iter_mut()
-            .find(|filter| filter.owner == owner)
-        {
-            filter.mosaic.set_neglect(neglect);
-        } else if self
+            .retain(|filter| filter.owner != owner && self.actors.get(filter.owner).is_some());
+        if self
             .battle
             .character(owner)
             .is_some_and(|character| character.controlled_hero)
@@ -184,81 +186,69 @@ impl World {
             frozen_engine_frames: Vec::new(),
             selected_emitter: None,
         };
+        // The constructor edits only the particles its handler holds:
+        // SearchParticle/SearchNext (0x3B1638..0x3B1684) walk them and
+        // SearchName (0x3B16C0) finds P_mosaicbreak01, skipping the box setup
+        // when it is NULL (0x3B16D0). A handler with no tree (absent, or
+        // refused by this port's decoder/budget, already noted at install)
+        // finds nothing and edits nothing; the task is still registered
+        // (0x3B18E8..0x3B1920), so the cure never stops the frame.
         if let Some(owner) = self
             .actor_particle_owners
             .iter()
             .find(|owner| owner.actor == effect)
+            && !owner.particle_tree_refused
+            && let Some(pack) = &owner.pack
         {
-            if owner.particle_tree_refused {
-                return Err(io::Error::other(
-                    "Myopia cure particle tree has not been source-qualified",
-                ));
-            }
-            if let Some(pack) = &owner.pack {
-                for (slot, emitter_index) in owner.emitters.iter().copied().enumerate() {
-                    let node = pack.tree.get(slot).ok_or_else(|| {
-                        io::Error::other("Myopia cure particle tree is not parallel to its slots")
-                    })?;
-                    let emitter =
-                        self.particles
-                            .emitters
-                            .get_mut(emitter_index)
-                            .ok_or_else(|| {
-                                io::Error::other("Myopia cure has a stale particle tree slot")
-                            })?;
-                    let engine =
-                        self.particles
-                            .engines
-                            .get_mut(emitter.engine)
-                            .ok_or_else(|| {
-                                io::Error::other("Myopia cure has a stale particle engine")
-                            })?;
-                    // Constructor 0x3B1654 clears every particle's follow bit
-                    // and engine parent, preserving the current engine matrix.
-                    emitter.parameters.follow_node = false;
-                    if !node.parameters.together {
-                        task.frozen_engine_frames.push((slot, engine.matrix));
-                        engine.follows_node = false;
-                    }
-                    if task.selected_emitter.is_none()
-                        && owner
-                            .names
-                            .get(node.node_index)
-                            .is_some_and(|name| name == &mosaic_break_name())
-                    {
-                        task.selected_emitter = Some(slot);
-                    }
+            for (slot, emitter_index) in owner.emitters.iter().copied().enumerate() {
+                let node = pack.tree.get(slot).ok_or_else(|| {
+                    io::Error::other("Myopia cure particle tree is not parallel to its slots")
+                })?;
+                let Some(emitter) = self.particles.emitters.get_mut(emitter_index) else {
+                    return Err(io::Error::other(
+                        "Myopia cure has a stale particle tree slot",
+                    ));
+                };
+                let Some(engine) = self.particles.engines.get_mut(emitter.engine) else {
+                    return Err(io::Error::other("Myopia cure has a stale particle engine"));
+                };
+                // Constructor 0x3B1654 clears every particle's follow bit
+                // and engine parent, preserving the current engine matrix.
+                emitter.parameters.follow_node = false;
+                if !node.parameters.together {
+                    task.frozen_engine_frames.push((slot, engine.matrix));
+                    engine.follows_node = false;
                 }
-                if let Some(slot) = task.selected_emitter {
-                    let emitter_index = owner.emitters[slot];
-                    let emitter = &mut self.particles.emitters[emitter_index];
-                    emitter.parameters.volume = Volume::Box;
-                    emitter.parameters.extent = parameters.emission_extent;
-                    emitter.parameters.falloff = 0.0;
-                    for value in emitter
-                        .parameters
-                        .scale
-                        .iter_mut()
-                        .chain(&mut emitter.parameters.scale_speed)
-                    {
-                        *value *= parameters.texture_scale_multiplier;
-                    }
-                    // Only P_mosaicbreak01 receives its original hierarchy
-                    // parent again; all other engines remain detached.
-                    emitter.parameters.follow_node = true;
-                    if !pack.tree[slot].parameters.together {
-                        self.particles.engines[emitter.engine].follows_node = true;
-                    }
+                if task.selected_emitter.is_none()
+                    && owner
+                        .names
+                        .get(node.node_index)
+                        .is_some_and(|name| name == &mosaic_break_name())
+                {
+                    task.selected_emitter = Some(slot);
                 }
             }
-        } else if self
-            .actors
-            .get(effect)
-            .is_some_and(|actor| actor.data_attached)
-        {
-            return Err(io::Error::other(
-                "Myopia cure attached handler has no prepared particle tree",
-            ));
+            if let Some(slot) = task.selected_emitter {
+                let emitter_index = owner.emitters[slot];
+                let emitter = &mut self.particles.emitters[emitter_index];
+                emitter.parameters.volume = Volume::Box;
+                emitter.parameters.extent = parameters.emission_extent;
+                emitter.parameters.falloff = 0.0;
+                for value in emitter
+                    .parameters
+                    .scale
+                    .iter_mut()
+                    .chain(&mut emitter.parameters.scale_speed)
+                {
+                    *value *= parameters.texture_scale_multiplier;
+                }
+                // Only P_mosaicbreak01 receives its original hierarchy
+                // parent again; all other engines remain detached.
+                emitter.parameters.follow_node = true;
+                if !pack.tree[slot].parameters.together {
+                    self.particles.engines[emitter.engine].follows_node = true;
+                }
+            }
         }
         self.battle.myopia.cures.push(task);
         Ok(())

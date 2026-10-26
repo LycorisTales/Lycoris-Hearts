@@ -21,10 +21,15 @@ pub struct TailRuntime {
     /// Tail task identity -> the shared native object-manager admission key.
     pub registrations: BTreeMap<u64, u64>,
     pub draws: Vec<TailDraw>,
+    /// CMosaicEffectRadi objects in creation order, and their drawables.
+    pub mosaics: Vec<crate::tail_effects::CharacterMosaic>,
+    pub mosaic_draws: Vec<crate::tail_effects::MosaicDraw>,
 }
 impl TailRuntime {
     pub fn retained_bytes(&self) -> usize {
-        self.effects.retained_bytes()
+        self.mosaics.capacity() * std::mem::size_of::<crate::tail_effects::CharacterMosaic>()
+            + self.mosaic_draws.capacity() * std::mem::size_of::<crate::tail_effects::MosaicDraw>()
+            + self.effects.retained_bytes()
             + self.textures.retained_bytes()
             + self.registrations.len() * (std::mem::size_of::<(u64, u64)>() + 32)
             + self.draws.capacity() * std::mem::size_of::<TailDraw>()
@@ -39,6 +44,7 @@ impl TailRuntime {
             && self.textures.is_empty()
             && self.registrations.is_empty()
             && self.draws.is_empty()
+            && self.mosaics.is_empty()
     }
     pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
         self.effects.fold_digest(fold);
@@ -53,6 +59,10 @@ impl TailRuntime {
         fold(self.draws.len() as u32);
         for draw in &self.draws {
             draw.fold_digest(fold);
+        }
+        fold(self.mosaics.len() as u32);
+        for mosaic in &self.mosaics {
+            mosaic.fold_digest(fold);
         }
     }
 }
@@ -104,6 +114,8 @@ impl World {
         self.reconcile_tail_registrations();
         self.tails.textures.release(id);
         self.tails.draws.retain(|draw| draw.owner != id);
+        self.tails.mosaics.retain(|mosaic| mosaic.owner != id);
+        self.tails.mosaic_draws.retain(|draw| draw.owner != id);
     }
     fn reconcile_tail_registrations(&mut self) {
         let serials = self
@@ -379,9 +391,70 @@ impl World {
                         actor.ground_effect_enabled = *value;
                     }
                 }
+                // Command37 2CF4D0..2CF560: SearchName (CCharacter+5C for a
+                // NULL name); a missing node returns -1 before allocation.
+                ChrEffect::CreateMosaic {
+                    id: effect_id,
+                    name,
+                    level: shape,
+                } => {
+                    let Some(anchor) = self.tail_anchor(assets, id, name)? else {
+                        continue;
+                    };
+                    // InitObject 306610 refuses any shape but 0 and 1.
+                    if *shape > 1 {
+                        continue;
+                    }
+                    let registration = self.object_registration.allocate()?;
+                    self.tails
+                        .mosaics
+                        .push(crate::tail_effects::CharacterMosaic::new(
+                            id,
+                            *effect_id,
+                            anchor.name,
+                            *shape,
+                            registration,
+                        ));
+                }
+                // 2CF618..2CF758: every mosaic of this id in the group.
+                ChrEffect::MosaicSettings {
+                    id: effect_id,
+                    settings,
+                } => {
+                    for mosaic in self
+                        .tails
+                        .mosaics
+                        .iter_mut()
+                        .filter(|mosaic| mosaic.owner == id && mosaic.id == *effect_id)
+                    {
+                        if let Some(distance) = settings.field_27c {
+                            mosaic.distance = distance;
+                        }
+                        if let Some(width) = settings.field_26c {
+                            mosaic.half[0] = width;
+                        }
+                        if let Some(height) = settings.field_270 {
+                            mosaic.half[1] = height;
+                        }
+                        if let Some(level) = settings.level {
+                            mosaic.set_level(level);
+                        }
+                    }
+                }
+                ChrEffect::Delete {
+                    kind: ChrEffectKind::Mosaic,
+                    id: effect_id,
+                } => {
+                    self.tails
+                        .mosaics
+                        .retain(|mosaic| mosaic.owner != id || mosaic.id != *effect_id);
+                    self.tails
+                        .mosaic_draws
+                        .retain(|draw| draw.owner != id || draw.id != *effect_id);
+                }
                 _ => {
                     return Err(unsupported(
-                        "character Mosaic effect has no native runtime owner",
+                        "character effect kind has no native runtime owner",
                     ));
                 }
             }
@@ -417,6 +490,7 @@ impl World {
                 }
             }
         }
+        self.run_character_mosaics(assets)?;
         // ApplyModifier is a Draw-preparation owner, independent of the
         // camera. Freeze keeps the last point ring and native mesh intact.
         self.reconcile_tail_registrations();
@@ -433,6 +507,42 @@ impl World {
             })?;
         }
         self.tails.draws = draws;
+        Ok(())
+    }
+}
+
+impl World {
+    /// CMosaicFilter::Run 3063C0: with an anchor object, place the filter at
+    /// `node + normalize(eye - node) * distance`; then count +0x275 down and
+    /// clear the hide flag at zero. The base Run follows (CFrameFilter).
+    fn run_character_mosaics(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        let eye = self.camera_system.frame.as_ref().map(|frame| frame.eye);
+        for index in 0..self.tails.mosaics.len() {
+            let mosaic = self.tails.mosaics[index];
+            let node = self.actor_node_matrix(assets, mosaic.owner, &mosaic.node)?;
+            if let (Some(node), Some(eye)) = (node, eye) {
+                let origin = [node[0][3], node[1][3], node[2][3]];
+                let delta: [f32; 3] = std::array::from_fn(|axis| eye[axis] - origin[axis]);
+                let length =
+                    (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+                let direction = if length == 0.0 {
+                    [0.0; 3]
+                } else {
+                    delta.map(|value| value / length)
+                };
+                self.tails.mosaics[index].position = Some(std::array::from_fn(|axis| {
+                    origin[axis] + direction[axis] * mosaic.distance
+                }));
+            }
+            let mosaic = &mut self.tails.mosaics[index];
+            mosaic.warmup = mosaic.warmup.saturating_sub(1);
+        }
+        self.tails.mosaic_draws = self
+            .tails
+            .mosaics
+            .iter()
+            .filter_map(crate::tail_effects::CharacterMosaic::draw)
+            .collect();
         Ok(())
     }
 }

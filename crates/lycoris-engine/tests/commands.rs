@@ -85,13 +85,59 @@ fn trigger_record_fields_and_payload_ladder() -> std::io::Result<()> {
     Ok(())
 }
 
-/// A short command is refused rather than read past. The engine reads whatever
-/// follows; here that would be a different command, so the bytes cannot stand
-/// in for the engine's live allocation.
+/// A bare short command has nothing past its declared words, so the decoders
+/// refuse it. The interpreter never hands them one: it passes the
+/// `reading_stream` view below, whose extra words are the script's own.
 #[test]
 fn a_short_command_is_refused() -> std::io::Result<()> {
     assert!(flow::command_06(&command(0x06, 0, &[])).is_err());
     assert!(flow::start_script(&command(0x04, 0x11, &[0x0000_0001])).is_err());
     assert!(flow::command_03(&command(0x03, 0, &[0x0000_0001])).is_err());
+    Ok(())
+}
+
+/// USA Command_01 loads word 0 through the cursor (0x2CDD98) and never tests
+/// the count `StepProcess` passes in `t0`, which is only added to the cursor
+/// after the handler returns (0x2C5A40..0x2C5A54). A modded 0x01 with count 0
+/// therefore takes the word after its header as word 0, and the script still
+/// advances by the declared count.
+#[test]
+fn short_count_reads_the_following_stream_words() -> std::io::Result<()> {
+    let words: [u32; 5] = [
+        0x0144_5645,
+        0,
+        0,
+        0x0001_0001, // opcode 0x01, count 0, argument 1
+        0x0003_0042, // script 0x42, inherit 3
+    ];
+    let payload: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let script = lycoris_formats::evd::Script::parse(&payload, payload.len(), 16)?;
+    let instruction = script.instruction(12)?;
+    let bare = DecodedCommand::from_instruction(&instruction)?;
+    assert!(bare.operands.is_empty());
+    assert!(flow::start_script(&bare).is_err());
+
+    let view = bare.reading_stream(script.payload(), flow::stream_words(0x01));
+    assert_eq!(view.operands, [0x0003_0042], "stops at the script's end");
+    assert_eq!(view.operand_count, 0);
+    assert_eq!(view.header, bare.header);
+    let decoded = flow::start_script(&view)?;
+    assert_eq!(decoded.mode, 1);
+    assert_eq!(decoded.script, 0x42);
+    assert_eq!(decoded.inherit, 3);
+    assert_eq!(decoded.condition, None);
+    assert_eq!(
+        decoded.extra_words, 0,
+        "borrowed words are not the command's"
+    );
+    assert_eq!(instruction.next_offset(), 16, "the advance is the header's");
+
+    // A count that covers the reads leaves the command untouched, and a
+    // marker never borrows: its header bits are not a count.
+    let full = command(0x04, 0x01, &[0x0007_0123]);
+    assert_eq!(full.reading_stream(&payload, 4), full);
+    let marker = command(0xf0, 0, &[]);
+    assert_eq!(marker.reading_stream(&payload, 4), marker);
+    assert_eq!(flow::stream_words(0x10), 0);
     Ok(())
 }

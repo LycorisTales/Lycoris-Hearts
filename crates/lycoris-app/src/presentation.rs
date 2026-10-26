@@ -3057,6 +3057,9 @@ impl Presenter {
         };
 
         view.set_myopia(packet.myopia);
+        view.set_mosaics(&packet.mosaics);
+        view.set_light_filters(packet.light_filters);
+        view.set_lens_flare_axis(packet.camera.focus.focus_distance);
         view.set_persistence(packet.global_visual.persistence);
         let persistence_stamp = crate::native_visual::PreparedStamp {
             tick: packet.tick.0,
@@ -3539,7 +3542,49 @@ impl Presenter {
                 );
             }
         }
-        if let Some(menu) = packet.overlay.camp_menu.as_ref().filter(|menu| menu.active) {
+        // Act Work 0x4079B4..0x4079C4 hides every camp window (vt+0x28(0))
+        // while the book view exists; only the book draws.
+        let book = packet
+            .overlay
+            .camp_menu
+            .as_ref()
+            .filter(|menu| menu.active)
+            .and_then(|menu| menu.items_book.filter(|book| book.view_present()));
+        if let Some(book) = book.as_ref() {
+            if let (Some(items_page), Some(textures)) =
+                (assets.camp_items.as_ref(), assets.camp_menu.as_ref())
+            {
+                if let Err(error) = crate::camp_items_draw::draw_book(
+                    &mut composed.items,
+                    &mut composed.images,
+                    items_page,
+                    textures,
+                    book,
+                    self.display,
+                    &assets.font,
+                    assets.glyph_raster().as_ref(),
+                    &mut composed.diagnostics,
+                ) {
+                    return Err(self.refuse_overlay(
+                        "overlay.camp-book-draw-failed",
+                        packet.tick.0,
+                        error,
+                    ));
+                }
+            } else {
+                self.require_camp_asset(
+                    packet,
+                    "overlay.camp-book-unreadable",
+                    "source Items PAF or Camp texture page unavailable",
+                )?;
+            }
+        }
+        if let Some(menu) = packet
+            .overlay
+            .camp_menu
+            .as_ref()
+            .filter(|menu| menu.active && book.is_none())
+        {
             match assets.camp_menu.as_ref() {
                 Some(page) => {
                     if !packet.accuracy_preview
@@ -3580,7 +3625,12 @@ impl Presenter {
                 )?,
             }
         }
-        if let Some(menu) = packet.overlay.camp_menu.as_ref().filter(|menu| menu.active) {
+        if let Some(menu) = packet
+            .overlay
+            .camp_menu
+            .as_ref()
+            .filter(|menu| menu.active && book.is_none())
+        {
             if menu.page == lycoris_engine::world::game_mode::CampPage::Items
                 || menu
                     .status_personal
@@ -3694,11 +3744,12 @@ impl Presenter {
                         ));
                     }
                     if region == 2
+                        && let Some(number) = map.floor_number.as_ref()
                         && let Err(error) = crate::warp_window_draw::draw_castle_floor(
                             &mut composed.items,
                             &mut composed.images,
                             page,
-                            map.floor,
+                            number,
                             &mut composed.diagnostics,
                         )
                     {
@@ -4291,6 +4342,7 @@ fn clear_only_picture(packet: &FramePacket, no_visible_actors: bool, focus_filte
         && packet.map.as_ref().is_none_or(|map| !map.display_visible)
         && !packet.prepared_scene.has_non_geometry_draws()
         && packet.myopia.is_none()
+        && packet.mosaics.is_empty()
         && !packet
             .global_visual
             .persistence
@@ -4472,6 +4524,7 @@ pub(crate) fn compose_scene<'a>(
 
             package.colour_rate = map.colour_rate;
             package.renderer_constructor_flags_59d = map.renderer_constructor_flags_59d;
+            package.node_palette_morphs = &map.palette_morphs;
             packages.push(package);
         }
 

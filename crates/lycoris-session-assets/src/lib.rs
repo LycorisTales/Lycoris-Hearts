@@ -211,7 +211,10 @@ impl EventFiles {
         let kods = Kods::parse(record, 0)?;
         let mut out = Vec::new();
         for slot in 0..kods.count {
-            if kods.internal_address(slot)?.is_some() {
+            // A slot pointing past the record holds nothing loadable; it is
+            // left out without hiding the others (GetKodsAddress, USA
+            // 0x304DD0, resolves one slot at a time).
+            if matches!(kods.internal_address(slot), Ok(Some(_))) {
                 out.push(slot);
             }
         }
@@ -6087,7 +6090,7 @@ impl EventAssets for SourceAssets {
         &mut self,
         pack: &lycoris_engine::world::MapParticlePack,
         frame: Option<f32>,
-        day: f32,
+        day: Option<f32>,
         objects: &[lycoris_engine::world::map_object_animation::Frame],
         locals: &mut Vec<lycoris_formats::ssf::TransformChannels>,
         euler: &mut [f32; 3],
@@ -6195,6 +6198,18 @@ impl EventAssets for SourceAssets {
         };
         let layout =
             lycoris_engine::animation_texture_modifier::TextureModifierLayout::from_package(bytes)?;
+        Ok(Some(Arc::new(layout)))
+    }
+
+    fn actor_wave_layout(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<lycoris_engine::wave_modifier::WaveLayout>>> {
+        let Some(bytes) = self.model_chain_for(disk, selector)? else {
+            return Ok(None);
+        };
+        let layout = lycoris_engine::wave_modifier::WaveLayout::from_package(bytes)?;
         Ok(Some(Arc::new(layout)))
     }
 

@@ -147,20 +147,24 @@ fn mesh_volume(
     Ok(Some(Arc::new(MeshVolume { records, object })))
 }
 
+/// The clock one track samples. A play-table row (background+0x72C) holds
+/// the object pointer PlayAnimation resolved, so a row drives only the track
+/// bound to that node; a same-named copy elsewhere in the tree stays halted.
 fn track_frame(
+    node: Option<usize>,
     name: &[u8],
     script_only: bool,
     frame: Option<f32>,
-    day: f32,
+    day: Option<f32>,
     objects: &[lycoris_engine::world::map_object_animation::Frame],
 ) -> Option<f32> {
     if name.starts_with(b"WLD_") {
-        return Some(day);
+        return day;
     }
     let halted = script_only || halted_by_name(name);
     if let Some(object) = objects
         .iter()
-        .find(|object| object_named(object, name))
+        .find(|object| Some(object.node) == node)
         .filter(|object| object.written_this_run || halted)
     {
         return Some(object.frame);
@@ -169,10 +173,6 @@ fn track_frame(
         return None;
     }
     frame
-}
-
-fn object_named(object: &lycoris_engine::world::map_object_animation::Frame, name: &[u8]) -> bool {
-    object.name.starts_with(name) && object.name.get(name.len()).copied().unwrap_or(0) == 0
 }
 
 fn halted_by_name(name: &[u8]) -> bool {
@@ -381,7 +381,7 @@ pub(crate) fn sample_pose_with_position<'a>(
         cache,
         prepared,
         frame,
-        day,
+        Some(day),
         objects,
         locals,
         euler,
@@ -395,7 +395,7 @@ fn sample_pose_with_camera<'a>(
     cache: &'a mut Option<Sampler>,
     prepared: &Arc<lycoris_engine::world::map_particles::PreparedAnimation>,
     frame: Option<f32>,
-    day: f32,
+    day: Option<f32>,
     objects: &[lycoris_engine::world::map_object_animation::Frame],
     locals: &mut Vec<ssf::TransformChannels>,
     euler: &mut [f32; 3],
@@ -463,15 +463,28 @@ fn sample_pose_with_camera<'a>(
             .position = position;
     }
     let bindings = &prepared.bindings;
-    sample_into_with(animation, true, pose, scratch, |_, track| {
-        track_frame(track.name_bytes(), track.script_only(), frame, day, objects)
+    sample_into_with(animation, true, pose, scratch, |index, track| {
+        track_frame(
+            bindings.get(index).copied().flatten(),
+            track.name_bytes(),
+            track.script_only(),
+            frame,
+            day,
+            objects,
+        )
     })?;
     for (track, node) in bindings.iter().enumerate() {
         use lycoris_assets::animation::{PoseKind, pose_kind, try_sample_channel};
         let Some(node) = *node else { continue };
         let track = &animation.tracks[track];
-        let Some(frame) = track_frame(track.name_bytes(), track.script_only(), frame, day, objects)
-        else {
+        let Some(frame) = track_frame(
+            Some(node),
+            track.name_bytes(),
+            track.script_only(),
+            frame,
+            day,
+            objects,
+        ) else {
             continue;
         };
 
@@ -581,7 +594,7 @@ pub(crate) fn sample_with_position(
         cache,
         pack,
         frame,
-        day,
+        Some(day),
         objects,
         locals,
         euler,
@@ -595,7 +608,7 @@ pub(crate) fn sample_with_camera(
     cache: &mut Option<Sampler>,
     pack: &MapParticlePack,
     frame: Option<f32>,
-    day: f32,
+    day: Option<f32>,
     objects: &[lycoris_engine::world::map_object_animation::Frame],
     locals: &mut Vec<ssf::TransformChannels>,
     euler: &mut [f32; 3],

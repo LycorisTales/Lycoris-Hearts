@@ -29,6 +29,15 @@ impl ConversationBridge<'_> {
             variant: actor.packed as u16,
         })
     }
+    /// Radi+164 +830, the current hero's character number.
+    fn current_character(&self) -> u32 {
+        self.world
+            .session_seed
+            .as_ref()
+            .map_or(u32::from(self.world.policy.current_character), |seed| {
+                u32::from(seed.state.config.current_character())
+            })
+    }
 }
 
 impl ConversationHost for ConversationBridge<'_> {
@@ -62,6 +71,8 @@ impl ConversationHost for ConversationBridge<'_> {
                 .filter(|candidate| !candidate.effect && candidate.target == Some(actor))
                 .count(),
             last_bustup_base_signal: character.action.last_bustup_base_signal,
+            current_hero: character.order.character == self.current_character()
+                && character.order.instance as u8 == 0,
         })
     }
     fn team_zero_non_effect(&self) -> Vec<ActorId> {

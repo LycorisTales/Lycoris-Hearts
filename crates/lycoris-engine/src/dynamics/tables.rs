@@ -41,9 +41,9 @@ pub mod link_flags {
     pub const OFFSET: u8 = 0x04;
 
     pub const LOCAL_SPACE: u8 = 0x08;
-    /// Every bit whose branch this port does not reproduce. Trim and offset
-    /// are ported; only the local-space test is not.
-    pub const UNPORTED: u8 = LOCAL_SPACE;
+    /// Every bit whose branch this port does not reproduce. Trim, offset and
+    /// the local-space test are all ported.
+    pub const UNPORTED: u8 = 0;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

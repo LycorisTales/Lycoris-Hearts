@@ -293,9 +293,54 @@ pub fn command_47(
     })
 }
 
+/// Command_47 0x2D56B8..0x2D56D8: bits 4..5 call
+/// `CBackGround::SetLightShadowEnable(mode - 1, name)` 0x274070 with the same
+/// name as the visibility half. It writes `CLight+0x28C`, the shadow-casting
+/// byte `CSsfHandler::CreateTree` 0x23BAD4 seeded from TGIL `+0x39`. A name
+/// selects the first light `SearchLight` 0x239C60 finds (`StrnCmp` over 16
+/// bytes); no name walks every light through `SearchNext` 0x239340.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LightShadowRequest {
+    pub value: u8,
+    pub name: [u8; VISIBILITY_NAME_BYTES],
+    pub name_len: usize,
+}
+
+impl LightShadowRequest {
+    #[must_use]
+    pub fn prefix(&self) -> &[u8] {
+        &self.name[..self.name_len]
+    }
+
+    /// `StrnCmp(name, light, 16)`: equal through the first NUL or 16 bytes.
+    #[must_use]
+    pub fn names(&self, light_name: &[u8]) -> bool {
+        let light = &light_name[..light_name.len().min(VISIBILITY_NAME_BYTES)];
+        let light = light
+            .iter()
+            .position(|&byte| byte == 0)
+            .map_or(light, |end| &light[..end]);
+        light == self.prefix()
+    }
+
+    /// Apply this request to a light list in manager order.
+    pub fn apply<'a>(&self, lights: impl IntoIterator<Item = (&'a [u8], &'a mut bool)>) {
+        let all = self.name_len == 0;
+        for (name, casts_shadow) in lights {
+            if all || self.names(name) {
+                *casts_shadow = self.value != 0;
+                if !all {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BackgroundVisibility {
     ops: Vec<VisibilityRequest>,
+    light_shadows: Vec<LightShadowRequest>,
 
     display: [Option<bool>; 4],
     applied: u64,
@@ -310,6 +355,30 @@ impl BackgroundVisibility {
     /// capacity matters even when only a few rows are live.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.ops.capacity() * std::mem::size_of::<VisibilityRequest>()
+            + self.light_shadows.capacity() * std::mem::size_of::<LightShadowRequest>()
+    }
+
+    /// Record one executed SetLightShadowEnable, in order, under `limit`.
+    pub fn push_light_shadow(
+        &mut self,
+        request: LightShadowRequest,
+        limit: usize,
+    ) -> io::Result<()> {
+        self.applied = self.applied.saturating_add(1);
+        if self.light_shadows.len() >= limit {
+            self.dropped = self.dropped.saturating_add(1);
+            return Ok(());
+        }
+        self.light_shadows
+            .try_reserve(1)
+            .map_err(io::Error::other)?;
+        self.light_shadows.push(request);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn light_shadows(&self) -> &[LightShadowRequest] {
+        &self.light_shadows
     }
 
     /// Record one executed named request. `limit` bounds the retained history;
@@ -413,15 +482,90 @@ pub fn command_48(
     })
 }
 
+/// Command_49 (USA 2D5430): `CRadiLandscape::SetPosition` (2B3C40) writes
+/// the displayed landscape's group header +8..+0x10, the origin GetHeight
+/// and SearchCrossLine subtract (an attached group's query overwrites it
+/// from its object).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LandscapePositionRequest {
+    pub slot: u8,
+    pub kind: u8,
+    pub id: u8,
+    pub position_bits: [u32; 3],
+}
+
+impl LandscapePositionRequest {
+    #[must_use]
+    pub fn position(&self) -> [f32; 3] {
+        self.position_bits.map(f32::from_bits)
+    }
+}
+
+/// Word 0 byte 0 is the group id, words 1..3 the position; the kind is the
+/// argument's low two bits (GetGroupHeader 2B3D30).
+pub fn command_49(
+    command: &crate::commands::DecodedCommand,
+) -> io::Result<LandscapePositionRequest> {
+    if command.opcode != 0x49 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected Command49",
+        ));
+    }
+    let word = |index: usize| {
+        command.operands.get(index).copied().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Command49 needs four operand words",
+            )
+        })
+    };
+    Ok(LandscapePositionRequest {
+        slot: 0,
+        kind: command.argument & 3,
+        id: word(0)? as u8,
+        position_bits: [word(1)?, word(2)?, word(3)?],
+    })
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LandscapeVisibility {
     ops: Vec<LandscapeVisibilityRequest>,
+    /// Command_49 header origins, last writer per group; they live with the
+    /// landscape object and go with it on a map change, as the hidden bits do.
+    positions: Vec<LandscapePositionRequest>,
 }
 
 impl LandscapeVisibility {
     /// Heap bytes retained by the compact last-writer table.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.ops.capacity() * std::mem::size_of::<LandscapeVisibilityRequest>()
+            + self.positions.capacity() * std::mem::size_of::<LandscapePositionRequest>()
+    }
+
+    pub fn push_position(
+        &mut self,
+        request: LandscapePositionRequest,
+        limit: usize,
+    ) -> io::Result<()> {
+        if let Some(existing) = self
+            .positions
+            .iter_mut()
+            .find(|op| op.slot == request.slot && op.kind == request.kind && op.id == request.id)
+        {
+            *existing = request;
+            return Ok(());
+        }
+        if self.positions.len() < limit {
+            self.positions.try_reserve(1).map_err(io::Error::other)?;
+            self.positions.push(request);
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn positions(&self) -> &[LandscapePositionRequest] {
+        &self.positions
     }
 
     pub fn push(&mut self, request: LandscapeVisibilityRequest, limit: usize) -> io::Result<()> {
@@ -447,6 +591,7 @@ impl LandscapeVisibility {
 
     pub fn clear(&mut self) {
         self.ops.clear();
+        self.positions.clear();
     }
 }
 
@@ -555,10 +700,74 @@ pub struct BackgroundAutoRateRequest {
     /// b1 & SCALE, b1 & PALETTE_MORPH, b2 & VISIBILITY)` as one mask in that
     /// order (bits 0..3).
     pub unowned_elements: u8,
+    /// The stop arm's selections (2D50B8..2D5218), when the rate is negative.
+    pub stop_elements: Option<BackgroundAutoRateStop>,
+}
+
+/// Command_4d's stop arm: each selected kind calls
+/// `CAutoRateManager::StopAnimElement(kind, mask, NULL)` (26DA60) on the
+/// background manager, which deletes every element of that kind (and of
+/// that index, when one is given) whatever object it plays on. The selectors
+/// are the play form's "has start" bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BackgroundAutoRateStop {
+    /// Kind 1, byte 0 bit 0; `Some(index)` for a nonzero byte 0 bits 3..4.
+    pub colour: Option<Option<u32>>,
+    /// Kind 3, byte 0 bit 5; `Some(index)` for a nonzero byte 1 bits 0..1.
+    pub transparency: Option<Option<u32>>,
+    /// Kind 5, byte 1 bit 2.
+    pub scale: bool,
+    /// Kind 8, byte 1 bit 5.
+    pub palette_morph: bool,
+    /// Kind 7, byte 2 bit 0.
+    pub visibility: bool,
+}
+
+impl BackgroundAutoRateStop {
+    #[must_use]
+    pub fn decode(word0: u32) -> Self {
+        let [b0, b1, b2, _] = word0.to_le_bytes();
+        let index = |value: u8| (value != 0).then_some(u32::from(value));
+        Self {
+            colour: (b0 & 0x01 != 0).then(|| index((b0 >> 3) & 3)),
+            transparency: (b0 & 0x20 != 0).then(|| index(b1 & 3)),
+            scale: b1 & 0x04 != 0,
+            palette_morph: b1 & 0x20 != 0,
+            visibility: b2 & 0x01 != 0,
+        }
+    }
+
+    /// Apply the stops to one auto-rate manager's elements.
+    pub fn apply(self, rates: &mut crate::auto_rate::CharaAutoRate) {
+        if let Some(index) = self.colour {
+            rates.stop_colour_rate(index);
+        }
+        if let Some(index) = self.transparency {
+            rates.stop_transparency(index);
+        }
+        if self.scale {
+            rates.stop_scale();
+        }
+        if self.palette_morph {
+            rates.stop(None);
+        }
+        if self.visibility {
+            rates.stop_visibility();
+        }
+    }
 }
 
 pub fn command_4d(
     command: &crate::commands::DecodedCommand,
+) -> io::Result<BackgroundAutoRateRequest> {
+    command_4d_with_event_value(command, None)
+}
+
+/// [`command_4d`] with `GetEventValueForScript(word1 & 0xFFFF)` (2D4D58)
+/// already resolved for an argument-bit-4 command.
+pub fn command_4d_with_event_value(
+    command: &crate::commands::DecodedCommand,
+    event_value: Option<u32>,
 ) -> io::Result<BackgroundAutoRateRequest> {
     if command.opcode != 0x4d {
         return Err(io::Error::new(
@@ -575,19 +784,25 @@ pub fn command_4d(
     let word1 = *command.operands.get(1).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "opcode 0x4d has no rate word")
     })?;
-    if command.argument & 0x10 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "opcode 0x4d takes its rate from get event value for script; this session does not resolve that event value",
-        ));
-    }
+    let rate = if command.argument & 0x10 != 0 {
+        event_value.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "opcode 0x4d takes its rate from get event value for script, which was not resolved",
+            )
+        })?
+    } else {
+        word1
+    };
     let [b0, b1, b2, b3] = word0.to_le_bytes();
     // `cvt.s.w`: the word is a signed integer count of frames.
     #[expect(
         clippy::cast_precision_loss,
         reason = "cvt.s.w is exactly this conversion (0x002F3A24)"
     )]
-    let duration = word1 as i32 as f32;
+    let duration = rate as i32 as f32;
+    // 2D4DDC: a negative rate branches to the stop arm before any element.
+    let stop = duration < 0.;
     let name_mode = (command.argument >> 1) & 3;
 
     let mut cursor = 2 + if name_mode == 1 { 4 } else { 0 };
@@ -633,7 +848,7 @@ pub fn command_4d(
         | (u32::from((b3 >> 6) & 1) << 25)
         | (u32::from((b3 >> 4) & 1) << 6);
     let mut colour = None;
-    if b0 & auto_rate_element::COLOUR != 0 {
+    if b0 & auto_rate_element::COLOUR != 0 && !stop {
         let from = if b0 & auto_rate_element::COLOUR_HAS_START != 0 {
             let start = [
                 float_at(cursor)?,
@@ -659,7 +874,6 @@ pub fn command_4d(
         });
         cursor += 3;
     }
-    let stop = duration < 0.;
     // One optional start and a target; an absent start is -1.0 (0xBF800000).
     let scalar =
         |cursor: &mut usize, present: bool, has_start: bool| -> io::Result<Option<(f32, f32)>> {
@@ -752,7 +966,8 @@ pub fn command_4d(
         scale,
         palette_morph,
         visibility,
-        unowned_elements,
+        unowned_elements: if stop { 0 } else { unowned_elements },
+        stop_elements: stop.then(|| BackgroundAutoRateStop::decode(word0)),
     })
 }
 

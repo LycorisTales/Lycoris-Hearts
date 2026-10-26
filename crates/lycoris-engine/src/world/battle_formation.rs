@@ -1575,7 +1575,9 @@ impl World {
                     self.battle_apply_effect_output(assets, &output)?;
                 }
                 C::AddVolty { actor, amount } => self.battle_add_volty(actor, amount)?,
-                C::ClearBanter => self.battle_clear_banter(assets, runtime.interpreter())?,
+                C::DeleteShowingBanter => {
+                    self.battle_delete_showing_conversation(assets, runtime.interpreter(), true)?
+                }
                 C::Pause { leader, active } => self.battle_set_formation_pause(leader, active)?,
                 C::ClearAttackDisplacement { actor } => {
                     self.battle_clear_attack_displacement(actor)?

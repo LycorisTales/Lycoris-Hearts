@@ -2042,6 +2042,7 @@ impl Rig {
                 continue;
             }
             if link.flags & link_flags::LOCAL_SPACE != 0 {
+                hit |= self.local_link_collision(state, offset, link);
                 continue;
             }
             let source = state.joints.start + link.source as usize;
@@ -2123,6 +2124,142 @@ impl Rig {
                 self.mark_group(state, target);
                 hit = true;
             }
+        }
+        hit
+    }
+
+    /// The `JOINT_CONNECTION+0x20 & 8` arm of `CConnectDynamicsManager::Run`
+    /// (USA 1BBF9C..1BC388). The source joint's node supplies `+0x150`
+    /// (its world rotation) and `+0x190` (`CHierarchicalObject::Inverse`
+    /// 1CE6B0: the inverse world). The link segment is built in that local
+    /// frame from the origin, not from the source joint, and each collider
+    /// runs `TestIntersectionLocal` (sphere 1BA8E0, capsule 1BAA60), which
+    /// scales the collider's position per axis by the link's `+0x10` quad.
+    fn local_link_collision(
+        &mut self,
+        state: ManagerState,
+        offset: usize,
+        link: tables::LinkSpec,
+    ) -> bool {
+        let source = state.joints.start + link.source as usize;
+        let target = state.joints.start + link.target as usize;
+        let source_node = self.store.node[source] as usize;
+        let world = self.skeleton.render_world(source_node);
+        // Inverse 1CE6B0: an orthonormal frame (each axis length within
+        // 1e-6 of 1) takes InverseRotateTransposedMatrix, else the general
+        // InverseMatrixLowError.
+        let orthonormal = (0..3).all(|column| {
+            let length = world[0][column] * world[0][column]
+                + world[1][column] * world[1][column]
+                + world[2][column] * world[2][column];
+            (length - 1.0).abs() < 1.0e-6
+        });
+        let to_local = if orthonormal {
+            Some(inverse_rotate(&world))
+        } else {
+            inverse_affine(&world)
+        };
+        let Some(to_local) = to_local else {
+            note_diagnostic(
+                &mut self.diagnostics,
+                &mut self.diagnostics_dropped,
+                Diagnostic::DegenerateLink {
+                    manager: state.node,
+                    link: offset as u32,
+                },
+            );
+            return false;
+        };
+        // 1BC090..1BC120: the target in the source node's frame, plus the
+        // link quad when the offset bit is set; the start is that quad (or 0).
+        let shift = if link.flags & link_flags::OFFSET != 0 {
+            link.offset
+        } else {
+            [0.; 3]
+        };
+        let target_local = add3(
+            transform_point(&to_local, self.store.position[target]),
+            shift,
+        );
+        // Run's `lq v0, 0x220(sp)` (1BC11C) leaves this vector in the upper
+        // half of v0; TestIntersectionLocal's `qmtc2 v0` after a 64-bit
+        // `mfc1` then carries its z into the scale divisor's z lane, and the
+        // sign-extension word (0 for a positive radius) into its y lane.
+        let carried_z = target_local[2];
+        let trimmed = link.flags & link_flags::TRIMMED != 0;
+        let span = link.trim_start + link.trim_end;
+        // 1BC138..1BC180: unlike the world arm, the trimmed start is
+        // `delta * trim_start` with no start added.
+        let (start, delta) = if trimmed {
+            (
+                scale3(target_local, link.trim_start),
+                scale3(target_local, 1.0 - span),
+            )
+        } else {
+            (shift, target_local)
+        };
+        let mut hit = false;
+        for collider_index in 0..self.specs[state.spec].collisions.len() {
+            let collider = self.specs[state.spec].collisions[collider_index];
+            let (collider_radius, length) = match collider.kind {
+                ColliderKind::Capsule { radius, length } => (radius, Some(length)),
+                ColliderKind::Sphere { radius } => (radius, None),
+                _ => continue,
+            };
+            let matrix = self.skeleton.render_world(collider.node as usize);
+            let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
+            let reach = link.radius + collider_radius;
+            let divisor = [
+                link.scale[0] * link.radius + collider_radius,
+                link.scale[1] * link.radius,
+                link.scale[2] * link.radius + carried_z,
+            ];
+            let mut centre = transform_point(&to_local, origin);
+            for (lane, value) in centre.iter_mut().enumerate() {
+                *value *= reach / divisor[lane];
+            }
+            // The capsule's direction is rotated into the frame, not scaled.
+            let axis = length.map_or([0.; 3], |length| {
+                transform_direction(
+                    &to_local,
+                    scale3(transform_direction(&matrix, CAPSULE_AXIS), length),
+                )
+            });
+            let (s, t) = segment_parameters(centre, axis, start, delta);
+            let normal = sub3(add3(start, scale3(delta, t)), add3(centre, scale3(axis, s)));
+            let squared = square_length(normal);
+            if !less_equal(squared, reach * reach) {
+                continue;
+            }
+            if squared == 0.0 {
+                note_diagnostic(
+                    &mut self.diagnostics,
+                    &mut self.diagnostics_dropped,
+                    Diagnostic::DegenerateContact {
+                        manager: state.node,
+                        link: offset as u32,
+                    },
+                );
+                continue;
+            }
+            let distance = squared.sqrt();
+            let unit = scale3(normal, 1.0 / distance);
+            // 1BC1C4..1BC1D8: the trimmed parameter maps back as
+            // `trim_start + t * (trim_start + trim_end)`.
+            let along = if trimmed {
+                link.trim_start + t * span
+            } else {
+                t
+            };
+            // 1BC1DC..1BC204: the local normal returns through +0x150.
+            let world_normal = transform_direction(&world, unit);
+            self.apply_contact(source, target, world_normal, along, reach - distance);
+            let half = collider.friction * CONSTRAINT_HALF;
+            self.store.friction[source] += half;
+            self.store.friction[target] += half;
+            self.mark_group(state, source);
+            self.mark_group(state, target);
+            hit = true;
         }
         hit
     }

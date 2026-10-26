@@ -108,3 +108,48 @@ fn ailment_checkpoint_digest_distinguishes_each_retained_periodic_timer() -> std
     assert_ne!(words(&poison_due), words(&poison));
     Ok(())
 }
+
+#[test]
+fn myopia_places_its_effect_only_while_look_is_resolved() -> std::io::Result<()> {
+    // USA Myopia::Process 3B1D00: stage0 MakeEffect(0xFAA), sound 0x50, then
+    // the LOOK placement (3B1FA0) while +0x24 is live. ModelingChanged
+    // 3B5C20 clears LOOK; ModelingChangeFinished 3B5C50 only resolves it
+    // again after base Process (3B56A0) sees the owner attached. Neither it
+    // nor SetNeglect 3B1C90 touches the mosaic filter or places the effect.
+    let seen = |generation: u32, attached: bool| AilmentObservation {
+        owner_attached: attached,
+        owner_model_generation: generation,
+        ..Default::default()
+    };
+    let mut control = AilmentControl::new(8, false)?;
+    let onset = control.run_onset(seen(0, true));
+    for op in [
+        AilmentOp::MakeEffect {
+            number: 0xfaa,
+            animation: 1,
+        },
+        AilmentOp::VisualSetup(8),
+        AilmentOp::Sound(0x50),
+    ] {
+        assert!(onset.contains(&op), "{op:?}");
+    }
+    assert_eq!(onset.last(), Some(&AilmentOp::VisualRun(8)));
+    assert_eq!(control.run_onset(seen(0, true)), [AilmentOp::VisualRun(8)]);
+    assert!(control.effective());
+    // The owner's model changes: no placement until reattachment finishes.
+    assert!(control.run_onset(seen(1, false)).is_empty());
+    assert!(control.run_model_change(seen(1, false)).is_empty());
+    assert!(control.run_onset(seen(1, false)).is_empty());
+    assert!(control.run_onset(seen(1, true)).is_empty());
+    assert_eq!(
+        control.run_model_change(seen(1, true)),
+        [AilmentOp::Synchronize([0; 4]), AilmentOp::Scale(1)]
+    );
+    assert_eq!(control.run_onset(seen(1, true)), [AilmentOp::VisualRun(8)]);
+    assert_eq!(control.set_neglect(true), [AilmentOp::VisualNeglect(true)]);
+    assert_eq!(
+        control.set_neglect(false),
+        [AilmentOp::VisualNeglect(false)]
+    );
+    Ok(())
+}

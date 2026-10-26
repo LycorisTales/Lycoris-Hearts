@@ -415,6 +415,16 @@ pub trait ScriptHost {
         None
     }
 
+    /// Preview recovery: log a command or script this port could not finish
+    /// and kept playing past. A host without a log drops it.
+    fn accuracy_limitation(
+        &mut self,
+        _fault: crate::accuracy::UnsupportedBehavior,
+        _action: &str,
+    ) -> io::Result<()> {
+        Ok(())
+    }
+
     fn command_gap(
         &self,
         command: &DecodedCommand,
@@ -1271,6 +1281,44 @@ impl Interpreter {
         slot.clear();
     }
 
+    /// Whether Preview keeps playing past this failure. Waits and
+    /// cancellations are control flow, not failures.
+    fn preview_recovers(host: &dyn ScriptHost, error: &io::Error) -> bool {
+        host.accuracy_policy() == crate::accuracy::AccuracyPolicy::Preview
+            && !matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            )
+    }
+
+    /// Preview keeps playing past a script this port cannot read: its slot
+    /// stops where it stands, with no cleanup markers (they live in the same
+    /// unreadable bytes). Strict stops the Run, as before.
+    fn abandon_unreadable_script(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        index: usize,
+        executed: usize,
+        error: io::Error,
+    ) -> io::Result<StepReport> {
+        if !Self::preview_recovers(host, &error) {
+            return Err(error);
+        }
+        let mut fault =
+            crate::accuracy::UnsupportedBehavior::new("RC01", error.to_string(), self.tick);
+        fault.slot = Some(index);
+        fault.script = self
+            .slots
+            .get(index)
+            .map(|slot| slot.origin(self.tick).script);
+        host.accuracy_limitation(fault, "script stopped")?;
+        self.stop_slot(host, index);
+        Ok(StepReport {
+            executed,
+            end: StepEnd::Stopped,
+        })
+    }
+
     pub(crate) fn stop_script_slot(
         &mut self,
         host: &mut dyn ScriptHost,
@@ -1550,7 +1598,10 @@ impl Interpreter {
                     end: StepEnd::Stopped,
                 });
             };
-            let parsed = Script::parse_slice(&payload, self.limits.script_bytes, 65535)?;
+            let parsed = match Script::parse_slice(&payload, self.limits.script_bytes, 65535) {
+                Ok(parsed) => parsed,
+                Err(error) => return self.abandon_unreadable_script(host, index, executed, error),
+            };
             let script = parsed.script;
             loop {
                 let mut cursor = self
@@ -1563,9 +1614,14 @@ impl Interpreter {
                         "script handler continued with a null cursor",
                     )
                 })?;
-                let instruction = script.instruction(offset).map_err(|error| {
-                    io::Error::new(error.kind(), format!("EVD byte {offset:#x}: {error}"))
-                })?;
+                let instruction = match script.instruction(offset) {
+                    Ok(instruction) => instruction,
+                    Err(error) => {
+                        let error =
+                            io::Error::new(error.kind(), format!("EVD byte {offset:#x}: {error}"));
+                        return self.abandon_unreadable_script(host, index, executed, error);
+                    }
+                };
                 cursor.0 = Some(offset + 4);
                 let result = self
                     .dispatch(host, index, &script, &instruction, &mut cursor)
@@ -1580,7 +1636,25 @@ impl Interpreter {
                                 instruction.opcode()
                             ),
                         )
-                    })?;
+                    });
+                // A command whose header cannot be decoded still has a known
+                // length, so Preview steps over it like a failed handler.
+                let result = match result {
+                    Ok(result) => result,
+                    Err(error) if Self::preview_recovers(host, &error) => {
+                        let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                            "RC01",
+                            error.to_string(),
+                            self.tick,
+                        );
+                        fault.opcode = Some(instruction.opcode());
+                        fault.offset = Some(offset);
+                        fault.slot = Some(index);
+                        host.accuracy_limitation(fault, "command skipped")?;
+                        0
+                    }
+                    Err(error) => return Err(error),
+                };
                 executed += 1;
                 if result <= 0 {
                     let Some(current) = cursor.0 else {
@@ -1725,6 +1799,32 @@ impl Interpreter {
                 );
                 0
             }
+            // Preview keeps playing: a command this port cannot finish
+            // (operands it cannot read, an owner it cannot find) advances with
+            // no further world effect instead of stopping the game. Waits and
+            // cancellations are control flow, not failures.
+            Err(error)
+                if host.accuracy_policy() == crate::accuracy::AccuracyPolicy::Preview
+                    && !matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+            {
+                let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                    "RC01",
+                    format!(
+                        "opcode {:#04x} ({}) at byte {:#x}: {error}",
+                        command.opcode, row.name, command.offset
+                    ),
+                    self.tick,
+                );
+                fault.opcode = Some(command.opcode);
+                fault.offset = Some(command.offset);
+                fault.slot = Some(index);
+                fault.script = Some(origin.script);
+                host.accuracy_limitation(fault, "command skipped")?;
+                0
+            }
             Err(error) => return Err(error),
         };
         if let Some(mut fault) = host.accuracy_fault() {
@@ -1791,6 +1891,17 @@ impl Interpreter {
         cursor: &mut Cursor,
         origin: RequestOrigin,
     ) -> io::Result<i32> {
+        // Handlers that read their words straight from the stream see the
+        // words a short count leaves out, as on the console; the advance
+        // still follows the declared count (`flow::stream_words`).
+        let stream_view;
+        let command = match flow::stream_words(command.opcode) {
+            0 => command,
+            words => {
+                stream_view = command.reading_stream(script.payload(), words);
+                &stream_view
+            }
+        };
         match command.opcode {
             0x00 => {
                 self.stop_slot(host, index);

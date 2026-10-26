@@ -406,12 +406,15 @@ impl Game {
         }
         self.refresh_settings_output_status();
         self.stop_motor_output(false);
+        let new_game = caller == SettingsCaller::NewGame;
+        // New Game edits the title's live config like Battle Camera below;
+        // the boot memset (0x2B61E4) leaves byte0 bit0 (vibration) clear.
         let native_vibration = self
             .runtime
             .as_ref()
-            .and_then(|runtime| runtime.game_status().native_vibration);
-        let vibration_available = self.native_vibration_available();
-        let new_game = caller == SettingsCaller::NewGame;
+            .and_then(|runtime| runtime.game_status().native_vibration)
+            .or(new_game.then_some(false));
+        let vibration_available = self.native_vibration_available() || new_game;
         // New Game edits the title's live config: a retained one after a
         // native reset, otherwise the boot allocation memset at 0x2B61E4.
         let native_battle_camera_mode = self
@@ -430,7 +433,7 @@ impl Game {
                 crate::settings_service::SettingCapability::live()
             } else {
                 crate::settings_service::SettingCapability::unsupported(
-                    "Vibration requires a native Camp caller and a selected controller with two-motor output.")
+                    "Vibration is set from Camp → Config or New Game setup, as in the original.")
             });
         }
         let Some(service) = &self.settings_service else {
@@ -833,19 +836,19 @@ impl Game {
                                 lycoris_engine::world::game_mode::CampSettingsOutcome::Back
                             }
                         },
-                        if self.settings_close_intent == CloseIntent::End {
-                            self.settings_session
-                                .as_ref()
-                                .filter(|s| s.native_vibration_changed())
-                                .map(|session| {
-                                    lycoris_engine::world::game_mode::NativeVibrationOption {
-                                        enabled: session.draft.game.vibration,
-                                        confirmation: true,
-                                    }
-                                })
-                        } else {
-                            None
-                        },
+                        // Like Battle Camera: Save then Back keeps the saved
+                        // value, and a discarded edit leaves draft == opened.
+                        self.settings_session
+                            .as_ref()
+                            .filter(|s| s.native_vibration_changed())
+                            .map(|session| {
+                                lycoris_engine::world::game_mode::NativeVibrationOption {
+                                    enabled: session.draft.game.vibration,
+                                    // The host already played Decide's buzz
+                                    // when the row turned On (VibrationPreview).
+                                    confirmation: false,
+                                }
+                            }),
                         // Save has already refreshed the host draft baseline. Compare
                         // with the opening native value, including Back -> Save.
                         self.settings_session
@@ -949,6 +952,7 @@ impl Game {
             SettingsOutcome::StartNewGame => {
                 self.endpoint = None;
                 self.new_game_battle_camera_homing = Some(session.draft.game.battle_camera_homing);
+                self.new_game_vibration = Some(session.draft.game.vibration);
                 self.enter_field(lycoris_engine::game_state::SeedSource::NewGame);
             }
             SettingsOutcome::ReturnToTitle => {

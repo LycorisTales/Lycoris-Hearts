@@ -558,6 +558,30 @@ impl BattlePhase {
     pub const fn is_main_state(self) -> bool {
         !self.is_scene_transition() && !matches!(self, Self::TaskStart | Self::Finished)
     }
+
+    /// CSEElement_QueerState::BtlStart (USA 2E9B90..2E9D34) compares task4's
+    /// state with the PMF table 351000..3510D0: State_Start (2B68C0) through
+    /// State_BattleStart (3D0BB0). A match is MakeQueerControl's second
+    /// argument, the controller's silent-onset byte +0x15.
+    pub const fn is_battle_setup_state(self) -> bool {
+        matches!(
+            self,
+            Self::Start
+                | Self::LoadMapStart
+                | Self::LoadMapWait
+                | Self::ChangeMapWait
+                | Self::LoadPartyStart
+                | Self::LoadPartyWait
+                | Self::AttachPartyStart
+                | Self::AttachPartyWait
+                | Self::ProvisionalStart
+                | Self::LoadEtcStart
+                | Self::LoadEtcWait
+                | Self::AttachEtcStart
+                | Self::AttachEtcWait
+                | Self::BattleStart
+        )
+    }
 }
 
 impl BattleRuntime {
@@ -593,6 +617,13 @@ impl BattleRuntime {
         let mut runtime = Self::new(setup, false);
         runtime.finish = Some(FinishCheck::new(runtime.setup.settings.finish, hero_exists));
         runtime.phase = BattlePhase::BattleLoop;
+        runtime
+    }
+    /// Unit fixtures that only need task4 to stand in one native state.
+    #[cfg(test)]
+    pub(crate) fn test_at_phase(setup: BattleSetup, phase: BattlePhase) -> Self {
+        let mut runtime = Self::new(setup, false);
+        runtime.phase = phase;
         runtime
     }
     pub fn setup(&self) -> &BattleSetup {

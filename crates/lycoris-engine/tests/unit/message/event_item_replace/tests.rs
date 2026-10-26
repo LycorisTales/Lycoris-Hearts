@@ -72,3 +72,31 @@ fn protected_equipped_special_and_duplicate_stack_are_not_replaced() -> io::Resu
     assert_eq!(window.phase, Phase::Incoming);
     Ok(())
 }
+#[test]
+fn owned_list_square_opens_the_present_detail_until_any_press() -> io::Result<()> {
+    use crate::pad::{CROSS, SQUARE};
+    let bytes = data();
+    let table = ItemParameters::parse(&bytes, 6)?;
+    let mut inv = inventory();
+    inv.second[0] = ItemInfo([1, 0, 7, 0]);
+    let mut window = Replacement::new(&[(2, 3)], &inv, &table)?;
+    window.advance(9.0);
+    window.input(WindowInput::Confirm);
+    assert_eq!(window.phase, Phase::Owned);
+    window.advance(9.0);
+    // CEvItemGet_MyItemList::OnPush 3962E0.
+    assert_eq!(window.input_with_pads(None, (SQUARE, SQUARE)), vec![1]);
+    assert_eq!(window.detail(), Some((1, 0.0, None)));
+    window.advance(1.0);
+    // 3964A0: Cross closes the detail silently; no swap is requested.
+    assert!(
+        window
+            .input_with_pads(Some(WindowInput::Confirm), (CROSS, CROSS))
+            .is_empty()
+    );
+    assert_eq!(window.pending_swap, None);
+    assert_eq!(window.detail(), Some((1, f32::MAX, Some(0.0))));
+    window.advance(9.0);
+    assert_eq!(window.detail(), None);
+    Ok(())
+}

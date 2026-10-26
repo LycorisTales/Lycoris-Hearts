@@ -509,6 +509,9 @@ pub fn pose_digest(pose: &ScenePose) -> u64 {
         fold(write.target_id);
         fold(write.weight.to_bits());
     }
+    for wave in pose.wave_writes() {
+        wave.fold_digest(&mut fold);
+    }
     if !pose.texture_writes().is_empty() {
         let material = pose.material_identity();
         fold(material as u32);
@@ -704,6 +707,9 @@ pub fn pose_digest_parts(pose: &ScenePose) -> PoseDigestParts {
         fold_into(&mut geometry, write.node as u32);
         fold_into(&mut geometry, write.target_id);
         fold_into(&mut geometry, write.weight.to_bits());
+    }
+    for wave in pose.wave_writes() {
+        wave.fold_digest(&mut |value| fold_into(&mut geometry, value));
     }
     if !pose.texture_writes().is_empty() {
         let material = pose.material_identity();

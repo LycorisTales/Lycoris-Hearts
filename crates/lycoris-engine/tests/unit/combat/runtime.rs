@@ -692,3 +692,44 @@ fn loading_holds_comthink_until_the_authored_intro_releases_battle_start() {
         }
     )));
 }
+
+#[test]
+fn queer_state_setup_flag_covers_state_start_through_battle_start() {
+    // USA 2E9B90..2E9D34: PMF table 351000..3510D0 is State_Start and
+    // State_LoadMapStart..State_BattleStart. No other task4 state matches.
+    use BattlePhase as P;
+    let setup = [
+        P::Start,
+        P::LoadMapStart,
+        P::LoadMapWait,
+        P::ChangeMapWait,
+        P::LoadPartyStart,
+        P::LoadPartyWait,
+        P::AttachPartyStart,
+        P::AttachPartyWait,
+        P::ProvisionalStart,
+        P::LoadEtcStart,
+        P::LoadEtcWait,
+        P::AttachEtcStart,
+        P::AttachEtcWait,
+        P::BattleStart,
+    ];
+    for phase in setup {
+        assert!(phase.is_battle_setup_state(), "{phase:?}");
+    }
+    for phase in [
+        P::EntryBegin,
+        P::TaskStart,
+        P::BattleLoop,
+        P::CampStart,
+        P::CampLoop,
+        P::VoltyBreakLoop,
+        P::BattlePreEnd,
+        P::BattleEnd,
+        P::End,
+        P::ReturnBegin,
+        P::Finished,
+    ] {
+        assert!(!phase.is_battle_setup_state(), "{phase:?}");
+    }
+}

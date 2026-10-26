@@ -36,6 +36,9 @@ fn fixture() -> State {
         }],
         descendants: vec![vec![0, 1], vec![1]],
         auto_rate: Default::default(),
+        palette: Default::default(),
+        palette_tree_offset: 0,
+        waves: Default::default(),
     };
     let mut state = State::default();
     state.attach(Arc::new(pack));
@@ -90,6 +93,9 @@ fn where_is_hero_reads_the_first_channel_40_area_name() {
         }],
         descendants: vec![vec![0]],
         auto_rate: Default::default(),
+        palette: Default::default(),
+        palette_tree_offset: 0,
+        waves: Default::default(),
     };
     let mut far = identity();
     far[0][3] = 500.;
@@ -132,4 +138,53 @@ fn running_fade_finishes_before_retarget_and_clone_resumes_identically() {
             .iter()
             .all(|rate| !rate.transparency_is_working(2))
     );
+}
+
+#[test]
+fn background_palette_morph_reads_and_writes_every_record_with_the_id() {
+    use crate::animation_texture_modifier::{TextureModifierOwner, TextureModifierValue};
+    let owner = |record_offset: usize, id: u32, start: f32| TextureModifierOwner {
+        mesh: crate::animation_colour::ColourObjectId {
+            tree_offset: 0,
+            node: 0,
+        },
+        segment_offset: 64,
+        record_offset,
+        slot: 1,
+        id,
+        name: [0; 2],
+        value: TextureModifierValue::Palette {
+            parameter_bits: start.to_bits(),
+            variant: 0,
+        },
+        scroll_record: None,
+    };
+    let mut palette = crate::animation_texture_modifier::TextureModifierLayout::default();
+    palette.owners = vec![
+        owner(0x10, 3, 0.25),
+        owner(0x40, 3, 0.75),
+        owner(0x70, 4, 0.5),
+    ];
+    let pack = Pack {
+        map: 1,
+        nodes: Vec::new(),
+        volumes: Vec::new(),
+        descendants: vec![vec![0]],
+        auto_rate: Default::default(),
+        palette,
+        palette_tree_offset: 0,
+        waves: Default::default(),
+    };
+    let mut state = State::default();
+    state.attach(Arc::new(pack));
+    // GetPaletteMorphValue: the first record with the id; -1 when none.
+    assert_eq!(state.palette_value(0, 3), 0.25);
+    assert_eq!(state.palette_value(0, 9), -1.0);
+    assert!(state.palette_rows().is_empty());
+    assert!(state.rates[0].play_palette_morph(0, 3, 0.0, Some(0.25), 1.0));
+    state.run(None, &[], 1.0);
+    // SetPaletteMorphValue: both id-3 records, never id 4.
+    let rows = state.palette_rows();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.id == 3 && row.value == 1.0));
 }

@@ -88,6 +88,120 @@ pub struct MapCamp {
     move_to: [i16; 2],
     move_frames_bits: u32,
     move_remaining_bits: u32,
+    /// `+0x12C` CRadiCastleFloorNumberDisp, created by Init for a nonzero floor.
+    pub floor_number: Option<FloorNumber>,
+}
+
+/// Floor-number slide length: PAF5 0x2A2/0x2A4/0x2A6/0x2A8 each run 7 frames.
+pub const FLOOR_SLIDE_FRAMES: f32 = 7.0;
+
+/// CRadiCastleFloorNumberDisp (camp 0x415300.., field copy 0x3A56F0..).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FloorNumber {
+    /// `+0xD0 - 2`: the floor whose number is shown.
+    pub shown: i8,
+    /// `+0xD4 - 2`: the floor `SetFloorNumber` asked for.
+    pub wanted: i8,
+    /// The slide `PlayPafAnim` started last and its clock.
+    slide: Option<(u16, u32)>,
+    /// The slide before it, already composed into the primitive pool.
+    pub settled_slide: Option<u16>,
+    /// `+0xD8` CRadiCastleFloorMapDisp: its floor and its `plan + 2` fade clock.
+    plan: Option<(i8, u32)>,
+}
+
+impl FloorNumber {
+    /// Init 0x415640: shown and wanted are the floor; no slide plays, and the
+    /// floor plan is created (its Init 0x415770 plays the `plan + 2` fade).
+    #[must_use]
+    pub fn new(floor: i8) -> Self {
+        Self {
+            shown: floor,
+            wanted: floor,
+            slide: None,
+            settled_slide: None,
+            plan: Some((floor, 0f32.to_bits())),
+        }
+    }
+
+    #[must_use]
+    pub fn slide(&self) -> Option<(u16, f32)> {
+        self.slide.map(|(id, bits)| (id, f32::from_bits(bits)))
+    }
+
+    #[must_use]
+    pub fn plan(&self) -> Option<(i8, f32)> {
+        self.plan.map(|(floor, bits)| (floor, f32::from_bits(bits)))
+    }
+
+    fn play(&mut self, id: u16) {
+        if let Some((previous, _)) = self.slide {
+            self.settled_slide = Some(previous);
+        }
+        self.slide = Some((id, 0f32.to_bits()));
+    }
+
+    /// SetFloorNumber 0x415440: a changed floor plays the exit slide (0x2A8
+    /// down, 0x2A4 up) and deletes the plan at once.
+    pub fn set_floor(&mut self, floor: i8) {
+        self.wanted = floor;
+        if self.wanted == self.shown {
+            return;
+        }
+        self.play(if self.wanted < self.shown {
+            0x2A8
+        } else {
+            0x2A4
+        });
+        self.plan = None;
+    }
+
+    /// Run 0x415300: once the slide stops, a pending floor plays the entry
+    /// slide (0x2A6 down, 0x2A2 up), adopts it and recreates an absent plan.
+    /// A floor stepped back during the exit slide therefore leaves the plan
+    /// deleted until the next change. Then CCampWindow::Run advances clocks.
+    pub fn run(&mut self, sync: f32) {
+        let moving = self
+            .slide()
+            .is_some_and(|(_, clock)| clock < FLOOR_SLIDE_FRAMES);
+        if !moving && self.wanted != self.shown {
+            self.play(if self.wanted < self.shown {
+                0x2A6
+            } else {
+                0x2A2
+            });
+            self.shown = self.wanted;
+            if self.plan.is_none() {
+                self.plan = Some((self.shown, 0f32.to_bits()));
+            }
+        }
+        let step = sync.max(0.0);
+        if let Some((_, bits)) = &mut self.slide {
+            *bits = (f32::from_bits(*bits) + step).to_bits();
+        }
+        if let Some((_, bits)) = &mut self.plan {
+            *bits = (f32::from_bits(*bits) + step).to_bits();
+        }
+    }
+
+    pub(crate) fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(u32::from(self.shown as u8) | (u32::from(self.wanted as u8) << 8));
+        match self.slide {
+            Some((id, bits)) => {
+                fold(u32::from(id));
+                fold(bits);
+            }
+            None => fold(u32::MAX),
+        }
+        fold(self.settled_slide.map_or(u32::MAX, u32::from));
+        match self.plan {
+            Some((floor, bits)) => {
+                fold(floor as u32);
+                fold(bits);
+            }
+            None => fold(u32::MAX),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,6 +297,7 @@ impl MapCamp {
             move_to: [0; 2],
             move_frames_bits: 0,
             move_remaining_bits: 0,
+            floor_number: None,
         }
     }
 
@@ -269,6 +384,9 @@ impl MapCamp {
             map.field_map = field_map;
             map.covers = covers;
             map.floor = marker.map_or(0, |marker| marker.floor);
+            // CRadiCastleMapDisp::Init 0x415B84: a nonzero floor byte creates
+            // the number display.
+            map.floor_number = (region == 2 && map.floor != 0).then(|| FloorNumber::new(map.floor));
             map.marker = marker;
             map.icons = icons;
             map.warp_icons = warp_icons;
@@ -337,6 +455,10 @@ impl MapCamp {
         fold(u32::from(map.move_to[0] as u16) | (u32::from(map.move_to[1] as u16) << 16));
         fold(map.move_frames_bits);
         fold(map.move_remaining_bits);
+        match &map.floor_number {
+            Some(number) => number.fold_digest(fold),
+            None => fold(u32::MAX),
+        }
         map.cursor_orbit.fold_digest(fold);
     }
 
@@ -412,7 +534,18 @@ impl MapCamp {
             floor = if fresh { 6 } else { -2 };
         }
         self.floor = floor;
+        // 0x415A88: SetFloorNumber follows IconDispChange when the number exists.
+        if let Some(number) = &mut self.floor_number {
+            number.set_floor(floor);
+        }
         floor != before
+    }
+
+    /// The number display's Run, one child of the castle map display.
+    pub fn run_floor_number(&mut self, sync: f32) {
+        if let Some(number) = &mut self.floor_number {
+            number.run(sync);
+        }
     }
 
     pub fn shortcut_move(&mut self) {
@@ -1370,6 +1503,13 @@ pub struct CampMenu {
     pub items_use_provider: Option<super::camp_item_use::CampUseProvider>,
     pub items_use_sequence: u64,
     pub items_detail: Option<CampItemDetail>,
+    /// CCampItemActWindow +0xF8/+0x10C: the Read path and its book view.
+    pub items_book: Option<super::camp_book::CampBook>,
+    /// CRadiCampBasic +0x182 (SetNoExitShortCat): set by a LastAsk Yes
+    /// (0x408438), cleared when List Work deletes the Action child
+    /// (0x4065E4) and by state_Loading (0x4110E4). Run 0x4115D8 skips the
+    /// Triangle exit while it is set.
+    pub no_exit_shortcut: bool,
     pub items_rows: Option<Vec<crate::message::window_items::CampItemRow>>,
 
     pub items_normal_usage: Option<(u16, u16)>,
@@ -1449,6 +1589,8 @@ impl CampMenu {
             items_use_provider: None,
             items_use_sequence: self.items_use_sequence,
             items_detail: None,
+            items_book: None,
+            no_exit_shortcut: false,
             items_rows: None,
             items_normal_usage: None,
             items_parent: None,
@@ -1737,6 +1879,8 @@ impl CampMenu {
             || self.request == Some(CampRequest::Load)
             || self.request == Some(CampRequest::Settings)
             || self.dictionary.is_some_and(|wrapper| wrapper.constructed)
+            || self.items_book.is_some()
+            || self.no_exit_shortcut
             || self
                 .items_use
                 .as_ref()
@@ -2143,6 +2287,7 @@ impl CampMenu {
             return false;
         }
         self.items_action = None;
+        self.no_exit_shortcut = false;
         self.items_focus = Some(CampItemsFocus::List);
         true
     }
@@ -2189,6 +2334,7 @@ impl CampMenu {
             return false;
         }
         action.result = if accepted { 2 } else { 1 };
+        self.no_exit_shortcut |= accepted;
         self.items_focus = Some(CampItemsFocus::AskResult);
         true
     }
@@ -2646,6 +2792,11 @@ impl CampMenu {
         if let Some(detail) = self.items_detail {
             fold(u32::from(detail.item));
             fold(detail.entry_clock_bits);
+        }
+        fold(u32::from(self.no_exit_shortcut));
+        fold(u32::from(self.items_book.is_some()));
+        if let Some(book) = &self.items_book {
+            book.fold_digest(fold);
         }
         fold(u32::from(self.link.is_some()));
         if let Some(link) = &self.link {

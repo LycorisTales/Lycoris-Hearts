@@ -35,7 +35,10 @@ fn external_immediate_end_zero_alias_and_terminator() -> std::io::Result<()> {
     assert_eq!(k.external_span(2, 6144)?, Some(4096..6144));
     assert!(k.external_span(3, 6144).is_err());
     assert!(k.external_span(2, 6143).is_err());
-    assert!(k.internal_address(0).is_err());
+    // Read as internal, slot 0 is the buffer's end (an empty member) and
+    // slot 1 lies past it.
+    assert_eq!(k.internal_address(0)?, Some(24));
+    assert!(k.internal_address(1).is_err());
     let bytes = table(4, &[0, u32::MAX, 3, 2]);
     let k = Kods::parse(&bytes, 0)?;
     assert!(k.external_span(0, 100).is_err());
@@ -69,6 +72,26 @@ fn expect(slices: &[Slice]) -> Vec<(usize, usize, usize, usize)> {
         .map(|slice| (slice.slot, slice.offset, slice.bytes, slice.canonical))
         .collect()
 }
+/// `GetKodsAddress` (USA 0x304DD0) resolves the one slot it is asked for and
+/// bounds nothing. The buffer's end is an empty member; a pointer past it
+/// refuses only its own slot and neither hides nor resizes the others.
+#[test]
+fn past_the_end_slots_fail_alone_and_the_end_is_an_empty_member() -> std::io::Result<()> {
+    // Payload at 24, eight bytes: slots at 24, 28, the end (32), and past it.
+    let found = slices(4, &[0, 4, 8, 16], 8)?;
+    assert_eq!(
+        expect(&found),
+        [(0, 24, 4, 0), (1, 28, 4, 1), (2, 32, 0, 2)]
+    );
+    let mut bytes = table(4, &[0, 4, 8, 16]);
+    bytes.resize(bytes.len() + 8, 0);
+    let k = Kods::parse(&bytes, 0)?;
+    assert_eq!(k.internal_address(1)?, Some(28));
+    assert_eq!(k.internal_address(2)?, Some(32));
+    assert!(k.internal_address(3).is_err());
+    Ok(())
+}
+
 #[test]
 fn aliased_runs_share_one_payload_and_name_their_highest_slot() -> std::io::Result<()> {
     // Two runs of two. Sizing in slot order would give slots 0 and 2 zero bytes

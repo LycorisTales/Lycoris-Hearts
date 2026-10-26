@@ -172,7 +172,9 @@ pub enum FormationCommand {
         actor: ActorId,
         amount: f32,
     },
-    ClearBanter,
+    /// Process (USA 0x3C5534..0x3C5540) calls the conversation manager's
+    /// DeleteShowing(true): only a showing line ends; waiting lines stay.
+    DeleteShowingBanter,
     Pause {
         leader: ActorId,
         active: bool,
@@ -676,7 +678,7 @@ impl FormationManager {
             }
             FormationState::Ready if !frame.battle_halting => {
                 self.pause_active = true;
-                output.commands.push(FormationCommand::ClearBanter);
+                output.commands.push(FormationCommand::DeleteShowingBanter);
                 output.commands.push(FormationCommand::Pause {
                     leader: self.leader.actor,
                     active: true,
@@ -1537,8 +1539,15 @@ mod tests {
         manager.summon_finished().unwrap();
         manager.tick(&actors, frame(), &mut random).unwrap();
         assert_eq!(manager.state, FormationState::Ready);
-        manager.tick(&actors, frame(), &mut random).unwrap();
+        let ready = manager.tick(&actors, frame(), &mut random).unwrap();
         assert_eq!(manager.state, FormationState::CutIn);
+        // USA 0x3C5540: the ready link ends only the showing banter line.
+        assert!(
+            ready
+                .commands
+                .iter()
+                .any(|command| matches!(command, FormationCommand::DeleteShowingBanter))
+        );
         let mut paused = frame();
         paused.pause_timer = Some(f32::MAX);
         manager.tick(&actors, paused, &mut random).unwrap();

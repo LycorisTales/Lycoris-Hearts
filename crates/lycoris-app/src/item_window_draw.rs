@@ -179,18 +179,18 @@ impl CampCardPage {
             }
         }
         for id in [
-            2, 4, 6, 8, 30, 31, 32, 33, 34, 35, 82, 83, 84, 85, 86, 87, 130, 131, 132, 133, 134,
-            135, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 94, 95, 96, 97, 98, 99, 110, 111,
-            112, 113, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 150, 151, 152, 153, 154,
-            155, 10, 11, 12, 13, 14, 15, 22, 23, 70, 71, 72, 73, 74, 75, 106, 107, 170, 171, 172,
-            173, 174, 175, 234, 236, 240, 242, 244, 362, 364, 365, 388, 390, 394, 396, 398, 400,
-            190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206,
-            207, 208, 209, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 270, 271,
-            272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288,
-            289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 410, 411, 412, 413, 414, 415,
-            462, 463, 464, 465, 466, 467, 456, 457, 458, 459, 460, 461, 474, 475, 476, 477, 478,
-            479, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445,
-            446, 447, 448, 449, 450, 451, 452, 453, 454, 455,
+            2, 4, 6, 8, 30, 31, 32, 33, 34, 35, 82, 83, 84, 85, 86, 87, 140, 142, 144, 130, 131,
+            132, 133, 134, 135, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 94, 95, 96, 97, 98,
+            99, 110, 111, 112, 113, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 150, 151,
+            152, 153, 154, 155, 10, 11, 12, 13, 14, 15, 22, 23, 70, 71, 72, 73, 74, 75, 106, 107,
+            170, 171, 172, 173, 174, 175, 234, 236, 240, 242, 244, 362, 364, 365, 388, 390, 394,
+            396, 398, 400, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203,
+            204, 205, 206, 207, 208, 209, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330,
+            331, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285,
+            286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 410, 411, 412,
+            413, 414, 415, 462, 463, 464, 465, 466, 467, 456, 457, 458, 459, 460, 461, 474, 475,
+            476, 477, 478, 479, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442,
+            443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455,
         ] {
             if !members.iter().any(|(held, _)| *held == id)
                 && let Some(member) = archive.member(usize::from(id), &paf::Limits::default())?
@@ -1840,15 +1840,88 @@ pub fn draw_item_select(
         draw_select_line(items, images, page, target, shift, &mut seq, line.clock())?;
     }
     let info_id = if shop { 82 } else { 30 };
-    if let Some(info) = page.member(revise(info_id)) {
-        let info = animated_setup(
+    // CShopWindowBase::SwitchParamWindow 2FA360: after an R1 the live panel
+    // replays its own entry, and the replaced one plays its exit.
+    let panel_paf = |setup: u16,
+                     entry: u16,
+                     exit: u16,
+                     panel: Option<item_select::ShopPanel>,
+                     leaving: bool| {
+        let base = page.member(revise(setup))?;
+        Some(match panel {
+            None => animated_setup(page, base, revise(entry), revise(exit), clock, exiting),
+            Some(panel) if leaving => {
+                let mut composed = base.clone();
+                if let Some(animation) = page.member(revise(entry)) {
+                    replay_paf_animation(&mut composed, animation, f32::MAX);
+                }
+                if let Some(animation) = page.member(revise(exit)) {
+                    replay_paf_animation(&mut composed, animation, panel.clock());
+                }
+                composed
+            }
+            Some(panel) => {
+                let mut composed = base.clone();
+                if let Some(animation) = page.member(revise(entry)) {
+                    replay_paf_animation(&mut composed, animation, panel.clock());
+                }
+                if exiting && let Some(animation) = page.member(revise(exit)) {
+                    replay_paf_animation(&mut composed, animation, clock);
+                }
+                composed
+            }
+        })
+    };
+    let live = if shop { state.panel } else { None };
+    let mut infos = Vec::new();
+    if !live.is_some_and(|panel| panel.param)
+        && let Some(info) = panel_paf(info_id, info_id + 2, info_id + 4, live, false)
+    {
+        infos.push(info);
+    }
+    if let Some(leaving) = state.panel_exit.filter(|panel| shop && !panel.param)
+        && let Some(info) = panel_paf(info_id, info_id + 2, info_id + 4, Some(leaving), true)
+    {
+        infos.push(info);
+    }
+    let mut params = Vec::new();
+    if let Some(panel) = live.filter(|panel| panel.param)
+        && let Some(param) = panel_paf(
+            item_select::SHOP_PARAM_SETUP,
+            item_select::SHOP_PARAM_ENTRY,
+            item_select::SHOP_PARAM_EXIT,
+            Some(panel),
+            false,
+        )
+    {
+        params.push(param);
+    }
+    if let Some(leaving) = state.panel_exit.filter(|panel| shop && panel.param)
+        && let Some(param) = panel_paf(
+            item_select::SHOP_PARAM_SETUP,
+            item_select::SHOP_PARAM_ENTRY,
+            item_select::SHOP_PARAM_EXIT,
+            Some(leaving),
+            true,
+        )
+    {
+        params.push(param);
+    }
+    let param_shift = page.setup_offset(revise(item_select::SHOP_PARAM_SETUP), widescreen);
+    for param in &params {
+        draw_shop_param(
+            items,
+            images,
             page,
-            info,
-            revise(info_id + 2),
-            revise(info_id + 4),
-            clock,
-            exiting,
-        );
+            param,
+            state.param_numbers(),
+            param_shift,
+            &mut seq,
+            &mut runs,
+            font,
+        )?;
+    }
+    for info in infos {
         let info_prims = primitives(&info);
         let info_shift = page.setup_offset(revise(info_id), widescreen);
         for object in [1, 2] {
@@ -2654,6 +2727,113 @@ pub(crate) fn select_priority(primitive: &CardPrimitive) -> u16 {
     primitive.depth.saturating_sub(950).min(u32::from(u16::MAX)) as u16
 }
 
+/// CShopChrParamWindow::Update 2F6EE0 on its PAF 0x8C pool: objects 1..3
+/// are artwork, 4 SetGauge(HP), 5..8 SetCampMsg 0x11..0x14, 9 SetNumber2(HP,
+/// 4 digits), 10/11 attack/defense and 12/14 the raw sums (3 digits).
+#[allow(clippy::too_many_arguments)]
+fn draw_shop_param(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    param: &paf::Paf,
+    numbers: Option<item_select::ShopParamNumbers>,
+    shift: [i16; 2],
+    seq: &mut u32,
+    runs: &mut Vec<CardRun>,
+    font: &Font,
+) -> io::Result<()> {
+    for object in [1, 2, 3] {
+        draw_select_primitive(items, images, page, param, object, shift, seq)?;
+    }
+    let prims = primitives(param);
+    for (object, packet) in [(5usize, 0x11u16), (6, 0x12), (7, 0x13), (8, 0x14)] {
+        let before = runs.len();
+        select_packet_run(runs, font, &prims, object, page.packet(packet), shift, None)?;
+        if runs.len() != before {
+            runs[before].local_tiles = page
+                .packet_asset(packet)
+                .and_then(|asset| asset.local_tiles.clone());
+        }
+    }
+    // Update returns before any Set* without the character record.
+    let Some(numbers) = numbers else {
+        return Ok(());
+    };
+    if let Some(primitive) = prims.get(3)
+        && let Some(word) = primitive.page
+    {
+        let ratio = if numbers.ceiling <= 0 {
+            0.0
+        } else {
+            (numbers.hp as f32 / numbers.ceiling as f32).clamp(0.0, 1.0)
+        };
+        let reference = camp_page_reference(page, word, images)?;
+        let mut overrides = vec![
+            paf_draw::PrimitiveOverride {
+                hide: true,
+                ..Default::default()
+            };
+            prims.len()
+        ];
+        overrides[3] = paf_draw::PrimitiveOverride {
+            show: true,
+            scale: Some([primitive.scale[0] * ratio, primitive.scale[1]]),
+            ..Default::default()
+        };
+        let draw = paf_draw::SequenceDraw {
+            paf: param,
+            clock: 0.0,
+            offset: [0, 0],
+            seed: 0,
+            priority: select_priority(primitive),
+            colour: None,
+            scale: None,
+            translate: shift,
+        };
+        let composed = paf_draw::sequence_items_with(&draw, Some(reference), *seq, &overrides)?;
+        *seq += composed.items.len() as u32;
+        items.extend(composed.items);
+    }
+    let coloured = |primitive: &CardPrimitive, colour: u32| CardPrimitive {
+        colour: crate::camp_dynamic_draw::reflect_number_colour(primitive.colour, colour),
+        ..*primitive
+    };
+    if let Some(primitive) = prims.get(8) {
+        draw_select_number_with(
+            items,
+            images,
+            page,
+            primitive,
+            i64::from(numbers.hp),
+            4,
+            Some(i64::from(numbers.ceiling)),
+            shift,
+            seq,
+        )?;
+    }
+    for (object, value, colour) in [
+        (10usize, numbers.attack, numbers.attack_colour),
+        (11, numbers.defense, numbers.defense_colour),
+        (12, numbers.raw[0], u32::MAX),
+        (14, numbers.raw[1], u32::MAX),
+    ] {
+        if let Some(primitive) = prims.get(object - 1) {
+            draw_select_number_with(
+                items,
+                images,
+                page,
+                &coloured(primitive, colour),
+                i64::from(value),
+                3,
+                None,
+                shift,
+                seq,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn draw_select_primitive(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -2830,6 +3010,24 @@ pub(crate) fn draw_select_number(
     shift: [i16; 2],
     seq: &mut u32,
 ) -> io::Result<()> {
+    draw_select_number_with(
+        items, images, page, primitive, value, digits, None, shift, seq,
+    )
+}
+
+/// SetNumber, or SetNumber2 with `fraction_max` (`value/maximum`).
+#[allow(clippy::too_many_arguments)]
+fn draw_select_number_with(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    primitive: &CardPrimitive,
+    value: i64,
+    digits: u8,
+    fraction_max: Option<i64>,
+    shift: [i16; 2],
+    seq: &mut u32,
+) -> io::Result<()> {
     let binding = paf::PageBinding {
         psm: law::NUMBER_TEX_INFO.page as u8,
         tcc: 1,
@@ -2843,7 +3041,11 @@ pub(crate) fn draw_select_number(
     let dimensions = page
         .texture_cache
         .publish(images, key, &page.camp_page, &binding)?;
-    for digit in law::number_digits(value, digits, primitive.scale[0]) {
+    let strip = match fraction_max {
+        Some(maximum) => law::number_fraction(value, maximum, digits, primitive.scale[1]),
+        None => law::number_digits(value, digits, primitive.scale[0]),
+    };
+    for digit in strip {
         if digit.hidden {
             continue;
         }
