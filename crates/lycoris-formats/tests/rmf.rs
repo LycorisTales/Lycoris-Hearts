@@ -108,12 +108,17 @@ fn out_of_range_offsets_and_counts_fail_bounded() {
     let past_end = header([0, 0, 0, 0], &[0x1000]);
     assert!(parse(&past_end, &glyphs).is_err());
 
-    // A packet count whose table cannot fit is refused.
+    // A packet count whose table cannot fit is not refused: the engine reads
+    // one slot per lookup, and the slots past the payload resolve no packet.
     let mut overflow = header([0, 0, 0, 0], &[]);
     if let Some(count) = overflow.get_mut(0x10..0x14) {
         count.copy_from_slice(&0xffff_ffffu32.to_le_bytes());
     }
-    assert!(parse(&overflow, &glyphs).is_err());
+    assert!(parse(&overflow, &glyphs).is_ok_and(|rmf| {
+        rmf.header.packet_count == 0xffff_ffff
+            && rmf.packets.is_empty()
+            && rmf.reads_past_payload.len() == 1
+    }));
 
     // So is a count that fits the table but exceeds the caller's budget.
     let many = header([0, 0, 0, 0], &[MISSING_PACKET; 8]);

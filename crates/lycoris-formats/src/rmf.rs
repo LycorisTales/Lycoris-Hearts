@@ -643,11 +643,14 @@ impl<'a> Token<'a> {
 
 // ------------------------------------------------------------------ limits --
 
+/// Host bounds. None of them is an engine rule: a speaker table is read only
+/// when it fits its packet, so `max_payload_bytes` already bounds it, and
+/// `max_packets` bounds the offset-table slots this reader materialises, not
+/// the count the file declares.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub max_payload_bytes: usize,
     pub max_packets: usize,
-    pub max_table_entries: usize,
     /// Tokens decoded per packet, counting nested sentence payloads.
     pub max_tokens: usize,
     pub max_sentence_depth: usize,
@@ -658,7 +661,6 @@ impl Default for Limits {
         Self {
             max_payload_bytes: 64 * 1024 * 1024,
             max_packets: 65536,
-            max_table_entries: 65536,
             max_tokens: 1 << 20,
             max_sentence_depth: 8,
         }
@@ -715,12 +717,15 @@ pub struct Header<'a> {
     pub unknown_04: u32,
     pub unknown_08: u32,
     pub unknown_0c: u32,
+    /// As declared at `+0x10`; zero when the payload ends before it.
     pub packet_count: u32,
     /// Only the 0x18 layout has this word; in the 0x14 layout the same bytes are
     /// already `packet_offsets[0]`.
     pub unknown_14: Option<u32>,
+    /// The table slots the payload holds: `packet_count` of them unless the
+    /// table runs past the payload end.
     pub packet_offsets: Vec<u32>,
-    /// First byte after the offset table.
+    /// First byte after the slots in `packet_offsets`.
     pub table_end: usize,
     #[serde(rename = "raw_header_b64", serialize_with = "serialize_b64")]
     pub raw: &'a [u8],
@@ -746,6 +751,9 @@ pub struct Body<'a> {
     /// False when the declared table does not fit in the packet; the legacy
     /// decoder silently reported an empty table in that case.
     pub table_complete: bool,
+    /// `8 + (table_count << 2)` in the engine's 32-bit arithmetic, relative
+    /// to the packet. When the table does not fit, this is wherever that sum
+    /// lands, and the packet has tokens only if it lands inside the packet.
     pub command_stream_offset: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_record: Option<FirstRecord<'a>>,
@@ -790,6 +798,10 @@ pub struct Rmf<'a> {
     pub trailing: &'a [u8],
     /// Non-fatal structural observations; an empty list is the ordinary case.
     pub diagnostics: Vec<String>,
+    /// Header words and offset-table slots the engine reads at or past the
+    /// end of this payload. Empty for every shipped file. See [`Rmf::parse`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reads_past_payload: Vec<String>,
 }
 
 /// Offset of the first `RMF1` magic, for inputs that carry a prefix.
@@ -798,6 +810,21 @@ pub fn find_magic(data: &[u8]) -> Option<usize> {
 }
 
 impl<'a> Rmf<'a> {
+    /// The engine never bounds a header read by the payload size.
+    /// `CTalk::AttachData` (`0x002EC790`) checks only the magic and the
+    /// version word (`0x002EC900`-`0x002EC940`); `GetPacketAddress`
+    /// (`0x002EB180`) reads the count at `+0x10` and the one table slot it is
+    /// asked for (`0x002EB1D4`-`0x002EB1F8`); `RmfStart` reads `+0x08`, and
+    /// `+0x0C`/`+0x14` when that is non-zero (`0x002EC270`-`0x002EC2C8`).
+    /// A word or slot past the end of `data` is therefore read from whatever
+    /// memory follows the loaded buffer. For an event script that is the
+    /// heap: `GetScriptAddress` decodes the script into an exact-size
+    /// `operator new[]` block (`0x002C6134`-`0x002C6188`), so the bytes after
+    /// it are allocator padding and the next block's header, which no file
+    /// determines. Each such word reads as zero and each such slot as an
+    /// absent packet, so no packet resolves there: `GetPacketAddress`'s NULL,
+    /// on which `RmfStart` opens no window. Every one is listed in
+    /// [`Rmf::reads_past_payload`]; nothing is refused for it.
     pub fn parse(
         data: &'a [u8],
         options: Options,
@@ -814,25 +841,35 @@ impl<'a> Rmf<'a> {
             ));
         }
         let table_base = options.table_base.offset();
-        if data.len() < table_base {
-            return Err(invalid("RMF payload is too small for the fixed header"));
-        }
-        let packet_count = reader.u32(0x10).map_err(read_error)?;
+        let mut reads_past_payload = Vec::new();
+        let mut read = |at: usize, name: &str| header_word(data, at, name, &mut reads_past_payload);
+        let unknown_04 = read(0x04, "the version word");
+        let unknown_08 = read(0x08, "the local glyph block flag");
+        let unknown_0c = read(0x0c, "the local glyph block offset");
+        let packet_count = read(0x10, "the packet count; no packet resolves");
+        let unknown_14 = match options.table_base {
+            TableBase::English => Some(read(0x14, "the second local glyph block word")),
+            TableBase::Japanese => None,
+        };
         let count = usize::try_from(packet_count).map_err(|_| invalid("packet count overflow"))?;
-        if count > limits.max_packets {
+        // Only the slots the payload holds are read here; the engine reads one
+        // slot per lookup and never compares the count with the file.
+        let slots = count.min(data.len().saturating_sub(table_base) / 4);
+        if slots > limits.max_packets {
             return Err(invalid("RMF packet count exceeds its budget"));
         }
-        let table_end = count
-            .checked_mul(4)
-            .and_then(|bytes| table_base.checked_add(bytes))
-            .ok_or_else(|| invalid("packet offset table overflows"))?;
-        if table_end > data.len() {
-            return Err(invalid("packet offset table exceeds RMF payload size"));
+        if slots < count {
+            reads_past_payload.push(format!(
+                "packet offset table slots {slots}..{count} lie past the {}-byte payload; \
+                 each reads as an absent packet",
+                data.len()
+            ));
         }
+        let table_end = table_base + slots * 4;
 
         let mut offsets = Vec::new();
-        offsets.try_reserve(count).map_err(io::Error::other)?;
-        for index in 0..count {
+        offsets.try_reserve(slots).map_err(io::Error::other)?;
+        for index in 0..slots {
             offsets.push(reader.u32(table_base + index * 4).map_err(read_error)?);
         }
         let mut diagnostics = Vec::new();
@@ -856,18 +893,15 @@ impl<'a> Rmf<'a> {
 
         let header = Header {
             table_base: options.table_base,
-            unknown_04: reader.u32(0x04).map_err(read_error)?,
-            unknown_08: reader.u32(0x08).map_err(read_error)?,
-            unknown_0c: reader.u32(0x0c).map_err(read_error)?,
+            unknown_04,
+            unknown_08,
+            unknown_0c,
             packet_count,
-            unknown_14: match options.table_base {
-                TableBase::English => Some(reader.u32(0x14).map_err(read_error)?),
-                TableBase::Japanese => None,
-            },
+            unknown_14,
             packet_offsets: offsets.clone(),
             table_end,
             raw: data
-                .get(..table_end)
+                .get(..table_end.min(data.len()))
                 .ok_or_else(|| invalid("short header"))?,
         };
 
@@ -891,7 +925,7 @@ impl<'a> Rmf<'a> {
             first_index.entry(offset).or_insert(index);
         }
         let mut packets = Vec::new();
-        packets.try_reserve(count).map_err(io::Error::other)?;
+        packets.try_reserve(slots).map_err(io::Error::other)?;
         let mut covered = vec![false; data.len()];
         for (index, &offset) in offsets.iter().enumerate() {
             if offset == MISSING_PACKET {
@@ -975,6 +1009,7 @@ impl<'a> Rmf<'a> {
             trailing_offset: last_covered,
             trailing,
             diagnostics,
+            reads_past_payload,
         })
     }
 
@@ -1018,6 +1053,21 @@ impl<'a> Rmf<'a> {
     }
 }
 
+/// One little-endian header word, or zero with a note when any of its bytes
+/// lies past the payload (see [`Rmf::parse`]).
+fn header_word(data: &[u8], at: usize, name: &str, past: &mut Vec<String>) -> u32 {
+    match data.get(at..at + 4) {
+        Some(&[a, b, c, d]) => u32::from_le_bytes([a, b, c, d]),
+        _ => {
+            past.push(format!(
+                "header word {at:#04x} ({name}) lies past the {}-byte payload and reads as zero",
+                data.len()
+            ));
+            0
+        }
+    }
+}
+
 fn local_glyph_block(data: &[u8], header: &Header<'_>) -> Option<usize> {
     if header.unknown_08 == 0 {
         return None;
@@ -1045,14 +1095,14 @@ fn parse_body<'a>(
     let table_count = reader.u32(4).map_err(read_error)?;
     let entries =
         usize::try_from(table_count).map_err(|_| invalid("packet table count overflow"))?;
-    if entries > limits.max_table_entries {
-        return Err(invalid("packet table count exceeds its budget"));
-    }
-    let stream_offset = entries
-        .checked_mul(4)
-        .and_then(|bytes| bytes.checked_add(8))
-        .ok_or_else(|| invalid("packet table overflows the packet"))?;
-    let table_complete = stream_offset <= raw.len();
+    // `RmfStart` (`0x002EC450`-`0x002EC464`) and `RmfStartSimple`
+    // (`0x002EC0B8`-`0x002EC0D8`) put the stream at `packet + 8 + (count << 2)`
+    // with 32-bit `sll`/`addu` and never compare the count with the packet,
+    // so no count is refused: a table that does not fit is not read, and the
+    // stream is wherever that sum lands.
+    let stream_offset = usize::try_from(8u32.wrapping_add(table_count.wrapping_mul(4)))
+        .map_err(|_| invalid("packet stream offset overflow"))?;
+    let table_complete = u64::from(table_count) * 4 + 8 <= raw.len() as u64;
     let mut table = Vec::new();
     if table_complete {
         table.try_reserve(entries).map_err(io::Error::other)?;

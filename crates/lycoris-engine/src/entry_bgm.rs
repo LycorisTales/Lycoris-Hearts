@@ -92,7 +92,11 @@ pub fn terminal_init_launch(
             Err(_) => return Ok(false),
         };
         let command = match DecodedCommand::from_instruction(&instruction) {
-            Ok(command) => command,
+            // StepProcess never tests the count: stream-reading handlers see
+            // the words a short count leaves out (as the interpreter does).
+            Ok(command) => {
+                command.reading_stream(script.payload(), flow::stream_words(command.opcode))
+            }
             Err(_) => return Ok(false),
         };
         let next = instruction.next_offset();
@@ -373,7 +377,9 @@ pub fn scan_map_script(
             }
         };
         let command = match DecodedCommand::from_instruction(&instruction) {
-            Ok(command) => command,
+            Ok(command) => {
+                command.reading_stream(script.payload(), flow::stream_words(command.opcode))
+            }
             Err(_) => {
                 return Ok(EntryBgmScan::Ambiguous(AmbiguousEntryBgm {
                     offset,

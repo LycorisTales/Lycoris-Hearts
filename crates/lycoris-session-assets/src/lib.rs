@@ -7408,3 +7408,7 @@ mod voice_lip_tests;
 #[cfg(test)]
 #[path = "../tests/unit/lib/packing_member_consumer_tests.rs"]
 mod packing_member_consumer_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/lib/message_asset_tests.rs"]
+mod message_asset_tests;

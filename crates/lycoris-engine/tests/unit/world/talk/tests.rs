@@ -1,0 +1,77 @@
+use super::*;
+
+fn request() -> TalkRmfRequest {
+    TalkRmfRequest {
+        attach_mode: AttachMode::ScriptMessages,
+        character: SpeakerEntry {
+            character: 1,
+            variant: 0,
+        },
+        explicit_character: false,
+        packet: 1,
+        raise_obi: false,
+        argument5: false,
+    }
+}
+
+/// A packet with `speakers` table entries and one one-glyph sentence.
+fn packet(speakers: u32) -> Arc<[u8]> {
+    let mut raw: Vec<u8> = [1u32, speakers]
+        .into_iter()
+        .chain((0..speakers).map(|index| 0x14 + index))
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    raw.extend([0x0f, 0x25, 0, 0, 1, 0, 0x30, 0, 0, 0]);
+    Arc::from(raw)
+}
+
+fn speakers_initialised(state: &TalkState) -> usize {
+    state
+        .events
+        .iter()
+        .filter(|event| matches!(event, MessageEvent::RmfSpeakerInitialised { .. }))
+        .count()
+}
+
+/// `RmfStart` refuses a speaker byte of 11 or more before its speaker loop
+/// (`0x002EC304`); ten still open.
+#[test]
+fn eleven_speakers_are_refused_before_any_speaker() -> io::Result<()> {
+    let mut refused = TalkState::default();
+    let opened = refused.start_asset(&request(), MessageAsset::packet_only(packet(11)), 1, 1)?;
+    assert!(!opened);
+    assert!(!refused.runtime.window_open());
+    assert_eq!(speakers_initialised(&refused), 0);
+
+    let mut accepted = TalkState::default();
+    let opened = accepted.start_asset(&request(), MessageAsset::packet_only(packet(10)), 1, 1)?;
+    assert!(opened);
+    assert_eq!(speakers_initialised(&accepted), 10);
+    Ok(())
+}
+
+/// ReMiX `186#999/3~0/1` packet 1: the speaker byte is 4, so `RmfStart` reads
+/// four speakers, but the stream lies tens of megabytes before the packet.
+/// No window opens; nothing is refused as an error.
+#[test]
+fn a_stream_outside_the_packet_opens_no_window() -> io::Result<()> {
+    let raw: Arc<[u8]> = Arc::from(
+        &[
+            0x07, 0x10, 0x00, 0x03, 0x04, 0x20, 0x8a, 0xff, 0xbe, 0x00, 0x0e, 0x4e, 0x03, 0x00,
+            0x01, 0x00, 0x76, 0x00, 0x00, 0x00, 0x79, 0x00, 0x84, 0x00, 0x7d, 0x00, 0x90, 0x00,
+        ][..],
+    );
+    let mut state = TalkState::default();
+    let opened = state.start_asset(&request(), MessageAsset::packet_only(raw), 1, 1)?;
+    assert!(!opened);
+    assert!(!state.runtime.window_open());
+    assert!(state.packet_bytes.is_none());
+    assert_eq!(speakers_initialised(&state), 4);
+    assert!(
+        state
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code() == "message.packet.stream_outside")
+    );
+    Ok(())
+}

@@ -138,6 +138,14 @@ pub enum MessageDiagnostic {
         code: &'static str,
         packet: u16,
     },
+    /// The packet's speaker word puts the command stream (`packet + 8 +
+    /// (word << 2)`, 32-bit) outside the packet's bytes, so it has no tokens.
+    StreamOutsidePacket {
+        code: &'static str,
+        packet: usize,
+        speaker_word: u32,
+        packet_bytes: usize,
+    },
 }
 
 impl MessageDiagnostic {
@@ -150,7 +158,8 @@ impl MessageDiagnostic {
             | Self::SpeakerOutOfRange { code, .. }
             | Self::GlyphUnmapped { code, .. }
             | Self::PacketDoesNotOpenWithSentence { code, .. }
-            | Self::NamePacketUnresolved { code, .. } => code,
+            | Self::NamePacketUnresolved { code, .. }
+            | Self::StreamOutsidePacket { code, .. } => code,
         }
     }
 }

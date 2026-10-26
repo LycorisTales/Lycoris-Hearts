@@ -12,8 +12,15 @@ use crate::{
     commands::{DecodedCommand, flow},
     script::Cursor,
 };
-use lycoris_formats::evd::{ENTRY_OFFSET, Script};
+use lycoris_formats::evd::{ENTRY_OFFSET, Instruction, Script};
 use std::io;
+
+/// StepProcess (USA 0x2C59D0..0x2C5A54) never tests the count: the
+/// stream-reading handlers see the words a short count leaves out.
+fn stream_command(instruction: &Instruction<'_>, payload: &[u8]) -> io::Result<DecodedCommand> {
+    let command = DecodedCommand::from_instruction(instruction)?;
+    Ok(command.reading_stream(payload, flow::stream_words(command.opcode)))
+}
 
 /// Matches the static walks in `debug_block` and the CLI inspectors.
 pub const DECODE_LIMIT: usize = 16 * 1024 * 1024;
@@ -117,13 +124,13 @@ pub fn script_conditions(payload: &[u8]) -> io::Result<ScriptConditions> {
                 })
                 .map(|_| found)
             }
-            0x01 | 0x04 => DecodedCommand::from_instruction(&instruction)
+            0x01 | 0x04 => stream_command(&instruction, script.payload())
                 .and_then(|command| flow::start_script(&command))
                 .map(|start| start.condition.map(|operand| (start.condition_id, operand))),
-            0x05 => DecodedCommand::from_instruction(&instruction)
+            0x05 => stream_command(&instruction, script.payload())
                 .and_then(|command| flow::command_05(&command))
                 .map(|end| end.condition.map(|operand| (end.condition_id, operand))),
-            0x0b => DecodedCommand::from_instruction(&instruction)
+            0x0b => stream_command(&instruction, script.payload())
                 .and_then(|command| flow::command_0b(&command))
                 .map(|stop| stop.condition.map(|operand| (stop.condition_id, operand))),
             _ => Ok(None),

@@ -297,7 +297,7 @@ impl Report {
         if rmf.header.unknown_08 != 0 {
             self.files_with_local_glyph_block += 1;
         }
-        self.header_diagnostics += rmf.diagnostics.len();
+        self.header_diagnostics += rmf.diagnostics.len() + rmf.reads_past_payload.len();
         self.gap_count += rmf.gaps.len();
         self.gap_bytes += rmf.gaps.iter().map(|gap| gap.size).sum::<usize>();
         self.trailing_bytes += rmf.trailing.len();

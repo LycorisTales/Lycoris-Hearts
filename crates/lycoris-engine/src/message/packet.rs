@@ -12,6 +12,10 @@ pub struct SpeakerEntry {
 
 pub const CHARACTER_ABSTRACTION_BASE: u16 = 0x26AC;
 
+/// `RmfStart` refuses a packet whose speaker-count byte is this or more,
+/// before it reads any speaker (`sltiu at, s7, 0xb` at `0x002EC304`).
+pub const MAX_SPEAKERS: u32 = 11;
+
 /// The decoded per-page records `_split_pages` would report, none of which the
 /// layout needs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -72,8 +76,15 @@ pub struct MessagePacket<'a> {
     pub raw: &'a [u8],
     /// `packet+0x00`.
     pub glyph_count: u32,
+    /// `packet+0x04` as stored. `RmfStart` keeps only its low byte for the
+    /// speaker loop and refuses 11 or more ([`MAX_SPEAKERS`]); the stream
+    /// offset uses the whole word.
+    pub speaker_word: u32,
+    /// The entries `RmfStart` reads: the low byte of `speaker_word`, as far
+    /// as the packet's bytes go.
     pub speakers: Vec<SpeakerEntry>,
-    /// `8 + 4 * speaker_count`.
+    /// `8 + (speaker_word << 2)` in 32-bit arithmetic; past the packet when
+    /// the stream lies outside it.
     pub stream_offset: usize,
     pub tokens: Vec<Token<'a>>,
     pub pages: Vec<PageSpec>,
@@ -93,6 +104,7 @@ impl<'a> MessagePacket<'a> {
             index,
             raw,
             glyph_count: 0,
+            speaker_word: 0,
             speakers: Vec::new(),
             stream_offset: 0,
             tokens: Vec::new(),
@@ -104,32 +116,42 @@ impl<'a> MessagePacket<'a> {
             return Ok(packet);
         }
         packet.glyph_count = word(raw, 0)?;
-        let count = word(raw, 4)? as usize;
-        let stream_offset = 8usize
-            .checked_add(
-                count
-                    .checked_mul(4)
-                    .ok_or_else(|| invalid("speaker table overflows"))?,
-            )
-            .ok_or_else(|| invalid("speaker table overflows"))?;
-        if stream_offset > raw.len() {
-            return Err(invalid(format!(
-                "packet {index} declares {count} speakers, which do not fit in {} bytes",
-                raw.len()
-            )));
-        }
+        let count = word(raw, 4)?;
+        packet.speaker_word = count;
+        // `RmfStart` stores the count with `sb` and loops over the byte it
+        // reads back (`0x002EC2F8`-`0x002EC444`), then finds the stream at
+        // `packet + 8 + (count << 2)` with 32-bit `sll`/`addu`
+        // (`0x002EC450`-`0x002EC464`; `RmfStartSimple` `0x002EC0B8`-
+        // `0x002EC0D8`). Neither compares the count with the packet, so no
+        // count is refused here.
+        let speakers = usize::from(count.to_le_bytes()[0]);
         packet
             .speakers
-            .try_reserve_exact(count)
+            .try_reserve_exact(speakers.min(raw.len() / 4))
             .map_err(io::Error::other)?;
-        for entry in 0..count {
+        for entry in 0..speakers {
             let at = 8 + entry * 4;
-            packet.speakers.push(SpeakerEntry {
-                character: half(raw, at)?,
-                variant: half(raw, at + 2)?,
-            });
+            let (Ok(character), Ok(variant)) = (half(raw, at), half(raw, at + 2)) else {
+                break;
+            };
+            packet.speakers.push(SpeakerEntry { character, variant });
         }
+        let stream_offset =
+            usize::try_from(8u32.wrapping_add(count.wrapping_mul(4))).map_err(io::Error::other)?;
         packet.stream_offset = stream_offset;
+        if stream_offset > raw.len() {
+            // Memory this packet does not hold: for a mid-stream offset like
+            // ReMiX `999/3`'s, tens of megabytes away. No token is read from
+            // it, so the packet is empty and `start` opens no window.
+            packet
+                .diagnostics
+                .push(MessageDiagnostic::StreamOutsidePacket {
+                    code: "message.packet.stream_outside",
+                    packet: index,
+                    speaker_word: count,
+                    packet_bytes: raw.len(),
+                });
+        }
         packet.tokens = walk_message_tokens(raw, stream_offset, max_tokens)?;
         for token in &packet.tokens {
             if token.truncated() {
@@ -478,3 +500,7 @@ fn raw_word(token: &Token<'_>, at: usize) -> Option<u32> {
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/message/packet/tests.rs"]
+mod tests;

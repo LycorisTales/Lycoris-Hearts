@@ -1741,7 +1741,6 @@ fn script_cases() -> Vec<Case> {
                 rmf::Limits {
                     max_payload_bytes: 1 << 20,
                     max_packets: 256,
-                    max_table_entries: 256,
                     max_tokens: 4096,
                     max_sentence_depth: 4,
                 },
@@ -1757,7 +1756,6 @@ fn script_cases() -> Vec<Case> {
             let limits = rmf::Limits {
                 max_payload_bytes: 1 << 20,
                 max_packets: 256,
-                max_table_entries: 256,
                 max_tokens: 4096,
                 max_sentence_depth: 4,
             };

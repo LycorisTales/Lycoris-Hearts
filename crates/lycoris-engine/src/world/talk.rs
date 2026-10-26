@@ -3,6 +3,7 @@ use crate::message::{
     MessageSnapshot, NameSource, PadInput, PageStyle, SpeakerEntry, TalkConfig, TalkRmfRequest,
     TalkRuntime,
     layout::{FixedPitch, SpacingTable},
+    packet::MAX_SPEAKERS,
     talk::{NoVoiceSink, VoiceSink},
 };
 use std::{io, sync::Arc};
@@ -120,6 +121,18 @@ impl TalkState {
             return Ok(false);
         }
         let bytes = Arc::clone(&asset.packet);
+        let packet = MessagePacket::parse(
+            usize::from(request.packet),
+            &bytes,
+            self.runtime.config.initial_style,
+            MAX_PACKET_TOKENS,
+        )?;
+        self.diagnostics.extend(packet.diagnostics.iter().cloned());
+        if packet.speaker_word & 0xFF >= MAX_SPEAKERS {
+            // `RmfStart` returns 0 here, before its speaker loop: no speaker
+            // is initialised and no window opens (`0x002EC304`-`0x002EC310`).
+            return Ok(false);
+        }
         self.runtime.config.file_slot = request.attach_mode.file_slot();
         self.runtime.config.default_character = request.character;
         self.runtime.config.raise_obi = request.raise_obi;
@@ -128,13 +141,6 @@ impl TalkState {
         self.attach_mode = request.attach_mode;
         self.packet_index = request.packet;
         self.stream_packet_index = request.packet;
-        let packet = MessagePacket::parse(
-            usize::from(request.packet),
-            &bytes,
-            self.runtime.config.initial_style,
-            MAX_PACKET_TOKENS,
-        )?;
-        self.diagnostics.extend(packet.diagnostics.iter().cloned());
         self.speakers.clear();
         self.speakers.extend(packet.speakers.iter().copied());
 
@@ -551,3 +557,7 @@ pub fn slot_speaker(defaults: (u16, u16)) -> SpeakerEntry {
 pub fn initial_style() -> PageStyle {
     PageStyle::default()
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/talk/tests.rs"]
+mod tests;
