@@ -1,5 +1,5 @@
 use egui_wgpu::wgpu;
-use lycoris_formats::{chain::Segment, fis, fps, palette_morph, texture};
+use lycoris_formats::{chain::Segment, fis, fps, palette_morph, ssf, texture};
 use std::{
     collections::BTreeMap,
     io,
@@ -269,11 +269,17 @@ impl AddressMode {
 
 /// The addressing one FPS mesh's records draw with.
 ///
-/// The runtime halves of the condition (`this[0x796]` and `this[0x797] & 0x20`)
-/// are not in the archive and are assumed clear; the file half is the mesh
-/// header's `+0x54` bit 0, which `fps::transparency_header` already exposes as
-/// `flags_54`.
-pub fn address_mode(segment: &Segment<'_>) -> AddressMode {
+/// `CPolygonObject::MakeTag` writes `CLAMP_1` CLAMP when `this[0x796]` (other
+/// than 2), `this[0x797] & 0x20` or the mesh header's `+0x54` bit 0 is set
+/// (USA 20C364..20C3C0), REPEAT otherwise. `+0x797` bit 5 comes from the
+/// attached SSF node's `+0x1C` bit 9 ([`ssf::Node::clamps_texture`]); the
+/// header bit is `fps::transparency_header`'s `flags_54`. `+0x796` is written
+/// only by SpecialTextureProcess (20E6F8/20E704), which these meshes do not
+/// run, and the constructor clears it (20F400).
+pub fn address_mode(segment: &Segment<'_>, node: Option<&ssf::Node<'_>>) -> AddressMode {
+    if node.is_some_and(ssf::Node::clamps_texture) {
+        return AddressMode::Clamp;
+    }
     match fps::transparency_header(segment) {
         Ok(header) if header.flags_54 & 1 != 0 => AddressMode::Clamp,
         _ => AddressMode::Repeat,
@@ -2335,6 +2341,76 @@ fn has_lens_flare(tree: &lycoris_formats::ssf::Tree<'_>) -> bool {
         .any(|node| node.node_type() == lycoris_formats::lens_flare::NODE_LENS_FLARE)
 }
 
+/// CreateTree's hemisphere node type (23A9F4..23A9F8).
+pub const NODE_HEMISPHERE: u8 = 0x21;
+
+fn has_hemisphere(tree: &lycoris_formats::ssf::Tree<'_>) -> bool {
+    tree.nodes
+        .iter()
+        .any(|node| node.node_type() == NODE_HEMISPHERE)
+}
+
+/// What CreateTree's hemisphere node (23DF20..23E06C) leaves in
+/// gpLightManager.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HemisphereNode {
+    /// `+0x360`: the node object's world +y column, GetWorldMatrix lanes
+    /// +0x04/+0x14/+0x24 (23DF98..23DFB4), the column a light's direction is.
+    pub direction: [f32; 3],
+    /// `+0x3D7`: set by a node whose payload's first byte is nonzero
+    /// (23E040..23E06C); nothing but the constructor (1E680C) clears it.
+    pub enabled: bool,
+    /// `+0x370` from payload +0x04..+0x0C, `+0x380` from +0x10..+0x18.
+    pub colours: lycoris_render::lighting::HemisphereColours,
+}
+
+/// The tree's hemisphere nodes in node order, each overwriting `+0x360`,
+/// `+0x370` and `+0x380` (23E010..23E02C) after the one before.
+fn tree_hemisphere(
+    tree: &lycoris_formats::ssf::Tree<'_>,
+    segments: &[Segment<'_>],
+    worlds: &[Option<lycoris_assets::transform::NodeMatrices>],
+    mut installed: Option<HemisphereNode>,
+) -> io::Result<Option<HemisphereNode>> {
+    for (index, node) in tree.nodes.iter().enumerate() {
+        if node.node_type() != NODE_HEMISPHERE {
+            continue;
+        }
+        // A node without its data block makes nothing (23DF64 tests the
+        // object CreateObject returned; the payload is the segment's).
+        let Some(target) = node.referenced_segment(segments)? else {
+            continue;
+        };
+        let payload = segments
+            .get(target)
+            .and_then(|segment| segment.data.get(16..0x2C))
+            .ok_or_else(|| io::Error::other("hemisphere segment outside its package"))?;
+        let float = |offset: usize| {
+            f32::from_le_bytes([
+                payload[offset],
+                payload[offset + 1],
+                payload[offset + 2],
+                payload[offset + 3],
+            ])
+        };
+        let world = worlds
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or_else(|| io::Error::other("hemisphere node pose unresolved"))?
+            .world;
+        installed = Some(HemisphereNode {
+            direction: [world[0][1], world[1][1], world[2][1]],
+            enabled: installed.is_some_and(|node| node.enabled) || payload[0] != 0,
+            colours: lycoris_render::lighting::HemisphereColours {
+                sky_370: [float(4), float(8), float(0xC)],
+                ground_380: [float(0x10), float(0x14), float(0x18)],
+            },
+        });
+    }
+    Ok(installed)
+}
+
 #[derive(Debug, Clone)]
 pub struct LightBindings {
     /// VFS addresses the bindings were read from, for the capture report.
@@ -2351,8 +2427,11 @@ pub struct LightBindings {
     /// value, because a decoded seed of RGB zero and the constructor's own zero
     /// are different facts.
     pub ambient_source: lycoris_render::ambient::AmbientSource,
-    /// `gpLightManager+0x3D7`'s hemisphere row. Absent: no decoder produces it.
+    /// `gpLightManager+0x3D7`'s hemisphere row: the trees' hemisphere node
+    /// with `+0x3D7` set, its `+0x3A0` from [`Self::hemisphere_node`].
     pub hemisphere: Option<lycoris_render::lighting::Hemisphere>,
+    /// The last hemisphere node CreateTree installed from these trees.
+    pub hemisphere_node: Option<HemisphereNode>,
 
     pub renderer_580: [f32; 4],
     /// `gpLightManager+0x340`, the manager's global colour rate. One likewise.
@@ -2413,13 +2492,14 @@ impl LightBindings {
     ) -> io::Result<Option<Self>> {
         let mut lights: Vec<SceneLight> = Vec::new();
         let mut lens_flares: Vec<SceneLensFlare> = Vec::new();
+        let mut hemisphere = None;
         for package in packages {
             let segments = lycoris_formats::chain::segments(package, 65536)?;
             let scale_flags = package_scale_flag_mode(&segments, policy)?;
             for segment in segments.iter().filter(|s| s.magic == *b"FSS\0") {
                 let tree = lycoris_formats::ssf::parse(segment, 65536, 65536)?;
                 let bound = lycoris_assets::lights::bind(&tree, &segments, 65536)?;
-                if bound.is_empty() && !has_lens_flare(&tree) {
+                if bound.is_empty() && !has_lens_flare(&tree) && !has_hemisphere(&tree) {
                     continue;
                 }
                 let first_light = lights.len();
@@ -2462,13 +2542,15 @@ impl LightBindings {
                     first_light,
                     &lights,
                 )?);
+                hemisphere = tree_hemisphere(&tree, &segments, &worlds, hemisphere)?;
             }
         }
-        if lights.is_empty() && lens_flares.is_empty() {
+        if lights.is_empty() && lens_flares.is_empty() && hemisphere.is_none() {
             return Ok(None);
         }
         let mut bindings = Self::new(label.to_owned(), lights)?;
         bindings.lens_flares = lens_flares;
+        bindings.install_hemisphere(hemisphere);
         Ok(Some(bindings))
     }
 
@@ -2497,6 +2579,7 @@ impl LightBindings {
             ambient: lycoris_render::ambient::CONSTRUCTED,
             ambient_source: lycoris_render::ambient::AmbientSource::Constructed,
             hemisphere: None,
+            hemisphere_node: None,
             renderer_580: [1.0; 4],
             manager_340: [1.0; 4],
             limit_alpha: false,
@@ -2505,6 +2588,45 @@ impl LightBindings {
             live: None,
             lens_flares: Vec::new(),
         }
+    }
+
+    /// Install a hemisphere node: `+0x3D7` selects its row, whose colour is
+    /// CalcHemisphereCoefficient's `+0x3A0` (23E028).
+    pub fn install_hemisphere(&mut self, node: Option<HemisphereNode>) {
+        self.hemisphere_node = node;
+        self.hemisphere =
+            node.filter(|node| node.enabled)
+                .map(|node| lycoris_render::lighting::Hemisphere {
+                    direction: node.direction,
+                    colour: node.colours.coefficients().1,
+                });
+    }
+
+    /// SetValue types 332/333 and 334/335 (228F10, 228FF0) on `+0x370` /
+    /// `+0x380`, each followed by CalcHemisphereCoefficient (228F0C..
+    /// 22905C). Only `+0x3D7` makes a reader of them, so a tree without a
+    /// hemisphere node shows nothing of the store.
+    pub fn store_hemisphere(&mut self, stored: [Option<[f32; 3]>; 2]) {
+        let Some(mut node) = self.hemisphere_node else {
+            return;
+        };
+        if let Some(sky) = stored[0] {
+            node.colours.sky_370 = sky;
+        }
+        if let Some(ground) = stored[1] {
+            node.colours.ground_380 = ground;
+        }
+        self.install_hemisphere(Some(node));
+    }
+
+    /// The ambient the shading takes while `+0x3D7` is set: CalcHemisphere
+    /// Coefficient's `+0x390` in place of `+0x310`. 1E4840 writes x..z only
+    /// and no shading lane reads w, so `manager_310`'s w stands.
+    #[must_use]
+    pub fn hemisphere_390(&self, manager_310: [f32; 4]) -> Option<[f32; 4]> {
+        self.hemisphere?;
+        let (ambient, _) = self.hemisphere_node?.colours.coefficients();
+        Some([ambient[0], ambient[1], ambient[2], manager_310[3]])
     }
 
     pub fn extend_from_tree(
@@ -2692,6 +2814,7 @@ impl LightBindings {
             ambient: lycoris_render::ambient::CONSTRUCTED,
             ambient_source: lycoris_render::ambient::AmbientSource::Constructed,
             hemisphere: None,
+            hemisphere_node: None,
             renderer_580: [1.0; 4],
             manager_340: [1.0; 4],
             limit_alpha: false,

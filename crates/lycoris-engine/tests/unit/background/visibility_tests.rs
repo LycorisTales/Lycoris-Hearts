@@ -154,3 +154,28 @@ fn command_49_sets_one_group_origin_and_keeps_the_last_writer() -> io::Result<()
     assert!(command_49(&command(0x49, 0, vec![1, 0])).is_err());
     Ok(())
 }
+
+/// Command_4e selector 0 reads +0x6C bit 0 (2D4A68). SetNoRenderFlag 239020
+/// reaches categories 0/2/3 except types 0x17/0x0A; ChangeBgZone 273BE0 every
+/// "Zone" object, showing those whose digits before '_' name the zone. The
+/// later of the two writers holds.
+#[test]
+fn zone_and_display_writes_order_an_objects_no_render_bit() {
+    let mut state = BackgroundVisibility::default();
+    assert!(!state.object_no_render(0, b"Zone12_a", 0, 1));
+    state.change_zone(0, 2);
+    assert_eq!(state.zone(0), 2);
+    assert!(!state.object_no_render(0, b"Zone12_a", 0, 1));
+    assert!(state.object_no_render(0, b"Zone3_2", 0, 1));
+    assert!(!state.object_no_render(0, b"Floor", 0, 1));
+    state.set_display(0, false);
+    assert!(state.object_no_render(0, b"Zone12_a", 0, 1));
+    assert!(!state.object_no_render(0, b"Zone12_a", 1, 1));
+    assert!(!state.object_no_render(0, b"Light", 0, 0x0a));
+    state.change_zone(0, 3);
+    assert!(!state.object_no_render(0, b"Zone3_2", 0, 1));
+    assert!(state.object_no_render(0, b"Floor", 0, 1));
+    assert_eq!(state.zone_hidden(0, b"Zone12_a"), Some(true));
+    state.clear();
+    assert_eq!(state.zone(0), 0);
+}

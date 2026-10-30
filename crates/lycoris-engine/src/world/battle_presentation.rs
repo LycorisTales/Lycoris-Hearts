@@ -167,7 +167,7 @@ impl World {
                     for cursor in &mut cursors {
                         if cursor.hidden == *show {
                             cursor.hidden = !*show;
-                            self.battle_cursor_visibility(cursor, cursor.hidden)?;
+                            self.battle_cursor_visibility(assets, cursor, cursor.hidden)?;
                         }
                     }
                     self.battle.presentation.cursors = Some(cursors);
@@ -675,38 +675,25 @@ impl World {
 
     fn battle_cursor_visibility(
         &mut self,
+        assets: &mut dyn EventAssets,
         cursor: &mut TargetCursor,
         hidden: bool,
     ) -> io::Result<()> {
         if cursor.model_hidden == hidden || cursor.number == 0 {
             return Ok(());
         }
-        let Some(actor) = cursor.actor.and_then(|id| self.actors.get_mut(id)) else {
+        let Some(id) = cursor.actor.filter(|id| self.actors.get(*id).is_some()) else {
             return Ok(());
         };
         cursor.model_hidden = hidden;
-        if let Some(model) = actor.animation.colours.as_ref() {
-            for (node, owner) in model.layout.nodes.iter().enumerate() {
-                if matches!(
-                    owner.destination,
-                    crate::animation_colour::ColourDestination::Unqualified { category: 1, .. }
-                        | crate::animation_colour::ColourDestination::Unqualified {
-                            node_type: 0x17,
-                            ..
-                        }
-                ) {
-                    continue;
-                }
-                let value = if hidden { 0.0 } else { 1.0 };
-                actor
-                    .animation
-                    .applied
-                    .write_visibility_for_node(model, node as u32, value)?;
-                // USA38768C calls the direct all-object SetVisibility3128E0.
-                // Register that retained write for Session publication too;
-                // no rate is started and an existing rate is not cancelled.
-                actor.auto_rate.sync_node_visibility(node as u32, value);
-            }
+        if self
+            .actors
+            .get(id)
+            .is_some_and(|actor| actor.animation.colours.is_some())
+        {
+            // USA38768C calls the direct all-object SetVisibility3128E0 on
+            // the handler: +0x200 and the forced +0x6C bit 0x40.
+            self.handler_set_visibility(assets, id, if hidden { 0.0 } else { 1.0 }, None, false)?;
         }
         Ok(())
     }
@@ -820,7 +807,7 @@ impl World {
                         id,
                         false,
                     )?;
-                    self.battle_cursor_visibility(cursor, cursor.hidden)?;
+                    self.battle_cursor_visibility(assets, cursor, cursor.hidden)?;
                     if self
                         .actors
                         .get(id)
@@ -896,9 +883,9 @@ impl World {
                         })?;
                         actor.set_local_position(position);
                         actor.display_world = Some(actor.placement);
-                        self.battle_cursor_visibility(cursor, false)?;
+                        self.battle_cursor_visibility(assets, cursor, false)?;
                     } else {
-                        self.battle_cursor_visibility(cursor, true)?;
+                        self.battle_cursor_visibility(assets, cursor, true)?;
                     }
                 }
             }

@@ -114,6 +114,9 @@ struct ParticleSource<'a> {
     object_colour_rates: &'a [[f32; 4]],
     object_rates_complete: bool,
     node_visibility: &'a [lycoris_engine::session::NodeVisibilityPresentation],
+    /// SetSpecifiedCamera is a character handler's: the map's engines never
+    /// take a specified camera, whatever their nodes author.
+    specified_camera: bool,
 }
 
 fn particle_node_visible(
@@ -122,7 +125,9 @@ fn particle_node_visible(
 ) -> bool {
     !values.iter().any(|visibility| {
         usize::try_from(visibility.node).ok() == Some(node)
-            && visibility.value < lycoris_render::pose::VISIBILITY_THRESHOLD
+            && visibility
+                .hidden_6c_40
+                .unwrap_or(visibility.value < lycoris_render::pose::VISIBILITY_THRESHOLD)
     })
 }
 
@@ -1429,6 +1434,9 @@ fn pose_words(
         if node.visibility_gate_enabled {
             fold(&mut full, 0x20);
         }
+        if node.hidden_6c_40 {
+            fold(&mut full, 0x40);
+        }
         match node.visibility {
             Some(value) => {
                 fold(&mut full, 1);
@@ -1658,7 +1666,6 @@ impl PictureWorker {
         selector: PictureSelector,
         audio: crate::playback::SharedTimeline,
         simulation: Arc<Mutex<crate::simulation_worker::SimulationStatus>>,
-        accuracy_preview: bool,
         accuracy_faults: crate::simulation_worker::AccuracyFaultSender,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
@@ -1683,10 +1690,8 @@ impl PictureWorker {
                         audio,
                         published_tick: None,
                         published_epoch: None,
-                        faulted_epoch: None,
                         catchup_retry: false,
                         simulation,
-                        accuracy_preview,
                         accuracy_faults,
                         loading,
                         status,
@@ -1823,13 +1828,10 @@ struct Picture {
     /// next picture must be, whatever the clock has moved on to.
     published_tick: Option<u64>,
     published_epoch: Option<u64>,
-    /// An unsupported picture blocks only its own host epoch.
-    faulted_epoch: Option<u64>,
     /// Bounds post-preparation catch-up to one discard. A slow renderer must
     /// never chase a moving clock indefinitely and show no picture at all.
     catchup_retry: bool,
     simulation: Arc<Mutex<crate::simulation_worker::SimulationStatus>>,
-    accuracy_preview: bool,
     accuracy_faults: crate::simulation_worker::AccuracyFaultSender,
     loading: Arc<LoadingService>,
     status: Arc<Mutex<PictureStatus>>,
@@ -2097,15 +2099,14 @@ impl Picture {
         }
     }
 
-    fn hold_faulted_epoch(&mut self, epoch: u64) -> bool {
+    /// A new host epoch starts this worker's per-epoch state afresh.
+    fn enter_epoch(&mut self, epoch: u64) {
         if self.published_epoch != Some(epoch) {
             self.published_tick = None;
             self.published_epoch = Some(epoch);
-            self.faulted_epoch = None;
             self.catchup_retry = false;
             self.discovered_maps.clear();
         }
-        self.faulted_epoch == Some(epoch)
     }
 
     fn run(&mut self) {
@@ -2128,10 +2129,7 @@ impl Picture {
                     .map(|frames| (frames, audio.sample_rate()))
             };
             let (eligible, basis) = self.selector.eligible(audio, active_nanos);
-            if self.hold_faulted_epoch(epoch) {
-                self.mailbox.wait(MAILBOX_WAIT);
-                continue;
-            }
+            self.enter_epoch(epoch);
             self.sync_map_dependencies();
             // The picture worker prepares the ticks after the eligible one and
             // hands each over with the instant it falls due
@@ -2248,23 +2246,15 @@ impl Picture {
             let filled = picture_timing.then(Instant::now);
             let accuracy_fault = self.prepare_scene(&mut packet);
             if let Some(fault) = accuracy_fault {
-                if self.accuracy_preview {
-                    // A typed accuracy refusal rejects this scene output, not
-                    // the next Run or the complete UI. Never expose partially
-                    // prepared geometry or permanently retire this epoch.
-                    packet.prepared_scene = Arc::default();
-                    packet.diagnostics.push(format!(
-                        "preview fallback: omitted unsupported scene output at tick {}: {fault}",
-                        packet.tick.0
-                    ));
-                    let _ = self.accuracy_faults.submit(epoch, fault);
-                } else {
-                    drop(lease);
-                    self.slot.discard(packet);
-                    self.faulted_epoch = Some(epoch);
-                    let _ = self.accuracy_faults.submit(epoch, fault);
-                    continue;
-                }
+                // A typed accuracy refusal rejects this scene output, not
+                // the next Run or the complete UI. Never expose partially
+                // prepared geometry or retire this epoch.
+                packet.prepared_scene = Arc::default();
+                packet.diagnostics.push(format!(
+                    "omitted unsupported scene output at tick {}: {fault}",
+                    packet.tick.0
+                ));
+                let _ = self.accuracy_faults.submit(epoch, fault);
             }
             if let Some(filled) = filled {
                 eprintln!(
@@ -2634,7 +2624,6 @@ impl Picture {
                     .global_visual
                     .persistence
                     .is_some_and(|state| state.alpha_cap_enabled),
-                accuracy_tick: (!self.accuracy_preview).then_some(packet.tick.0),
                 ..Default::default()
             };
             let result = content.prepare_picture(
@@ -2880,6 +2869,16 @@ impl Picture {
                     bindings.ambient_source =
                         lycoris_render::ambient::AmbientSource::RetainedEnvironment;
                 }
+                // SetValue types 332-335 store gpLightManager's hemisphere
+                // colours (228F10, 228FF0); while +0x3D7 is set the shading
+                // takes CalcHemisphereCoefficient's +0x390 for +0x310 and
+                // its +0x3A0 row (1E4840, 1E61D8..1E621C).
+                if let Some(bindings) = lights.as_mut() {
+                    bindings.store_hemisphere(snapshot.map.hemisphere);
+                    if let Some(ambient) = bindings.hemisphere_390(bindings.ambient) {
+                        bindings.ambient = ambient;
+                    }
+                }
 
                 let (pose, pose_notes) = match scene
                     .prepared
@@ -2959,7 +2958,8 @@ impl Picture {
                     &snapshot.map.visibility,
                     &snapshot.map.landscape_visibility,
                 );
-                let display_visible = snapshot.map.visibility.display(0).unwrap_or(true);
+                // Per object when a ChangeBgZone after the hide shows objects.
+                let display_visible = scene.prepared.display_visible(&snapshot.map.visibility);
 
                 let colour_rate = snapshot.map.colour_rate;
 
@@ -2971,6 +2971,26 @@ impl Picture {
                         snapshot.map.environment_colour_animation_active,
                     );
                     environment_colour = Some(fog.environment_colour);
+                    // SetValue types 82-88 on the active camera's FOGCOL and
+                    // rates (221B5C..2220CC). A store this Run's SetWldFog
+                    // (27A520) came after stands only where SetWldFog has no
+                    // FogColor controller or colour animation, FogNear or
+                    // FogFar controller to write that field.
+                    let stores = snapshot.map.camera_fog.standing(
+                        fog.channels.colour.present()
+                            || snapshot.map.environment_colour_animation_active,
+                        fog.channels.near_rate.present(),
+                        fog.channels.far_rate.present(),
+                    );
+                    if !stores.is_empty() {
+                        fog.camera.colour_540 = stores.colour_word(fog.camera.colour_540);
+                        if let Some(rate) = stores.far_rate_550 {
+                            fog.camera.set_fog_far_rate(rate);
+                        }
+                        if let Some(rate) = stores.near_rate_554 {
+                            fog.camera.set_fog_near_rate(rate);
+                        }
+                    }
                 }
                 let fog = match live_fog
                     .as_ref()
@@ -3124,6 +3144,7 @@ impl Picture {
                 object_colour_rates: &[],
                 object_rates_complete: false,
                 node_visibility: &[],
+                specified_camera: false,
             });
         }
         for actor in &snapshot.particle_actors {
@@ -3141,6 +3162,7 @@ impl Picture {
                 object_colour_rates: &actor.object_colour_rates,
                 object_rates_complete: true,
                 node_visibility: &actor.node_visibility,
+                specified_camera: true,
             });
         }
         if candidates.is_empty() && snapshot.tails.is_empty() {
@@ -3214,6 +3236,7 @@ impl Picture {
                 }
             };
             for draw in &mut draws {
+                draw.screen_locked &= source.specified_camera;
                 let object_rate = source
                     .bindings
                     .iter()
@@ -3349,11 +3372,9 @@ impl Picture {
 
     fn fill(&mut self, snapshot: &TickSnapshot, packet: &mut crate::playback::FramePacket) {
         self.prepared_fill = self.prepared_fill.wrapping_add(1);
-        packet.accuracy_preview = self.accuracy_preview;
         packet.global_visual = snapshot.global_visual.clone();
         let mut identity = lycoris_core::sha256::Sha256::new();
         identity.update(snapshot.digest().as_bytes());
-        identity.update(&[u8::from(packet.accuracy_preview)]);
         packet.prepared_identity = identity.finish();
         self.fill_particles(snapshot, packet);
         // The camera. `playback-session.md` open item 5 records that the camera
@@ -3971,7 +3992,17 @@ fn apply_pose(
         poses.apply_visibility(
             pose,
             tree.nodes.len(),
-            node_visibility.iter().map(|row| (row.node, row.value)),
+            node_visibility
+                .iter()
+                .filter(|row| row.hidden_6c_40.is_none())
+                .map(|row| (row.node, row.value)),
+        )?;
+        poses.apply_forced_visibility(
+            pose,
+            tree.nodes.len(),
+            node_visibility
+                .iter()
+                .filter_map(|row| row.hidden_6c_40.map(|hidden| (row.node, row.value, hidden))),
         )?;
         apply_actor_node_alpha(
             poses,
@@ -4016,7 +4047,17 @@ fn apply_pose(
     poses.apply_visibility(
         pose,
         tree.nodes.len(),
-        node_visibility.iter().map(|row| (row.node, row.value)),
+        node_visibility
+            .iter()
+            .filter(|row| row.hidden_6c_40.is_none())
+            .map(|row| (row.node, row.value)),
+    )?;
+    poses.apply_forced_visibility(
+        pose,
+        tree.nodes.len(),
+        node_visibility
+            .iter()
+            .filter_map(|row| row.hidden_6c_40.map(|hidden| (row.node, row.value, hidden))),
     )?;
     apply_actor_node_alpha(
         poses,

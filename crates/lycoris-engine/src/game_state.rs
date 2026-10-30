@@ -155,6 +155,16 @@ impl DialogueMode {
     }
 }
 
+const SPEAKER_ANGLES_AT: usize = 0x854;
+/// CSoundManager::SetDefaultSpeakerAngle USA12DE10 (.data 146A20): 45, 135,
+/// 220 and 320 degrees.
+pub const DEFAULT_SPEAKER_ANGLES: [f32; 4] = [
+    f32::from_bits(0x3f49_0fdb),
+    f32::from_bits(0x4016_cbe4),
+    f32::from_bits(0x4075_be0b),
+    f32::from_bits(0x40b2_b8c2),
+];
+
 /// The complete config allocation, retained byte-for-byte. Typed accessors
 /// name only fields whose debug writers/readers have been recovered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +229,24 @@ impl ConfigState {
     }
     pub fn set_sound_output(&mut self, mode: u8) {
         self.bytes[0] = (self.bytes[0] & !0x0c) | ((mode & 3) << 2);
+    }
+
+    /// CRadiApp::SetConfigSpeakerAngle USA276E30 keeps the four speaker
+    /// angles CSoundManager::Calc3DVolume pans between at config+854..+863
+    /// (front right, front left, rear left, rear right, as atan2(z, x)).
+    /// All zero is a config the port reset before retail's default write.
+    pub fn speaker_angles(&self) -> Option<[f32; 4]> {
+        let angles: [f32; 4] = std::array::from_fn(|index| {
+            let at = SPEAKER_ANGLES_AT + 4 * index;
+            f32::from_le_bytes(self.bytes[at..at + 4].try_into().unwrap())
+        });
+        (angles.iter().any(|angle| angle.to_bits() != 0)).then_some(angles)
+    }
+    pub fn set_speaker_angles(&mut self, angles: [f32; 4]) {
+        for (index, angle) in angles.into_iter().enumerate() {
+            let at = SPEAKER_ANGLES_AT + 4 * index;
+            self.bytes[at..at + 4].copy_from_slice(&angle.to_le_bytes());
+        }
     }
 
     /// CConfigSetBtlCamTypeMode418ED0/418F00 owns byte0 bits6..7.

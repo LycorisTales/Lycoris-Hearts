@@ -309,7 +309,7 @@ impl PlaybackRuntime {
                 movie,
                 None,
                 Vec::new(),
-                crate::playback::VisualRestoreMode::Host,
+                crate::playback::VisualRestoreMode::fresh(),
                 loading.preparation.clone(),
             ),
         };
@@ -337,7 +337,6 @@ impl PlaybackRuntime {
             PictureSelector::default(),
             timeline,
             simulation.status_handle(),
-            request.accuracy_preview,
             simulation.accuracy_fault_sender(),
         );
         Self {
@@ -769,6 +768,28 @@ impl PlaybackRuntime {
     ) -> Result<(), String> {
         self.simulation
             .set_dialogue_mode(mode)
+            .map_err(|error| error.to_string())
+    }
+
+    /// A live Audio Language change: the session records it at its next Run
+    /// boundary (voice lengths time page waits) and the audio lane reads
+    /// speech from the new source from then on.
+    pub fn set_primary_voice_source(
+        &mut self,
+        path: Option<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        self.simulation
+            .set_primary_voice_source(path.clone())
+            .map_err(|error| error.to_string())?;
+        self.audio.switch_primary_voice_source(path);
+        Ok(())
+    }
+
+    /// Speaker Settings: recorded at the next Run boundary, then positional
+    /// sounds pan between the new angles.
+    pub fn set_speaker_angles(&self, angles: [f32; 4]) -> Result<(), String> {
+        self.simulation
+            .set_speaker_angles(angles)
             .map_err(|error| error.to_string())
     }
 
@@ -2090,6 +2111,7 @@ impl CutsceneState {
         self.presenter
             .set_texture_filtering(self.settings.texture_filtering);
         self.presenter.depth_of_field_enabled = self.settings.depth_of_field.enabled();
+        self.presenter.black_bars = self.settings.black_bars;
     }
 
     /// Start the overlay assets for `path` on their own thread.
@@ -2645,7 +2667,6 @@ impl CutsceneState {
             ready.state.config.set_world_clock(clock);
         }
         Some(PlayRequest {
-            accuracy_preview: self.settings.accuracy_preview,
             game_path: path,
             file: row.file,
             script: self.script as u32,
@@ -2656,6 +2677,7 @@ impl CutsceneState {
             widescreen: self.presenter.display == DisplayMode::SixteenNine,
             dialogue_mode: self.settings.dialogue_mode,
             sound_output: self.settings.audio.output_mode.native_mode(),
+            speaker_angles: Some(self.settings.audio.speaker_radians()),
             world_clock_start_ticks: crate::playback::world_clock_ticks(
                 self.clock_day,
                 self.clock_hour,
@@ -3210,10 +3232,6 @@ impl CutsceneState {
                 )
                 .changed()
             {
-                self.settings.save();
-            }
-            ui.separator();
-            if ui.toggle_value(&mut self.settings.accuracy_preview, "Continue unsupported behavior (preview)").on_hover_text("Explicit inspection mode. The normal strict mode pauses when executed behavior lacks a native implementation.").changed() {
                 self.settings.save();
             }
             ui.separator();

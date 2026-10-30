@@ -289,14 +289,18 @@ impl crate::bgm_control::BgmController {
                 }
                 AudioRequestKind::SeSpatial(volume) => self.spatial_se(volume, origin),
                 AudioRequestKind::Voice {
-                    alias, key, params, ..
+                    alias,
+                    key,
+                    params,
+                    spatial,
+                    ..
                 } => self.request_se(
                     crate::native_sound::NativeSePlay {
                         bank: -1,
                         id: alias,
                         packed: key,
-                        positional: false,
-                        spatial: None,
+                        positional: spatial.is_some(),
+                        spatial,
                         params,
                         reverb: 0,
                     },

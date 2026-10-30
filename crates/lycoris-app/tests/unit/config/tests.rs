@@ -218,6 +218,68 @@ fn retired_movie_decoder_keys_still_load_and_are_not_written_back() {
     assert!(text.lines().any(|line| line == "depth_of_field = off"));
 }
 
+/// The game always keeps playing past behavior the port has not implemented.
+/// A file from when that was a choice still loads; the line is dropped.
+#[test]
+fn retired_accuracy_preview_key_still_loads_and_is_not_written_back() {
+    for value in ["on", "off"] {
+        let legacy = parse_app_settings(&format!(
+            "accuracy_preview = {value}\ndepth_of_field = off\n"
+        ));
+        assert_eq!(legacy, parse_app_settings("depth_of_field = off\n"));
+        let text = String::from_utf8(legacy.serialized().unwrap()).unwrap();
+        assert!(!text.contains("accuracy_preview"), "{text}");
+        assert!(text.lines().any(|line| line == "depth_of_field = off"));
+    }
+}
+
+#[test]
+fn anti_aliasing_round_trips_its_setting_and_sample_count() {
+    for mode in AntiAliasing::ALL {
+        assert_eq!(AntiAliasing::parse(mode.setting()), Some(mode));
+        if !mode.fxaa() {
+            assert_eq!(AntiAliasing::parse(&mode.samples().to_string()), Some(mode));
+        }
+        let text = format!("anti_aliasing = {}\n", mode.setting());
+        assert_eq!(parse_app_settings(&text).anti_aliasing, mode);
+    }
+    assert_eq!(AntiAliasing::default().samples(), 4);
+    assert_eq!(AntiAliasing::parse("16x"), None);
+    for size in Resolution::ALL {
+        assert_eq!(Resolution::parse(size.setting()), Some(size));
+        let text = format!("resolution = {}\n", size.setting());
+        assert_eq!(parse_app_settings(&text).resolution, size);
+    }
+    assert_eq!(Resolution::default().size(), Some([1280, 720]));
+}
+
+#[test]
+fn speaker_angles_round_trip_and_default_to_the_retail_bits() {
+    let defaults = AudioSettings::default();
+    assert_eq!(
+        defaults.speaker_radians().map(f32::to_bits),
+        lycoris_engine::game_state::DEFAULT_SPEAKER_ANGLES.map(f32::to_bits)
+    );
+    let mut settings = AppSettings::default();
+    settings.audio.speaker_angles = [30, 150, 200, 340];
+    let text = String::from_utf8(settings.serialized().unwrap()).unwrap();
+    assert!(
+        text.lines()
+            .any(|line| line == "audio_speaker_angles = 30,150,200,340")
+    );
+    assert_eq!(
+        parse_app_settings(&text).audio.speaker_angles,
+        [30, 150, 200, 340]
+    );
+    for malformed in ["1,2,3", "1,2,3,360", "a,b,c,d"] {
+        let text = format!("audio_speaker_angles = {malformed}\n");
+        assert_eq!(
+            parse_settings(&text).speaker_angles,
+            DEFAULT_SPEAKER_DEGREES
+        );
+    }
+}
+
 #[test]
 fn a_partial_or_malformed_settings_file_keeps_the_defaults() {
     // Unknown keys, comments and junk lines are ignored, not fatal.

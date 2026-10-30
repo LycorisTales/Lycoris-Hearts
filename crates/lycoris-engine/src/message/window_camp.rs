@@ -703,18 +703,30 @@ impl CampStyleWindow {
                 ..super::camp_windows::PartyRosterEntry::default()
             })
             .collect();
-        self.set_party_roster_entries(&entries, current_character);
+        self.set_party_roster_entries(&entries, &[], current_character);
     }
 
+    /// `entries` are the friends list in CreatePartyList 3A1900 order;
+    /// `members` only give current-party members off that list an info row,
+    /// since CPartyChrParamWindow::Update 39DB10 reads any personal record.
     pub fn set_party_roster_entries(
         &mut self,
         entries: &[super::camp_windows::PartyRosterEntry],
+        members: &[super::camp_windows::PartyRosterEntry],
         current_character: u16,
     ) {
         self.recruited = [0; 305];
         self.recruited_raw = [0; 305];
         self.party_roster = [super::camp_windows::PartyRosterEntry::default(); 305];
 
+        for member in members {
+            if let Some(slot) = self
+                .party_roster
+                .get_mut(usize::from(member.info.character))
+            {
+                *slot = *member;
+            }
+        }
         let count = entries.len().saturating_add(1).min(self.recruited.len());
         for (index, entry) in entries.iter().take(count.saturating_sub(1)).enumerate() {
             let character = entry.info.character;
@@ -1105,6 +1117,18 @@ impl CampStyleWindow {
 
         if row.window == 13 {
             self.variant = super::camp_windows::PARTY_LIST_VARIANT;
+            // winFrameIn 3A1D9C..3A1E04 adds a fresh CPartyNowListWindow
+            // after the friends list and selects it. CCampWindowManager::Add
+            // 38D5D8 runs its Init, which stores point id 2 at +0xD4
+            // (39F318..39F324) before SetCursorPoints 39EDF0 adds slots 0..3
+            // as ids 1..4, so ReflectCursorPointID 31DD00 settles on the
+            // second slot whatever the party size, and OnCursorMoveStart
+            // 39ED90 shows that slot's member. SetWorking(true) 39E7F0 would
+            // aim at the first empty slot (End when full), but it returns
+            // early: the CCampCursorStopWindow ctor already set +0xD8
+            // (31DF54).
+            self.party_focus = super::camp_windows::PartyFocus::CurrentParty;
+            self.party_cursor = 1;
         }
         if row.window == 20 {
             let arm = super::camp_windows::chr_in_out_arm(

@@ -210,6 +210,88 @@ fn jump_and_fall_sections_drop_foot_history_before_landing() -> io::Result<()> {
 }
 
 #[test]
+fn surface_twelve_landings_ripple_even_when_the_sound_bit_mutes_the_step() -> io::Result<()> {
+    // USA m_GroundTypeData row 12 +0x15 bit 0 (294DD0): the ripple draws one
+    // gdwFastRandomSeed yaw before the sound, which attribute +0x0B bit 6
+    // alone suppresses (294ED8..294EE4).
+    for (surface, draws) in [(12u32, 1u32), (1, 0)] {
+        let (mut world, id, mut assets) = foot_fixture()?;
+        let actor = world.actors.get_mut(id).unwrap();
+        actor.floor.land_normal = surface;
+        if let Some(facts) = actor.attributes.as_mut() {
+            facts.ground_sound_flags = 0x40;
+        }
+        let mut expected = world.particles.random().parts().0;
+        for _ in 0..draws {
+            expected.next_bits();
+        }
+        world.ground_effect_audio_stage(&mut assets)?;
+        assert!(bank_eight_steps(&world).is_empty(), "surface {surface}");
+        assert_eq!(
+            world.particles.random().parts().0.seed(),
+            expected.seed(),
+            "surface {surface}"
+        );
+        assert_eq!(world.actors.get(id).unwrap().ground_airborne_mask, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn landing_pulse_thuds_by_walk_height_and_water_rows_restart_the_wet_countdown() -> io::Result<()> {
+    // USA 2951C0..2952B4: FallControl+85 bit0 plays bank 0 sequence
+    // 0x48 + walk height / 100 (at most 3) on the root, off water rows.
+    let (mut world, id, mut assets) = foot_fixture()?;
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.fall = Some(crate::fall_control::FallController {
+        flags: 1,
+        ..crate::fall_control::FallController::fresh()
+    });
+    actor.camera_walk = Some(crate::character_display::CharacterWalk {
+        height: 250.0,
+        radius: 10.0,
+        half_x: 0.0,
+        half_z: 0.0,
+        kind: 1,
+        centre_x: 0.0,
+        centre_z: 0.0,
+    });
+    actor.ground_water = Some(crate::actors::GroundWaterEffectState::new(None));
+    world.ground_effect_audio_stage(&mut assets)?;
+    let landings: Vec<_> = world
+        .audio_requests
+        .iter()
+        .filter_map(|request| match request.kind {
+            audio::AudioRequestKind::SePlay { bank: 0, id, .. } => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(landings, vec![0x4A]);
+
+    // 294880: a water row restarts +E8 at 180; other rows count it down by
+    // sync, and wet footprints follow while it stays positive.
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.fall = None;
+    actor.floor.land_normal = 14;
+    world.ground_effect_audio_stage(&mut assets)?;
+    let wet = |world: &World| world.actors.get(id).unwrap().ground_water.unwrap().wet;
+    assert_eq!(wet(&world), 180.0);
+    world.actors.get_mut(id).unwrap().floor.land_normal = 1;
+    world.ground_effect_audio_stage(&mut assets)?;
+    assert_eq!(wet(&world), 179.0);
+    assert!(
+        world
+            .actors
+            .get(id)
+            .unwrap()
+            .ground_water
+            .unwrap()
+            .splash_armed
+    );
+    Ok(())
+}
+
+#[test]
 fn a_foot_sounds_once_when_an_authored_node_returns_to_the_landscape() {
     let foot = [Some([0.0, 10.0, 0.0]), None, None, None];
     let missed = contact_transitions(0, foot, [None; 4]);

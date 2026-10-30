@@ -4,14 +4,11 @@
 //! Retail reaches CheckCondition from Command01/02/04/05/0B (USA 2CDE24,
 //! 2CDCE0, 2CD6FC, 2CD5D4, 2CD3D0) and from the RMF Jump callback
 //! `CTalk::_CbJump` (USA 2F1608). This module finds those operands with the
-//! interpreter's own decoders ([`crate::control::command_02`],
-//! [`crate::commands::flow`], [`crate::message::packet::MessagePacket`]) and
+//! interpreter's own decoders ([`crate::commands::flow`],
+//! [`crate::message::packet::MessagePacket`]) and Command_02's own reads, and
 //! names the handler path each one selects. Which paths the port answers is
 //! [`ownership`]; the checked-in gaps are [`EXCEPTIONS`].
-use crate::{
-    commands::{DecodedCommand, flow},
-    script::Cursor,
-};
+use crate::commands::{DecodedCommand, flow};
 use lycoris_formats::evd::{ENTRY_OFFSET, Instruction, Script};
 use std::io;
 
@@ -91,13 +88,29 @@ pub fn script_conditions(payload: &[u8]) -> io::Result<ScriptConditions> {
                     .collect()
             })
             .unwrap_or_default();
+    // StepProcess (USA 0x2C59D0) reaches a command by falling through, by a
+    // Command_02 jump (0x2CDD20) or through a marker. Past a command that
+    // ends the slot the linear walk is in bytes the console only reaches
+    // through one of those targets; bytes there that do not decode (a
+    // following script, an orphaned marker table) end the walk without a
+    // failure, since StepProcess never decodes them.
+    let mut targets = std::collections::BTreeSet::new();
+    for index in 0..script.marker_count() {
+        if let Ok(Some(target)) = script.marker(index) {
+            targets.insert(target);
+        }
+    }
+    let mut reached = true;
     let mut out = ScriptConditions::default();
     let mut offset = ENTRY_OFFSET;
     while offset + 4 <= end {
+        reached |= targets.contains(&offset);
         let instruction = match script.instruction(offset) {
             Ok(instruction) => instruction,
             Err(error) => {
-                out.stopped = Some(format!("offset {offset}: {error}"));
+                if reached {
+                    out.stopped = Some(format!("offset {offset}: {error}"));
+                }
                 break;
             }
         };
@@ -116,14 +129,27 @@ pub fn script_conditions(payload: &[u8]) -> io::Result<ScriptConditions> {
             });
         };
         let decoded = match instruction.opcode() {
-            0x02 => {
-                let mut found = None;
-                crate::control::command_02(&instruction, &mut Cursor(None), |id, operand| {
-                    found = Some((id, operand));
-                    Ok(false)
+            // USA Command_02 reads word 0 through the cursor (2CDCAC) and the
+            // condition pair when its top byte is set (2CDCC0/2CDCC4). The
+            // target it stores (2CDCF0..2CDD20, a signed word displacement
+            // from the cursor past those words) is only recorded here: the
+            // walk is linear, and a target outside the script is the
+            // interpreter's to refuse, not a read failure.
+            0x02 => stream_command(&instruction, script.payload()).and_then(|command| {
+                let control = command.word(0)?;
+                let kind = (control >> 24) as u8;
+                let base = offset as i64 + if kind == 0 { 8 } else { 16 };
+                if let Ok(target) =
+                    usize::try_from(base + i64::from((control << 8) as i32 >> 8) * 4)
+                {
+                    targets.insert(target);
+                }
+                Ok(if kind == 0 {
+                    None
+                } else {
+                    Some((kind, command.condition_payload(1)?))
                 })
-                .map(|_| found)
-            }
+            }),
             0x01 | 0x04 => stream_command(&instruction, script.payload())
                 .and_then(|command| flow::start_script(&command))
                 .map(|start| start.condition.map(|operand| (start.condition_id, operand))),
@@ -135,20 +161,33 @@ pub fn script_conditions(payload: &[u8]) -> io::Result<ScriptConditions> {
                 .map(|stop| stop.condition.map(|operand| (stop.condition_id, operand))),
             _ => Ok(None),
         };
+        // Command_00 (USA 0x2CE030) and an unconditional Command_05
+        // (0x2CD5F8) stop the slot; an unconditional Command_02 never falls
+        // through.
+        let ends_slot = match instruction.opcode() {
+            0x00 => true,
+            0x05 => instruction.argument() == 0,
+            0x02 => matches!(decoded, Ok(None)),
+            _ => false,
+        };
         match decoded {
             Ok(Some((id, operand))) => push(id, operand),
             Ok(None) => {}
-            Err(error) => {
+            Err(error) if reached => {
                 out.stopped = Some(format!(
                     "offset {offset} opcode {:#04x}: {error}",
                     instruction.opcode()
                 ));
             }
+            Err(_) => {}
         }
         let next = instruction.next_offset();
         if next <= offset {
             out.stopped = Some(format!("offset {offset}: cursor did not advance"));
             break;
+        }
+        if ends_slot {
+            reached = false;
         }
         offset = next;
     }
@@ -394,15 +433,17 @@ impl ConditionForm {
 /// only with world state present is still owned.
 pub fn ownership(form: ConditionForm) -> Result<(), &'static str> {
     let path = form.path;
+    // Stand 1012 (step1 SieveByNumberID 3B6DC0) is owned by
+    // World::battle_formation_stand for bases 06/09/12.
     match form.base {
-        0x06 if path == 0x10 | STAND_BATTLE => Err("battle formation stand 1012 (step1 3B6DC0)"),
-        0x07 if !character_parameter_owned(path) => {
+        // 2C9780: codes of 75 and more compare 0 without a getter.
+        0x07 if path < 75 && !character_parameter_owned(path) => {
             Err("character parameter code without an engine arm")
         }
+        // 2C89B8/2C8A90: selectors 7..15 leave the compared value unwritten.
+        0x0b if path & 0x0f > 6 => Err("land attribute selector above 6"),
         // 2C8F60: selectors 3..7 compare against an uninitialised f22.
         0x09 if path & 7 > 2 => Err("facing selector above 2"),
-        0x09 if path >> 4 == STAND_BATTLE => Err("battle formation stand 1012 (step1 3B6DC0)"),
-        0x12 if path == 0x10 | STAND_BATTLE => Err("battle formation stand 1012 (step1 3B6DC0)"),
         _ => Ok(()),
     }
 }
@@ -411,9 +452,9 @@ pub fn ownership(form: ConditionForm) -> Result<(), &'static str> {
 /// answer, plus every personal-record field `profile` maps.
 fn character_parameter_owned(code: u32) -> bool {
     const ARMS: &[u32] = &[
-        0, 1, 8, 10, 11, 12, 14, 17, 22, 23, 24, 25, 26, 31, 32, 33, 35, 36, 37, 38, 39, 40, 41,
-        43, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 64, 65, 66, 68,
-        69, 70, 71, 74,
+        0, 1, 4, 5, 8, 10, 11, 12, 14, 17, 22, 23, 24, 25, 26, 31, 32, 33, 35, 36, 37, 38, 39, 40,
+        41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 64,
+        65, 66, 68, 69, 70, 71, 73, 74,
     ];
     ARMS.contains(&code)
         || u8::try_from(code)
@@ -461,17 +502,6 @@ pub fn reference_class(number: u32) -> &'static str {
         9953..=9962 => "caller local",
         9970..=9971 => "person attachment",
         _ => "null reference",
-    }
-}
-
-/// Whether `world::conditions::resolve_with_slot` answers a class. Retail
-/// leaves 9912..9949 unchanged (2A88F0 has no arm) and maps 9963..9969 and
-/// numbers above 9971 to character 0 (2C7A80).
-pub fn reference_ownership(number: u32) -> Result<(), &'static str> {
-    match number {
-        9912..=9949 => Err("common reference above 9911 is refused, retail passes it through"),
-        9963..=9969 | 9972.. => Err("null reference is refused, retail resolves character 0"),
-        _ => Ok(()),
     }
 }
 

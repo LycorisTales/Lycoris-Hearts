@@ -11,8 +11,9 @@ pub enum CharacterCreationSlot {
     Free(usize),
 }
 
-/// CreateCharacter299290's selection phase. The manager's active count bounds
-/// duplicate lookup; GetEmptyCharacterClass297480 scans all196 slots.
+/// CreateCharacter299290's selection phase. The manager's high-water mark
+/// (+0x10, USA 282E40/2827C0) bounds duplicate lookup, not the live count;
+/// GetEmptyCharacterClass297480 scans all196 slots.
 pub fn creation_slot(
     slots: &[CharacterIdentity; 196],
     active_count: usize,

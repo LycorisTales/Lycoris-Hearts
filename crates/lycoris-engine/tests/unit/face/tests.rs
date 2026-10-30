@@ -44,7 +44,7 @@ fn inadmitted_face_preserves_pending_requests_rng_and_publication() {
     world.random = random;
     world.run(1., &mut SilentVoice);
     world.route_face(id, 0);
-    world.route_blink(id, 1);
+    world.route_blink(id, 1, 0.0);
     world.route_mouth(id, 14, 0, 0);
     let saved = world.clone();
     for _ in 0..12 {
@@ -211,4 +211,22 @@ fn clone_renders_its_source_face_row() {
         publication.for_actor(source, None).map(|row| row.actor),
         Some(source)
     );
+}
+
+/// Command34 passes 0.5 * the w1 blink byte (USA2D053C); BlinkControll
+/// substitutes 20.0 only for 0 (USA2AF558).
+#[test]
+fn routed_blink_keeps_the_script_speed() {
+    let id = ActorId {
+        index: 0,
+        generation: 1,
+    };
+    let (control, random) = control(0x30);
+    let mut world = FaceWorld::new(1, false);
+    world.controls.push((id, control));
+    world.random = random;
+    world.route_blink(id, 1, 7.5);
+    assert_eq!(world.controls[0].1.blink_speed, 7.5);
+    world.route_blink(id, 1, 0.0);
+    assert_eq!(world.controls[0].1.blink_speed, BLINK_SPEED_WHEN_ZERO);
 }

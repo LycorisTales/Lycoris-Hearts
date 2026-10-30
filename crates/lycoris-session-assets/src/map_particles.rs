@@ -1180,6 +1180,7 @@ pub(crate) fn decode(
                 node_index: tree_base + index,
                 camera_frame_flags,
                 multipass: node.multipass_membership()?,
+                specified_camera: node.uses_specified_camera(),
 
                 light_mask: node.light_mask()?,
                 parameters,

@@ -390,6 +390,12 @@ pub trait ScriptHost {
         None
     }
 
+    /// Command67 preset F (USA2D7E28..2D7E4C): gpFade slot0's endpoint +18,
+    /// zero when that fade is absent. `None` means no fade owner.
+    fn fade_end_color(&self) -> Option<u32> {
+        None
+    }
+
     fn resolve_common_character(&mut self, code: u32) -> Option<(u16, u16)> {
         let _ = code;
         None
@@ -495,6 +501,34 @@ pub trait ScriptHost {
     /// Native item table getters; flag 0xDC is live interpreter state.
     fn item_parameter(&mut self, item: u32, code: u32, config_flag_dc: bool) -> Option<u32> {
         let _ = (item, code, config_flag_dc);
+        None
+    }
+
+    /// CharaParaCode_034 287F00: the config flag CCharaPut::GetLifeFlag
+    /// 381480 names for this character. `Some(None)` is the native zero
+    /// answer (no CharaPut manager, or no record); `None` means this host
+    /// does not own the manager.
+    fn chara_put_life_flag(&mut self, character: u32, variant: u32) -> Option<Option<u32>> {
+        let _ = (character, variant);
+        None
+    }
+
+    /// CBackGround::GetStandPosition 2735B0 for a Command_14 kind-5 read:
+    /// literal stand `stand`'s position, or with `exit_of` the
+    /// GetAbstractionStandPosNumber 1010 arm (2C75E8..2C76AC) for that
+    /// resolved character's land exit. `None` is the native -1 (the vector
+    /// stays unwritten) or a host that does not own the background.
+    fn stand_position(&mut self, stand: u32, exit_of: Option<(u16, u16)>) -> Option<[f32; 3]> {
+        let _ = (stand, exit_of);
+        None
+    }
+
+    /// Stand 1012 with config flag 220 set (USA 2C76F0..2C7750): step1_02
+    /// SieveByNumberID 3B6DC0 names the battle character whose formation
+    /// stand is read. `Some(None)` is its -1; `None` is a host with no
+    /// resident battle task.
+    fn battle_formation_stand(&mut self, character: u16, variant: u16) -> Option<Option<u32>> {
+        let _ = (character, variant);
         None
     }
 
@@ -716,6 +750,10 @@ pub struct Interpreter {
     opcode_counts: [u64; 256],
 
     command_14: Command14Counts,
+    /// The slot whose stop-script cleanup block is being stepped. USA
+    /// StopScript 2C5E28..2C5E34 calls `StepProcess(slot, -1)`, so that
+    /// block's handlers see slot index -1 ([`Self::native_index_is_cleanup`]).
+    native_cleanup: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -760,7 +798,15 @@ impl Interpreter {
             trace_dropped: self.trace_dropped,
             opcode_counts: self.opcode_counts,
             command_14: self.command_14,
+            native_cleanup: self.native_cleanup,
         }
+    }
+
+    /// Whether the handler stepping slot `index` receives the native slot
+    /// index -1: true inside that slot's stop-script cleanup block (USA
+    /// StopScript 2C5E34 `StepProcess(slot, -1)`).
+    pub(crate) fn native_index_is_cleanup(&self, index: usize) -> bool {
+        self.native_cleanup == Some(index)
     }
 
     pub(crate) fn rollback(&mut self, mut saved: Self, trace_len: usize) {
@@ -792,6 +838,7 @@ impl Interpreter {
             trace_dropped: 0,
             opcode_counts: [0; 256],
             command_14: Command14Counts::default(),
+            native_cleanup: None,
         }
     }
 
@@ -1361,7 +1408,12 @@ impl Interpreter {
         }
         let mut cleanup_executed = 0usize;
         loop {
-            let report = self.step_process(host, index)?;
+            // USA StopScript 2C5E28..2C5E34 steps the block as `StepProcess(
+            // slot, -1)`; a nested stop restores the outer block's index.
+            let outer = self.native_cleanup.replace(index);
+            let report = self.step_process(host, index);
+            self.native_cleanup = outer;
+            let report = report?;
             cleanup_executed = cleanup_executed.saturating_add(report.executed);
             let still_running = self
                 .slots
@@ -1893,13 +1945,17 @@ impl Interpreter {
     ) -> io::Result<i32> {
         // Handlers that read their words straight from the stream see the
         // words a short count leaves out, as on the console; the advance
-        // still follows the declared count (`flow::stream_words`).
+        // still follows the declared count (`flow::stream_words`). Handlers
+        // that decode the raw instruction (0x02, 0x10, 0x14, 0x15, 0x1A, 0x40,
+        // 0x67) get the same words through `flow::stream_instruction`.
         let stream_view;
-        let command = match flow::stream_words(command.opcode) {
-            0 => command,
+        let stream_instruction;
+        let (command, instruction) = match flow::command_stream_words(command, script.payload()) {
+            0 => (command, instruction),
             words => {
                 stream_view = command.reading_stream(script.payload(), words);
-                &stream_view
+                stream_instruction = flow::stream_instruction(instruction, script.payload(), words);
+                (&stream_view, &stream_instruction)
             }
         };
         match command.opcode {
@@ -1917,13 +1973,36 @@ impl Interpreter {
                     let value = decision.result;
                     outcome = Some(decision);
                     Ok(value)
-                })?;
+                });
                 if let Some(outcome) = outcome
                     && let Some(diagnostic) = outcome.diagnostic
                 {
                     self.report(host, diagnostic, Some(0x02));
                 }
-                Ok(result)
+                // USA Command_02 2CDD10..2CDD20 stores any target in SCR+0C.
+                // One outside this script's bytes (an event script is its own
+                // decompressed allocation, GetScriptAddress 2C6138/2C61DC) has
+                // StepProcess decode memory the script does not own, which the
+                // console leaves undefined (ReMiX event 807/18's -1000 bytes).
+                let outside = match &result {
+                    Ok(2) => cursor
+                        .0
+                        .is_some_and(|target| target >= script.payload().len()),
+                    Ok(_) => false,
+                    Err(error) => error.kind() == io::ErrorKind::InvalidData,
+                };
+                if outside {
+                    let mut refusal = crate::accuracy::UnsupportedBehavior::new(
+                        "SC30",
+                        "Command_02 target lies outside its script (undefined console memory)",
+                        origin.tick,
+                    );
+                    refusal.opcode = Some(0x02);
+                    refusal.offset = Some(command.offset);
+                    refusal.slot = Some(index);
+                    return Err(refusal.into_error());
+                }
+                result
             }
             0x03 => self.trigger(host, index, command),
             0x05 => {
@@ -1959,6 +2038,11 @@ impl Interpreter {
                 };
                 let slot = &mut self.slots[index];
                 slot.last_signal = Some(signal);
+                // Command_0e 2CD0A8 calls +2C when nonzero, but no USA code
+                // stores one: CRadiScript() 2C7160 and SetScriptNumber's
+                // memsets (2C6490/2C6634/2C66D0) clear it and Command_01
+                // 2CDEF8 only copies a slot's own. The arm is dead on the
+                // console; SC19 stays for a host that seeds +2C itself.
                 let callback = slot.word_2c;
                 if callback != 0 {
                     host.script_signal(callback, origin, signal, &command.operands)?;
@@ -2008,6 +2092,7 @@ impl Interpreter {
             }
             0x14 => self.eval_int_expression(host, index, instruction),
             0x15 => {
+                let cleanup = self.native_index_is_cleanup(index);
                 let Interpreter {
                     slots,
                     values,
@@ -2019,6 +2104,17 @@ impl Interpreter {
                 };
                 let has_cursor = cursor.0.is_some();
                 let (defaults, locals) = (&mut slot.defaults, &slot.values);
+                if cleanup {
+                    // A cleanup block passes index -1 (USA StopScript
+                    // 2C5E34): SetDefaultCharacter 2C6950 (`sltiu` < 0x30)
+                    // refuses it and SetDefaultObjectName 2C6884 (`slti`)
+                    // addresses SCR_DATA[-1], before the slot array. Neither
+                    // write reaches this slot; the event-value read still runs.
+                    let mut unreached = defaults.clone();
+                    return unreached.command_15(instruction, has_cursor, |id| {
+                        values.get(id, Some(locals), || Ok(random.next_event_value()))
+                    });
+                }
                 defaults.command_15(instruction, has_cursor, |id| {
                     values.get(id, Some(locals), || Ok(random.next_event_value()))
                 })
@@ -2132,9 +2228,29 @@ impl Interpreter {
                 Ok(0)
             }
             0x67 => {
+                // Presets 2..14 colour with the handler's int: the slot index,
+                // or -1 for a stop-script cleanup block (StopScript2C5E34)
+                // and an animation sequence's private slot (AnimationSeqProc
+                // 28BE08).
+                let register = if index >= SLOT_COUNT || self.native_index_is_cleanup(index) {
+                    u32::MAX
+                } else {
+                    index as u32
+                };
                 // The current-colour read is fade-slot state the session owns;
                 // an absent owner is reported, never defaulted to black.
-                let request = crate::fade::command_67(instruction, || Ok(0))?;
+                let request = crate::fade::command_67(
+                    instruction,
+                    || Ok(register),
+                    || {
+                        host.fade_end_color().ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::Unsupported,
+                                "Command67 preset F needs the session's fade slot 0",
+                            )
+                        })
+                    },
+                )?;
                 if let Some(request) = request {
                     self.request_with_script_values(
                         host,
@@ -2427,6 +2543,74 @@ impl Interpreter {
         }
     }
 
+    /// USA Command_14 2CC468..2CC4A8: a kind-5 read takes word `component` of
+    /// the position GetAbstractionStandPosNumber 2C7550 wrote, through
+    /// cvt.w.s. A failed lookup or a component past w reads stack the call
+    /// never wrote, so that operand stays a gap.
+    fn command_14_stand_read(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        index: usize,
+        operand: command_14::Operand,
+    ) -> command_14::Operand {
+        let command_14::Operand::StandPosition {
+            position,
+            component,
+        } = operand
+        else {
+            return operand;
+        };
+        let Some(vector) = self.command_14_stand_vector(host, index, position) else {
+            return operand;
+        };
+        match vector.get(component as usize) {
+            Some(&bits) => command_14::Operand::Immediate {
+                value: f32::from_bits(bits) as i32 as u32,
+            },
+            None => operand,
+        }
+    }
+
+    /// The four position words USA GetAbstractionStandPosNumber 2C7550
+    /// writes for `position`; `None` for its -1 or an unowned arm.
+    fn command_14_stand_vector(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        index: usize,
+        position: u32,
+    ) -> Option<[u32; 4]> {
+        let slot = self.slots.get(index)?;
+        // CBackGround::GetStandPosition 2735B0 stores w = 1.0 (273660).
+        let one = 1.0f32.to_bits();
+        let stand = match position {
+            // 2C7778: a literal stand.
+            0..1000 => position,
+            // 2C75B0: the caller's local +34 names the stand.
+            1000..=1009 => slot.values.local[(position - 1000) as usize],
+            // 2C76B8/2C7760: the caller's +60 or +70 quadword is the position.
+            1011 => return Some(slot.float_slot),
+            1013 => return Some(slot.angle_slot),
+            1010 => {
+                // 2C75E8: the caller's default through 2C7840, then its
+                // land exit's stand (+250, else the exit itself).
+                let defaults =
+                    u32::from(slot.defaults.character) | (u32::from(slot.defaults.variant) << 16);
+                let character = self.resolve_character(host, index, defaults);
+                let [x, y, z] = host.stand_position(0, Some(character))?;
+                return Some([x.to_bits(), y.to_bits(), z.to_bits(), one]);
+            }
+            // 2C76D0: config flag 220 clear is -1. Set, 2C7718 asks step1_02
+            // 3B6DC0 for the caller's battle character and reads its stand.
+            1012 if self.flags.get(220) => {
+                host.battle_formation_stand(slot.defaults.character, slot.defaults.variant)??
+            }
+            // Past 1013 is -1.
+            _ => return None,
+        };
+        let [x, y, z] = host.stand_position(stand, None)?;
+        Some([x.to_bits(), y.to_bits(), z.to_bits(), one])
+    }
+
     fn eval_int_expression(
         &mut self,
         host: &mut dyn ScriptHost,
@@ -2457,6 +2641,10 @@ impl Interpreter {
         let destination_store =
             self.resolve_command_14_operand(host, index, decoded.destination_store());
         let source = self.resolve_command_14_operand(host, index, decoded.source());
+        let destination_read = self.command_14_stand_read(host, index, destination_read);
+        let source = self.command_14_stand_read(host, index, source);
+        let destination_read = command_14_life_flag_read(host, destination_read);
+        let source = command_14_life_flag_read(host, source);
         // A host that owns a parameter code answers the two *reads* here, so
         // the arithmetic runs on the engine's value instead of zero. The store
         // is offered after the operator arm, below, because only then is the
@@ -2524,6 +2712,20 @@ impl Interpreter {
                 return true;
             }
             match gap.operand {
+                // CharaParaCode_034 287F00: SetLifeFlagState 381A10 stores
+                // `value != 0` into the life flag's config flag.
+                command_14::Operand::CharacterParameter {
+                    character,
+                    variant,
+                    code: 34,
+                } => match host.chara_put_life_flag(character, variant) {
+                    Some(Some(flag)) => {
+                        self.flags.set(flag, value != 0);
+                        false
+                    }
+                    Some(None) => false,
+                    None => true,
+                },
                 command_14::Operand::CharacterParameter {
                     character,
                     variant,
@@ -2642,7 +2844,10 @@ impl Interpreter {
 
         let source = self.slots.get(index).cloned();
         if let (Some(source), Some(target)) = (source, self.slots.get_mut(new_index)) {
-            if decoded.inherit & 0x01 != 0 {
+            // USA Command_04 2CD758 calls SetDefaultCharacter(new, src+10,
+            // src+12): a live target outside script modes 2/4 (2C69A0) takes
+            // the source's raw default, and no character word overrides it.
+            if decoded.inherit & 0x01 != 0 && target.live() && !matches!(target.mode(), 2 | 4) {
                 target.defaults.character = source.defaults.character;
                 target.defaults.variant = source.defaults.variant;
             }
@@ -2653,10 +2858,6 @@ impl Interpreter {
             }
             if decoded.inherit & 0x04 != 0 {
                 target.values.local = source.values.local;
-            }
-            if decoded.character_word.is_some() {
-                target.defaults.character = character;
-                target.defaults.variant = variant;
             }
         }
 
@@ -2696,7 +2897,9 @@ impl Interpreter {
             self.install_trigger(host, index, record, origin);
         }
 
-        if index < SLOT_COUNT && new_index < index {
+        // USA 2CD858 `slt s1, s7`: a cleanup block's caller index is -1
+        // (StopScript 2C5E34), so its starts are never stepped here.
+        if index < SLOT_COUNT && new_index < index && !self.native_index_is_cleanup(index) {
             self.step_process(host, new_index)?;
         }
         if let Some(person) = schedule_person {
@@ -2729,11 +2932,15 @@ impl Interpreter {
         let Some(snapshot) = self.slots.get(index).cloned() else {
             return Ok(1);
         };
+        // A cleanup block passes index -1 (USA StopScript 2C5E34), so
+        // SetScriptNumber 2C63D8 takes GetEmptySlot's first free slot; the
+        // restores at 2CDED4.. still write the caller's own SCR_DATA.
+        let requested = (!self.native_index_is_cleanup(index)).then_some(index);
         self.stop_slot(host, index);
         *cursor = Cursor(None);
         let outcome = self.install_script_number(
             host,
-            Some(index),
+            requested,
             decoded.mode,
             u32::from(decoded.script),
             character,
@@ -2743,7 +2950,7 @@ impl Interpreter {
         let Some(new_index) = outcome.slot else {
             return Ok(1);
         };
-        debug_assert_eq!(new_index, index);
+        debug_assert!(requested.is_none() || new_index == index);
         if let Some(target) = self.slots.get_mut(index) {
             target.defaults.character = snapshot.defaults.character;
             target.defaults.variant = snapshot.defaults.variant;
@@ -2998,13 +3205,10 @@ impl Interpreter {
                 return Ok(0);
             }
         }
+        // USA Command_0b 2CD400..2CD44C: the word (arg bit4) or the caller's
+        // +10/+12 default both pass through GetAbstractionCharacterNumber.
         let (character, variant) = if matches!(decoded.mode, 2 | 4) {
-            match decoded.character_word {
-                Some(word) => self.resolve_character(host, index, word),
-                None => self.slots.get(index).map_or((0, 0), |slot| {
-                    (slot.defaults.character, slot.defaults.variant)
-                }),
-            }
+            self.start_character(host, index, decoded.character_word)
         } else {
             (0, 0)
         };
@@ -3130,6 +3334,29 @@ impl Interpreter {
             _ => {}
         }
         Ok(0)
+    }
+}
+
+/// CharaParaCode_034 287F00 reads the config flag CCharaPut::GetLifeFlag
+/// 381480 names (GetLifeFlagState 3819E0); without one it answers 0.
+fn command_14_life_flag_read(
+    host: &mut dyn ScriptHost,
+    operand: command_14::Operand,
+) -> command_14::Operand {
+    match operand {
+        command_14::Operand::CharacterParameter {
+            character,
+            variant,
+            code: 34,
+        } => match host.chara_put_life_flag(character, variant) {
+            Some(Some(flag)) => command_14::Operand::ConfigFlags {
+                first: flag,
+                count: 1,
+            },
+            Some(None) => command_14::Operand::Immediate { value: 0 },
+            None => operand,
+        },
+        other => other,
     }
 }
 

@@ -50,6 +50,7 @@ impl NativeSoundWork for SilentSoundWork {
                 sha256: lycoris_formats::sac::work::pcm_hash(&pcm),
                 pcm,
                 alternate_pcm: None,
+                speech_pcm: None,
                 alternate_sha256: None,
                 sounding_se: 0,
                 sounding_voice: 0,

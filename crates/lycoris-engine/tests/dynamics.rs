@@ -608,3 +608,23 @@ mod pre_fold_locals {
         Ok(())
     }
 }
+
+#[test]
+fn move_all_joints_carries_every_joint_point() -> io::Result<()> {
+    let mut rig = Rig::new(
+        vec![two_bone_manager([true, false])],
+        two_bone_skeleton()?,
+        Some(0),
+    )?;
+    let before = [joint_position(&rig, 0, 0)?, joint_position(&rig, 0, 1)?];
+    rig.move_all_joints([10.0, -5.0, 2.0]);
+    for (joint, start) in before.into_iter().enumerate() {
+        close3(
+            joint_position(&rig, 0, joint)?,
+            [start[0] + 10.0, start[1] - 5.0, start[2] + 2.0],
+            0.0,
+            "moved joint",
+        );
+    }
+    Ok(())
+}

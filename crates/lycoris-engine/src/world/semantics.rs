@@ -152,7 +152,8 @@ impl World {
 
                 current_character: self.policy.current_character,
                 armour_type: armour,
-                person_action_present: false,
+                persons: self.persons.initialized.then_some(&self.persons),
+                battle: self.application.task_readiness(4) == 4,
             };
             if command.opcode == 0x32 && indirect_duration.is_some() {
                 actor_semantics::command_32_with_duration(&args, &view, indirect_duration)
@@ -264,20 +265,19 @@ impl World {
         // Resolve native early returns before any earlier effect commits.
         if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
             // Command33/34 test the resolved Option pointer before their
-            // operands. Command2D's Option arm retains its preceding index3
-            // write even when that pointer is absent. Unanswered RCAD facts
+            // operands. Command2D's Option arm (control bit 0x200) tests it
+            // after its frames-0 index3 write (USA2D16C0..2D16E0) and before
+            // the timed index3 write (2D1F30..2D1F60). Unanswered RCAD facts
             // cannot prove either native null branch, including for actors
             // hidden or halted before the later Option stage. A retained
             // nonnull row, known absence, and the Rotate arm need no such
             // source admission.
             let checks_option = matches!(command.opcode, 0x33 | 0x34)
                 || (command.opcode == 0x2d
-                    && mutation.effects.iter().any(|effect| {
-                        matches!(
-                            effect,
-                            Effect::Call(Call::SetCharacterAttribute { index: 3, .. })
-                        )
-                    }));
+                    && command
+                        .operands
+                        .get(usize::from(command.argument & 1))
+                        .is_some_and(|control| control & 0x200 != 0));
             if checks_option
                 && mutation
                     .target
@@ -388,7 +388,9 @@ impl World {
                 return Err(fault.into_error());
             }
         }
-        if mutation.words_consumed != command.operands.len() {
+        // The interpreter's stream view (`flow::stream_words`) can hold more
+        // words than the header declares; compare with the declared count.
+        if mutation.words_consumed != usize::from(command.operand_count) {
             self.note_once_dynamic(
                 format!("session.actor.operand_count:{:#04x}", command.opcode),
                 "session.actor.operand_count",
@@ -397,7 +399,7 @@ impl World {
                     command.opcode,
                     command.argument,
                     mutation.words_consumed,
-                    command.operands.len()
+                    command.operand_count
                 ),
                 Some(command.opcode),
             );
@@ -474,12 +476,15 @@ impl World {
                 }),
                 handler: live.is_some_and(|actor| actor.data_attached),
 
-                reload_model: false,
+                // Radi+0x175 bit 0, Command20's reload request (USA2D4320).
+                reload_model: self.application.flags_175 & 1 != 0,
                 slot_zero_kind: live
                     .and_then(|actor| actor.animation_slot(0))
                     .map(|set| set >> crate::animation_driver::ANIM_KIND_SHIFT),
             }
         };
+        // step1_01 3830B0..3830D4: every pass-0 HeroLoading clears bit 0.
+        self.application.flags_175 &= !1;
         let mutation = actor_semantics::hero_loading(state, number, selector);
         let origin = RequestOrigin {
             tick: 0,
@@ -800,6 +805,7 @@ impl World {
     ) -> io::Result<()> {
         let mut created: Option<ActorId> = None;
         let mut executed = false;
+        let mut call_failed = false;
         for request in mutation.requests() {
             if let crate::commands::actor_requests::ActorRequest::LifeController(request) = request
                 && let Some(id) = self.resolve_ref(request.actor, None)
@@ -808,6 +814,13 @@ impl World {
                     .life
                     .ensure(id)?
                     .replace_script(request);
+                executed = true;
+            }
+            // Command_3a 2CE610's CFixObject (world/fix_object.rs).
+            if let crate::commands::actor_requests::ActorRequest::Capture(setup) = request
+                && let Some(id) = self.resolve_ref(setup.actor, None)
+                && self.fix_object_command(assets, id, setup)?
+            {
                 executed = true;
             }
         }
@@ -840,13 +853,22 @@ impl World {
                         script_values.as_deref_mut(),
                     )? {
                         executed = true;
+                        call_failed = false;
                     } else if stop_on_refusal {
+                        break;
+                    } else {
+                        call_failed = true;
+                    }
+                }
+                Effect::ReturnOnFailure => {
+                    if call_failed {
                         break;
                     }
                 }
                 Effect::Unimplemented(value) => {
-                    // Command35's typed request above now owns this callee.
-                    if value.opcode == 0x35 {
+                    // Command35's and Command_3a's typed requests above now
+                    // own these callees.
+                    if matches!(value.opcode, 0x35 | 0x3a) {
                         continue;
                     }
                     self.note_once_dynamic(
@@ -895,6 +917,7 @@ impl World {
     ) -> io::Result<()> {
         let mut created: Option<ActorId> = None;
         let mut executed = false;
+        let mut call_failed = false;
         for request in mutation.requests() {
             if let crate::commands::actor_requests::ActorRequest::LifeController(request) = request
                 && let Some(id) = self.resolve_ref(request.actor, None)
@@ -903,6 +926,13 @@ impl World {
                     .life
                     .ensure(id)?
                     .replace_script(request);
+                executed = true;
+            }
+            // Command_3a 2CE610's CFixObject (world/fix_object.rs).
+            if let crate::commands::actor_requests::ActorRequest::Capture(setup) = request
+                && let Some(id) = self.resolve_ref(setup.actor, None)
+                && self.fix_object_command(assets, id, setup)?
+            {
                 executed = true;
             }
         }
@@ -947,13 +977,22 @@ impl World {
                     self.current_family = family;
                     if result? {
                         executed = true;
+                        call_failed = false;
                     } else if stop_on_refusal {
+                        break;
+                    } else {
+                        call_failed = true;
+                    }
+                }
+                Effect::ReturnOnFailure => {
+                    if call_failed {
                         break;
                     }
                 }
                 Effect::Unimplemented(value) => {
-                    // Command35's typed request above now owns this callee.
-                    if value.opcode == 0x35 {
+                    // Command35's and Command_3a's typed requests above now
+                    // own these callees.
+                    if matches!(value.opcode, 0x35 | 0x3a) {
                         continue;
                     }
                     self.note_once_dynamic(
@@ -1130,6 +1169,12 @@ impl World {
             }
 
             Target::UserConfig => {
+                // USA2D4320: Command20's hero reload request, Radi+0x175 bit 0,
+                // which CGame::HeroLoading consumes (step1_01 382FE4).
+                if let (0x175, FieldValue::Bit { bit: 0, set }) = (write.offset, write.value) {
+                    self.application.flags_175 = (self.application.flags_175 & !1) | u8::from(set);
+                    return true;
+                }
                 self.note_once_dynamic(
                     format!("session.actor.write_unowned:{:?}", write.target),
                     "session.actor.write_unowned",
@@ -1187,13 +1232,6 @@ impl World {
             }
         }
     }
-}
-
-/// The position a [`PositionRequest`] resolves to, or the reason it does not.
-pub(super) enum ResolvedPosition {
-    At(Vector3),
-
-    SourceUnowned(PositionSource),
 }
 
 impl World {
@@ -1525,16 +1563,20 @@ impl World {
         request: &PositionRequest,
         opcode: u8,
         script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
-    ) -> io::Result<ResolvedPosition> {
+    ) -> io::Result<Vector3> {
         let mut source_matrix = None;
         let base = match (request.source, request.inline, request.stand) {
             (PositionSource::Inline, Some(vector), _) => vector,
             (PositionSource::CharacterNode, _, _) => {
-                let Some((number, variant)) = request.character else {
-                    return Ok(ResolvedPosition::SourceUnowned(request.source));
-                };
-                let Some(actor) = self.actors.find(number, variant) else {
-                    return Ok(ResolvedPosition::SourceUnowned(request.source));
+                // USA2CE148 zeroes the point first; a code 0/1 character that
+                // is not live returns -1 at 2CE1C8 with neither the offset nor
+                // the ground snap applied. Command30/38 ignore the result and
+                // place, move or emit at the origin.
+                let Some(actor) = request
+                    .character
+                    .and_then(|(number, variant)| self.actors.find(number, variant))
+                else {
+                    return Ok(Vector3::new(0.0, 0.0, 0.0));
                 };
                 source_matrix =
                     self.position_character_matrix(assets, actor, request.name, &mut Vec::new())?;
@@ -1578,7 +1620,9 @@ impl World {
                     Vector3::new(matrix[0][3], matrix[1][3], matrix[2][3])
                 })
             }
-            (source, _, _) => return Ok(ResolvedPosition::SourceUnowned(source)),
+            // USA2CE180: codes 5-7 keep the zero point and still take the
+            // raw offset and the ground snap below.
+            _ => Vector3::new(0.0, 0.0, 0.0),
         };
         let mut position = base;
         if let Some(offset) = request.offset {
@@ -1614,7 +1658,7 @@ impl World {
                 }
             }
         }
-        Ok(ResolvedPosition::At(position))
+        Ok(position)
     }
 
     /// One `Call`. Returns whether it changed state this session owns.
@@ -1763,7 +1807,7 @@ impl World {
                 let Some(id) = self.resolve_ref(request.actor, *created) else {
                     return Ok(false);
                 };
-                self.apply_actor_attribute_setup(id, &request)
+                self.apply_actor_attribute_setup(assets, id, &request)
             }
             Call::LoadModelingData {
                 actor,
@@ -1886,6 +1930,8 @@ impl World {
                     )?;
                 }
                 if let Some(entry) = self.actors.get_mut(id) {
+                    // CCharacter+5C keeps its +6C bits across the model change.
+                    entry.retain_root_draw_flags();
                     entry.invalidate_model_facts();
 
                     entry.reset_model_face();
@@ -1912,6 +1958,15 @@ impl World {
                                 Some(file) => assets.animation_set_source(file.disk, set)?,
                                 None => None,
                             };
+                            // A kind 1/3 set's attach makes slot 0's CMotionAtrb
+                            // (AttachAnimationData 281758 -> MakeMotionAtrb 2BB960).
+                            if let Some(bytes) = entry.animation.loaded_sources[0]
+                                .as_ref()
+                                .filter(|_| matches!((set >> 10) & 0xff, 1 | 3))
+                            {
+                                entry.animation.motion_attributes[0] =
+                                    Some(super::fall_control::motion_attribute_bit(bytes)?);
+                            }
                         }
                     }
 
@@ -2593,6 +2648,32 @@ impl World {
                 self.event_leave_parent_changed(id, false);
                 Ok(true)
             }
+            Call::ParentCollisionOverride { actor, attached } => {
+                let Some(id) = self.resolve_ref(actor, *created) else {
+                    return Ok(false);
+                };
+                let Some(entry) = self.actors.get_mut(id) else {
+                    return Ok(false);
+                };
+                if !entry.collision_present {
+                    return Ok(true);
+                }
+                let parent = entry.attachment.is_some();
+                if attached && parent && !entry.collision_override {
+                    // USA2D3734..2D3760: +8 = +4, then SetCollisionAttribute
+                    // (mask 0xDF, value 0) clears those bits of +4 (2A2030;
+                    // +8 is untouched while bit 2 is still clear), then +0x68
+                    // bit 2 is set.
+                    entry.collision_stash = entry.floor.attribute;
+                    entry.floor.attribute &= !0xDF;
+                    entry.collision_override = true;
+                } else if !attached && !parent && entry.collision_override {
+                    // USA2D3430..2D3450: +4 = +8, +0x68 bit 2 cleared.
+                    entry.floor.attribute = entry.collision_stash;
+                    entry.collision_override = false;
+                }
+                Ok(true)
+            }
             Call::MovePointBuffer { actor, request, .. } => {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
@@ -2774,30 +2855,14 @@ impl World {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
                 };
-                match self.resolve_position(
-                    assets,
-                    &request,
-                    opcode,
-                    script_values.as_deref_mut(),
-                )? {
-                    ResolvedPosition::At(position) => {
-                        if let Some(entry) = self.actors.get_mut(id) {
-                            entry.set_local_position(position);
-                        }
-                        Ok(true)
-                    }
-                    ResolvedPosition::SourceUnowned(source) => {
-                        self.note_once(
-                            "session.placement.source_unowned",
-                            format!(
-                                "get posision code30 38 source {} reads a stand table, another character's node matrix or a background node; this session owns none of those and left the character where it was",
-                                source.name()
-                            ),
-                            Some(opcode),
-                        );
-                        Ok(false)
-                    }
+                // USA2D134C: SetCharaPosition takes the point whatever
+                // GetPosisionCode30_38 returned.
+                let position =
+                    self.resolve_position(assets, &request, opcode, script_values.as_deref_mut())?;
+                if let Some(entry) = self.actors.get_mut(id) {
+                    entry.set_chara_position(position);
                 }
+                Ok(true)
             }
             Call::MovePosition {
                 actor,
@@ -2809,25 +2874,9 @@ impl World {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
                 };
-                let target = match self.resolve_position(
-                    assets,
-                    &request,
-                    opcode,
-                    script_values.as_deref_mut(),
-                )? {
-                    ResolvedPosition::At(position) => position,
-                    ResolvedPosition::SourceUnowned(source) => {
-                        self.note_once(
-                            "session.placement.source_unowned",
-                            format!(
-                                "get posision code30 38 source {} reads a stand table, another character's node matrix or a background node; this session owns none of those and started no move",
-                                source.name()
-                            ),
-                            Some(opcode),
-                        );
-                        return Ok(false);
-                    }
-                };
+                // USA2D14D0: MovePosition also ignores the resolver's result.
+                let target =
+                    self.resolve_position(assets, &request, opcode, script_values.as_deref_mut())?;
                 let from = self
                     .actors
                     .get(id)
@@ -3195,14 +3244,19 @@ impl World {
                 Ok(true)
             }
 
-            Call::BlinkControl { actor, mode, .. } => {
+            Call::BlinkControl {
+                actor,
+                mode,
+                duration,
+            } => {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
                 };
                 if let Some(entry) = self.actors.get_mut(id) {
                     entry.face.blink = Some(mode);
                 }
-                self.faces.route_blink(id, mode);
+                // USA2D053C: the script blink speed reaches BlinkControll.
+                self.faces.route_blink(id, mode, duration);
                 Ok(true)
             }
             Call::MouthControl {
@@ -3341,16 +3395,62 @@ impl World {
                 values.set(i32::from(value_id), result as u32);
                 Ok(true)
             }
-            Call::QueryNode { query, .. } => {
-                self.note_once_dynamic(
-                    format!("session.actor.query_node:{query:?}"),
-                    "session.actor.query_node",
-                    format!(
-                        "opcode 0x36 query {query:?} has no live node-state implementation; the destination event value and script vectors are left alone"
-                    ),
-                    Some(0x36),
+            Call::QueryNode {
+                actor,
+                name,
+                query,
+                combine,
+                value_id,
+            } => {
+                let Some(id) = self.resolve_ref(actor, *created) else {
+                    return Ok(false);
+                };
+                // USA2CF9E8..2CFA2C: a NULL name queries CCharacter+5C, which
+                // CCharacter::Create (28BCEC) always allocates. A named node
+                // SearchName misses returns -1 before any write.
+                let mut node = None;
+                if !matches!(name, actor_semantics::NodeName::None) {
+                    let name = node_bytes(&name);
+                    let Some(graph) = self.attach_graph(assets, id)? else {
+                        return Ok(false);
+                    };
+                    let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+                    let found = self.attach_graphs[graph]
+                        .names
+                        .iter()
+                        .position(|candidate| {
+                            let n = candidate
+                                .iter()
+                                .position(|b| *b == 0)
+                                .unwrap_or(candidate.len());
+                            candidate[..n] == name[..end]
+                        });
+                    let Some(found) = found else {
+                        return Ok(false);
+                    };
+                    node = Some(found);
+                }
+                // Selectors 13 and 15+ keep the result at 0 (2CFA38). Selector
+                // 0 reads the object's +6C & 0x41 (2CFA58..2CFA74), CCharacter+5C
+                // for a NULL name (world/draw_flags.rs).
+                let result = if matches!(query, actor_semantics::NodeQuery::DrawFlags) {
+                    i32::from(self.object_draw_flags(assets, id, node)? & 0x41 != 0)
+                } else {
+                    0
+                };
+                let Some(values) = script_values else {
+                    return Ok(false);
+                };
+                let previous = if combine == actor_semantics::QueryCombine::Replace {
+                    0
+                } else {
+                    values.get(i32::from(value_id))? as i32
+                };
+                values.set(
+                    i32::from(value_id),
+                    combine_node_query(combine, previous, result) as u32,
                 );
-                Ok(false)
+                Ok(true)
             }
             Call::Particle {
                 actor,
@@ -3368,25 +3468,14 @@ impl World {
                     actor_semantics::NodeName::None => None,
                 };
 
-                let point = match self.resolve_position(
+                // USA2CEE78: Command38 emits at the resolved point, the
+                // origin when the source character is not live.
+                let point = Some(self.resolve_position(
                     assets,
                     &position,
                     opcode,
                     script_values.as_deref_mut(),
-                )? {
-                    ResolvedPosition::At(vector) => Some(vector),
-                    ResolvedPosition::SourceUnowned(source) => {
-                        self.note_once_dynamic(
-                            format!("session.particles.position_source:{source:?}"),
-                            "session.particles.position_source",
-                            format!(
-                                "opcode 0x38 resolves its position through get posision code30 38 source {source:?}, which this session does not own; the emitter keeps the actor frame it was created on"
-                            ),
-                            Some(0x38),
-                        );
-                        None
-                    }
-                };
+                )?);
                 self.particle_control(
                     assets,
                     target,
@@ -3476,6 +3565,11 @@ impl World {
                 value_id,
                 ..
             } => {
+                // USA2DD0F4..2DD0FC: without CharaPut submanager 2 (battle)
+                // E1 returns before writing its destination.
+                if !self.chara_put_manager.registered() {
+                    return Ok(true);
+                }
                 let Some(values) = script_values.as_deref_mut() else {
                     return Ok(false);
                 };
@@ -3499,6 +3593,11 @@ impl World {
             Call::SetGroupLiveFlagNumber {
                 group, value_id, ..
             } => {
+                // USA2DD054..2DD05C: without submanager 2 E2 changes no flag
+                // and reads no value.
+                if !self.chara_put_manager.registered() {
+                    return Ok(true);
+                }
                 let Some(values) = script_values.as_deref_mut() else {
                     return Ok(false);
                 };
@@ -4207,6 +4306,16 @@ impl World {
                                     from,
                                     to,
                                 ) {
+                                    // PlayVisibilityAnimOne 26EAF4 / 26EB28..26EB44:
+                                    // +6C bit 0x20, and the immediate arm's +20C.
+                                    if actor.bound_root_node() == Some(node as usize) {
+                                        actor.root_draw_flags_6c |= 0x20;
+                                    } else {
+                                        actor.animation.applied.mark_visibility_animation(
+                                            node as usize,
+                                            play.duration <= 0.0,
+                                        );
+                                    }
                                     if play.duration <= 0.0 {
                                         let value = actor
                                             .auto_rate
@@ -4259,15 +4368,29 @@ impl World {
     }
 
     pub(super) fn apply_head_look(&mut self, id: ActorId, command: &HeadLookCommand) {
+        // CCharacterOption::SetTargetCharacter with character 0 (29D2D8) and
+        // SetTargetMapObject with a null name (29D190) degrade to
+        // SetHeadAngle(0, 0, 1).
         let degrade = match &command.request {
             HeadLookRequest::Capture {
                 target: LookTarget::Character { character, .. },
                 ..
             } => *character == 0,
+            HeadLookRequest::Capture {
+                target: LookTarget::MapObject { name, .. },
+                ..
+            } => name.is_none(),
             _ => false,
         };
         if let Some(actor) = self.actors.get_mut(id) {
             if degrade {
+                // Command_2d stored +0x28/+0x2C before the setter (2D1F68..2D1F94).
+                if let Some(pitch) = command.pitch_offset {
+                    actor.head_look.offsets[0] = pitch;
+                }
+                if let Some(yaw) = command.yaw_offset {
+                    actor.head_look.offsets[1] = yaw;
+                }
                 actor.head_look.set_head_angle(0.0, 0.0, 1);
             } else {
                 actor.head_look.apply(command);

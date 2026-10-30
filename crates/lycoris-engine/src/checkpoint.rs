@@ -148,6 +148,10 @@ pub struct WorldState {
     /// Pad policy progress and the last decision mask. Held/edge and the
     /// current `run_input` are rebuilt at the next Run boundary.
     pub pad: crate::world::pad::PadState,
+    /// CRadiPad::ReadPad's stored stick words (USA 2BE1F0..2BE220); the next
+    /// ReadPad's sign-flip zeroing (2BDEE0) reads them.
+    pub warp_axis: [i16; 2],
+    pub right_stick_axis: [i16; 2],
 
     pub talk: TalkState,
 
@@ -287,6 +291,8 @@ impl WorldState {
             special_effects: world.special_effects.clone(),
             debug_text: world.debug_text.clone(),
             pad: world.pad,
+            warp_axis: world.warp_axis,
+            right_stick_axis: world.right_stick_axis,
             talk: world.talk.clone(),
             faces: world.faces.clone(),
             audio: world.audio.clone(),
@@ -414,6 +420,8 @@ impl WorldState {
         world.special_effects = self.special_effects.clone();
         world.debug_text = self.debug_text.clone();
         world.pad = self.pad;
+        world.warp_axis = self.warp_axis;
+        world.right_stick_axis = self.right_stick_axis;
         world.talk = self.talk.clone();
         world.faces = self.faces.clone();
         world.audio = self.audio.clone();

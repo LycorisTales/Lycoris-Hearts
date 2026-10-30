@@ -270,6 +270,12 @@ impl SpecialEffectCollection {
                     }
                 }
             }
+            0x38 => {
+                // 2E1D30 tests only group9: AutoCureHP2 is created with
+                // Init2E5170's flag220-clear FLT_MAX (2E51A4), gets no BtlStart
+                // (2E45C8..2E45D8), and Run2E86F0 returns 1 outside battle,
+                // so its base Finish2E4770 leaves no field writer behind.
+            }
             _ => return Err(fail("writer is unowned here")),
         }
         // 2E43E8..2E4474: group9 aborts the dispatched low in 0/1/9/B.

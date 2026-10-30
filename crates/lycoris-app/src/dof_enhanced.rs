@@ -196,16 +196,10 @@ fn lens(
 pub(crate) struct EnhancedPass {
     uniform: wgpu::Buffer,
     prefiltered: wgpu::TextureView,
-    tiles: wgpu::TextureView,
-    tile_ping: wgpu::TextureView,
-    dilated: wgpu::TextureView,
     background: wgpu::TextureView,
     foreground: wgpu::TextureView,
     groups: Groups,
     prefilter_pipeline: wgpu::RenderPipeline,
-    tile_pipeline: wgpu::RenderPipeline,
-    dilate_h_pipeline: wgpu::RenderPipeline,
-    dilate_v_pipeline: wgpu::RenderPipeline,
     gather_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
     composite_msaa_pipeline: Option<wgpu::RenderPipeline>,
@@ -216,9 +210,6 @@ pub(crate) struct EnhancedPass {
 
 struct Groups {
     prefilter: wgpu::BindGroup,
-    tile: wgpu::BindGroup,
-    dilate_h: wgpu::BindGroup,
-    dilate_v: wgpu::BindGroup,
     gather: wgpu::BindGroup,
     composite: wgpu::BindGroup,
 }
@@ -249,7 +240,6 @@ impl EnhancedPass {
             ),
         });
         let half = (width.div_ceil(2).max(1), height.div_ceil(2).max(1));
-        let tile_grid = (half.0.div_ceil(TILE).max(1), half.1.div_ceil(TILE).max(1));
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let make = |label, (w, h): (u32, u32)| {
             device
@@ -272,9 +262,6 @@ impl EnhancedPass {
         let prefiltered = make("enhanced dof prefilter", half);
         let background = make("enhanced dof background", half);
         let foreground = make("enhanced dof foreground", half);
-        let tiles = make("enhanced dof tiles", tile_grid);
-        let tile_ping = make("enhanced dof tile ping", tile_grid);
-        let dilated = make("enhanced dof dilated tiles", tile_grid);
         let placeholder = make("enhanced dof placeholder", (1, 1));
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("enhanced dof lens"),
@@ -370,10 +357,7 @@ impl EnhancedPass {
         };
         let groups = Groups {
             prefilter: group("enhanced dof prefilter", &placeholder, &placeholder),
-            tile: group("enhanced dof tile max", &prefiltered, &placeholder),
-            dilate_h: group("enhanced dof dilate h", &tiles, &placeholder),
-            dilate_v: group("enhanced dof dilate v", &tile_ping, &placeholder),
-            gather: group("enhanced dof gather", &prefiltered, &dilated),
+            gather: group("enhanced dof gather", &prefiltered, &placeholder),
             composite: group("enhanced dof composite", &background, &foreground),
         };
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -419,9 +403,6 @@ impl EnhancedPass {
         })];
         Self {
             prefilter_pipeline: pipeline("enhanced dof prefilter", "prefilter", &work, 1),
-            tile_pipeline: pipeline("enhanced dof tile max", "tile_max", &work, 1),
-            dilate_h_pipeline: pipeline("enhanced dof dilate h", "dilate_h", &work, 1),
-            dilate_v_pipeline: pipeline("enhanced dof dilate v", "dilate_v", &work, 1),
             gather_pipeline: pipeline(
                 "enhanced dof gather",
                 "gather",
@@ -439,9 +420,6 @@ impl EnhancedPass {
             }),
             uniform,
             prefiltered,
-            tiles,
-            tile_ping,
-            dilated,
             background,
             foreground,
             groups,
@@ -514,27 +492,6 @@ impl EnhancedPass {
             &self.prefilter_pipeline,
             &self.groups.prefilter,
             half,
-        );
-        draw(
-            "enhanced dof tile max",
-            &[&self.tiles],
-            &self.tile_pipeline,
-            &self.groups.tile,
-            tiles,
-        );
-        draw(
-            "enhanced dof dilate h",
-            &[&self.tile_ping],
-            &self.dilate_h_pipeline,
-            &self.groups.dilate_h,
-            tiles,
-        );
-        draw(
-            "enhanced dof dilate v",
-            &[&self.dilated],
-            &self.dilate_v_pipeline,
-            &self.groups.dilate_v,
-            tiles,
         );
         draw(
             "enhanced dof gather",

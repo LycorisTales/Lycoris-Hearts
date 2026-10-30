@@ -44,6 +44,23 @@ fn authored_record_order_and_script_branch_keep_destination_staging() -> io::Res
     Ok(())
 }
 #[test]
+fn failed_candidate_then_other_exit_row_ends_the_scan() -> io::Result<()> {
+    // USA 387410/387420: other-exit rows are skipped only until a candidate fails.
+    let other = ExitRecord {
+        exit_id: 2,
+        ..record(0, 0)
+    };
+    let pass = |check: ExitCondition| Ok::<_, io::Error>(check.id == 0);
+    let rows = [other, record(0, 0x81), other, record(0, 0)];
+    assert_eq!(select_exit(&rows, contact(1), pass)?, None);
+    let rows = [other, record(0, 0x81), record(0, 0)];
+    assert_eq!(
+        select_exit(&rows, contact(1), pass)?.map(|exit| exit.record_index),
+        Some(2)
+    );
+    Ok(())
+}
+#[test]
 fn disk_record_decode_preserves_conditions_and_packed_entrance() -> io::Result<()> {
     let mut bytes = vec![0; 0x80 + EXIT_RECORD_BYTES];
     bytes[..4].copy_from_slice(b"RBAD");

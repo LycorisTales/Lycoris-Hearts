@@ -30,9 +30,10 @@ fn form_world(trailing: bool, effect: u16) -> io::Result<World> {
         equipment_owned: true,
         ..Default::default()
     };
-    effects.execute_equipment_effect(&mut ready.state, 45, 0x2082, 0)?;
+    let host = &mut crate::world::equipment_effects::FieldEffectHost::default();
+    effects.execute_equipment_effect(&mut ready.state, 45, 0x2082, 0, host)?;
     if trailing {
-        effects.execute_equipment_effect(&mut ready.state, 45, 0x5001, 0)?;
+        effects.execute_equipment_effect(&mut ready.state, 45, 0x5001, 0, host)?;
     }
     let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
     world.install_session_seed(ready.clone());
@@ -162,16 +163,45 @@ fn form_party_model_gates_transition_finish_and_checkpoint() -> io::Result<()> {
 }
 
 #[test]
-fn form_failed_equipment_callback_rolls_back_model_name_inventory_and_owner() -> io::Result<()> {
-    let mut world = form_world(false, 0x20ff)?;
-    let state = world.session_seed.as_ref().unwrap().state.clone();
-    let effects = world.special_effects.clone();
-    assert!(
-        world
-            .apply_person_form_effect(&mut super::super::NoAssets, 45, 1)
-            .is_err()
-    );
-    assert_eq!(world.session_seed.as_ref().unwrap().state, state);
-    assert_eq!(world.special_effects, effects);
+fn form_equipment_callback_grows_by_the_shared_random() -> io::Result<()> {
+    // Item 383's 0x9034 reaches grow row 2E16A0 inside the form; it draws
+    // Random(open stats) from the one global table (2E1808), in 2C/2E/2F/30
+    // order, like a script's D5.
+    let mut world = form_world(false, 0x9034)?;
+    let mut random = crate::rng::EngineRandom::from_seed(7);
+    let mut expected = random.clone();
+    let pick = expected.draw_modulo(4) as usize;
+    world.apply_person_form_effect(&mut super::super::NoAssets, 45, 1, Some(&mut random))?;
+    assert_eq!(random, expected);
+    let p = world
+        .session_seed
+        .as_ref()
+        .unwrap()
+        .state
+        .people
+        .get(45)
+        .unwrap();
+    assert_eq!(p.armor_model(), 1);
+    let stats =
+        [0x14, 0x18, 0x1c, 0x20].map(|o| i16::from_le_bytes([p.prefix()[o], p.prefix()[o + 1]]));
+    assert_eq!(stats[pick], 999);
+    assert_eq!(stats.iter().filter(|&&stat| stat == 999).count(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_item_form_value_transforms_person_45() -> io::Result<()> {
+    // 2DFA70 on another character's item: value 1 is 2E4020 on literal 45.
+    let world = form_world(false, 0x201c)?;
+    let mut state = world.session_seed.as_ref().unwrap().state.clone();
+    let mut effects = world.special_effects.clone().unwrap();
+    let mut assets = super::super::NoAssets;
+    let mut random = crate::rng::EngineRandom::from_seed(3);
+    let mut host = world.field_effect_host(&mut assets, Some(&mut random));
+    effects.execute_equipment_effect(&mut state, 1, 0x2082, 1, &mut host)?;
+    assert_eq!(host.written_form(), Some(1));
+    let p = state.people.get(45).unwrap();
+    assert_eq!(p.armor_model(), 1);
+    assert!(p.inventory.first[0].equipped());
     Ok(())
 }

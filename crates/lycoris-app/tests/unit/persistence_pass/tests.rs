@@ -7,7 +7,7 @@ fn descriptor_preserves_native_or_alpha_and_signed_offsets() {
     state.layer_rgba[0] = 0x8080_8080;
     state.layer_offsets[0] = [(-1.25f32).to_bits(), 2.5f32.to_bits()];
     let bytes = parameter_bytes(state.compile(false, 0x61).unwrap(), [31, 55, 1152, 832]);
-    assert_eq!(bytes.len(), 208);
+    assert_eq!(bytes.len(), 240);
     let word =
         |index: usize| u32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap());
     assert_eq!(word(0), 1);

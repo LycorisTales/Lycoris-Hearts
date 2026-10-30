@@ -807,7 +807,8 @@ fn collect(
             let Ok(decoded) = crate::commands::flow::command_06(command) else {
                 return;
             };
-            if decoded.id < 0 {
+            // USA Run 2C57DC queues nothing for a literal zero id.
+            if decoded.id == 0 {
                 *current_file = None;
                 return;
             }
@@ -1088,6 +1089,52 @@ impl ActorPresentation {
 pub struct NodeVisibilityPresentation {
     pub node: u32,
     pub value: f32,
+    /// `None` for a gated row (Run 219160 hides it below 0.5). `Some` for an
+    /// ungated object CSsfHandler2::SetVisibility 312B04/312838 wrote: its
+    /// sticky `+0x6C` bit 0x40, while `value` is the `+0x200` its gated
+    /// children still inherit.
+    pub hidden_6c_40: Option<bool>,
+}
+
+/// An actor's visibility rows: the auto-rate visibility channels (gated),
+/// then each ungated object holding a forced `+0x6C` bit 0x40.
+fn node_visibility_rows(actor: &crate::actors::Actor) -> Vec<NodeVisibilityPresentation> {
+    let fields = |node: u32| actor.animation.applied.object_fields(node as usize);
+    let channels = actor.auto_rate.node_visibilities();
+    let mut rows = channels
+        .iter()
+        .map(|channel| NodeVisibilityPresentation {
+            node: channel.node,
+            value: fields(channel.node)
+                .and_then(|fields| fields.visibility_200)
+                .unwrap_or(channel.value),
+            hidden_6c_40: None,
+        })
+        .collect::<Vec<_>>();
+    let nodes = actor
+        .animation
+        .colours
+        .as_ref()
+        .map_or(0, |model| model.layout.nodes.len());
+    for node in 0..nodes as u32 {
+        let Some(values) = fields(node) else {
+            continue;
+        };
+        let (Some(hidden), Some(value)) = (values.hidden_6c_40, values.visibility_200) else {
+            continue;
+        };
+        if values.visibility_gate_6c == Some(true)
+            || channels.iter().any(|channel| channel.node == node)
+        {
+            continue;
+        }
+        rows.push(NodeVisibilityPresentation {
+            node,
+            value,
+            hidden_6c_40: Some(hidden),
+        });
+    }
+    rows
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1712,6 +1759,13 @@ pub struct MapPresentation {
     /// Whether the event still owns the colour; a released animation leaves
     /// its last word installed only until a map day channel writes again.
     pub environment_colour_animation_active: bool,
+    /// The active camera's FOGCOL and fog rates as SetValue types 82-88
+    /// stored them, around this Run's SetWldFog.
+    pub camera_fog: crate::camera_runtime::CameraFogStores,
+    /// gpLightManager's sky +0x370 and ground +0x380 as SetValue types
+    /// 332-335 stored them (228F10, 228FF0) since the tree installed its
+    /// hemisphere; `None` leaves the tree's.
+    pub hemisphere: [Option<[f32; 3]>; 2],
     /// ObjectManager +0x4470/+0x4474 (CLightGlare/CLightFlare) +0xA0..+0xAF.
     pub light_filters: crate::world::background_environment::LightSnapshot,
     pub visibility: crate::background::BackgroundVisibility,
@@ -2119,6 +2173,9 @@ impl TickSnapshot {
                 for visibility in &actor.node_visibility {
                     word(visibility.node);
                     word(visibility.value.to_bits());
+                    if let Some(hidden) = visibility.hidden_6c_40 {
+                        word(0x6c40_0000 | u32::from(hidden));
+                    }
                 }
             }
             word(u32::from(actor.data_attached));
@@ -2545,7 +2602,27 @@ impl TickSnapshot {
             word(self.map.environment_colour.unwrap_or(0));
             word(u32::from(self.map.environment_colour_animation_active));
         }
+        if self.map.camera_fog != Default::default() {
+            word(0x4647_5354);
+            self.map.camera_fog.fold_digest(&mut word);
+        }
+        for (tag, colour) in [0x4845_4d49u32, 0x4845_4d4a]
+            .into_iter()
+            .zip(self.map.hemisphere)
+        {
+            if let Some(colour) = colour {
+                word(tag);
+                for lane in colour {
+                    word(lane.to_bits());
+                }
+            }
+        }
         word(self.map.visibility.display(0).map_or(2, u32::from));
+        // ChangeBgZone's slot-0 zone (273DB8), ordered against that display.
+        if let Some((zone, after_display)) = self.map.visibility.zone_state(0) {
+            word(0x5a4f_4e45);
+            word(u32::from(zone) | (u32::from(after_display) << 8));
+        }
 
         if self.map.colour_rate != [1.0; 4] {
             for lane in self.map.colour_rate {
@@ -2735,6 +2812,9 @@ impl TickSnapshot {
                 for visibility in &actor.node_visibility {
                     word(visibility.node);
                     word(visibility.value.to_bits());
+                    if let Some(hidden) = visibility.hidden_6c_40 {
+                        word(0x6c40_0000 | u32::from(hidden));
+                    }
                 }
                 for byte in actor.pack.content_digest.bytes() {
                     word(u32::from(byte));
@@ -3019,6 +3099,18 @@ pub struct ReplayBoundary {
     pub title_after_reset: Option<bool>,
     /// Native retained-title EE manager fields observed before this Sync.
     pub title_sound_observation: Option<crate::world::audio::TitleSoundObservation>,
+    /// A live Audio Language change, in effect from this Run on.
+    pub primary_voice_source: Option<VoiceSourceSwitch>,
+    /// Speaker Settings: the four config+854 angles' bits from this Run on.
+    pub speaker_angles: Option<[u32; 4]>,
+}
+
+/// The primary spoken-audio source a live Audio Language change selects;
+/// `None` returns speech to the game's own source. Voice lengths time native
+/// page waits, so the switch is a recorded host boundary like Dialogue Mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceSourceSwitch {
+    pub path: Option<std::path::PathBuf>,
 }
 
 /// Portable deterministic inputs needed to reconstruct a running session from
@@ -3099,6 +3191,11 @@ pub struct PlaybackSession {
     pending_battle_capture: Option<u64>,
     pending_wide_display: Option<bool>,
     pending_dialogue_mode: Option<crate::game_state::DialogueMode>,
+    pending_primary_voice_source: Option<VoiceSourceSwitch>,
+    pending_speaker_angles: Option<[u32; 4]>,
+    /// The spoken-audio source attached before the first Run, which every
+    /// recorded switch is relative to when a seek restores an earlier tick.
+    initial_primary_voice_source: Option<std::path::PathBuf>,
     pending_sound_output: Option<u8>,
     pending_battle_camera_homing: Option<bool>,
     pending_settings_completion: Option<crate::world::game_mode::CampSettingsCompletion>,
@@ -3321,16 +3418,19 @@ impl PlaybackSession {
         if let Some(seed) = seed {
             world.install_session_seed(seed);
             world.sync_session_seed(&interpreter.flags, interpreter.values.global);
-            world.initialize_fresh_equipment_effects(assets.as_mut())?;
+            world.initialize_fresh_equipment_effects(assets.as_mut(), &mut interpreter.random)?;
             interpreter.values.global[52] =
                 world.session_seed.as_ref().unwrap().state.global_values[52];
-            interpreter.flags.set(
-                914,
-                world.session_seed.as_ref().unwrap().state.flags.get(914),
-            );
+            for flag in crate::world::special_effects::field_effect_flags() {
+                interpreter.flags.set(
+                    flag,
+                    world.session_seed.as_ref().unwrap().state.flags.get(flag),
+                );
+            }
         }
         world.event_file = Some(prepared.entry.file);
         world.script_files.seed(world.event_file);
+        let initial_primary_voice_source = assets.primary_voice_source();
         let mut session = Self {
             options_rate: rate,
             generation: SessionGeneration(1),
@@ -3363,6 +3463,9 @@ impl PlaybackSession {
             pending_battle_capture: None,
             pending_wide_display: None,
             pending_dialogue_mode: None,
+            pending_primary_voice_source: None,
+            pending_speaker_angles: None,
+            initial_primary_voice_source,
             pending_sound_output: None,
             pending_battle_camera_homing: None,
             pending_settings_completion: None,
@@ -3501,14 +3604,13 @@ impl PlaybackSession {
         }
 
         if title_map.is_none() && !field_active {
-            let seeded_event =
-                session.prepared.entry.mode == 1 && session.world.session_seed.is_some();
             let Self { world, assets, .. } = &mut session;
-            if seeded_event {
-                // The app's isolated mode1 route also owns the ordinary
-                // source-qualified display before its first script command.
-                world.install_source_visual_main_loop(assets.as_ref())?;
-            }
+            // MainLoop2B5A40 builds CPersistence and InitializeDB2B5B00 the
+            // DB dimensions before any task runs a script, so every isolated
+            // route, seeded or not, owns the ordinary source-qualified display
+            // (Command68's CPersistence, Command67's BattleIn, USA2D7FB0)
+            // before its first script command.
+            world.install_source_visual_main_loop(assets.as_ref())?;
             world.hero_loading(assets.as_mut())?;
         }
         if title_map.is_none() && !field_active {
@@ -4071,7 +4173,13 @@ impl PlaybackSession {
     }
     /// Install source-qualified ordinary virtual video before the first Run.
     /// It changes no pad, audio, timer or physical host cadence input.
-    pub fn configure_native_visual(&mut self, identity: [u8; 32]) -> io::Result<()> {
+    /// `progressive` is the game's own progressive-scan mode
+    /// (SetProgressive124150); otherwise interlaced 224-line fields.
+    pub fn configure_native_visual(
+        &mut self,
+        identity: [u8; 32],
+        progressive: bool,
+    ) -> io::Result<()> {
         self.resolve_deferred_digest();
         if self.interpreter.tick() != 0 {
             return Err(io::Error::new(
@@ -4080,6 +4188,9 @@ impl PlaybackSession {
             ));
         }
         self.world.global_visual.install_virtual_gs(identity)?;
+        if progressive {
+            self.world.global_visual.set_progressive_pre_run()?;
+        }
         self.refresh_initial_checkpoint();
         Ok(())
     }
@@ -4457,6 +4568,54 @@ impl PlaybackSession {
         self.pending_dialogue_mode = Some(mode);
     }
 
+    /// A live Audio Language change: the next Run boundary records it and
+    /// switches the spoken-audio source whose voice lengths time page waits.
+    pub fn set_primary_voice_source(&mut self, path: Option<std::path::PathBuf>) {
+        self.pending_primary_voice_source = Some(VoiceSourceSwitch { path });
+    }
+
+    /// Speaker Settings: journaled at the next Run boundary like the output
+    /// mode, since positional volumes are part of the replayed state.
+    pub fn set_speaker_angles(&mut self, angles: [f32; 4]) {
+        self.pending_speaker_angles = Some(angles.map(f32::to_bits));
+    }
+
+    /// The host's Speaker Settings before the first Run, like the output mode.
+    pub fn configure_entry_speaker_angles(&mut self, angles: [f32; 4]) -> io::Result<()> {
+        self.resolve_deferred_digest();
+        if self.interpreter.tick() != 0
+            || self.transcript_replay
+            || self.silent
+            || matches!(self.state, SessionState::Closed | SessionState::Failed)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "entry speaker angles require a fresh playback session",
+            ));
+        }
+        self.world.set_speaker_angles(angles);
+        self.refresh_initial_checkpoint();
+        Ok(())
+    }
+
+    /// The source recorded switches select at `tick`, or the launch source.
+    fn primary_voice_source_at(&self, tick: u64) -> Option<std::path::PathBuf> {
+        self.movie_boundaries
+            .iter()
+            .rev()
+            .find(|record| record.tick <= tick && record.primary_voice_source.is_some())
+            .and_then(|record| record.primary_voice_source.clone())
+            .map_or_else(
+                || self.initial_primary_voice_source.clone(),
+                |switch| switch.path,
+            )
+    }
+
+    fn sync_primary_voice_source(&mut self, tick: u64) -> io::Result<()> {
+        let path = self.primary_voice_source_at(tick);
+        self.assets.set_primary_voice_source(path.as_deref())
+    }
+
     /// The native config menu records output changes at Sync. Csm applies
     /// them on its next credited wake, including already keyed voices.
     pub fn set_sound_output(&mut self, mode: u8) {
@@ -4494,7 +4653,15 @@ impl PlaybackSession {
                 "entry sound output requires a native option and a fresh playback session",
             ));
         }
-        self.world.set_sound_output(mode)?;
+        // A seeded session's Sound phase sends its saved choice each Run
+        // (run_native_bgm_sound), so Run 1 issues SetOutput on its own
+        // boundary. Sending it here would stamp a ledger operation at tick 0,
+        // which belongs to no Run, and Run 1's commit refuses it.
+        if let Some(seed) = self.world.session_seed.as_mut() {
+            seed.state.config.set_sound_output(mode);
+        } else {
+            self.world.set_sound_output(mode)?;
+        }
         self.refresh_initial_checkpoint();
         Ok(())
     }
@@ -4610,6 +4777,8 @@ impl PlaybackSession {
         self.pending_battle_capture = None;
         self.pending_wide_display = None;
         self.pending_dialogue_mode = None;
+        self.pending_primary_voice_source = None;
+        self.pending_speaker_angles = None;
         self.pending_sound_output = None;
         self.pending_battle_camera_homing = None;
         self.pending_settings_completion = None;
@@ -4737,6 +4906,8 @@ impl PlaybackSession {
             self.pending_battle_capture,
             self.pending_wide_display,
             self.pending_dialogue_mode,
+            self.pending_primary_voice_source.clone(),
+            self.pending_speaker_angles,
             self.pending_sound_output,
             self.pending_battle_camera_homing,
             self.pending_settings_completion,
@@ -4766,6 +4937,8 @@ impl PlaybackSession {
             || self.pending_battle_capture.is_some()
             || self.pending_wide_display.is_some()
             || self.pending_dialogue_mode.is_some()
+            || self.pending_primary_voice_source.is_some()
+            || self.pending_speaker_angles.is_some()
             || self.pending_sound_output.is_some()
             || self.pending_battle_camera_homing.is_some()
             || self.pending_settings_completion.is_some()
@@ -4818,6 +4991,8 @@ impl PlaybackSession {
                     self.pending_battle_capture,
                     self.pending_wide_display,
                     self.pending_dialogue_mode,
+                    self.pending_primary_voice_source,
+                    self.pending_speaker_angles,
                     self.pending_sound_output,
                     self.pending_battle_camera_homing,
                     self.pending_settings_completion,
@@ -4842,6 +5017,7 @@ impl PlaybackSession {
                 self.map_readiness = map_readiness;
                 self.map_readiness_tip = map_readiness_tip;
                 self.pending_map_loads = pending_maps;
+                self.sync_primary_voice_source(self.tick().0)?;
                 if let Some(checkpoints) = checkpoints {
                     self.checkpoints = checkpoints;
                 }
@@ -4885,6 +5061,10 @@ impl PlaybackSession {
         match phase {
             RunPhase::BattleScene => {
                 self.world.run_title_mode()?;
+                // GameModeChangeProc USA2C45C0 dispatches an admitted field
+                // mode 1 to GameModeChangeProc_Field 2C42C0 in the Scene Run.
+                self.world
+                    .run_field_mode(self.assets.as_mut(), &mut self.interpreter)?;
                 if !self.world.native_reset_active() {
                     self.world.run_battle_scene(
                         self.assets.as_mut(),
@@ -4904,7 +5084,9 @@ impl PlaybackSession {
                 )?;
                 if let Some(seed) = self.world.session_seed.as_ref() {
                     self.interpreter.values.global[52] = seed.state.global_values[52];
-                    self.interpreter.flags.set(914, seed.state.flags.get(914));
+                    for flag in crate::world::special_effects::field_effect_flags() {
+                        self.interpreter.flags.set(flag, seed.state.flags.get(flag));
+                    }
                 }
             }
             RunPhase::Background => {
@@ -4958,7 +5140,12 @@ impl PlaybackSession {
                         interpreter,
                         ..
                     } = self;
-                    if session_field && !world.battle.active() {
+                    // The person submanager takes part in the actor phase
+                    // from CGame Step0's EnablePersonManager(true) (384FAC)
+                    // until its TaskEnd's EnablePersonManager(false) (385550);
+                    // World::field_active spans exactly that, whichever
+                    // route started the session.
+                    if world.field_active && !world.battle.active() {
                         // Derive script ownership before the actor manager consumes it.
                         world.refresh_person_script_ownership(interpreter);
                         world.sync_session_seed(&interpreter.flags, interpreter.values.global);
@@ -5041,10 +5228,14 @@ impl PlaybackSession {
                     // USA GameTaskWatcher2B5174..5190 inserts CGame after
                     // SceneAfter. In particular, Collision's map script gets
                     // the Circle edge before CheckAround can start an NPC.
+                    // A released field row has left the task list (CTask::
+                    // Remove, ReleaseProcessTaskNum USA2B44E4).
+                    let field_removed = world.field_task_removed();
                     if (session_field || world.field_active)
                         && !world.battle.active()
                         && !world.native_reset_active()
                         && !field_starting
+                        && !field_removed
                     {
                         #[cfg(feature = "step2-debug")]
                         world.poll_debug_map_change();
@@ -5067,7 +5258,9 @@ impl PlaybackSession {
                         && !field_starting
                     {
                         let hero = u32::from(world.policy.current_character);
-                        if let Some(player) = world.actors.find_any_variant(hero) {
+                        if let Some(player) = world.actors.find_any_variant(hero)
+                            && !field_removed
+                        {
                             world.run_field_transition(
                                 assets.as_mut(),
                                 player,
@@ -5394,7 +5587,9 @@ impl PlaybackSession {
                 .windows
                 .set_overlay_running(crate::message::window::Overlay::BattleEnd, true);
         }
-        if self.world.battle.runtime.is_some()
+        // GameModeChangeProc_Field USA2C4378's SetProcessTask(2,3) also asks
+        // for the field source when no field row was live.
+        if (self.world.battle.runtime.is_some() || self.world.game_mode.pending == 1)
             && self
                 .world
                 .application
@@ -5468,6 +5663,8 @@ impl PlaybackSession {
         // has succeeded. A transient IO retry cannot lose an admission.
         self.prepare_and_stage_bgm_run()?;
         self.commit_map_readiness(map_admissions)?;
+        // The previous Run's published list was painted (USA208B48).
+        self.world.global_visual.finish_persistence_painting();
         if self.world.global_visual.source_qualified_aa() {
             // Host source preparation can fail before a Run. Commit the
             // early native header only once those admissions succeed, still
@@ -5561,6 +5758,8 @@ impl PlaybackSession {
                             && self.pending_battle_capture.is_none()
                             && self.pending_wide_display.is_none()
                             && self.pending_dialogue_mode.is_none()
+                            && self.pending_primary_voice_source.is_none()
+                            && self.pending_speaker_angles.is_none()
                             && self.pending_sound_output.is_none()
                             && self.pending_battle_camera_homing.is_none()
                             && self.pending_settings_completion.is_none()
@@ -5584,6 +5783,8 @@ impl PlaybackSession {
                         let battle_capture = self.pending_battle_capture.take();
                         let wide_display = self.pending_wide_display.take();
                         let dialogue_mode = self.pending_dialogue_mode.take();
+                        let primary_voice_source = self.pending_primary_voice_source.take();
+                        let speaker_angles = self.pending_speaker_angles.take();
                         let sound_output = self.pending_sound_output.take();
                         let battle_camera_homing = self.pending_battle_camera_homing.take();
                         let settings_completion = self.pending_settings_completion.take();
@@ -5598,6 +5799,8 @@ impl PlaybackSession {
                             || battle_capture.is_some()
                             || wide_display.is_some()
                             || dialogue_mode.is_some()
+                            || primary_voice_source.is_some()
+                            || speaker_angles.is_some()
                             || sound_output.is_some()
                             || battle_camera_homing.is_some()
                             || settings_completion.is_some()
@@ -5630,6 +5833,8 @@ impl PlaybackSession {
                                 settings_completion,
                                 window_inputs,
                                 save_load_events,
+                                primary_voice_source,
+                                speaker_angles,
                                 prepare_normal_save: false,
                                 native_save: None,
                                 title_after_reset,
@@ -5665,6 +5870,17 @@ impl PlaybackSession {
                     }
                     if let Some(mode) = boundary.as_ref().and_then(|record| record.dialogue_mode) {
                         self.world.set_dialogue_mode(mode);
+                    }
+                    if let Some(angles) = boundary.as_ref().and_then(|record| record.speaker_angles)
+                    {
+                        self.world.set_speaker_angles(angles.map(f32::from_bits));
+                    }
+                    if let Some(switch) = boundary
+                        .as_ref()
+                        .and_then(|record| record.primary_voice_source.as_ref())
+                    {
+                        self.assets
+                            .set_primary_voice_source(switch.path.as_deref())?;
                     }
                     if let Some(mode) = boundary.as_ref().and_then(|record| record.sound_output) {
                         self.world.set_sound_output(mode)?;
@@ -5757,31 +5973,26 @@ impl PlaybackSession {
                             .find(|record| record.tick <= boundary_tick && record.pad.is_some())
                             .and_then(|record| record.pad.map(|pad| (pad, record.tick, 0)))
                     };
-                    if let Some((mut pad, pad_tick, replay_previous_directions)) = replay_pad {
+                    if let Some((mut pad, pad_tick, _)) = replay_pad {
                         if pad_tick != boundary_tick {
                             pad.pressed = 0;
                             pad.released = 0;
                         }
+                        // CRadiPad::ReadPad USA2BDEE0..2BDF20 compares this
+                        // sample with the words the previous Run stored
+                        // (Radi+0x52C..+0x538, held here as warp/right axes).
+                        let [lx, ly] = self.world.warp_axis.map(i32::from);
+                        let [rx, ry] = self.world.right_stick_axis.map(i32::from);
+                        pad.zero_sign_flips([lx, ly, rx, ry]);
                         self.field_pad = pad;
                         let directions = pad.native_direction_bits();
-                        let previous_directions = if self.transcript_replay {
-                            replay_previous_directions
-                        } else {
-                            self.movie_boundaries
-                                .iter()
-                                .rev()
-                                .find(|previous| {
-                                    previous.tick < boundary_tick && previous.pad.is_some()
-                                })
-                                .and_then(|previous| previous.pad)
-                                .map_or(0, crate::pad::Ps2PadState::native_direction_bits)
-                        };
-                        let pressed = pad.pressed
-                            | if pad_tick == boundary_tick {
-                                directions & !previous_directions
-                            } else {
-                                0
-                            };
+                        // ReadPad's edge word (2BE244..2BE260) is held & !the
+                        // previous Run's held, which carried that Run's stick
+                        // directions (2BE180..2BE188).
+                        let previous_directions = crate::pad::Ps2PadState::direction_bits_of(
+                            self.world.warp_axis.map(f32::from),
+                        );
+                        let pressed = pad.pressed | (directions & !previous_directions);
                         self.world.pad.held |= pad.held | directions;
                         self.world.pad.edge |= pressed;
                         let window_repeat = self
@@ -5821,6 +6032,10 @@ impl PlaybackSession {
                     self.world.warp_axis = self
                         .field_pad
                         .native_stick_position()
+                        .map(|axis| axis as i16);
+                    self.world.right_stick_axis = self
+                        .field_pad
+                        .native_right_stick_position()
                         .map(|axis| axis as i16);
                     self.world.run_pause_watcher(sync);
                     #[cfg(feature = "step2-debug")]
@@ -5924,8 +6139,10 @@ impl PlaybackSession {
                         if let Some(seed) = self.world.session_seed.as_mut() {
                             seed.state
                                 .set_hero_speed_setting(self.interpreter.values.global[52] as i32);
-                            seed.state
-                                .set_config_event_flag(914, self.interpreter.flags.get(914));
+                            for flag in crate::world::special_effects::field_effect_flags() {
+                                seed.state
+                                    .set_config_event_flag(flag, self.interpreter.flags.get(flag));
+                            }
                         }
                         self.world.commit_camp_equipment_with_scripts(
                             self.assets.as_mut(),
@@ -5933,7 +6150,9 @@ impl PlaybackSession {
                         )?;
                         if let Some(seed) = self.world.session_seed.as_ref() {
                             self.interpreter.values.global[52] = seed.state.global_values[52];
-                            self.interpreter.flags.set(914, seed.state.flags.get(914));
+                            for flag in crate::world::special_effects::field_effect_flags() {
+                                self.interpreter.flags.set(flag, seed.state.flags.get(flag));
+                            }
                         }
                         self.world
                             .advance_world_clock_gated(sync, &self.interpreter.flags);
@@ -6043,6 +6262,8 @@ impl PlaybackSession {
                                     && record.battle_capture.is_none()
                                     && record.wide_display.is_none()
                                     && record.dialogue_mode.is_none()
+                                    && record.primary_voice_source.is_none()
+                                    && record.speaker_angles.is_none()
                                     && record.sound_output.is_none()
                                     && record.battle_camera_homing.is_none()
                                     && record.settings_completion.is_none()
@@ -6308,6 +6529,8 @@ impl PlaybackSession {
                     && self.pending_battle_capture.is_none()
                     && self.pending_wide_display.is_none()
                     && self.pending_dialogue_mode.is_none()
+                    && self.pending_primary_voice_source.is_none()
+                    && self.pending_speaker_angles.is_none()
                     && self.pending_sound_output.is_none()
                     && self.pending_battle_camera_homing.is_none()
                     && self.pending_settings_completion.is_none()
@@ -6589,6 +6812,12 @@ impl PlaybackSession {
                     .system
                     .fog_colour_anim()
                     .is_some(),
+                camera_fog: self.world.camera_system.system.lens().fog,
+                hemisphere: [
+                    self.world.map.environment.hemisphere_370,
+                    self.world.map.environment.hemisphere_380,
+                ]
+                .map(|colour| colour.map(|bits| bits.map(f32::from_bits))),
                 light_filters: self.world.map.environment.lights,
                 visibility: self.world.map.visibility.clone(),
                 landscape_visibility: self.world.map.landscape_visibility.clone(),
@@ -6737,6 +6966,8 @@ impl PlaybackSession {
         // boundaries own configuration until verification finishes; discard
         // launch-time pending preferences instead of applying them afterward.
         self.pending_dialogue_mode = None;
+        self.pending_primary_voice_source = None;
+        self.pending_speaker_angles = None;
         self.pending_sound_output = None;
         self.pending_battle_camera_homing = None;
         self.pending_settings_completion = None;
@@ -6827,13 +7058,23 @@ impl PlaybackSession {
         if outcome.tick.0 == target {
             outcome.digest = self.bgm_current_digest();
             if outcome.digest != expected {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "replay transcript digest mismatch at tick {target}: expected {expected}, got {}",
-                        outcome.digest
-                    ),
-                ));
+                let message = format!(
+                    "replay transcript digest mismatch at tick {target}: expected {expected}, got {}",
+                    outcome.digest
+                );
+                if self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+                }
+                // Preview: this build replays the recorded inputs to a
+                // different state, as after any engine change since the save.
+                // Continue from the state it reached and say so.
+                eprintln!("lycostate: {message}; continuing from the replayed state (preview)");
+                self.world.note(
+                    lycoris_core::Severity::Warning,
+                    "session.replay.digest_mismatch",
+                    message,
+                    None,
+                );
             }
             self.replay_target = None;
             self.accuracy_stop = self.replay_accuracy_stop.take();
@@ -6920,6 +7161,8 @@ impl PlaybackSession {
             self.pending_battle_capture,
             self.pending_wide_display,
             self.pending_dialogue_mode,
+            self.pending_primary_voice_source.clone(),
+            self.pending_speaker_angles,
             self.pending_sound_output,
             self.pending_battle_camera_homing,
             self.pending_settings_completion,
@@ -6957,6 +7200,8 @@ impl PlaybackSession {
                     self.pending_battle_capture,
                     self.pending_wide_display,
                     self.pending_dialogue_mode,
+                    self.pending_primary_voice_source,
+                    self.pending_speaker_angles,
                     self.pending_sound_output,
                     self.pending_battle_camera_homing,
                     self.pending_settings_completion,
@@ -6975,6 +7220,7 @@ impl PlaybackSession {
                 (self.map_readiness, self.map_readiness_tip) = readiness;
                 self.assets.reset_map_preparation();
                 self.assets.set_packing_files(&self.world.packing_files);
+                self.sync_primary_voice_source(self.tick().0)?;
                 self.history.retire();
                 self.history = history;
                 self.publication = PublicationCache::default();
@@ -7050,6 +7296,7 @@ impl PlaybackSession {
         }
         let from = checkpoint.tick;
         checkpoint.restore(&mut self.interpreter, &mut self.world)?;
+        self.sync_primary_voice_source(from)?;
         self.restore_bgm_checkpoint()?;
         self.assets.reset_map_preparation();
         self.world.warp_preparation_owner = None;
@@ -7072,6 +7319,8 @@ impl PlaybackSession {
         self.pending_battle_capture = None;
         self.pending_wide_display = None;
         self.pending_dialogue_mode = None;
+        self.pending_primary_voice_source = None;
+        self.pending_speaker_angles = None;
         self.pending_sound_output = None;
         self.pending_battle_camera_homing = None;
         self.pending_settings_completion = None;
@@ -7248,20 +7497,7 @@ fn presentation(
             } else {
                 actor.auto_rate.transparency_product()
             },
-            node_visibility: actor
-                .auto_rate
-                .node_visibilities()
-                .iter()
-                .map(|channel| NodeVisibilityPresentation {
-                    node: channel.node,
-                    value: actor
-                        .animation
-                        .applied
-                        .object_fields(channel.node as usize)
-                        .and_then(|fields| fields.visibility_200)
-                        .unwrap_or(channel.value),
-                })
-                .collect(),
+            node_visibility: node_visibility_rows(actor),
             data_attached: actor.data_attached,
             animation_counter: actor.anim.counter(),
             animation_blend: actor.anim.blend(),
@@ -7585,20 +7821,7 @@ fn actor_particles(world: &crate::world::World) -> Vec<ActorParticlePresentation
                     rate[3] = actor_state.auto_rate.transparency_product();
                     rate
                 },
-                node_visibility: actor_state
-                    .auto_rate
-                    .node_visibilities()
-                    .iter()
-                    .map(|channel| NodeVisibilityPresentation {
-                        node: channel.node,
-                        value: actor_state
-                            .animation
-                            .applied
-                            .object_fields(channel.node as usize)
-                            .and_then(|fields| fields.visibility_200)
-                            .unwrap_or(channel.value),
-                    })
-                    .collect(),
+                node_visibility: node_visibility_rows(actor_state),
             })
         })
         .collect()

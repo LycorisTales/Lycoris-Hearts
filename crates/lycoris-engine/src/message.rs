@@ -274,6 +274,10 @@ pub struct NameWindow {
     /// speaker's live `personal+0x2C` words once, when the command runs.
     /// `None` when this session owns no personal record for the speaker.
     pub name: Option<[u16; 16]>,
+    /// Voice Only on a voiced page (USA _CbNameWindow 2F2900..2F293C): the
+    /// plate is sent only beside a live bust-up, at y 0xB8 and with the
+    /// bust-up side flag (`param+7`) inverted.
+    pub flipped: bool,
 }
 
 /// The low-two-bit source selector of [`NameWindow::mode`].

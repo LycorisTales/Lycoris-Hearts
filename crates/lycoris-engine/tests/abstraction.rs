@@ -21,7 +21,8 @@ fn script_indirection_preserves_width_and_variant_byte_order() -> std::io::Resul
     assert_eq!(item(9899, &values)?, 9899);
     assert_eq!(item(9900, &values)?, 0xaabbccdd);
     assert_eq!(item(9909, &values)?, 0x11223344);
-    assert!(item(9910, &values).is_err());
+    // USA 2C7538: above 9909 the number is kept as the item.
+    assert_eq!(item(9910, &values)?, 9910);
     assert_eq!(
         character(
             0,
@@ -103,16 +104,17 @@ fn script_indirection_preserves_width_and_variant_byte_order() -> std::io::Resul
         )?,
         (1001, 2)
     );
-    assert!(
+    // USA 2C7A80: unused abstraction numbers resolve to character 0.
+    assert_eq!(
         character(
             9963,
-            0,
+            7,
             &defaults,
             &values,
             |_| unreachable!(),
             |_| unreachable!()
-        )
-        .is_err()
+        )?,
+        (0, 0)
     );
     Ok(())
 }

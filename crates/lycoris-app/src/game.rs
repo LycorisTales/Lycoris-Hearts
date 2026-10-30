@@ -133,16 +133,8 @@ struct Args {
     /// Explicitly replace an occupied ordinary save slot.
     #[arg(long, requires = "save_game_slot")]
     overwrite_save_game: bool,
-    /// Keep playing through behavior this port cannot finish, logging it and
-    /// showing a notice. This is the default; the flag is kept for old
-    /// launch scripts.
-    #[arg(long)]
-    accuracy_preview: bool,
-    /// Stop at the first behavior this port does not support, for accuracy
-    /// work. The default keeps playing.
-    #[arg(long, conflicts_with_all = ["accuracy_preview", "playtest"])]
-    accuracy_strict: bool,
-    /// Record accuracy issues and replay states; uses Preview for this launch.
+    /// Record accuracy issues and replay states, and show an on-screen notice
+    /// when behavior this port has not implemented is skipped.
     #[arg(long)]
     playtest: bool,
     /// Parent folder for playtest reports and their shared known-issue catalog.
@@ -366,6 +358,59 @@ fn title_initial_picture_ready(
         && !first_picture_pending
 }
 /// Bundled startup artwork is available before a game source is opened.
+/// Windowed, borderless on the current monitor, or exclusive at the
+/// monitor's own size and its highest refresh rate. Changes the window only
+/// when its mode differs.
+pub(crate) fn apply_window_mode(window: &Window, settings: &crate::game_settings::GameSettings) {
+    let current = window.fullscreen();
+    let matches = match (&current, settings.fullscreen, settings.exclusive_fullscreen) {
+        (None, false, _) => true,
+        (Some(Fullscreen::Borderless(_)), true, false) => true,
+        (Some(Fullscreen::Exclusive(_)), true, true) => true,
+        _ => false,
+    };
+    if matches {
+        return;
+    }
+    let mode = if !settings.fullscreen {
+        None
+    } else if settings.exclusive_fullscreen
+        && let Some(monitor) = window.current_monitor()
+    {
+        let size = monitor.size();
+        monitor
+            .video_modes()
+            .filter(|mode| mode.size() == size)
+            .max_by_key(|mode| (mode.refresh_rate_millihertz(), mode.bit_depth()))
+            .map_or(Some(Fullscreen::Borderless(Some(monitor))), |mode| {
+                Some(Fullscreen::Exclusive(mode))
+            })
+    } else {
+        Some(Fullscreen::Borderless(None))
+    };
+    window.set_fullscreen(mode);
+}
+/// The controller a refresh switches to: the newest one plugged in, else the
+/// first one left when the selected controller was unplugged. The first
+/// refresh keeps the saved choice when it is attached.
+fn hot_plug_target<'a>(
+    known: Option<&[String]>,
+    devices: &'a [ControllerDeviceView],
+    selected: Option<&str>,
+) -> Option<&'a ControllerDeviceView> {
+    let added = known.and_then(|known| {
+        devices
+            .iter()
+            .rev()
+            .find(|device| !known.contains(&device.id))
+    });
+    let target = added.or_else(|| {
+        selected
+            .filter(|id| !devices.iter().any(|device| device.id == *id))
+            .and_then(|_| devices.first())
+    })?;
+    (selected != Some(target.id.as_str())).then_some(target)
+}
 fn load_startup_splash() -> Result<egui::ColorImage, String> {
     let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(include_bytes!(
         "../assets/startup-splash.jpg"
@@ -455,6 +500,10 @@ struct Game {
     settings_pad: Vec<(u64, u16, [u8; 4])>,
     settings_captures: Vec<frame_surface::WindowCaptureRequest>,
     settings_scripted_held: u16,
+    /// The left stick while the speaker room is up (x right, y down).
+    settings_stick: [f32; 2],
+    /// Speaker Settings fades the BGM out and back: the Music bus scale.
+    settings_music_duck: f32,
     settings_audio_devices: Vec<String>,
     settings_audio_status: Option<String>,
     settings_output_status: Option<String>,
@@ -527,6 +576,8 @@ struct Game {
     vibration_preview: vibration::VibrationPreview,
     devices: Vec<ControllerDeviceView>,
     next_devices: Instant,
+    /// Controller ids at the last refresh; `None` before the first.
+    known_devices: Option<Vec<String>>,
     keyboard: u16,
     held_keys: Vec<String>,
     input_context: InputContext,
@@ -550,6 +601,10 @@ struct Game {
     persist_boot_source: bool,
     present_pacer: crate::AudioPresentPacer,
     ui_redraw_pending: bool,
+    /// Windows runs its own message loop while the window is dragged or
+    /// resized, so `about_to_wait` stops. Set by Moved/Resized and cleared by
+    /// the next real `about_to_wait`; meanwhile each paint drives the frame.
+    window_interacting: bool,
     next_ui_paint: Instant,
     cadence_rows: u32,
     scripted_cross: Option<(u64, u64)>,
@@ -557,7 +612,6 @@ struct Game {
     deferred_boot_picture: Vec<BootRequest>,
     field_mode: bool,
     smoke_field: bool,
-    accuracy_preview: bool,
     smoke_field_r2: bool,
     smoke_field_event: Option<(u16, u16)>,
     smoke_field_map: Option<u32>,
@@ -610,9 +664,6 @@ impl Game {
                     AspectRatio::Wide16x9
                 }
             }),
-            // A player-facing launch never stops on a gap; `--accuracy-strict`
-            // opts back into halting.
-            accuracy_preview: Some(args.accuracy_preview || args.playtest || !args.accuracy_strict),
             ..Default::default()
         });
         Self::with_settings(args, service)
@@ -667,11 +718,11 @@ impl Game {
                 .map(std::path::Path::to_path_buf)
         });
         let playback_settings = settings_service.effective().app.clone();
-        let accuracy_preview = playback_settings.accuracy_preview;
         let mut presenter = game_presenter(settings.aspect_ratio);
         presenter.set_texture_filter(playback_settings.texture_filter);
         presenter.set_texture_filtering(playback_settings.texture_filtering);
         presenter.depth_of_field_enabled = playback_settings.depth_of_field.enabled();
+        presenter.black_bars = playback_settings.black_bars;
         let settings_captures =
             args.settings_capture_dir
                 .as_ref()
@@ -731,6 +782,8 @@ impl Game {
             settings_return_verified: false,
             verification_frame_diagnostic: None,
             settings_pad: args.settings_pad,
+            settings_stick: [0.0; 2],
+            settings_music_duck: 1.0,
             settings_captures,
             settings_scripted_held: 0,
             settings_audio_devices: Vec::new(),
@@ -821,6 +874,7 @@ impl Game {
             vibration_preview: vibration::VibrationPreview::default(),
             devices: Vec::new(),
             next_devices: Instant::now(),
+            known_devices: None,
             keyboard: 0,
             held_keys: Vec::new(),
             input_context: InputContext::default(),
@@ -844,6 +898,7 @@ impl Game {
             persist_boot_source: args.smoke_frames.is_none() && args.smoke_cycles.is_none(),
             present_pacer: crate::AudioPresentPacer::default(),
             ui_redraw_pending: true,
+            window_interacting: false,
             next_ui_paint: Instant::now(),
             cadence_rows: 0,
             scripted_cross: args.cross_tick.zip(args.cross_release_tick),
@@ -851,7 +906,6 @@ impl Game {
             deferred_boot_picture: Vec::new(),
             field_mode: false,
             smoke_field: args.smoke_field,
-            accuracy_preview,
             smoke_field_r2: args.smoke_field_r2,
             smoke_field_event: args.smoke_field_event,
             smoke_field_map: args.smoke_field_map,
@@ -1292,7 +1346,6 @@ impl Game {
             None
         };
         let mut request = PlayRequest {
-            accuracy_preview: self.accuracy_preview,
             game_path: path,
             file: 990,
             script: u32::from(event),
@@ -1309,6 +1362,7 @@ impl Game {
             widescreen: self.settings.aspect_ratio == AspectRatio::Wide16x9,
             dialogue_mode: self.playback_settings.dialogue_mode,
             sound_output: self.playback_settings.audio.output_mode.native_mode(),
+            speaker_angles: Some(self.playback_settings.audio.speaker_radians()),
             world_clock_start_ticks: 0,
             ticks: None,
             witness: None,
@@ -1458,7 +1512,9 @@ impl Game {
     }
     fn pause_if_needed(&mut self) {
         let paused = self.settings_session.is_some() || self.state_io.paused();
-        if paused {
+        // Only on the way into the pause: SetConfigVibration's 10-frame
+        // PlayVibration (0x277580) keeps running inside the Config menu.
+        if paused && !self.paused {
             self.stop_motor_output(false);
         }
         if paused != self.paused {
@@ -1808,7 +1864,6 @@ impl Game {
                                 } else if let Some(path) = self.source.as_ref() {
                                     menu.attach_audio(
                                         path,
-                                        self.accuracy_preview,
                                         &audio_lane::AudioOptions::from_settings(
                                             &self.playback_settings.audio,
                                         ),
@@ -2074,9 +2129,7 @@ impl Game {
             if status.battle_transition_sequence != self.battle_notice_sequence {
                 self.battle_notice_sequence = status.battle_transition_sequence;
                 self.battle_notice_visible = status.battle_unavailable;
-                if self.accuracy_preview {
-                    preview_recovery = status.preview_field_recovery;
-                }
+                preview_recovery = status.preview_field_recovery;
             }
             if matches!(status.phase, PlaybackPhase::Completed)
                 && status.native_title_reset.is_none()
@@ -2115,7 +2168,7 @@ impl Game {
             match result {
                 Ok(save) => {
                     crate::accuracy_log::record(&format!(
-                        "{context} action=reconstruct the current field from live persistent state; abandon the unsupported interaction without a battle result; no save file is written; this is a Preview fallback"
+                        "{context} action=reconstruct the current field from live persistent state; abandon the unsupported interaction without a battle result; no save file is written; this fallback is not console behavior"
                     ));
                     self.preview_recovery_needs_control = true;
                     self.keyboard = 0;
@@ -2275,6 +2328,7 @@ impl Game {
         self.presenter
             .set_texture_filtering(self.playback_settings.texture_filtering);
         self.presenter.depth_of_field_enabled = self.playback_settings.depth_of_field.enabled();
+        self.presenter.black_bars = self.playback_settings.black_bars;
         self.presenter.display = if self.settings.aspect_ratio == AspectRatio::Wide16x9 {
             lycoris_render::view::DisplayMode::SixteenNine
         } else {
@@ -2599,7 +2653,9 @@ impl Game {
                                 rumble_device_selected,
                                 haptics_unavailable: haptics_unavailable.as_deref(),
                                 battle_camera_available,
+                                developer: crate::playback::debug_menu_enabled(),
                                 error: self.controller_error.as_deref(),
+                                stick: self.settings_stick,
                             });
                     });
                 }
@@ -2619,7 +2675,10 @@ impl Game {
                     .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 12.0))
                     .show(&ctx, |ui| { egui::Frame::popup(ui.style()).show(ui, |ui| { ui.label(message); }); });
             }
-            if self.error.is_none() {
+            // Like the console, ordinary play shows nothing when it skips
+            // behavior this port has not implemented; the accuracy log keeps
+            // the record. A `--playtest` launch also shows it on screen.
+            if self.error.is_none() && self.playtest.shows_runtime_notices() {
                 crate::accuracy_log::show_notices(&ctx, if self.state_io.message.is_some() { 72.0 } else { 12.0 });
             }
             if let Some(message) = self.playtest.status_text() {
@@ -2639,7 +2698,7 @@ impl Game {
                 });
             }
             if self.battle_notice_visible {
-                egui::Area::new(egui::Id::new("battle-unavailable")).anchor(egui::Align2::LEFT_BOTTOM,egui::vec2(12.0,-12.0)).show(&ctx,|ui|{egui::Frame::popup(ui.style()).show(ui,|ui|{ui.horizontal(|ui|{ui.label("Preview fallback: combat is unavailable. The field is reloaded without a battle result.");if ui.small_button("Dismiss").clicked(){self.battle_notice_visible=false;}});});});
+                egui::Area::new(egui::Id::new("battle-unavailable")).anchor(egui::Align2::LEFT_BOTTOM,egui::vec2(12.0,-12.0)).show(&ctx,|ui|{egui::Frame::popup(ui.style()).show(ui,|ui|{ui.horizontal(|ui|{ui.label("Combat is not available yet. The field is reloaded without a battle result.");if ui.small_button("Dismiss").clicked(){self.battle_notice_visible=false;}});});});
             }
         });
         state
@@ -2915,13 +2974,7 @@ impl Game {
             runtime.poll_presented(runtime.epoch(), tick);
             runtime.sample_presented_audio(tick);
         }
-        if state.window.fullscreen().is_some() != self.settings.fullscreen {
-            state.window.set_fullscreen(
-                self.settings
-                    .fullscreen
-                    .then_some(Fullscreen::Borderless(None)),
-            );
-        }
+        apply_window_mode(&state.window, &self.settings);
         if back_to_title {
             self.endpoint = None;
             self.boot = BootController::default();
@@ -2966,6 +3019,14 @@ impl ApplicationHandler for Game {
                 egui::TextureOptions::LINEAR,
             ));
             let requested_present_mode = crate::requested_present_mode()?;
+            let picture_samples = crate::picture_msaa_samples(self.playback_settings.anti_aliasing);
+            let msaa_samples = crate::window_msaa_samples(picture_samples);
+            // PS2 (Native) starts fresh sessions on the console draw target;
+            // restored states keep the visual mode their media names.
+            crate::playback::VisualRestoreMode::set_fresh_native(
+                self.playback_settings.resolution.size().is_none(),
+            );
+            crate::host_aa_pass::set_fxaa(self.playback_settings.anti_aliasing.fxaa());
             let window = Arc::new(
                 events
                     .create_window(
@@ -2976,13 +3037,24 @@ impl ApplicationHandler for Game {
                     )
                     .map_err(|e| e.to_string())?,
             );
+            // The viewer's LYCORIS_DX12_DXC_PATH diagnostic, honoured here too.
+            let dynamic_dxc_path =
+                crate::configured_dynamic_dxc_path().map_err(|e| e.to_string())?;
+            if let Some(path) = &dynamic_dxc_path {
+                eprintln!("game DX12 shader compiler: dynamic DXC from {path}");
+            }
             let (mut surface, selection) =
                 crate::backend_selection::select(self.backend, |backend| {
                     let mut setup =
                         WgpuSetupCreateNew::from_display_handle(events.owned_display_handle());
                     setup.instance_descriptor.backends = backend.wgpu_backends();
+                    crate::apply_dynamic_dxc_override(
+                        &mut setup.instance_descriptor,
+                        dynamic_dxc_path.as_deref(),
+                    );
                     setup.power_preference = egui_wgpu::wgpu::PowerPreference::HighPerformance;
                     crate::geometry_view::gpu_timing::configure(&mut setup);
+                    crate::msaa_support::configure(&mut setup);
 
                     if std::env::var_os("WGPU_DX12_USE_FRAME_LATENCY_WAITABLE_OBJECT").is_none() {
                         setup
@@ -3017,7 +3089,7 @@ impl ApplicationHandler for Game {
                         window.clone(),
                         surface_config,
                         RendererOptions {
-                            msaa_samples: 4,
+                            msaa_samples,
                             dithering: false,
                             ..Default::default()
                         },
@@ -3031,13 +3103,30 @@ impl ApplicationHandler for Game {
             }
             eprintln!("{}", selection.summary());
             self.present_pacer.configure(Some(surface.present_mode()))?;
+            let picture_samples = crate::msaa_support::supported_picture_samples(
+                &surface.render_state().adapter,
+                picture_samples,
+            );
+            // PS2 (Native) keeps the host size for a later live switch.
+            crate::geometry_view::set_picture_target(
+                self.playback_settings
+                    .resolution
+                    .size()
+                    .unwrap_or([1280, 720]),
+                picture_samples,
+            );
+            eprintln!(
+                "game picture: resolution={} anti_aliasing={} picture_samples={picture_samples}",
+                self.playback_settings.resolution.label(),
+                self.playback_settings.anti_aliasing.label(),
+            );
             let adapter = surface.render_state().adapter.get_info();
             eprintln!(
                 "game adapter: name={} backend={:?} device_type={:?}",
                 adapter.name, adapter.backend, adapter.device_type
             );
             eprintln!(
-                "game presentation: monitor_refresh_millihertz={:?} mode={:?} requested={} supported={:?} maximum_frame_latency={} audio_present_pacer={}",
+                "game presentation: monitor_refresh_millihertz={:?} mode={:?} requested={} supported={:?} maximum_frame_latency={} audio_present_pacer={} msaa_samples={msaa_samples}",
                 window
                     .current_monitor()
                     .and_then(|monitor| monitor.refresh_rate_millihertz()),
@@ -3117,7 +3206,15 @@ impl ApplicationHandler for Game {
                 self.stop_motor_output(true);
                 events.exit();
             }
-            WindowEvent::Resized(size) => state.surface.resize(size.width, size.height),
+            WindowEvent::Resized(size) => {
+                state.surface.resize(size.width, size.height);
+                self.window_interacting = true;
+                state.window.request_redraw();
+            }
+            WindowEvent::Moved(_) => {
+                self.window_interacting = true;
+                state.window.request_redraw();
+            }
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 if !focused {
@@ -3205,10 +3302,22 @@ impl ApplicationHandler for Game {
                 }
             }
             WindowEvent::RedrawRequested => {
+                let frames = self.frames;
                 if let Err(error) = self.redraw() {
                     eprintln!("game redraw: {error}");
                     self.error = Some(error);
                     events.exit();
+                } else if self.window_interacting {
+                    // Inside the drag/resize loop: run this frame's work and
+                    // ask for the next paint. A paint that drew nothing waits
+                    // briefly instead of spinning until a picture is due.
+                    self.frame_work(events);
+                    if self.frames == frames {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    if let Some(state) = &self.window {
+                        state.window.request_redraw();
+                    }
                 }
             }
             _ => {}
@@ -3219,6 +3328,17 @@ impl ApplicationHandler for Game {
         }
     }
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.window_interacting = false;
+        self.frame_work(events);
+    }
+    fn exiting(&mut self, _events: &ActiveEventLoop) {
+        self.stop_motor_output(true);
+    }
+}
+impl Game {
+    /// One pass of the event loop's per-frame work: device check, picker,
+    /// boot ticks, polls and redraw scheduling.
+    fn frame_work(&mut self, events: &ActiveEventLoop) {
         if let Some(state) = &self.window
             && let Err(error) = state.surface.check_device()
         {
@@ -3410,6 +3530,7 @@ impl ApplicationHandler for Game {
             events.exit();
             return;
         }
+        let mut follow = None;
         if let Some(manager) = &mut self.controllers {
             let mut devices_refreshed = false;
             if now >= self.next_devices {
@@ -3448,7 +3569,7 @@ impl ApplicationHandler for Game {
                             .collect();
                         devices_refreshed = true;
                     }
-                    Err(error) => self.controller_error = Some(error.to_string()),
+                    Err(error) => eprintln!("controller.refresh_failed: {error}"),
                 }
                 crate::metrics::cadence_probe::record(
                     "game_controller_refresh",
@@ -3478,7 +3599,7 @@ impl ApplicationHandler for Game {
                             initialized
                         }
                         Err(error) => {
-                            self.controller_error = Some(error.to_string());
+                            eprintln!("controller.initialize_failed: {error}");
                             false
                         }
                     }
@@ -3493,6 +3614,29 @@ impl ApplicationHandler for Game {
                     self.controller_applications.clear();
                     self.controls_editor.require_release();
                 }
+            }
+            if devices_refreshed
+                && !self.controls_editor.capturing()
+                && self.controls_editor.pending_conflict().is_none()
+                && self.settings_finishing.is_none()
+                && self.settings_completion.is_none()
+            {
+                let selected = match &self.settings_session {
+                    Some(session) => session.draft.game.selected_device.clone(),
+                    None => self.settings.selected_device.clone(),
+                };
+                follow = hot_plug_target(
+                    self.known_devices.as_deref(),
+                    &self.devices,
+                    selected.as_deref(),
+                )
+                .cloned();
+                self.known_devices = Some(
+                    self.devices
+                        .iter()
+                        .map(|device| device.id.clone())
+                        .collect(),
+                );
             }
             let selected = if self.settings_session.is_some() {
                 self.settings_session
@@ -3511,7 +3655,7 @@ impl ApplicationHandler for Game {
                 self.controller_applications.clear();
                 let started = Instant::now();
                 if let Err(error) = manager.select_device(selected) {
-                    self.controller_error = Some(error.to_string());
+                    eprintln!("controller.select_failed: {error}");
                 }
                 if crate::metrics::cadence_probe::enabled() {
                     crate::metrics::cadence_probe::record(
@@ -3564,6 +3708,7 @@ impl ApplicationHandler for Game {
             }
             if self.settings_session.is_some() && self.focused {
                 let mut held = 0;
+                let mut stick = [0.0; 2];
                 if raw.connected
                     && let Some(session) = &self.settings_session
                 {
@@ -3574,23 +3719,30 @@ impl ApplicationHandler for Game {
                         &raw.hats,
                     );
                     held = input.held;
-                    if input.sticks[1] < -0.55 {
-                        held |= 16;
-                    }
-                    if input.sticks[1] > 0.55 {
-                        held |= 64;
-                    }
-                    if input.sticks[0] < -0.55 {
-                        held |= 128;
-                    }
-                    if input.sticks[0] > 0.55 {
-                        held |= 32;
+                    // The speaker room walks Flau with the left stick, so it
+                    // stays apart from the directional buttons there.
+                    if self.native_settings.room_shown() {
+                        stick = [input.sticks[0], input.sticks[1]];
+                    } else {
+                        if input.sticks[1] < -0.55 {
+                            held |= 16;
+                        }
+                        if input.sticks[1] > 0.55 {
+                            held |= 64;
+                        }
+                        if input.sticks[0] < -0.55 {
+                            held |= 128;
+                        }
+                        if input.sticks[0] > 0.55 {
+                            held |= 32;
+                        }
                     }
                     if self.controls_editor.capturing()
                         || self.controls_editor.waiting_for_release()
                         || !self.input_release_gate.allows()
                     {
                         held = 0;
+                        stick = [0.0; 2];
                     }
                 }
                 settings_host::append_navigation_events(
@@ -3599,8 +3751,10 @@ impl ApplicationHandler for Game {
                     held,
                 );
                 self.editor_held = held;
+                self.settings_stick = stick;
             } else {
                 self.editor_held = 0;
+                self.settings_stick = [0.0; 2];
             }
             for device in &mut self.devices {
                 device.connected = false;
@@ -3798,6 +3952,9 @@ impl ApplicationHandler for Game {
             if self.paused {
                 self.pad = Ps2PadState::default();
             }
+        }
+        if let Some(device) = follow {
+            self.follow_controller(&device);
         }
         if !self.title_pad.is_empty() && !self.field_mode && self.title_load_menu.is_none() {
             let changed = self.verification_title_pad != Some(self.pad.held);
@@ -4011,9 +4168,6 @@ impl ApplicationHandler for Game {
         events.set_control_flow(ControlFlow::WaitUntil(
             now + crate::AudioPresentPacer::POLL_INTERVAL,
         ));
-    }
-    fn exiting(&mut self, _events: &ActiveEventLoop) {
-        self.stop_motor_output(true);
     }
 }
 impl Drop for Game {

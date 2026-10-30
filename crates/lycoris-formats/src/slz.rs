@@ -50,16 +50,19 @@ pub fn encrypt(payload: &mut [u8]) {
         modifier = modifier.wrapping_add(3);
     }
 }
-fn take(input: &mut std::slice::Iter<'_, u8>) -> io::Result<u8> {
-    input
-        .next()
-        .copied()
-        .ok_or_else(|| invalid("truncated SLZ token"))
-}
 fn reserve(length: usize) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     out.try_reserve_exact(length).map_err(io::Error::other)?;
     Ok(out)
+}
+fn output_buffer(mode: u8, raw_size: usize, limit: usize) -> io::Result<Vec<u8>> {
+    if raw_size > limit {
+        return Err(invalid("SLZ output exceeds allocation budget"));
+    }
+    if mode > 3 {
+        return Err(invalid("unsupported SLZ mode"));
+    }
+    reserve(raw_size)
 }
 pub fn decode_payload(
     payload: &[u8],
@@ -67,41 +70,77 @@ pub fn decode_payload(
     raw_size: usize,
     limit: usize,
 ) -> io::Result<Vec<u8>> {
-    if raw_size > limit {
-        return Err(invalid("SLZ output exceeds allocation budget"));
+    let mut out = output_buffer(mode, raw_size, limit)?;
+    if !decode_into(payload, mode, raw_size, &mut out)? {
+        let message = if mode == 0 {
+            "truncated stored SLZ payload"
+        } else {
+            "truncated SLZ token"
+        };
+        return Err(invalid(message));
     }
-    if mode > 3 {
-        return Err(invalid("unsupported SLZ mode"));
-    }
-    let mut out = reserve(raw_size)?;
+    Ok(out)
+}
+/// [`decode_payload`] for a `payload` that the end of the loaded bytes cut
+/// short (see [`stream_runs_past`]). The console decoders read on from there
+/// into memory nothing loaded, so what they write from that point is
+/// unknowable: the output ends with the last byte the loaded input decodes
+/// to. A fault inside the loaded input is still an error.
+pub fn decode_loaded_prefix(
+    payload: &[u8],
+    mode: u8,
+    raw_size: usize,
+    limit: usize,
+) -> io::Result<Vec<u8>> {
+    let mut out = output_buffer(mode, raw_size, limit)?;
+    decode_into(payload, mode, raw_size, &mut out)?;
+    Ok(out)
+}
+/// Decode `payload` into `out`. `Ok(false)` is input that ran out before the
+/// stream ended; `out` then holds everything decoded before that point.
+fn decode_into(payload: &[u8], mode: u8, raw_size: usize, out: &mut Vec<u8>) -> io::Result<bool> {
     if mode == 0 {
-        let bytes = payload
-            .get(..raw_size)
-            .ok_or_else(|| invalid("truncated stored SLZ payload"))?;
-        out.extend_from_slice(bytes);
-        return Ok(out);
+        let available = payload.len().min(raw_size);
+        out.extend_from_slice(&payload[..available]);
+        return Ok(available == raw_size);
     }
-    let mut input = payload.iter();
+    let mut input = payload.iter().copied();
     while out.len() < raw_size {
-        let mut flags = u16::from(take(&mut input)?);
+        let Some(low) = input.next() else {
+            return Ok(false);
+        };
+        let mut flags = u16::from(low);
         if mode == 3 {
-            flags |= u16::from(take(&mut input)?) << 8;
+            let Some(high) = input.next() else {
+                return Ok(false);
+            };
+            flags |= u16::from(high) << 8;
         }
         for _ in 0..if mode == 3 { 16 } else { 8 } {
             if out.len() == raw_size {
-                return Ok(out);
+                return Ok(true);
             }
             if flags & 1 != 0 {
-                out.push(take(&mut input)?);
+                let Some(byte) = input.next() else {
+                    return Ok(false);
+                };
+                out.push(byte);
                 if mode == 3 && out.len() < raw_size {
-                    out.push(take(&mut input)?);
+                    let Some(byte) = input.next() else {
+                        return Ok(false);
+                    };
+                    out.push(byte);
                 }
             } else {
-                let lo = take(&mut input)?;
-                let hi = take(&mut input)?;
+                let (Some(lo), Some(hi)) = (input.next(), input.next()) else {
+                    return Ok(false);
+                };
                 if mode == 2 && hi >= 0xf0 {
                     let (length, value) = if hi == 0xf0 {
-                        (usize::from(lo) + 19, take(&mut input)?)
+                        let Some(value) = input.next() else {
+                            return Ok(false);
+                        };
+                        (usize::from(lo) + 19, value)
                     } else {
                         (usize::from(hi & 15) + 3, lo)
                     };
@@ -132,7 +171,7 @@ pub fn decode_payload(
             flags >>= 1;
         }
     }
-    Ok(out)
+    Ok(true)
 }
 /// Whether a block of the chain at the start of `data` (at most `max_blocks`
 /// of them) declares more stream than `data` holds: its header, its

@@ -6,7 +6,7 @@ use std::io;
 /// four exact 11-bit lanes; four targets are WebGPU's guaranteed 32 bytes of
 /// colour attachments per sample.
 pub(crate) const MASK_TARGETS: usize = 4;
-const PRIMITIVES_PER_TARGET: usize = 44;
+pub(crate) const PRIMITIVES_PER_TARGET: usize = 44;
 pub(crate) const MAX_PRIMITIVES: usize = PRIMITIVES_PER_TARGET * MASK_TARGETS;
 // The collector's output struct and the replay's texture bindings name each
 // target; keep them in step with this count.
@@ -14,6 +14,11 @@ const _: () = assert!(MASK_TARGETS == 4);
 /// The projected collector's per-primitive flatten rows: the largest uniform.
 pub(crate) const PROJECTED_UNIFORM_BYTES: usize = MAX_PRIMITIVES * 64;
 pub(crate) const SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+/// One stored source sample: four 16-bit lanes. `shade_fragment` floors every
+/// lane and caps it at 255, so each is a whole number that a 16-bit lane holds
+/// exactly; four f32 lanes (16 bytes) halved how many primitives one arena fill
+/// could take, and each extra batch repeats the mask clear and replay.
+pub(crate) const SOURCE_RECORD_BYTES: u64 = 8;
 /// Per-primitive flatten rows of the projected collector, by its instance
 /// ordinal. A grouped draw's primitives share one record and thus one light.
 pub(crate) const PROJECTED_ROWS: &str = "ordered_projected.rows[instance_ordinal]";
@@ -27,6 +32,9 @@ const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) struct Footprint {
     pub rect: [u32; 4],
     pub fba: bool,
+    /// GS Add, `(Cs - 0) * As >> 7 + Cd`: an additive record between two
+    /// Alpha records stays in their span instead of splitting it.
+    pub additive: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -72,7 +80,11 @@ pub(crate) fn plan_batches(
     footprints: &[Footprint],
     budget: u64,
 ) -> io::Result<Vec<BatchPlan>> {
-    if !matches!(samples, 1 | 4) || size.contains(&0) || budget == 0 || budget > SOURCE_BYTES {
+    if !matches!(samples, 1 | 2 | 4 | 8)
+        || size.contains(&0)
+        || budget == 0
+        || budget > SOURCE_BYTES
+    {
         return Err(error("ordered Alpha target/sample/budget is invalid"));
     }
     let mut result: Vec<BatchPlan> = Vec::new();
@@ -83,7 +95,7 @@ pub(crate) fn plan_batches(
             .and_then(|n| n.checked_mul(u64::from(samples)))
             .ok_or_else(|| error("ordered Alpha footprint size overflow"))?;
         let bytes = records
-            .checked_mul(16)
+            .checked_mul(SOURCE_RECORD_BYTES)
             .ok_or_else(|| error("ordered Alpha source size overflow"))?;
         if bytes > budget {
             return Err(error(
@@ -109,7 +121,7 @@ pub(crate) fn plan_batches(
         let batch = result.last_mut().expect("just created or existing batch");
         batch
             .bases
-            .push(u32::try_from(batch.source_bytes / 16).map_err(error)?);
+            .push(u32::try_from(batch.source_bytes / SOURCE_RECORD_BYTES).map_err(error)?);
         batch.region = union(batch.region, footprint.rect);
         batch.footprints.push(footprint);
         batch.source_bytes += bytes;
@@ -118,7 +130,7 @@ pub(crate) fn plan_batches(
 }
 
 fn specialize(source: &str, samples: u32) -> String {
-    let (texture, parameter, index) = if samples == 4 {
+    let (texture, parameter, index) = if samples > 1 {
         (
             "texture_multisampled_2d<f32>",
             ", @builtin(sample_index) gs_sample: u32",
@@ -195,7 +207,7 @@ struct OrderedMask {
     @location(2) target2: vec4<f32>,
     @location(3) target3: vec4<f32>,
 }
-@group(3) @binding(0) var<storage, read_write> ordered_sources: array<vec4<f32>>;
+@group(3) @binding(0) var<storage, read_write> ordered_sources: array<vec2<u32>>;
 @group(3) @binding(1) var<uniform> ordered_batch: OrderedBatch;
 @fragment fn fs_ordered_collect(input: VertexOutput GS_SAMPLE_PARAM) -> OrderedMask {
     let source = shade_fragment(input);
@@ -205,7 +217,10 @@ struct OrderedMask {
     let relative = pixel - primitive.rect.xy;
     let address = primitive.data.x + (relative.y * primitive.rect.z + relative.x)
         * ordered_batch.size.z + u32(GS_SAMPLE_INDEX);
-    ordered_sources[address] = source;
+    // Whole-number lanes (floor/min in shade_fragment): 16 bits hold them.
+    let lanes = bitcast<vec4<u32>>(clamp(vec4<i32>(source), vec4(-32768), vec4(32767)))
+        & vec4(0xFFFFu);
+    ordered_sources[address] = vec2(lanes.x | (lanes.y << 16u), lanes.z | (lanes.w << 16u));
     // Ordinal = target * 44 + lane * 11 + bit. Every other target adds zero.
     let slot = ordinal / 44u;
     let local = ordinal % 44u;
@@ -243,7 +258,7 @@ const BLEND: &str = r#"
 @group(0) @binding(1) var accepted1: GS_DESTINATION_TEXTURE;
 @group(0) @binding(2) var accepted2: GS_DESTINATION_TEXTURE;
 @group(0) @binding(3) var accepted3: GS_DESTINATION_TEXTURE;
-@group(0) @binding(4) var<storage, read> sources: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> sources: array<vec2<u32>>;
 @group(0) @binding(5) var<storage, read_write> colours: array<u32>;
 @group(0) @binding(6) var<storage, read_write> touched: array<u32>;
 @group(0) @binding(7) var<uniform> batch: Batch;
@@ -253,13 +268,21 @@ fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = id.xy + batch.region.xy;
     let pixel_address = pixel.y * batch.size.x + pixel.x;
     var written = touched[pixel_address];
+    // Targets past the batch's last ordinal hold only the capture's zeros.
+    let used = (batch.size.w + 43u) / 44u;
     // One invocation owns this pixel and all stored samples; no touch-bit race.
     for (var gs_sample = 0u; gs_sample < batch.size.z; gs_sample++) {
-        var masks = array<vec4<u32>, 4>(
-            vec4<u32>(textureLoad(accepted0, vec2<i32>(pixel), GS_SAMPLE_INDEX)),
-            vec4<u32>(textureLoad(accepted1, vec2<i32>(pixel), GS_SAMPLE_INDEX)),
-            vec4<u32>(textureLoad(accepted2, vec2<i32>(pixel), GS_SAMPLE_INDEX)),
-            vec4<u32>(textureLoad(accepted3, vec2<i32>(pixel), GS_SAMPLE_INDEX)));
+        var masks = array<vec4<u32>, 4>();
+        masks[0] = vec4<u32>(textureLoad(accepted0, vec2<i32>(pixel), GS_SAMPLE_INDEX));
+        if used > 1u {
+            masks[1] = vec4<u32>(textureLoad(accepted1, vec2<i32>(pixel), GS_SAMPLE_INDEX));
+        }
+        if used > 2u {
+            masks[2] = vec4<u32>(textureLoad(accepted2, vec2<i32>(pixel), GS_SAMPLE_INDEX));
+        }
+        if used > 3u {
+            masks[3] = vec4<u32>(textureLoad(accepted3, vec2<i32>(pixel), GS_SAMPLE_INDEX));
+        }
         if all((masks[0] | masks[1] | masks[2] | masks[3]) == vec4<u32>(0u)) { continue; }
         let address = pixel_address * batch.size.z + gs_sample;
         var previous = unpack4x8unorm(colours[address]);
@@ -273,13 +296,26 @@ fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
                 let relative = pixel - primitive.rect.xy;
                 let source_address = primitive.data.x + (relative.y * primitive.rect.z + relative.x)
                     * batch.size.z + gs_sample;
-                let source = sources[source_address];
-                let cs = vec3<i32>(source.rgb);
+                // Sign-extend the collector's four 16-bit lanes.
+                let packed = sources[source_address];
+                let source = vec4(bitcast<i32>(packed.x << 16u), bitcast<i32>(packed.x),
+                                  bitcast<i32>(packed.y << 16u), bitcast<i32>(packed.y))
+                    >> vec4(16u);
+                let cs = source.rgb;
                 let cd = vec3<i32>(round(previous.rgb * 255.0));
-                let alpha = i32(source.a);
-                let product = (cs - cd) * vec3<i32>(alpha);
-                let rgb = clamp((product >> vec3<u32>(7u)) + cd, vec3<i32>(0), vec3<i32>(255));
-                var alpha_byte = u32(source.a);
+                let alpha = source.a;
+                var rgb: vec3<i32>;
+                if primitive.data.z != 0u {
+                    // The hardware Add path: the truncated source term is a
+                    // unorm output (clamped to 0..255) before ONE+ONE.
+                    let term = clamp((cs * vec3<i32>(alpha)) >> vec3<u32>(7u),
+                                     vec3<i32>(0), vec3<i32>(255));
+                    rgb = min(term + cd, vec3<i32>(255));
+                } else {
+                    let product = (cs - cd) * vec3<i32>(alpha);
+                    rgb = clamp((product >> vec3<u32>(7u)) + cd, vec3<i32>(0), vec3<i32>(255));
+                }
+                var alpha_byte = u32(max(alpha, 0));
                 if primitive.data.y != 0u { alpha_byte |= 128u; }
                 previous = vec4(vec3<f32>(rgb) / 255.0, f32(alpha_byte) / 255.0);
             }
@@ -404,19 +440,29 @@ fn collector(
         dst_factor: wgpu::BlendFactor::One,
         operation: wgpu::BlendOperation::Add,
     };
-    let targets: Vec<_> = (0..MASK_TARGETS)
-        .map(|_| {
-            Some(wgpu::ColorTargetState {
-                format: MASK_FORMAT,
-                blend: Some(wgpu::BlendState {
-                    color: addition,
-                    alpha: addition,
-                }),
-                write_mask: wgpu::ColorWrites::ALL,
+    // One variant per mask target: an ordinal's bit lands in its own target
+    // only, and the shader's zeros for the other three would add nothing, so
+    // their writes are masked off rather than blended (a read and a write of
+    // 8 bytes per target per sample, the capture's main cost).
+    let targets = |slot: usize| -> Vec<_> {
+        (0..MASK_TARGETS)
+            .map(|target| {
+                Some(wgpu::ColorTargetState {
+                    format: MASK_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: addition,
+                        alpha: addition,
+                    }),
+                    write_mask: if target == slot {
+                        wgpu::ColorWrites::ALL
+                    } else {
+                        wgpu::ColorWrites::empty()
+                    },
+                })
             })
-        })
-        .collect();
-    let pipelines = (0..4).map(|key| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            .collect()
+    };
+    let pipelines = (0..4 * MASK_TARGETS).map(|variant| (variant % 4, targets(variant / 4))).map(|(key, targets)| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ordered Alpha hardware acceptance"), layout: Some(&layout),
         vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 40, step_mode: wgpu::VertexStepMode::Vertex,
@@ -434,6 +480,11 @@ fn collector(
     }
 }
 
+fn pipeline_variant(depth_write: bool, cull_back: bool, ordinal: usize) -> usize {
+    (ordinal / PRIMITIVES_PER_TARGET) * 4
+        + (usize::from(depth_write) | (usize::from(cull_back) << 1))
+}
+
 struct Target {
     size: [u32; 2],
     masks: Vec<wgpu::TextureView>,
@@ -445,6 +496,9 @@ pub(crate) struct PreparedBatch {
     gather: wgpu::BindGroup,
     blend: wgpu::BindGroup,
     region: [u32; 4],
+    /// Mask targets this batch's ordinals use; the rest are neither written
+    /// (masked collectors) nor read (the replay skips them).
+    targets: usize,
 }
 pub(crate) struct PreparedSpan {
     masks: Vec<wgpu::TextureView>,
@@ -453,8 +507,8 @@ pub(crate) struct PreparedSpan {
     region: [u32; 4],
     batches: Vec<PreparedBatch>,
 }
-/// Hardware-acceptance pipelines, by depth write and back culling, and their
-/// group-3 layout.
+/// Hardware-acceptance pipelines, by mask target, depth write and back
+/// culling, and their group-3 layout.
 struct Collector {
     gather_layout: wgpu::BindGroupLayout,
     pipelines: Vec<wgpu::RenderPipeline>,
@@ -484,14 +538,14 @@ impl Gpu {
         front_face: wgpu::FrontFace,
         scene_source: &str,
     ) -> io::Result<Self> {
-        if !matches!(samples, 1 | 4)
+        if !matches!(samples, 1 | 2 | 4 | 8)
             || !matches!(
                 device.adapter_info().backend,
                 wgpu::Backend::Dx12 | wgpu::Backend::Vulkan
             )
         {
             return Err(error(
-                "ordered Alpha prototype requires a qualified DX12/Vulkan 1x/4x device",
+                "ordered Alpha prototype requires a qualified DX12/Vulkan 1x/2x/4x/8x device",
             ));
         }
         let limits = device.limits();
@@ -653,7 +707,7 @@ impl Gpu {
                 words.extend([
                     plan.bases[index],
                     u32::from(plan.footprints[index].fba),
-                    0,
+                    u32::from(plan.footprints[index].additive),
                     0,
                 ]);
             } else {
@@ -796,6 +850,7 @@ impl Gpu {
                 gather.extend(flatten.as_ref().map(wgpu::Buffer::as_entire_binding));
                 PreparedBatch {
                     region: plan.region,
+                    targets: plan.footprints.len().div_ceil(PRIMITIVES_PER_TARGET),
                     gather: make_bind(&self.device, gather_layout, &gather),
                     blend: make_bind(
                         &self.device,
@@ -827,17 +882,25 @@ impl Gpu {
         self.primitive_index
     }
 
-    pub(crate) fn pipeline(&self, depth_write: bool, cull_back: bool) -> &wgpu::RenderPipeline {
-        &self.scene.pipelines[usize::from(depth_write) | (usize::from(cull_back) << 1)]
+    /// The collector for batch-local `ordinal`, which writes only that
+    /// ordinal's mask target.
+    pub(crate) fn pipeline(
+        &self,
+        depth_write: bool,
+        cull_back: bool,
+        ordinal: usize,
+    ) -> &wgpu::RenderPipeline {
+        &self.scene.pipelines[pipeline_variant(depth_write, cull_back, ordinal)]
     }
 
     pub(crate) fn projected_pipeline(
         &self,
         depth_write: bool,
         cull_back: bool,
+        ordinal: usize,
     ) -> Option<&wgpu::RenderPipeline> {
         self.projected.as_ref().map(|projected| {
-            &projected.pipelines[usize::from(depth_write) | (usize::from(cull_back) << 1)]
+            &projected.pipelines[pipeline_variant(depth_write, cull_back, ordinal)]
         })
     }
 
@@ -866,22 +929,30 @@ impl Gpu {
                 1,
             );
         }
-        let masks: Vec<_> = prepared
-            .masks
-            .iter()
-            .map(|view| {
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })
-            })
-            .collect();
         for (index, batch) in prepared.batches.iter().enumerate() {
+            // A full multisampled clear of a target costs as much as the replay's read
+            // of it, so clear only the targets this batch uses; an unused one
+            // keeps stale bits that no collector writes and no replay reads.
+            let masks: Vec<_> = prepared
+                .masks
+                .iter()
+                .enumerate()
+                .map(|(target, view)| {
+                    Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: if target < batch.targets {
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })
+                })
+                .collect();
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("ordered Alpha hardware survivor capture"),

@@ -43,16 +43,19 @@ pub(super) fn digest(actors: &ActorStore, base: String) -> String {
             Some(LookTarget::Character {
                 character,
                 variant,
+                name,
                 offset,
             }) => {
                 word(2);
                 word(u32::from(*character));
                 word(u32::from(*variant));
                 fold_offset(offset, &mut word);
+                fold_name(name, &mut word);
             }
-            Some(LookTarget::MapObject { offset }) => {
+            Some(LookTarget::MapObject { name, offset }) => {
                 word(3);
                 fold_offset(offset, &mut word);
+                fold_name(name, &mut word);
             }
             Some(LookTarget::Camera) => word(4),
         }
@@ -90,6 +93,15 @@ fn fold_offset(offset: &CaptureOffset, word: &mut impl FnMut(u32)) {
         word(value.to_bits());
     }
     word(u32::from(offset.local));
+}
+
+/// A named capture node; the null name folds nothing, as before names were kept.
+fn fold_name(name: &Option<[u8; 16]>, word: &mut impl FnMut(u32)) {
+    if let Some(name) = name {
+        for chunk in name.chunks_exact(4) {
+            word(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        }
+    }
 }
 
 #[cfg(test)]

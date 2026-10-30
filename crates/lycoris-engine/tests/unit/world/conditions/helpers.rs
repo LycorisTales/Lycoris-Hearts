@@ -26,8 +26,8 @@ pub(super) fn facing_orientation(
         let map = world.map.data_map()?;
         match assets.map_stand_position(map, target_code) {
             Ok(Some(pose)) if !pose.empty => Some(StandLookup::Pose(pose)),
-            Ok(Some(_)) => Some(StandLookup::Missing),
-            Ok(None) | Err(_) => return None,
+            Ok(_) => Some(StandLookup::Missing),
+            Err(_) => return None,
         }
     } else {
         None

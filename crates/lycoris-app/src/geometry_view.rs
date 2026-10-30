@@ -15,6 +15,32 @@ pub(crate) mod gpu_timing;
 /// shadow prime and resolve passes. A different count is refused, never
 /// substituted: plan M2 forbids reaching a picture by reducing the sample count.
 pub const SAMPLE_COUNT: u32 = 4;
+/// The live game picture's size and sample count: the gate's 1280x720 at
+/// [`SAMPLE_COUNT`] unless the player picks another Resolution or
+/// Anti-Aliasing. Captures, checks and the viewer keep
+/// [`CaptureTarget::default`].
+static PICTURE_SIZE: [std::sync::atomic::AtomicU32; 2] = [
+    std::sync::atomic::AtomicU32::new(ASPECT.0),
+    std::sync::atomic::AtomicU32::new(ASPECT.1),
+];
+static PICTURE_SAMPLES: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(SAMPLE_COUNT);
+
+/// Set once at game start, before the first picture is prepared. A size or
+/// count [`CaptureTarget::validate`] would refuse leaves the previous value.
+pub fn set_picture_target(size: [u32; 2], samples: u32) {
+    let candidate = CaptureTarget {
+        width: size[0],
+        height: size[1],
+        sample_count: samples,
+    };
+    if candidate.validate().is_ok() && !candidate.is_console_draw_target() {
+        use std::sync::atomic::Ordering::Relaxed;
+        PICTURE_SIZE[0].store(size[0], Relaxed);
+        PICTURE_SIZE[1].store(size[1], Relaxed);
+        PICTURE_SAMPLES.store(samples, Relaxed);
+    }
+}
 /// The inspection projection's fixed aspect, as `inspection_camera` builds it.
 const ASPECT: (u32, u32) = (1280, 720);
 
@@ -88,6 +114,18 @@ impl Default for CaptureTarget {
     }
 }
 impl CaptureTarget {
+    /// The live game picture at the player's Resolution and Anti-Aliasing.
+    /// Only the default 1280x720 at [`SAMPLE_COUNT`] is gate-eligible.
+    #[must_use]
+    pub fn picture() -> Self {
+        use std::sync::atomic::Ordering::Relaxed;
+        Self {
+            width: PICTURE_SIZE[0].load(Relaxed),
+            height: PICTURE_SIZE[1].load(Relaxed),
+            sample_count: PICTURE_SAMPLES.load(Relaxed),
+        }
+    }
+
     #[must_use]
     pub fn console_draw_target() -> Self {
         Self {
@@ -107,16 +145,18 @@ impl CaptureTarget {
 
     /// Refuse by name anything this path cannot render or read back exactly.
     ///
-    /// Two configurations are accepted and no others: the M2 gate's 1280:720 at
-    /// 4x MSAA, and the console draw target at 1x. Every other size, aspect or
-    /// sample count is a named failure rather than something quietly clamped.
+    /// Accepted: the M2 gate's 1280:720 at 4x MSAA; the player's picture at a
+    /// 1280:720-aspect size and 1, 2, 4 or 8 samples (gate-eligible only at
+    /// the gate's own configuration); and the console draw target at 1x.
+    /// Every other size, aspect or sample count is a named failure rather
+    /// than something quietly clamped.
     pub fn validate(&self) -> io::Result<()> {
         if self.is_console_draw_target() {
             return Ok(());
         }
-        if self.sample_count != SAMPLE_COUNT {
+        if !matches!(self.sample_count, 1 | 2 | 4 | 8) {
             return Err(io::Error::other(format!(
-                "capture_sample_count_unsupported: this offscreen path is built for {SAMPLE_COUNT}x MSAA and will not render at {}x; reducing the sample count is not an accepted way to obtain a picture",
+                "capture_sample_count_unsupported: this offscreen path renders at 1, 2, 4 or 8 samples, not {}x",
                 self.sample_count
             )));
         }
@@ -331,7 +371,17 @@ impl SceneTimingLog {
             return;
         }
         self.samples.push(cost);
-        if self.samples.len() < 120 {
+        // `LYCORIS_SCENE_TIMING_WINDOW=1` reports every picture, for a spike
+        // shorter than the default two-second window.
+        static WINDOW: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let window = *WINDOW.get_or_init(|| {
+            std::env::var("LYCORIS_SCENE_TIMING_WINDOW")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .filter(|value| *value > 0)
+                .unwrap_or(120)
+        });
+        if self.samples.len() < window {
             return;
         }
         self.windows = self.windows.saturating_add(1);
@@ -796,14 +846,13 @@ impl GeometryView {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<crate::native_visual::PersistenceMediaState, String> {
-        let history = self
-            .persistence_pass
-            .borrow()
-            .as_ref()
-            .map(|pass| pass.read_history(device, queue))
-            .transpose()?
-            .flatten();
-        crate::native_visual::PersistenceMediaState::new(history)
+        match self.persistence_pass.borrow().as_ref() {
+            Some(pass) => crate::native_visual::PersistenceMediaState::from_pass(
+                pass,
+                pass.read_history(device, queue)?,
+            ),
+            None => crate::native_visual::PersistenceMediaState::new(None),
+        }
     }
 
     pub(crate) fn take_persistence_pass(&self) -> Option<crate::persistence_pass::PersistencePass> {
@@ -831,7 +880,7 @@ impl GeometryView {
         retained
             .as_mut()
             .ok_or("native persistence history owner is absent")?
-            .import_history(queue, media.history.as_deref())
+            .import_history(queue, media.history.as_deref(), media.restarts)
     }
     pub(crate) fn set_registration_order(&self, orders: impl IntoIterator<Item = (u32, u64)>) {
         self.scene.set_registration_order(orders);
@@ -1656,7 +1705,13 @@ impl GeometryView {
         // straight into `view`, which is what the GS does.
         // CLightGlare / CLightGlarePrepare / CLightFlare: GS packets placed
         // between the paint lists (0x1F27E8, 0x1F2820, 0x1F29FC, 0x1F2A38).
-        let light_state = self.light_filters_state.get();
+        // `LYCORIS_LIGHT_FILTERS=off` draws the picture without CLightGlare,
+        // CLightGlarePrepare and CLightFlare from the same binary. A
+        // measurement switch, never a policy.
+        let light_state = self.light_filters_state.get().filter(|_| {
+            !std::env::var_os("LYCORIS_LIGHT_FILTERS")
+                .is_some_and(|value| value.to_string_lossy().eq_ignore_ascii_case("off"))
+        });
         let glare = light_state
             .and_then(|state| state.glare)
             .and_then(crate::light_flare_pass::GlareSettings::from_state);

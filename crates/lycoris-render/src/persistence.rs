@@ -61,7 +61,7 @@ pub fn draw_pixels(
                 let u = u0 + (local_x - strip * 512) * (u1 - u0) / 512 - 8;
                 let v = local_y * 256 / 416 - 8;
                 let source = modulate(
-                    filtered(&next, [128, 256], u, v, plan.sampling.magnify_linear),
+                    filtered(&next, [128, 256], u, v, plan.sampling.linear),
                     layer.rgba,
                 );
                 destination = alpha_blend(source, destination);
@@ -100,13 +100,11 @@ fn history_pixel(
                 {
                     let u = (xy[0] - start[0]) * 2048 / extent[0];
                     let v = (xy[1] - start[1]) * 4096 / extent[1];
-                    let linear = if extent[0] < 2048 || extent[1] < 4096 {
-                        plan.sampling.minify_linear
-                    } else {
-                        plan.sampling.magnify_linear
-                    };
-                    let source =
-                        modulate(filtered(history, [128, 256], u, v, linear), plan.warp_rgba);
+                    // A UV sprite's LOD comes from TEX1 alone, not its size.
+                    let source = modulate(
+                        filtered(history, [128, 256], u, v, plan.sampling.linear),
+                        plan.warp_rgba,
+                    );
                     destination = alpha_blend(source, destination);
                 }
             } else {
@@ -125,7 +123,7 @@ fn history_pixel(
         let u = strip * 512 + (xy - start) * 512 / (end - start) - 8;
         let v = y * 16 * 416 / 256 - 8;
         let source = modulate(
-            filtered(scene, [576, 416], u, v, plan.sampling.minify_linear),
+            filtered(scene, [576, 416], u, v, plan.sampling.linear),
             plan.image_rgba,
         );
         if source[3] < 128 {

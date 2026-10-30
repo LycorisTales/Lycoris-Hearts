@@ -509,21 +509,24 @@ impl TextureModifierRuntimeState {
         if !self.installed {
             return Err("selected-model SPF palette metadata unavailable");
         }
-        let Some(index) = self.layout.owners.iter().position(|owner| {
-            owner.mesh == mesh
-                && owner.id == id
-                && matches!(owner.value, TextureModifierValue::Palette { .. })
-        }) else {
-            return Ok(false);
-        };
-        let TextureModifierValue::Palette { variant, .. } = self.values[index] else {
-            unreachable!()
-        };
-        self.values[index] = TextureModifierValue::Palette {
-            parameter_bits: value.to_bits(),
-            variant,
-        };
-        Ok(true)
+        // SetPaletteMorphValue (USA 307D80..307DB0) walks every hook and writes
+        // each type-2 one with this +0x3C: a texture can carry several records
+        // for one index, e.g. a face CLUT split into two halves.
+        let mut written = false;
+        for (owner, value_slot) in self.layout.owners.iter().zip(self.values.iter_mut()) {
+            if owner.mesh != mesh || owner.id != id {
+                continue;
+            }
+            let TextureModifierValue::Palette { variant, .. } = *value_slot else {
+                continue;
+            };
+            *value_slot = TextureModifierValue::Palette {
+                parameter_bits: value.to_bits(),
+                variant,
+            };
+            written = true;
+        }
+        Ok(written)
     }
     /// Material consumers read the same live +0x5C fields that AM10 freezes.
     /// The iterator preserves FPS record identity and native attachment order

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn local_glyph_atlas_accepts_large_bounded_spans_and_rejects_absent_tiles() -> io::Result<()> {
+fn local_glyph_atlas_accepts_large_bounded_spans_and_leaves_out_absent_tiles() -> io::Result<()> {
     let mut font_bytes = Vec::from(*b"Kods");
     font_bytes.extend_from_slice(&1_u32.to_le_bytes());
     font_bytes.extend_from_slice(&u32::MAX.to_le_bytes());
@@ -33,9 +33,19 @@ fn local_glyph_atlas_accepts_large_bounded_spans_and_rejects_absent_tiles() -> i
     let (_, images) = build_atlases(&font, Some(&local), &[slot(0), slot(700)], 0, None)?;
     assert_eq!(images.len(), 1);
     assert!(images[0].dimensions[0] <= 512 && images[0].dimensions[1] <= 2048);
-    let error = build_atlases(&font, Some(&local), &[slot(701)], 0, None)
-        .err()
-        .ok_or_else(|| other("an absent source tile must fail"))?;
-    assert!(error.to_string().contains("live_message_atlas_source"));
+    // Nothing is known past this block, so tile 701 is one glyph the console's
+    // read cannot reach: it alone finds no atlas and nothing else is refused.
+    let (atlases, images) = build_atlases(&font, Some(&local), &[slot(0), slot(701)], 0, None)?;
+    assert_eq!(images.len(), 1);
+    assert!(
+        atlases
+            .find_in_bank(slot(0).slot, font::MESSAGE_BOX_BANK)
+            .is_some()
+    );
+    assert!(
+        atlases
+            .find_in_bank(slot(701).slot, font::MESSAGE_BOX_BANK)
+            .is_none()
+    );
     Ok(())
 }

@@ -71,11 +71,15 @@ pub(crate) enum SettingId {
     TextureFilter,
     TextureSampling,
     DepthOfField,
+    BlackBars,
+    AntiAliasing,
+    Resolution,
     AudioEnabled,
     AudioMute,
     AudioVolume,
     AudioOutput,
     AudioOutputMode,
+    SpeakerAngles,
     AudioLanguage,
     AlternateAudioSource,
     ControllerDevice,
@@ -95,21 +99,24 @@ pub(crate) enum SettingId {
     SecondAudioOutput,
     DualVoiceWait,
     PreloadTriggerMap,
-    AccuracyPreview,
 }
 
 impl SettingId {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 33] = [
         Self::AspectRatio,
         Self::Fullscreen,
         Self::TextureFilter,
         Self::TextureSampling,
         Self::DepthOfField,
+        Self::BlackBars,
+        Self::AntiAliasing,
+        Self::Resolution,
         Self::AudioEnabled,
         Self::AudioMute,
         Self::AudioVolume,
         Self::AudioOutput,
         Self::AudioOutputMode,
+        Self::SpeakerAngles,
         Self::AudioLanguage,
         Self::AlternateAudioSource,
         Self::ControllerDevice,
@@ -129,7 +136,6 @@ impl SettingId {
         Self::SecondAudioOutput,
         Self::DualVoiceWait,
         Self::PreloadTriggerMap,
-        Self::AccuracyPreview,
     ];
 
     pub const fn stable_id(self) -> &'static str {
@@ -139,11 +145,15 @@ impl SettingId {
             Self::TextureFilter => "screen.texture_filter",
             Self::TextureSampling => "screen.texture_sampling",
             Self::DepthOfField => "screen.depth_of_field",
+            Self::BlackBars => "screen.black_bars",
+            Self::AntiAliasing => "screen.anti_aliasing",
+            Self::Resolution => "screen.resolution",
             Self::AudioEnabled => "sound.enabled",
             Self::AudioMute => "sound.mute",
             Self::AudioVolume => "sound.volume",
             Self::AudioOutput => "sound.output",
             Self::AudioOutputMode => "sound.output_mode",
+            Self::SpeakerAngles => "sound.speaker_angles",
             Self::AudioLanguage => "sound.language",
             Self::AlternateAudioSource => "sound.alternate_source",
             Self::ControllerDevice => "controls.device",
@@ -163,7 +173,6 @@ impl SettingId {
             Self::SecondAudioOutput => "application.second_audio_output",
             Self::DualVoiceWait => "application.dual_voice_wait",
             Self::PreloadTriggerMap => "application.preload_trigger_map",
-            Self::AccuracyPreview => "application.accuracy_preview",
         }
     }
 
@@ -173,12 +182,16 @@ impl SettingId {
             | Self::Fullscreen
             | Self::TextureFilter
             | Self::TextureSampling
-            | Self::DepthOfField => SettingsTab::Screen,
+            | Self::DepthOfField
+            | Self::BlackBars
+            | Self::AntiAliasing
+            | Self::Resolution => SettingsTab::Screen,
             Self::AudioEnabled
             | Self::AudioMute
             | Self::AudioVolume
             | Self::AudioOutput
             | Self::AudioOutputMode
+            | Self::SpeakerAngles
             | Self::AudioLanguage
             | Self::AlternateAudioSource => SettingsTab::Sound,
             Self::ControllerDevice
@@ -268,7 +281,6 @@ pub(crate) struct SettingsOverrides {
     pub audio_device: Option<Option<String>>,
     pub message_font: Option<MessageFontRequest>,
     pub preload_trigger_map: Option<bool>,
-    pub accuracy_preview: Option<bool>,
     pub excluded_font_fields: BTreeSet<SettingId>,
 }
 
@@ -328,9 +340,6 @@ impl SettingsOverrides {
         if let Some(value) = self.preload_trigger_map {
             bundle.app.preload_trigger_map = value;
         }
-        if let Some(value) = self.accuracy_preview {
-            bundle.app.accuracy_preview = value;
-        }
     }
 
     fn clear(&mut self, id: SettingId) {
@@ -351,7 +360,6 @@ impl SettingsOverrides {
                 self.excluded_font_fields.insert(id);
             }
             SettingId::PreloadTriggerMap => self.preload_trigger_map = None,
-            SettingId::AccuracyPreview => self.accuracy_preview = None,
             _ => {}
         }
     }
@@ -534,13 +542,9 @@ impl SettingsSession {
         if !self.dirty() {
             return CloseRequest::Finish(outcome);
         }
-        match intent {
-            CloseIntent::End => CloseRequest::Save(outcome),
-            CloseIntent::Back => {
-                self.close_confirmation = true;
-                CloseRequest::ConfirmBack
-            }
-        }
+        // r_InitialSetting applies each choice on Confirm and reverts nothing
+        // on Cancel, so Back keeps the edits like End.
+        CloseRequest::Save(outcome)
     }
 
     pub fn choose_close(&mut self, choice: CloseChoice) -> CloseRequest {
@@ -865,6 +869,45 @@ impl SettingsService {
         Ok(changed)
     }
 
+    /// Persist a hot-plug switch outside Settings (see
+    /// `GameSettings::follow_connected_controller`).
+    pub fn follow_connected_controller(
+        &mut self,
+        device: &ControllerDeviceView,
+    ) -> Result<bool, SettingsError> {
+        let mut storage_is_known = self.persisted_is_known;
+        let result = if let Some(dir) = self.dir.as_deref() {
+            with_preferences_lock(dir, true, || {
+                recover_locked(dir)?;
+                let (mut latest, _) = read_preferences(dir)?;
+                storage_is_known = true;
+                if latest.game.follow_connected_controller(device) {
+                    validate_bundle(&latest)?;
+                    persist_bundle_locked(dir, &latest)?;
+                }
+                Ok(latest)
+            })
+        } else {
+            let mut latest = self.persisted.clone();
+            latest.game.follow_connected_controller(device);
+            validate_bundle(&latest).map(|()| latest)
+        };
+        let mut latest = result
+            .map_err(|error| self.owned_error("controller hot-plug", error, storage_is_known))?;
+        let owned = [SettingId::ControllerDevice, SettingId::ControlBindings];
+        let changed = owned
+            .iter()
+            .any(|id| !setting_equal(*id, &latest, &self.effective));
+        for id in owned {
+            copy_setting(id, &latest, &mut self.effective);
+        }
+        latest.app.attach_storage(self.dir.as_deref());
+        self.persisted = latest;
+        self.persisted_is_known = true;
+        self.refresh_pending_restart();
+        Ok(changed)
+    }
+
     pub fn initialize_connected_controller_in_session(
         &mut self,
         session: &mut SettingsSession,
@@ -981,7 +1024,11 @@ impl SettingsService {
         let mut draft = self.effective.clone();
         let configured = self.configured();
         for id in SettingId::ALL {
-            if self.capability(id).support != SettingSupport::Live {
+            // Audio Language applies live, but effective holds the resolved
+            // language; the draft keeps the stored preference so "game
+            // language" (None) is not saved back as a fixed language.
+            if self.capability(id).support != SettingSupport::Live || id == SettingId::AudioLanguage
+            {
                 copy_setting(id, &configured, &mut draft);
             }
         }
@@ -1361,17 +1408,27 @@ impl SettingsService {
     /// Called at a new playback/session boundary, before its resources are
     /// prepared. The host applies this snapshot and reports any fallback.
     pub fn promote_pending(&mut self) -> &SettingsBundle {
-        self.effective = self.configured();
-        self.pending_restart.clear();
+        self.effective = self.session_target();
+        self.refresh_pending_restart();
         self.effective_is_known = true;
         &self.effective
+    }
+
+    /// What a new session boundary can apply. Anti-aliasing is the window
+    /// surface's sample count, fixed until the next launch, so it stays
+    /// pending rather than being reported as applied.
+    fn session_target(&self) -> SettingsBundle {
+        let mut requested = self.configured();
+        requested.app.anti_aliasing = self.effective.app.anti_aliasing;
+        requested.app.resolution = self.effective.app.resolution;
+        requested
     }
 
     pub fn promote_pending_with_effects(
         &mut self,
         effects: &mut impl SettingsEffects,
     ) -> Result<(), SettingsError> {
-        let requested = self.configured();
+        let requested = self.session_target();
         let previous = self.effective.clone();
         if let Err(error) = effects
             .preflight(&previous, &requested)
@@ -1391,7 +1448,7 @@ impl SettingsService {
             });
         }
         self.effective = requested;
-        self.pending_restart.clear();
+        self.refresh_pending_restart();
         self.effective_is_known = true;
         Ok(())
     }
@@ -1486,18 +1543,33 @@ fn same_source_path(first: &Path, second: &Path) -> bool {
 fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBundle) {
     match id {
         SettingId::AspectRatio => target.game.aspect_ratio = source.game.aspect_ratio,
-        SettingId::Fullscreen => target.game.fullscreen = source.game.fullscreen,
+        SettingId::Fullscreen => {
+            target.game.fullscreen = source.game.fullscreen;
+            target.game.exclusive_fullscreen = source.game.exclusive_fullscreen;
+        }
         SettingId::TextureFilter => target.app.texture_filter = source.app.texture_filter,
         SettingId::TextureSampling => target.app.texture_filtering = source.app.texture_filtering,
         SettingId::DepthOfField => target.app.depth_of_field = source.app.depth_of_field,
+        SettingId::BlackBars => target.app.black_bars = source.app.black_bars,
+        SettingId::AntiAliasing => target.app.anti_aliasing = source.app.anti_aliasing,
+        SettingId::Resolution => target.app.resolution = source.app.resolution,
         SettingId::AudioEnabled => target.app.audio.enabled = source.app.audio.enabled,
         SettingId::AudioMute => target.app.audio.mute = source.app.audio.mute,
-        SettingId::AudioVolume => target.app.audio.volume = source.app.audio.volume,
+        SettingId::AudioVolume => {
+            // Master and the three bus volumes are one Volume window.
+            target.app.audio.volume = source.app.audio.volume;
+            target.app.audio.music_volume = source.app.audio.music_volume;
+            target.app.audio.effects_volume = source.app.audio.effects_volume;
+            target.app.audio.voice_volume = source.app.audio.voice_volume;
+        }
         SettingId::AudioOutput => {
             target.game.audio_device = source.game.audio_device.clone();
             target.app.audio.device = source.app.audio.device.clone();
         }
         SettingId::AudioOutputMode => target.app.audio.output_mode = source.app.audio.output_mode,
+        SettingId::SpeakerAngles => {
+            target.app.audio.speaker_angles = source.app.audio.speaker_angles
+        }
         SettingId::AudioLanguage => {
             target.app.audio.primary_language = source.app.audio.primary_language
         }
@@ -1543,7 +1615,6 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
         SettingId::PreloadTriggerMap => {
             target.app.preload_trigger_map = source.app.preload_trigger_map
         }
-        SettingId::AccuracyPreview => target.app.accuracy_preview = source.app.accuracy_preview,
         SettingId::Vibration => target.game.vibration = source.game.vibration,
         SettingId::DualSenseFeedback => {
             target.game.dualsense_feedback = source.game.dualsense_feedback;
@@ -1560,18 +1631,17 @@ fn default_capability(id: SettingId) -> SettingCapability {
         SettingId::AudioOutput => {
             SettingCapability::deferred("The output device changes on the next game boot.")
         }
-        SettingId::AudioLanguage | SettingId::AlternateAudioSource => SettingCapability::deferred(
-            "The selected voice language applies at the next session boundary after source validation.",
-        ),
         SettingId::BootSource | SettingId::RememberGameSource => {
             SettingCapability::deferred("This preference affects future game boots.")
         }
-        SettingId::SecondVoiceSource
-        | SettingId::SecondAudioOutput
-        | SettingId::DualVoiceWait
-        | SettingId::AccuracyPreview => SettingCapability::deferred(
-            "This preference applies when the next game or playback session is prepared.",
+        SettingId::AntiAliasing => SettingCapability::deferred(
+            "The picture's sample count is fixed when the renderer starts; this applies the next time the game starts.",
         ),
+        SettingId::SecondVoiceSource | SettingId::SecondAudioOutput | SettingId::DualVoiceWait => {
+            SettingCapability::deferred(
+                "This preference applies when the next game or playback session is prepared.",
+            )
+        }
         SettingId::PreloadTriggerMap => SettingCapability {
             support: SettingSupport::ViewerOnly,
             reason: "This preference currently affects the cutscene viewer.".into(),
@@ -1596,7 +1666,11 @@ fn default_capability(id: SettingId) -> SettingCapability {
 fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInventoryEntry {
     let (owner, values, default) = match id {
         SettingId::AspectRatio => ("GameSettings.aspect_ratio", "4:3 / 16:9", "16:9"),
-        SettingId::Fullscreen => ("GameSettings.fullscreen", "On / Off", "Off"),
+        SettingId::Fullscreen => (
+            "GameSettings.fullscreen, exclusive_fullscreen",
+            "Windowed / Borderless Fullscreen / Fullscreen",
+            "Windowed",
+        ),
         SettingId::TextureFilter => (
             "AppSettings.texture_filter",
             "Nearest / Bilinear",
@@ -1608,6 +1682,17 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
             "Console",
         ),
         SettingId::DepthOfField => ("AppSettings.depth_of_field", "On / Off", "On"),
+        SettingId::BlackBars => ("AppSettings.black_bars", "Show / Hide", "Show"),
+        SettingId::AntiAliasing => (
+            "AppSettings.anti_aliasing",
+            "Off / FXAA / MSAA 2x, 4x, 8x",
+            "MSAA 4x",
+        ),
+        SettingId::Resolution => (
+            "AppSettings.resolution",
+            "PS2 (Native) / 720p / 1080p / 1440p / 4K",
+            "720p",
+        ),
         SettingId::AudioEnabled => ("AppSettings.audio.enabled", "On / Off", "On"),
         SettingId::AudioMute => ("AppSettings.audio.mute", "On / Off", "Off"),
         SettingId::AudioVolume => ("AppSettings.audio.volume", "0%..100%", "100%"),
@@ -1618,8 +1703,13 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         ),
         SettingId::AudioOutputMode => (
             "AppSettings.audio.output_mode",
-            "Mono / Stereo / Headphones",
+            "Mono / Stereo / Headphones / Dolby Surround",
             "Stereo",
+        ),
+        SettingId::SpeakerAngles => (
+            "AppSettings.audio.speaker_angles",
+            "Front 15..75 degrees, rear 95..165 degrees from straight ahead, 5 degree steps",
+            "Front 45, rear 130 (SetDefaultSpeakerAngle)",
         ),
         SettingId::AudioLanguage => (
             "AppSettings.audio.primary_language",
@@ -1684,7 +1774,6 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         ),
         SettingId::DualVoiceWait => ("AppSettings.audio.dual_voice_wait", "On / Off", "Off"),
         SettingId::PreloadTriggerMap => ("AppSettings.preload_trigger_map", "On / Off", "On"),
-        SettingId::AccuracyPreview => ("AppSettings.accuracy_preview", "On / Off", "Off"),
         SettingId::DualSenseFeedback => (
             "GameSettings.dualsense_feedback",
             "HD Haptics / Classic Rumble",
@@ -1721,10 +1810,16 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::TextureFilter => "settings.txt: texture_filter",
         SettingId::TextureSampling => "settings.txt: texture_filtering",
         SettingId::DepthOfField => "settings.txt: depth_of_field",
+        SettingId::BlackBars => "settings.txt: black_bars",
+        SettingId::AntiAliasing => "settings.txt: anti_aliasing",
+        SettingId::Resolution => "settings.txt: resolution",
         SettingId::AudioEnabled => "settings.txt: audio_enabled",
         SettingId::AudioMute => "settings.txt: audio_mute",
-        SettingId::AudioVolume => "settings.txt: audio_volume",
+        SettingId::AudioVolume => {
+            "settings.txt: audio_volume, audio_music_volume, audio_effects_volume, audio_voice_volume"
+        }
         SettingId::AudioOutputMode => "settings.txt: audio_output_mode",
+        SettingId::SpeakerAngles => "settings.txt: audio_speaker_angles",
         SettingId::AudioLanguage => "settings.txt: audio_primary_language",
         SettingId::AlternateAudioSource => "settings.txt: audio_alternate_voice_source",
         SettingId::DialogueMode => "settings.txt: dialogue_mode",
@@ -1736,7 +1831,6 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::SecondAudioOutput => "settings.txt: audio_device_2",
         SettingId::DualVoiceWait => "settings.txt: audio_dual_voice_wait",
         SettingId::PreloadTriggerMap => "settings.txt: preload_trigger_map",
-        SettingId::AccuracyPreview => "settings.txt: accuracy_preview",
         SettingId::Vibration => "None; unavailable row cannot edit/save",
         SettingId::DualSenseFeedback => "game-settings.json: dualsense_feedback",
         SettingId::HapticStrength => "game-settings.json: haptic_strength",
@@ -1759,6 +1853,8 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
             "Startup chooser/future boot; edits allowed from any native menu caller"
         }
         SettingId::PreloadTriggerMap => "Viewer event launch only; no game-map effect",
+        SettingId::AntiAliasing => "Game picture and window surface; read once at startup",
+        SettingId::Resolution => "Game picture target; the picture view is rebuilt at a new size",
         SettingId::Vibration => "Unavailable in all contexts",
         SettingId::DualSenseFeedback | SettingId::HapticStrength => {
             "Selected DualSense output; all native menu callers"
@@ -1772,12 +1868,21 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::AspectRatio => {
             "Presenter.display + PlaybackRuntime::set_wide_display; refresh paused picture"
         }
-        SettingId::Fullscreen => "Window::set_fullscreen (borderless on current monitor)",
+        SettingId::Fullscreen => {
+            "Window::set_fullscreen (borderless, or exclusive at the monitor's size)"
+        }
         SettingId::TextureFilter => "Presenter::set_texture_filter; refresh paused picture",
         SettingId::TextureSampling => {
             "Presenter::set_texture_filtering; rebuild material sampling and refresh paused picture"
         }
         SettingId::DepthOfField => "Presenter.depth_of_field_enabled; refresh paused picture",
+        SettingId::BlackBars => "Presenter.black_bars; refresh paused picture",
+        SettingId::AntiAliasing => {
+            "Picture sample count (capped to the adapter) and window surface at startup; LYCORIS_MSAA overrides"
+        }
+        SettingId::Resolution => {
+            "Picture target size, live; PS2 starts new sessions on the console draw target"
+        }
         SettingId::AudioEnabled | SettingId::AudioMute | SettingId::AudioVolume => {
             "MediaOutputClient::set_live_settings; output gate/gain preserves playback timeline"
         }
@@ -1787,8 +1892,11 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::AudioOutputMode => {
             "MediaOutputClient::set_live_settings -> native speaker mode/pan law; authored music/movie stereo retained"
         }
+        SettingId::SpeakerAngles => {
+            "PlaybackRuntime::set_speaker_angles -> recorded Run boundary -> config+854 angles Calc3DVolume pans between"
+        }
         SettingId::AudioLanguage | SettingId::AlternateAudioSource => {
-            "Validate source/build/audio assets; resolve_primary_source -> PlayRequest.primary_voice_source + AudioOptions at next session"
+            "Validate source/build/audio assets; resolve_primary_source -> PlaybackRuntime::set_primary_voice_source (recorded Run boundary + audio lane) in a running game, else PlayRequest.primary_voice_source at the next session"
         }
         SettingId::ControllerDevice => {
             "ControllerManager::select_device; clear old-device deliveries and require neutral release"
@@ -1820,9 +1928,6 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::PreloadTriggerMap => {
             "Viewer prepares trigger-entry starting map before Play; game always uses native map lifecycle"
         }
-        SettingId::AccuracyPreview => {
-            "Prepare PlayRequest.accuracy_preview and inverse accuracy_strict policy at next session"
-        }
         SettingId::Vibration => "None; unsupported operation is disabled",
         SettingId::DualSenseFeedback | SettingId::HapticStrength => {
             "Game::sync_motor_output reselects haptic or rumble output on the next frame"
@@ -1835,7 +1940,10 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::AspectRatio | SettingId::Fullscreen => {
             "Reapply prior display on Revert/timeout/Discard/failure; restore last accepted draft checkpoint"
         }
-        SettingId::TextureFilter | SettingId::TextureSampling | SettingId::DepthOfField => {
+        SettingId::TextureFilter
+        | SettingId::TextureSampling
+        | SettingId::DepthOfField
+        | SettingId::BlackBars => {
             "Reapply opening presenter preferences and refresh paused picture"
         }
         SettingId::AudioEnabled
@@ -1848,6 +1956,7 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
             "Restore opening device/mapping layers; neutralize delivered input and require release"
         }
         SettingId::DialogueMode => "Queue opening native dialogue mode for next Run",
+        SettingId::SpeakerAngles => "Queue opening speaker angles for next Run",
         SettingId::MessageFont
         | SettingId::MessageFontCut
         | SettingId::MessageFontScale
@@ -1876,6 +1985,7 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
             SettingId::AudioLanguage | SettingId::AlternateAudioSource => {
                 "Next fresh game/playback session; development restore retains recorded spoken sources"
             }
+            SettingId::AntiAliasing => "Next application launch",
             _ => "Next prepared game/playback session",
         },
         SettingSupport::Live => match id {

@@ -58,6 +58,8 @@ fn armed(velocity: [f32; 4]) -> FallController {
 #[test]
 fn polar_hit_launch_uses_native_weight_and_moves_up_and_away() -> io::Result<()> {
     let mut fall = FallController::fresh();
+    // +7C is the launch weight, +80 the drag.
+    fall.gravity_scale_bits = 2.0f32.to_bits();
     fall.drag_scale_bits = 2.0f32.to_bits();
     let pitch = -crate::particles::math::PI / 4.0;
     let yaw = crate::particles::math::HALF_PI;
@@ -229,12 +231,50 @@ fn automatic_kind1_present_queues_without_start_and_missing_starts_immediately()
                 None
             }
         );
-        assert_eq!(fall.inertia.xyz(), [0.0, -7.0, 5.0]);
+        // fast_sincosf's cos(0) is its polynomial's 0x3F80001E, not 1.
+        let [cos, _] = crate::particles::math::fast_sincos(0.0);
+        assert_eq!(fall.inertia.xyz(), [0.0, -7.0, ee::mul(5.0, cos)]);
         assert_eq!(ctx.collision.unwrap().climb_limit, 0.0);
         assert_eq!(fall.section, if present { 0 } else { 2 });
         assert_eq!(fall.flags & 8, if present { 8 } else { 0 });
         assert!(queries.height_points.is_empty());
         assert!(queries.cross_points.is_empty());
     }
+    Ok(())
+}
+
+#[test]
+fn uncapped_jump_down_descends_by_the_three_unit_divisor() -> io::Result<()> {
+    // USA2B2A80 stores f1, still the 3.0 divisor, when the speed is <= 1.5.
+    let mut fall = FallController::fresh();
+    fall.set_jump_speed(2.0);
+    let mut ctx = context(-30.0, true);
+    let mut queries = Queries::default();
+    queries.heights.push_back(0.0);
+    fall.change_section(12, &mut ctx, &mut queries)?;
+    assert_eq!(fall.jump_term(), 3.0);
+    assert_eq!(ctx.motion_speed.fall, ee::div(2.0, 10.0));
+    fall.process(1.0, &mut ctx, &mut queries)?;
+    assert_eq!(fall.output.lane(1), 3.0);
+    Ok(())
+}
+
+#[test]
+fn clamped_collision_velocity_starts_a_fall_instead_of_refusing() -> io::Result<()> {
+    // A sync-0 Collision velocity lane is the EE's 0x7FFFFFFF. Normalize3's
+    // sum saturates, so X stays far past unit length, and x15 keeps it a
+    // number: no lane is ever an IEEE infinity or NaN to refuse.
+    let mut fall = FallController::fresh();
+    let mut ctx = context(-150.0, false);
+    ctx.collision.as_mut().unwrap().previous_velocity = NativeQuad([0x7fff_ffff, 0, 0, 0]);
+    let motion = AutomaticMotion {
+        kind: 3,
+        clip7: Some(false),
+    };
+    fall.check_start(&mut ctx, motion, &mut Queries::default())?;
+    let huge = f32::from_bits(0x7fff_ffff);
+    let x = ee::mul(ee::mul(huge, ee::rsqrt(1.0, ee::mul(huge, huge))), 15.0);
+    assert!(x.is_finite() && x > 15.0);
+    assert_eq!(fall.inertia.0, [x.to_bits(), 0, 0, 0]);
     Ok(())
 }

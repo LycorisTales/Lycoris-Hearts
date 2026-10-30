@@ -64,7 +64,7 @@ fn spawned_worker_handles_failed_load_with_default_thread_stack() -> io::Result<
     }
 
     let worker = SimulationWorker::spawn_with_audio(
-        play_request(false),
+        play_request(),
         Arc::new(SnapshotMailbox::new(3)),
         AudioAttachment::default(),
         None,
@@ -219,11 +219,11 @@ fn clock() -> FixedStepClock {
     FixedStepClock::new(TickRate::default())
 }
 
-fn play_request(preview: bool) -> PlayRequest {
+fn play_request() -> PlayRequest {
     PlayRequest {
         dialogue_mode: Default::default(),
         sound_output: 0,
-        accuracy_preview: preview,
+        speaker_angles: None,
         // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
         voice_source_2: None,
         primary_voice_source: None,
@@ -335,7 +335,7 @@ fn preparing_worker_with_payload(
         previous_opaque_fade: false,
         fast_forward_runs: 0,
         live_state_tick: 0,
-        request: play_request(preview),
+        request: play_request(),
         mailbox: Arc::new(SnapshotMailbox::new(3)),
         audio: AudioAttachment::default(),
         audio_lifecycle_fault: None,
@@ -363,7 +363,7 @@ fn preparing_worker_with_payload(
         pending_native_save_reply: None,
         clock: clock(),
         playing: true,
-        strict_paused: false,
+        halted: false,
         run_recoveries: Default::default(),
         awaiting_preparation: Some(epoch),
         first_picture_policy: FirstPicturePolicy::Unobserved,
@@ -416,7 +416,7 @@ fn camp_music_handoff_requires_a_paused_matching_boundary_without_executing_a_ru
     assert_eq!(worker.clock.executed(), executed);
     assert_eq!(worker.status.lock().unwrap().phase, status.phase);
     assert!(!worker.playing);
-    worker.strict_paused = true;
+    worker.halted = true;
     assert!(
         worker.settings_music(31).is_err(),
         "accuracy stop cannot restart sound"
@@ -472,7 +472,7 @@ fn tick_zero_accuracy_stop_captures_and_restores_without_advancing() -> std::io:
         .generation();
     restored.mailbox.retire(generation, 2);
     restored.restore_lycostate();
-    assert!(restored.strict_paused);
+    assert!(restored.halted);
     let status = restored
         .status
         .lock()
@@ -494,47 +494,39 @@ fn tick_zero_accuracy_stop_captures_and_restores_without_advancing() -> std::io:
 }
 
 #[test]
-fn stale_render_fault_cannot_pause_a_new_epoch() -> std::io::Result<()> {
+fn render_faults_never_pause_playback() -> std::io::Result<()> {
     let mut worker = preparing_worker(7)?;
-    let stale = lycoris_engine::accuracy::UnsupportedBehavior::new(
-        "RP01",
-        "draw from retired picture epoch",
-        3,
-    );
-    worker.apply_accuracy_fault(6, stale);
-    assert!(!worker.strict_paused);
-    assert!(
-        worker
-            .session
-            .as_ref()
-            .expect("new session")
-            .accuracy_stop()
-            .is_none()
-    );
-    let status = worker
-        .status
-        .lock()
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    assert!(status.unsupported_pause.is_none());
-    drop(status);
-    worker.apply_accuracy_fault(
-        7,
-        lycoris_engine::accuracy::UnsupportedBehavior::new("RP01", "current picture draw", 4),
-    );
-    assert!(worker.strict_paused);
-    assert!(matches!(
-        worker.status.lock().expect("status").phase,
-        PlaybackPhase::Paused
-    ));
-    assert_eq!(
-        worker
-            .session
-            .as_ref()
-            .expect("new session")
-            .accuracy_stop()
-            .map(|fault| fault.finding.as_str()),
-        Some("RP01"),
-    );
+    for (epoch, fault) in [
+        (
+            6,
+            lycoris_engine::accuracy::UnsupportedBehavior::new(
+                "RP01",
+                "draw from retired picture epoch",
+                3,
+            ),
+        ),
+        (
+            7,
+            lycoris_engine::accuracy::UnsupportedBehavior::new("RP01", "current picture draw", 4),
+        ),
+    ] {
+        worker.apply_accuracy_fault(epoch, fault);
+        assert!(worker.playing && !worker.halted);
+        assert!(
+            worker
+                .session
+                .as_ref()
+                .expect("live session")
+                .accuracy_stop()
+                .is_none()
+        );
+        let status = worker
+            .status
+            .lock()
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        assert!(status.unsupported_pause.is_none());
+        assert!(matches!(status.phase, PlaybackPhase::Preparing));
+    }
     Ok(())
 }
 
@@ -544,7 +536,7 @@ fn dead_audio_service_cannot_be_reused_by_direct_restart_or_stop_then_play() -> 
     let mut worker = preparing_worker(1)?;
     worker.awaiting_preparation = None;
     worker.playing = false;
-    worker.strict_paused = true;
+    worker.halted = true;
     worker.audio_lifecycle_fault = Some(lycoris_audio::timeline::UnsupportedAudioEffect {
         finding: "MA06",
         tick: 3,
@@ -562,7 +554,7 @@ fn dead_audio_service_cannot_be_reused_by_direct_restart_or_stop_then_play() -> 
         worker.session.as_ref().expect("World").tick(),
         original_tick
     );
-    assert!(worker.strict_paused);
+    assert!(worker.halted);
     assert!(matches!(
         worker.status.lock().expect("status").phase,
         PlaybackPhase::Paused
@@ -697,13 +689,16 @@ fn native_picture_failure_is_epoch_qualified_retains_session_and_cannot_resume()
 -> std::io::Result<()> {
     let mut unqualified = preparing_worker(7)?;
     unqualified.fail_native_picture(7, Tick(0), "unqualified GPU error".into());
-    assert!(!unqualified.strict_paused);
+    assert!(!unqualified.halted);
     let mut worker = preparing_worker(7)?;
     worker
         .session
         .as_mut()
         .ok_or_else(|| io::Error::other("fixture session missing"))?
-        .configure_native_visual(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)?;
+        .configure_native_visual(
+            lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS,
+            false,
+        )?;
     worker.finish_preparation(7, Ok(()));
     worker.awaiting_first_picture = Some((7, Tick(0)));
     worker.first_picture_started = Some(Instant::now());
@@ -714,10 +709,10 @@ fn native_picture_failure_is_epoch_qualified_retains_session_and_cannot_resume()
     worker.step_budget = 3;
     worker.fail_native_picture(6, Tick(0), "stale epoch".into());
     worker.fail_native_picture(7, Tick(1), "unreached future".into());
-    assert!(worker.playing && !worker.strict_paused);
+    assert!(worker.playing && !worker.halted);
     assert!(worker.awaiting_first_picture.is_some());
     worker.fail_native_picture(7, Tick(0), "required overlay refused".into());
-    assert!(!worker.playing && worker.strict_paused && worker.bgm_frozen_for_host);
+    assert!(!worker.playing && worker.halted && worker.bgm_frozen_for_host);
     assert_eq!(worker.step_budget, 0);
     assert!(worker.awaiting_first_picture.is_none() && worker.awaiting_capture.is_none());
     assert_eq!(

@@ -96,6 +96,23 @@ fn old_packet_is_queued_before_rebuild_and_pending_writes_remain_distinct() -> i
 }
 
 #[test]
+fn aa_store_precedes_a_refused_persistence_remainder() {
+    // USA2D7A00..2D7A54 stores AA before 2D7A64 reads the CPersistence control.
+    let mut owner = GlobalVisualState::default();
+    let mut command = tenth();
+    command.argument = 3;
+    command.operands = vec![0.5f32.to_bits(), 0, 1];
+    let mut flags = 0;
+    let error = owner.command(&command, &mut flags).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(
+        (owner.blend_bits, owner.enabled, flags),
+        (0.5f32.to_bits(), true, 2)
+    );
+    assert!(owner.persistence.is_none());
+}
+
+#[test]
 fn zero_reset_no_buffer_and_suppressed_swap_obey_native_request_lifecycle() -> io::Result<()> {
     for bits in [0, 0x8000_0000] {
         let mut owner = GlobalVisualState::default();
@@ -319,4 +336,53 @@ fn startup_rejects_an_invalid_video_receipt_without_partially_installing_persist
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     assert_eq!(world.global_visual, before);
+}
+
+#[test]
+fn progressive_virtual_gs_copies_whole_448_line_frames_and_only_before_a_run() -> io::Result<()> {
+    // SetProgressive124150 keeps the 576x416 draw and doubles the display.
+    let mut state = GlobalVisualState::default();
+    state.install_virtual_gs(ORDINARY_USA_VIRTUAL_GS)?;
+    assert_eq!(state.config, Some(CopyConfig::ordinary(false)));
+    state.set_progressive_pre_run()?;
+    let config = state.config.expect("progressive configuration");
+    assert!(config.progressive);
+    assert_eq!((config.draw_height, config.display_height), (416, 448));
+    assert!(state.plans[0].is_some());
+    state.main_loop_serial = 1;
+    assert!(state.set_progressive_pre_run().is_err());
+    Ok(())
+}
+
+#[test]
+fn system_code_one_rebuilds_cdb_in_the_stored_video_mode() -> io::Result<()> {
+    // SystemParaCode_001 276D20: SetProgressiveMode, then InitializeDB(true)
+    // builds a fresh bank 0 whose zeroed AA enable (12A3EC) does not blend.
+    let mut state = GlobalVisualState::default();
+    state.install_host_aa(ORDINARY_USA_VIRTUAL_GS)?;
+    let mut flags_174 = 0;
+    state.command(&one(), &mut flags_174)?;
+    let build = state.build_serial;
+    state.initialize_db(true)?;
+    assert!(
+        state
+            .native_dimensions()
+            .is_some_and(|dimensions| dimensions.progressive && dimensions.display[1] == 448)
+    );
+    assert_eq!(
+        (state.blend_bits, state.enabled, state.active_bank),
+        (0, false, 0)
+    );
+    assert!(state.plans[0].is_some_and(|plan| !plan.enabled && plan.generation == build + 1));
+    assert!(state.plans[1].is_none());
+    // The reference video records the sceGsResetGraph (124174) for its S/H
+    // owner, and InitializePersist 2B5ADC clears +97 for the next paint.
+    let mut video = GlobalVisualState::default();
+    video.install_virtual_gs(ORDINARY_USA_VIRTUAL_GS)?;
+    video.main_loop_serial = 3;
+    video.initialize_db(true)?;
+    assert!(video.source_qualified_video());
+    assert_eq!(video.reset_graph, Some(3));
+    assert_eq!(video.persistence.map(|state| state.restarts), Some(1));
+    Ok(())
 }

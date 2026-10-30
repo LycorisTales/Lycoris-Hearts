@@ -9,6 +9,9 @@ struct Node {
     name: Vec<u8>,
     parent: Option<usize>,
     accepts_visibility: bool,
+    /// The tree entry's +0x0E category and +0x0F type, which decide whether
+    /// SetNoRenderFlag 239020 reaches the object's +0x6C bit 0.
+    class: (u8, u8),
 }
 
 pub(crate) struct Binding {
@@ -121,6 +124,7 @@ impl Binding {
                 name: node.name.unwrap_or_default().to_vec(),
                 parent: hierarchy.parents[index],
                 accepts_visibility: node.category() != 1 && node.node_type() != 23,
+                class: (node.category(), node.node_type()),
             })
             .collect::<Vec<_>>();
         let names = nodes
@@ -357,8 +361,12 @@ impl Binding {
                     })
                     .map(|scalar| scalar.value)
             });
+            // GetHeight 2B3908..2B393C reads the object's +0x6C & 0x41 at every
+            // query: bit 0 from the slot's SetNoRenderFlag 239020 and the
+            // later ChangeBgZone 273D0C/273D68 per object class and name.
+            let node = &self.nodes[node_index];
             let object_hidden = hidden
-                || visibility.display(0) == Some(false)
+                || visibility.object_no_render(0, &node.name, node.class.0, node.class.1)
                 || sampled_visibility.map_or_else(
                     || named.is_some_and(|op| op.value < 0.5),
                     |value| value < 0.5,

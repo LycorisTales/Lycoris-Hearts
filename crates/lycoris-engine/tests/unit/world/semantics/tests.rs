@@ -141,7 +141,13 @@ fn fall_call_gates_actual_move_presence_and_executes_inertia_once() {
         .actor_semantics_command_with_values(&mut assets, origin, &fall, None)
         .unwrap();
     let retained = world.actors.get(id).unwrap().fall.as_ref().unwrap();
-    assert_eq!(retained.inertia.to_f32(), [1.0, 0.0, 3.0, 1.0]);
+    // Vector SetInertiaMove scales by fast_sincosf 2B2F18 of the posture's
+    // Euler angles: its cos 0 is 0x3F80001E, not 1.0.
+    let cos0 = f32::from_bits(0x3f80_001e);
+    assert_eq!(
+        retained.inertia.to_f32(),
+        [cos0, 0.0, crate::camera_runtime::r5900::mul(3.0, cos0), 1.0]
+    );
     assert_eq!(retained.flags & 8, 8, "bit1 arms inertia");
     assert_eq!(retained.section, 0);
     assert_eq!(world.actors.get(id).unwrap().movement.state(), 0);
@@ -201,4 +207,48 @@ fn command_24_speed_from_differ_respects_native_target_gate() {
     world
         .actor_semantics_command_with_values(&mut assets, origin, &sub_speed, None)
         .unwrap();
+}
+
+/// GetPosisionCode30_38 zeroes its point first (USA2CE148). A code 1 source
+/// character that is not live returns with the point still zero (2CE1C8),
+/// and Command30 places the character there regardless.
+#[test]
+fn command_30_missing_source_character_places_at_the_origin() {
+    let mut world = World::new(
+        lycoris_core::GameBuild::Usa,
+        super::super::PlaybackPolicy::default(),
+    );
+    world.slot_defaults = (7, 0);
+    let crate::actors::CreateOutcome::Created(id) = world.actors.create(7, 0, None, 0).unwrap()
+    else {
+        panic!("expected created actor");
+    };
+    world
+        .actors
+        .get_mut(id)
+        .unwrap()
+        .set_local_position(crate::placement::Vector3::new(10.0, 20.0, 30.0));
+    let command = DecodedCommand {
+        offset: 0x80,
+        header: 0,
+        opcode: 0x30,
+        // Code 1 (bits 5..7), no node name, no offset.
+        argument: 0x20,
+        operand_count: 2,
+        keep_going: false,
+        operands: vec![0, 99],
+    };
+    let origin = RequestOrigin {
+        tick: 1,
+        slot: 0,
+        mode: 0,
+        script: 3,
+    };
+    world
+        .actor_semantics_command_with_values(&mut super::super::NoAssets, origin, &command, None)
+        .unwrap();
+    assert_eq!(
+        world.actors.get(id).unwrap().local_position().as_array(),
+        [0.0; 3]
+    );
 }

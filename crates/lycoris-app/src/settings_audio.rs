@@ -9,13 +9,33 @@ use crate::{
     media_output::MediaOutputClient,
 };
 use lycoris_engine::world::audio::{
-    AudioPublication, AudioRequestKind, AudioRequestRecord, SeParams,
+    AudioPublication, AudioRequestKind, AudioRequestRecord, SeParams, SpatialVolume,
 };
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc::{Receiver, TryRecvError},
 };
+
+/// Flau's file vocals (character 5): PlaySe bank -2 is kind 1 and bank -3
+/// is kind 2, each alias `id * 10000 + 5` holding one short line. Speaker
+/// Settings plays one of them from where Flau stands.
+const FLAU_VOICES: [(i32, u32); 14] = [
+    (-2, 10005),
+    (-2, 20005),
+    (-2, 30005),
+    (-2, 40005),
+    (-3, 10005),
+    (-3, 20005),
+    (-3, 30005),
+    (-3, 40005),
+    (-3, 60005),
+    (-3, 70005),
+    (-3, 300005),
+    (-3, 310005),
+    (-3, 320005),
+    (-3, 330005),
+];
 
 /// USA CCampSound (0x2F78C0..0x2F8F40), resident KEEPSE bank zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,7 +44,8 @@ pub enum MenuSound {
     Confirm,
     Cancel,
     Warning,
-    WindowMove,
+    /// The field's camp-menu opening cue (Triangle/R1, field_control_runtime).
+    MenuOpen,
 }
 
 impl MenuSound {
@@ -34,7 +55,7 @@ impl MenuSound {
             Self::Confirm => 1,
             Self::Cancel => 2,
             Self::Warning => 3,
-            Self::WindowMove => 15,
+            Self::MenuOpen => 5,
         }
     }
 }
@@ -59,6 +80,13 @@ pub struct SettingsAudio {
     effects_wait_ticks: u16,
     closed: bool,
     sounds: Vec<MenuSound>,
+    /// Speaker Settings: Flau's lines to start, each with its 3D volume.
+    voices: Vec<(i32, u32, SpatialVolume)>,
+    /// The game source, for the banks a retained native owner must bind.
+    source: PathBuf,
+    assets: Option<lycoris_session_assets::SourceAssets>,
+    voice_seed: u64,
+    last_voice: Option<usize>,
 }
 
 impl SettingsAudio {
@@ -87,7 +115,7 @@ impl SettingsAudio {
             "settings.audio stage=title-handoff retained=true replayed_confirm=0 {}",
             lane.counters().summary()
         );
-        let mut audio = Self::with_lane(lane, true);
+        let mut audio = Self::with_lane(lane, true, source);
         audio.prepared_title_music = prepared_title_music;
         // This fence also covers the already-published selection cue if Back
         // is accepted before Settings has published another menu sound.
@@ -101,7 +129,7 @@ impl SettingsAudio {
         self.caller_music = hold;
     }
 
-    fn with_lane(lane: AudioLane, new_game: bool) -> Self {
+    fn with_lane(lane: AudioLane, new_game: bool, source: &Path) -> Self {
         Self {
             lane,
             prepared_title_music: None,
@@ -116,6 +144,14 @@ impl SettingsAudio {
             effects_wait_ticks: 0,
             closed: false,
             sounds: Vec::new(),
+            voices: Vec::new(),
+            source: source.to_path_buf(),
+            assets: None,
+            voice_seed: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0x9E37_79B9, |since| since.as_nanos() as u64)
+                | 1,
+            last_voice: None,
         }
     }
     pub fn open(
@@ -131,19 +167,40 @@ impl SettingsAudio {
         menu_options.device_2 = None;
         menu_options.primary_voice_source = None;
         let lane = if new_game {
-            AudioLane::attach_source_to_output(source, false, &menu_options, 0, media)
+            AudioLane::attach_source_to_output(source, &menu_options, 0, media)
         } else {
             // This leaves the caller's event/movie token and buffered media
             // intact. Attaching another ordinary event lane would replace it.
-            AudioLane::attach_menu_source_to_output(source, false, &menu_options, 0, media)
+            AudioLane::attach_menu_source_to_output(source, &menu_options, 0, media)
         };
-        Self::with_lane(lane, new_game)
+        Self::with_lane(lane, new_game, source)
     }
 
     pub fn queue(&mut self, sound: MenuSound) {
         if !self.closed {
             self.sounds.push(sound);
         }
+    }
+
+    /// One of Flau's lines, never the same one twice running, at `volume`.
+    pub fn queue_voice(&mut self, volume: SpatialVolume) {
+        if self.closed {
+            return;
+        }
+        // xorshift64: a menu toy, not a simulation input.
+        let mut pick = || {
+            self.voice_seed ^= self.voice_seed << 13;
+            self.voice_seed ^= self.voice_seed >> 7;
+            self.voice_seed ^= self.voice_seed << 17;
+            (self.voice_seed % FLAU_VOICES.len() as u64) as usize
+        };
+        let mut index = pick();
+        if Some(index) == self.last_voice {
+            index = (index + 1 + pick() % (FLAU_VOICES.len() - 1)) % FLAU_VOICES.len();
+        }
+        self.last_voice = Some(index);
+        let (bank, alias) = FLAU_VOICES[index];
+        self.voices.push((bank, alias, volume));
     }
 
     /// Publish exactly once per host menu tick, including the closing fade.
@@ -162,7 +219,7 @@ impl SettingsAudio {
         }
         let start_bgm = self.new_game && opening && self.close_ticks.is_none();
         let stopping = std::mem::take(&mut self.stop_pending);
-        let publication = menu_audio_publication(
+        let mut publication = menu_audio_publication(
             self.tick,
             start_bgm,
             // USA417F5C stops only after Settings selected its music.
@@ -170,6 +227,27 @@ impl SettingsAudio {
             self.new_game && stopping && self.prepared_title_music.is_none(),
             std::mem::take(&mut self.sounds),
         );
+        let voiced = !self.voices.is_empty();
+        for (bank, id, volume) in std::mem::take(&mut self.voices) {
+            publication.requests.push(AudioRequestRecord {
+                tick: self.tick,
+                generation: 0,
+                order: publication.requests.len(),
+                kind: AudioRequestKind::SePlay {
+                    bank,
+                    id,
+                    packed: 0,
+                    positional: true,
+                    spatial: Some(volume),
+                    params: SeParams {
+                        p5: 0,
+                        p6: 0x70,
+                        p7: 0x40,
+                        p8: 0,
+                    },
+                },
+            });
+        }
         if publication
             .requests
             .iter()
@@ -204,6 +282,11 @@ impl SettingsAudio {
         } else {
             self.lane.publish_title_sound(&publication)?;
         }
+        if voiced || self.assets.is_some() {
+            if let Err(error) = self.bind_voice_banks() {
+                eprintln!("settings.audio stage=flau-voice error={error}");
+            }
+        }
         self.tick = self
             .tick
             .checked_add(1)
@@ -212,6 +295,34 @@ impl SettingsAudio {
             *remaining = remaining.saturating_sub(1);
             if *remaining == 0 {
                 self.finish_effects_before_eof()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A retained native owner plays file vocals only once their bank is
+    /// bound (the session does this after each Run, session_bgm.rs); the
+    /// ordinary menu lane loads them on demand by itself.
+    fn bind_voice_banks(&mut self) -> io::Result<()> {
+        use lycoris_engine::world::EventAssets;
+        let Some(owner) = self.lane.retained_title_sound() else {
+            return Ok(());
+        };
+        let port = owner.port()?;
+        for request in port.sound_demands()? {
+            let kind = match request.bank {
+                -2 => 1,
+                -3 => 2,
+                _ => continue,
+            };
+            if self.assets.is_none() {
+                self.assets = Some(lycoris_session_assets::SourceAssets::open(&self.source)?.0);
+            }
+            let assets = self.assets.as_mut().unwrap();
+            if let Some(admission) =
+                assets.prepare_native_sound_bank(request.bank, kind, request.id)?
+            {
+                port.bind_sound_bank(admission)?;
             }
         }
         Ok(())
@@ -509,21 +620,7 @@ mod tests {
     }
 
     fn audio_for_lane(lane: AudioLane) -> SettingsAudio {
-        SettingsAudio {
-            lane,
-            prepared_title_music: None,
-            caller_music: None,
-            tick: 0,
-            new_game: false,
-            opening_pending: true,
-            stop_pending: false,
-            close_ticks: None,
-            last_sound_tick: None,
-            effects_completion: None,
-            effects_wait_ticks: 0,
-            closed: false,
-            sounds: Vec::new(),
-        }
+        SettingsAudio::with_lane(lane, false, Path::new(""))
     }
 
     fn assert_immediate_close_preserves_full_menu_cue(bank: SeBank, muted: bool) -> io::Result<()> {
@@ -635,16 +732,11 @@ mod tests {
             MenuSound::Confirm,
             MenuSound::Cancel,
             MenuSound::Warning,
-            MenuSound::WindowMove,
+            MenuSound::MenuOpen,
         ];
         let publication = menu_audio_publication(24, false, false, sounds);
         assert_eq!(publication.requests.len(), 5);
-        for (order, (record, id)) in publication
-            .requests
-            .iter()
-            .zip([0, 1, 2, 3, 15])
-            .enumerate()
-        {
+        for (order, (record, id)) in publication.requests.iter().zip([0, 1, 2, 3, 5]).enumerate() {
             assert_eq!(record.tick, 24);
             assert_eq!(record.order, order);
             assert!(matches!(

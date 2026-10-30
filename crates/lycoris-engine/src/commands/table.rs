@@ -73,9 +73,11 @@ pub struct CommandInfo {
 
 /// The shared default handler every unnamed opcode dispatches to.
 ///
-/// It takes no operand and returns zero, so an unnamed opcode is a silent
-/// advance in the engine. The route is NativeDefaultNoOp;
-/// execution policy and diagnostics are chosen by the interpreter.
+/// USA 0x2C55D0 takes no operand and returns -1 (`jr ra; li v0,-1`).
+/// StepProcess (0x2C5A20) advances by the header count for any return <= 0,
+/// so an unnamed opcode is a silent advance in the engine. The route is
+/// NativeDefaultNoOp; execution policy and diagnostics are chosen by the
+/// interpreter.
 const ROWS: &[CommandInfo] = &[
     CommandInfo {
         opcode: 0x00,

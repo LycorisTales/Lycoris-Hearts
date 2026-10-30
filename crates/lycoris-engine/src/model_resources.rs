@@ -533,25 +533,40 @@ fn release<T>(
         index += 1;
     }
 }
+/// `block` runs from a member to the end of the loaded packet (see
+/// `PacketOwner::member`). `CDecompress::Decode` (USA 0x12B480) takes only a
+/// source pointer, so a stream that outruns the packet reads on into memory
+/// `CFileObject::LoadFile` (0x304850) never wrote: the output then ends with
+/// the last byte the loaded input decodes to (`slz::decode_loaded_prefix`).
+/// A header the packet's end cuts is itself unknowable, so that member alone
+/// loads nothing, the console's path for a member without a header
+/// (0x2AC1D4, 0x2AC254, 0x2AC374..0x2AC3AC, 0x2AC4BC..0x2AC4F0).
 fn decoded(block: &[u8]) -> io::Result<Option<Arc<[u8]>>> {
-    if !matches!(block.get(..3), Some(b"SLZ") | Some(b"SLE")) {
+    if !matches!(block.get(..3), Some(b"SLZ") | Some(b"SLE")) || block.len() < 16 {
         return Ok(None);
     }
     let h = slz::Header::parse(block)?;
+    let end = 16usize
+        .checked_add(h.compressed_size as usize)
+        .ok_or_else(|| invalid("model compression member length overflow"))?;
     let mut bytes = block
-        .get(16..16 + h.compressed_size as usize)
+        .get(16..end.min(block.len()))
         .ok_or_else(|| invalid("truncated model compression member"))?
         .to_vec();
     if h.encrypted {
         slz::decrypt(&mut bytes);
     }
-    Ok(Some(
-        slz::decode_payload(&bytes, h.mode, h.raw_size as usize, LIMIT)?.into(),
-    ))
+    let data = if block.len() < end {
+        slz::decode_loaded_prefix(&bytes, h.mode, h.raw_size as usize, LIMIT)?
+    } else {
+        slz::decode_payload(&bytes, h.mode, h.raw_size as usize, LIMIT)?
+    };
+    Ok(Some(data.into()))
 }
 fn file_decompress(data: Arc<[u8]>) -> io::Result<(Arc<[u8]>, u16)> {
     if data.get(..3) == Some(b"SLZ") {
-        Ok((decoded(&data)?.unwrap(), 0x14))
+        let bytes = decoded(&data)?.ok_or_else(|| invalid("truncated SLZ header"))?;
+        Ok((bytes, 0x14))
     } else {
         Ok((data, 4))
     }
@@ -562,7 +577,11 @@ struct PacketOwner<'a, L> {
     locator: &'a mut L,
 }
 impl<L: Locator> PacketOwner<'_, L> {
-    fn member(&self, index: u8) -> io::Result<Option<Arc<[u8]>>> {
+    /// The packet and a member's offset in it. `GetKodsAddress` (USA
+    /// 0x304DD0) yields a bare pointer into the loaded packet and the decoders
+    /// take no input length, so a member's bytes run on through the members
+    /// after it to the end of the packet.
+    fn member(&self, index: u8) -> io::Result<Option<(Arc<[u8]>, usize)>> {
         let Some(data) = &self.node.file.data else {
             return Ok(None);
         };
@@ -574,7 +593,7 @@ impl<L: Locator> PacketOwner<'_, L> {
             .internal_slices()?
             .into_iter()
             .find(|m| m.slot == usize::from(index));
-        Ok(span.map(|m| Arc::from(&data[m.offset..m.offset + m.bytes])))
+        Ok(span.map(|m| (data.clone(), m.offset)))
     }
     fn store(&mut self, destination: Buffer, data: Arc<[u8]>) -> io::Result<()> {
         match destination {
@@ -591,9 +610,8 @@ impl<L: Locator> DevelopmentOwner for PacketOwner<'_, L> {
     }
     fn decode_auxiliary(&mut self, member: u8) -> io::Result<()> {
         let data = match self.member(member)? {
-            // As in `begin_decode`, a stream past the packet loads nothing.
-            Some(block) if !slz::stream_runs_past(&block, 1) => decoded(&block)?,
-            _ => None,
+            Some((packet, offset)) => decoded(&packet[offset..])?,
+            None => None,
         };
         match member {
             0 => self.node.attributes = data,
@@ -634,25 +652,29 @@ impl<L: Locator> DevelopmentOwner for PacketOwner<'_, L> {
         if padding != expected || alignment != expected {
             return Err(invalid("model buffer alignment contract mismatch"));
         }
-        let Some(block) = self.member(member)? else {
+        let Some((packet, offset)) = self.member(member)? else {
             return Ok(false);
         };
-        if !matches!(block.get(..3), Some(b"SLZ") | Some(b"SLE")) {
+        let block = &packet[offset..];
+        // A header the packet's end cuts loads nothing (see `decoded`).
+        if !matches!(block.get(..3), Some(b"SLZ") | Some(b"SLE")) || block.len() < 16 {
             return Ok(false);
         }
-        // A stream that outruns the packet decodes bytes the console never
-        // loaded (see `slz::stream_runs_past`): undefined, so this member
-        // alone loads nothing, the console's own path for a member without a
-        // decodable header (0x2AC374..0x2AC3AC, 0x2AC4BC..0x2AC4F0).
-        if slz::stream_runs_past(&block, 1) {
-            return Ok(false);
-        }
+        // A stream that outruns the packet still decodes and is published:
+        // DevelopCharaModelingData stores the buffer once GetCompHeader and
+        // new[] succeed (0x2AC3B4..0x2AC3BC, 0x2AC4F0..0x2AC4F4), ignores the
+        // immediate decode's result (0x2AC418..0x2AC420), and its publish arm
+        // hands every stored animation buffer to LoadCharaAnimationDataMain
+        // (0x2AC640..0x2AC688), which replaces the status-0x82 placeholder
+        // (0x2ABBE4..0x2ABC40) that IsAnmLoading (0x2AB8E0) waits on. Only the
+        // output the unloaded tail would write is unknowable (`decoded`,
+        // `SplitDecoder::new`).
         if split {
             if self.node.work.split.is_some() {
                 return Err(invalid("model decoder replaced before completion"));
             }
-            self.node.work.split = Some((destination, SplitDecoder::new(&block, LIMIT)?));
-        } else if let Some(data) = decoded(&block)? {
+            self.node.work.split = Some((destination, SplitDecoder::new(block, LIMIT)?));
+        } else if let Some(data) = decoded(block)? {
             self.store(destination, data)?;
         }
         Ok(true)

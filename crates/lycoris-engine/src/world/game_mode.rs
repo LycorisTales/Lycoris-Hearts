@@ -1308,6 +1308,18 @@ impl StatusPersonalChild {
             self.focus_move_bits = 6.0f32.to_bits();
         }
     }
+    /// `UpdatPersonalData` 0x403E40..0x403F7C. SetCursorPoints 0x4047C0
+    /// rebuilds every point through ClearPoints/AddPoint, dropping the right
+    /// links OnPush LEFT stored; a focus (+0x10C) no longer among the points
+    /// settles on a lower one, and +0xD4 hands it to the second
+    /// SetCursorPoints, whose ReflectCursorPointID 0x31DD00 calls SetMove
+    /// with six frames.
+    pub fn reflect_cursor_points(&mut self, points: &[u8]) {
+        self.remembered_right = [None; 2];
+        self.move_focus(super::camp_personal::personal_focus_settle(
+            points, self.focus,
+        ));
+    }
 
     pub fn change_character(&mut self, party_index: u8, character: u16) {
         self.party_index = party_index;

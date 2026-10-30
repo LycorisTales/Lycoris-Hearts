@@ -629,11 +629,23 @@ fn decode_play_se(command: &TraceCommand) -> io::Result<PlaySe> {
 fn decode_stop_se(command: &TraceCommand) -> (u32, u32, u32) {
     let word0 = command.operands.first().copied().unwrap_or(0) as u32;
     let word1 = command.operands.get(1).copied().unwrap_or(0) as u32;
+    // A trace has no SCR_DATA: only literal class-3 characters, which
+    // GetAbstractionCharacterNumber leaves unchanged, resolve here.
+    let stop_character = lycoris_engine::world::audio::stop_se_character_word(
+        command.argument,
+        word0,
+        word1,
+        (0, 0),
+    )
+    .filter(|&(number, variant)| (1..9900).contains(&number) && variant < 200);
     let (key, mask) = lycoris_engine::world::audio::stop_se_key(
         command.argument,
         word0,
         word1,
-        lycoris_engine::world::audio::ScriptIdentity::default(),
+        lycoris_engine::world::audio::ScriptIdentity {
+            stop_character,
+            ..Default::default()
+        },
     );
     (key, mask, word0 & 0xffff)
 }
@@ -2261,6 +2273,7 @@ fn read_session_audio(document: &Value) -> Option<Vec<SessionAudioRecord>> {
                 alias: u32_field(entry, "alias"),
                 key: hex_field(entry, "key"),
                 params: se_params(entry),
+                spatial: None,
             },
             _ => continue,
         };

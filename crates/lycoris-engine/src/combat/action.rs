@@ -1875,9 +1875,15 @@ impl ActionState {
                 }
             }
         }
-        if self.item_state == 1 && facing_ready(facts, self.attack_target) {
-            self.item_state = 2;
-            self.rotation_time = -1.0;
+        // USA398C60: a throw still turning toward its target keeps rotating
+        // (+0x28C = FLT_MAX) until facing; the throw itself waits a Process.
+        if self.item_state == 1 {
+            if facing_ready(facts, self.attack_target) {
+                self.item_state = 2;
+                self.rotation_time = -1.0;
+            } else {
+                self.rotation_time = f32::MAX;
+            }
         } else if self.item_state == 2
             && let Some(item) = self.item
             && self.start_motion(

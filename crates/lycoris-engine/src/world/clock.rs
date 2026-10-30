@@ -106,13 +106,16 @@ impl WorldClock {
         }
     }
 
+    /// USA SetRadiataTimeEnable 2777D0: a negative index takes the selected
+    /// counter, any other is masked to `index & 1` (2777F0), so Command_13's
+    /// selector 3 (index 2) writes counter 0.
     pub fn set_running(&mut self, index: i32, enable: bool) {
-        let index = self.resolve_index(index);
-        if let Ok(index) = usize::try_from(index)
-            && let Some(slot) = self.running.get_mut(index)
-        {
-            *slot = enable;
-        }
+        let index = if index < 0 {
+            usize::from(self.selected & 1)
+        } else {
+            (index & 1) as usize
+        };
+        self.running[index] = enable;
     }
 
     fn resolve_index(&self, index: i32) -> i32 {
@@ -941,6 +944,7 @@ impl super::World {
                         assets,
                         requests: &mut self.audio_requests,
                         notes: &mut self.audio_notes,
+                        speaker_pans: &[],
                     };
                     self.talk.runtime.rmf_exit(&mut channel);
                     // Step4 also issues StopTypeSe(2, 6), independently of

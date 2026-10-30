@@ -679,10 +679,22 @@ pub fn apply_camera_frame(
     state.angle_260 = frame.angle_260;
     state.field_274 = frame.field_274;
     state.flag_3dd = frame.flag_3dd;
+    // MakeCameraMatrix 1B5050..1B5088 / 1B5170..1B51A8: ScreenMatrix and
+    // ClipToScreenMatrix take +0x284/+0x288 less the shake as the screen
+    // centre, and the +0x3CC/+0x3D0 words through `cvt.s.w` as the GS depth
+    // at the far and the near plane. A camera no store reached keeps the
+    // placement the renderer always drew with.
+    use lycoris_engine::camera_runtime::r5900;
+    let defaults = ScreenPlacement::default();
+    let depth =
+        |word: Option<u32>, default: f32| word.map_or(default, |word| r5900::cvt_s_w(word as i32));
     let placement = ScreenPlacement {
+        centre_284: frame.centre_284.unwrap_or(defaults.centre_284),
+        centre_288: frame.centre_288.unwrap_or(defaults.centre_288),
         shake_3f0: frame.shake_3f0,
         shake_3f4: frame.shake_3f4,
-        ..ScreenPlacement::default()
+        depth_3cc: depth(frame.depth_3cc, defaults.depth_3cc),
+        depth_3d0: depth(frame.depth_3d0, defaults.depth_3d0),
     };
     (state, placement, frame.world)
 }

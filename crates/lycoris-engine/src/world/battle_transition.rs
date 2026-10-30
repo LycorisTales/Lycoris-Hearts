@@ -350,6 +350,9 @@ impl World {
             };
             seed.state.set_config_event_flag(0, accepted);
             if accepted {
+                // Command_0a 2CD4F8 sets config flag 99 after an accepted change.
+                seed.state.set_config_event_flag(99, true);
+                self.field_transition_flags.push((99, true));
                 // USA2C2F68 stores pending mode1/stage0. Its Scene task runs
                 // before BattleMain, including while script8001/1 is live.
                 self.battle.scene_mode = 1;
@@ -403,9 +406,12 @@ impl World {
             .remove(&self.slot_defaults);
         self.application.flags_174 &= !0x0c;
         self.application.flags_176 &= !0x20;
+        // ChangeGameMode 2C2F80 sets flag 0, then Command_0a 2CD4F8 flag 99.
         self.field_transition_flags.push((0, true));
+        self.field_transition_flags.push((99, true));
         if let Some(seed) = &mut self.session_seed {
             seed.state.set_config_event_flag(0, true);
+            seed.state.set_config_event_flag(99, true);
         }
         self.note(
             lycoris_core::Severity::Info,

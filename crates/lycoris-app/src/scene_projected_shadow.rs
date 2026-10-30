@@ -622,7 +622,7 @@ impl ScenePass {
                         let bytes = u64::from(rect[2])
                             * u64::from(rect[3])
                             * u64::from(self.sample_count)
-                            * 16;
+                            * ordered_alpha::gpu::SOURCE_RECORD_BYTES;
                         (bytes <= ordered_alpha::gpu::SOURCE_BYTES).then_some(rect)
                     });
                     match (rect, units.last_mut()) {
@@ -636,11 +636,19 @@ impl ScenePass {
                             }),
                         ) => {
                             triangles.push((slot, index));
-                            footprints.push(ordered_alpha::gpu::Footprint { rect, fba: false });
+                            footprints.push(ordered_alpha::gpu::Footprint {
+                                rect,
+                                fba: false,
+                                additive: false,
+                            });
                         }
                         (Some(rect), _) => units.push(ProjectedUnit::Ordered {
                             triangles: vec![(slot, index)],
-                            footprints: vec![ordered_alpha::gpu::Footprint { rect, fba: false }],
+                            footprints: vec![ordered_alpha::gpu::Footprint {
+                                rect,
+                                fba: false,
+                                additive: false,
+                            }],
                         }),
                         (None, Some(ProjectedUnit::Layered(triangles))) => {
                             triangles.push((slot, index))
@@ -734,12 +742,16 @@ impl ScenePass {
                                 .enumerate()
                             {
                                 let record = &records[slot];
-                                let key = (record.key.depth_write, record.key.cull == Cull::Back);
+                                let key = (
+                                    record.key.depth_write,
+                                    record.key.cull == Cull::Back,
+                                    ordinal / ordered_alpha::gpu::PRIMITIVES_PER_TARGET,
+                                );
                                 if pipeline != Some(key) {
                                     pass.set_pipeline(
-                                        gpu.projected_pipeline(key.0, key.1).ok_or_else(|| {
-                                            other("projected shadow collector vanished")
-                                        })?,
+                                        gpu.projected_pipeline(key.0, key.1, ordinal).ok_or_else(
+                                            || other("projected shadow collector vanished"),
+                                        )?,
                                     );
                                     pipeline = Some(key);
                                 }

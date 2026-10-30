@@ -238,6 +238,10 @@ pub struct PlacedGlyph {
     pub dimensions: Dimensions,
     pub font_page: u8,
     pub colour: u32,
+    /// `_MES_DATA+0x04` when the token is reached: `PutText` reads it per glyph
+    /// for its shadow sprite (USA 0x002B96E0), so a `02 21` mid-page changes
+    /// only the glyphs after it.
+    pub shadow: u32,
     /// Advance charged after drawing.
     pub advance: i32,
     /// Position in the page's drawn-token order, counting glyphs and spaces.
@@ -369,6 +373,7 @@ pub fn layout_page(
                 dimensions: state.dimensions,
                 font_page: state.font_page,
                 colour: state.colour,
+                shadow: state.shadow,
                 advance: advance.units,
                 draw_index: drawn,
             });
@@ -391,6 +396,7 @@ pub fn layout_page(
                     dimensions: state.dimensions,
                     font_page: state.font_page,
                     colour: state.colour,
+                    shadow: state.shadow,
                     advance: advance.units,
                     draw_index: drawn,
                 });

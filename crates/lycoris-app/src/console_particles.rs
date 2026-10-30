@@ -472,6 +472,7 @@ pub fn engine_draws(
             node_index: entry.node_index,
             render_pass: node.map_or(0, |node| node.multipass.direct_pass),
             clone_passes: node.map_or(0, |node| node.multipass.clone_passes),
+            screen_locked: false,
             bucket: entry.bucket,
             blend: entry.blend,
             textured: entry.textured,

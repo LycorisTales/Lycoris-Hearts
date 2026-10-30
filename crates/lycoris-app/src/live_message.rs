@@ -123,7 +123,7 @@ pub const NAME_TEXT_COLOUR: u32 = 0x8021_5A80;
 
 pub const NAME_TEXT_SHADOW: u32 = 0x0001_0101;
 
-pub const SHADOW_OFFSET: [i32; 2] = [3, 3];
+pub const SHADOW_OFFSET: [i32; 2] = text_layout::SHADOW_OFFSET;
 
 pub const NAME_TEXT_SHADOW_ALPHA_SCALE: f32 = 0.4;
 
@@ -292,10 +292,51 @@ pub(crate) fn build_atlases(
     first_key: u64,
     raster: Option<&GlyphRaster<'_>>,
 ) -> io::Result<(AtlasSet, Vec<OverlayImage>)> {
+    let slots = drawable_slots(font, local_tiles, slots);
     match raster {
-        Some(raster) => build_shared_outline_atlases(font, local_tiles, slots, raster),
-        None => build_spanning_atlases(font, local_tiles, slots, first_key, None),
+        Some(raster) => build_shared_outline_atlases(font, local_tiles, &slots, raster),
+        None => build_spanning_atlases(font, local_tiles, &slots, first_key, None),
     }
+}
+
+/// The page a slot's tiles come from: a message file's own block stands in for
+/// page 0 half 0 while it is attached.
+fn slot_tiles<'a>(
+    font: &'a Font,
+    local_tiles: Option<&'a lycoris_formats::font::TilePage>,
+    page: u8,
+    half: u8,
+) -> Option<&'a lycoris_formats::font::TilePage> {
+    if page == 0 && half == 0 {
+        local_tiles.or_else(|| font.page(page, half))
+    } else {
+        font.page(page, half)
+    }
+}
+
+/// The slots whose tile the console's glyph path actually draws.
+///
+/// `PutText` takes the tile base from the page's pointer in the text message
+/// object (USA 0x002B94A0-0x002B94D0) and skips a glyph whose page pointer is
+/// null (`beqz t2` at 0x002B94D8), so an unattached page draws nothing. The
+/// cache blit (0x002B94F0-0x002B9608) reads `base + (index << 9)` with no
+/// bound, so an index past the member reads on into the memory that follows
+/// it, which [`lycoris_formats::font::TilePage::tile`] answers where it is
+/// known. A slot neither answers is left out here, so its one glyph finds no
+/// atlas and is reported missing while the rest of its box is drawn.
+fn drawable_slots(
+    font: &Font,
+    local_tiles: Option<&lycoris_formats::font::TilePage>,
+    slots: &[BankedSlot],
+) -> Vec<BankedSlot> {
+    slots
+        .iter()
+        .copied()
+        .filter(|banked| {
+            slot_tiles(font, local_tiles, banked.slot.page, banked.slot.half)
+                .is_some_and(|tiles| tiles.tile(banked.slot.index).is_some())
+        })
+        .collect()
 }
 
 /// What decides one atlas's key and texels, short of the tiles themselves:
@@ -416,12 +457,7 @@ fn build_shared_outline_atlases(
     let mut set = AtlasSet::default();
     let mut images = Vec::new();
     for (bank, page, half, first) in groups {
-        let tiles = if page == 0 && half == 0 {
-            local_tiles.or_else(|| font.page(page, half))
-        } else {
-            font.page(page, half)
-        }
-        .ok_or_else(|| {
+        let tiles = slot_tiles(font, local_tiles, page, half).ok_or_else(|| {
             other(format!(
                 "live_message_font_page: the font source has no page {page} half {half}"
             ))
@@ -437,13 +473,13 @@ fn build_shared_outline_atlases(
             .map(|banked| banked.slot.index)
             .max()
             .ok_or_else(|| other("shared outline atlas chunk has no requested slots"))?;
-        if high >= tiles.tile_count() {
+        if high >= tiles.readable_tiles() {
             return Err(other(format!(
-                "live_message_atlas_source: page {page} half {half} needs tile {high}, but its source contains {} tiles",
-                tiles.tile_count(),
+                "live_message_atlas_source: page {page} half {half} needs tile {high}, but its source reads {} tiles",
+                tiles.readable_tiles(),
             )));
         }
-        let count = (tiles.tile_count() - first).min(ATLAS_COLUMNS as usize);
+        let count = (tiles.readable_tiles() - first).min(ATLAS_COLUMNS as usize);
         let cache_key = atlas_cache_key(
             tiles,
             clut,
@@ -590,21 +626,16 @@ fn build_spanning_atlases(
             )));
         }
 
-        let tiles = if page == 0 && half == 0 {
-            local_tiles.or_else(|| font.page(page, half))
-        } else {
-            font.page(page, half)
-        }
-        .ok_or_else(|| {
+        let tiles = slot_tiles(font, local_tiles, page, half).ok_or_else(|| {
             other(format!(
                 "live_message_font_page: the font source has no page {page} half {half}"
             ))
         })?;
 
-        if high >= tiles.tile_count() {
+        if high >= tiles.readable_tiles() {
             return Err(other(format!(
-                "live_message_atlas_source: page {page} half {half} needs tile {high}, but its source contains {} tiles",
-                tiles.tile_count(),
+                "live_message_atlas_source: page {page} half {half} needs tile {high}, but its source reads {} tiles",
+                tiles.readable_tiles(),
             )));
         }
 
@@ -777,10 +808,47 @@ struct Pending {
     page: LaidPage,
     revealed: usize,
     priority: u16,
+    /// Whether `PutText`'s shadow sprites are drawn here from the glyphs'
+    /// `[mes+0x04]` ([`text_layout::GlyphQuad::shadow_rect`]). The name text
+    /// is not: the name window primitive rewrites its shadow sprites' alpha
+    /// every frame, and that ramp is not published.
+    shadow_pass: bool,
 
     bank: usize,
     sprites: Vec<LiveSprite>,
     run: TextRun,
+}
+
+/// One run's glyph sprites in `PutText`'s creation order: a glyph's shadow
+/// sprite, when it draws one, just before the glyph's own (USA 0x002B9740,
+/// 0x002B97F0), one priority behind it.
+fn push_glyph_items(
+    items: &mut Vec<OverlayItem>,
+    quads: &[text_layout::GlyphQuad],
+    priority: u16,
+    shadow_pass: bool,
+    sequence: &mut u32,
+) {
+    for quad in quads {
+        if shadow_pass && let Some(rect) = quad.shadow_rect() {
+            items.push(overlay::glyph_quad_at(
+                rect,
+                quad.shadow,
+                quad.texture,
+                priority.saturating_add(1),
+                *sequence,
+            ));
+            *sequence += 1;
+        }
+        items.push(overlay::glyph_quad_at(
+            quad.rect,
+            quad.colour,
+            quad.texture,
+            priority,
+            *sequence,
+        ));
+        *sequence += 1;
+    }
 }
 
 /// Read one extracted savestate's live message runtime and compose its items.
@@ -942,6 +1010,7 @@ pub fn compose(
                 missing: Vec::new(),
             };
             pending.push(Pending {
+                shadow_pass: true,
                 priority: run.priority,
                 page,
                 revealed,
@@ -1060,6 +1129,7 @@ pub fn compose(
             missing: Vec::new(),
         };
         pending.push(Pending {
+            shadow_pass: false,
             page,
             revealed,
             priority: NAME_TEXT_PRIORITY,
@@ -1086,6 +1156,7 @@ pub fn compose(
                 page,
                 revealed,
                 priority,
+                shadow_pass,
                 bank,
                 sprites,
                 mut run,
@@ -1104,16 +1175,7 @@ pub fn compose(
                     plane_unit_at(placement, rect[1], 1)? + box_height,
                 ])
             });
-            for quad in &quads {
-                out.items.push(overlay::glyph_quad_at(
-                    quad.rect,
-                    quad.colour,
-                    quad.texture,
-                    priority,
-                    sequence,
-                ));
-                sequence += 1;
-            }
+            push_glyph_items(&mut out.items, &quads, priority, shadow_pass, &mut sequence);
             out.runs.push(run);
         }
     }
@@ -2421,24 +2483,12 @@ pub fn compose_published(
     if let Some(page) = page {
         let revealed = snapshot.revealed.min(page.drawn);
 
-        if page.style.shadow != 0 {
-            out.diagnostics.push(LiveMessageDiagnostic {
-                code: "overlay.dialogue-shadow-not-composited".to_owned(),
-                summary: format!(
-                    "this page authored a non-zero message state+0x04 ({:#010X}), so put text's shadow pass runs on the console: the same boxes offset by {:?} at priority {}. No shipped dialogue page does, and none is composited here",
-                    page.style.shadow,
-                    SHADOW_OFFSET,
-                    overlay::priority::DIALOGUE_SHADOW
-                ),
-                evidence:
-                    "the gate is [mes+0x04] != 0 and [mes+0x3C] != 0; the shadow create sprt takes x + 3, y + 3 and z = [mes+0x08] + 1"
-                        .to_owned(),
-            });
-        }
-
+        // A page authoring a non-zero `02 21` (no shipped one does; ReMiX
+        // pages do) gets `PutText`'s shadow sprites from `push_glyph_items`.
         let bank = font::DIALOGUE_BANK;
         slots.extend(page_slots(page, revealed, bank));
         pending.push(Pending {
+            shadow_pass: true,
             bank,
             priority: overlay::priority::DIALOGUE_TEXT,
             run: TextRun {
@@ -2601,6 +2651,7 @@ pub fn compose_published(
             let bank = font::DIALOGUE_BANK;
             slots.extend(page_slots(&laid, revealed, bank));
             pending.push(Pending {
+                shadow_pass: false,
                 bank,
                 priority: NAME_TEXT_PRIORITY,
                 run: TextRun {
@@ -2848,6 +2899,7 @@ pub fn compose_published(
             let laid = &laid;
             slots.extend(page_slots(laid, revealed, bank));
             pending.push(Pending {
+                shadow_pass: true,
                 bank,
                 priority: BALLOON_TEXT_PRIORITY,
                 run: TextRun {
@@ -2902,6 +2954,7 @@ pub fn compose_published(
             let bank = font::MESSAGE_BOX_BANK;
             slots.extend(page_slots(&laid, revealed, bank));
             pending.push(Pending {
+                shadow_pass: true,
                 bank,
                 priority,
                 run: TextRun {
@@ -2963,6 +3016,7 @@ pub fn compose_published(
                 page,
                 revealed,
                 priority,
+                shadow_pass,
                 bank,
                 mut run,
                 ..
@@ -2982,16 +3036,7 @@ pub fn compose_published(
             )?;
             run.quads = quads.len();
             run.missing = missing.iter().map(|(word, _)| *word).collect();
-            for quad in &quads {
-                out.items.push(overlay::glyph_quad_at(
-                    quad.rect,
-                    quad.colour,
-                    quad.texture,
-                    priority,
-                    sequence,
-                ));
-                sequence += 1;
-            }
+            push_glyph_items(&mut out.items, &quads, priority, shadow_pass, &mut sequence);
             out.runs.push(run);
         }
     }
@@ -4460,6 +4505,7 @@ pub fn compose_presented_with_name_asset(
     name_asset: PublishedNameAsset<'_>,
     fade: &[Option<[u32; 4]>; 3],
     mode: lycoris_render::view::DisplayMode,
+    black_bars: bool,
 ) -> io::Result<PresentedOverlay> {
     let mut out = PresentedOverlay {
         window_open: snapshot.window_open(),
@@ -4467,7 +4513,9 @@ pub fn compose_presented_with_name_asset(
         ..PresentedOverlay::default()
     };
 
-    if snapshot.obi.drawable() {
+    // The Black Bars setting only stops drawing the bands; the obi itself
+    // still runs, so scripts and windows see the same state.
+    if black_bars && snapshot.obi.drawable() {
         let bands = match assets.obi.as_ref() {
             Some(package) => {
                 let items = package.overlay_items(
@@ -4545,11 +4593,13 @@ pub fn compose_presented_with_name_asset(
             simple_packet: name_asset.simple_packet,
             local_tiles: name_asset.local_tiles,
 
+            // Voice Only inverts the bust-up side flag (USA 2F2930).
             mirrored: snapshot
                 .name_window
                 .and_then(|window| window.speaker)
                 .and_then(|index| snapshot.speaker.filter(|(at, _)| *at == index))
-                .is_some_and(|(_, entry)| snapshot.bustup.name_plate_mirrored(entry)),
+                .is_some_and(|(_, entry)| snapshot.bustup.name_plate_mirrored(entry))
+                ^ snapshot.name_window.is_some_and(|window| window.flipped),
             texture: assets.plate.as_ref().map(|plate| plate.texture),
         };
         let composed = compose_published(

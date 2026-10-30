@@ -167,7 +167,7 @@ fn replacement_requires_removable_member_child_yes_and_two_settled_notices() -> 
         .state
         .config
         .set_party([1, 2, 3, 4, 0]);
-    w.apply_event_party(window.event_party.pending.unwrap())?;
+    w.apply_event_party(window.event_party.pending.unwrap(), &mut NoAssets, None)?;
     window.resolve_event_party();
     window.resolve_event_party();
     assert_eq!(

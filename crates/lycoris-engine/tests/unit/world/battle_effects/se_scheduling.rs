@@ -49,7 +49,7 @@ fn party_release_finishes_live_effects_before_battle_teardown() -> io::Result<()
         let identity = world.battle_effect_identity(actor)?;
         assert_eq!(world.apply_party_mutation(PartyMutation::Release {
             character: 2, compact: true, force: true,
-        })?, 0);
+        }, &mut NoAssets, None)?, 0);
         assert_eq!(world.session_seed.as_ref().unwrap().state.config.party(), [1, 3, 0, 0, 0]);
         assert_eq!(world.application.task_readiness(4), 4);
         assert_eq!(world.battle.parameters[&actor].life, original_life);
@@ -60,7 +60,7 @@ fn party_release_finishes_live_effects_before_battle_teardown() -> io::Result<()
         assert!(world.battle.character(actor).is_some());
         assert!(world.apply_party_mutation(PartyMutation::Release {
             character: 2, compact: true, force: true,
-        })? < 0);
+        }, &mut NoAssets, None)? < 0);
         assert_eq!(world.battle.parameters[&actor].life, original_life);
     }
     Ok(())

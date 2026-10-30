@@ -15,6 +15,7 @@ fn live_visibility_composes_entry_prefix_children_and_group_override() -> std::i
             node_index: 0,
             parent: None,
             name: Some(b"EVA_gate".to_vec()),
+            class: (0, 1),
             object_flags: 0,
             world: None,
             local_sphere: None,
@@ -23,6 +24,7 @@ fn live_visibility_composes_entry_prefix_children_and_group_override() -> std::i
             node_index: 1,
             parent: Some(0),
             name: Some(b"gate_child".to_vec()),
+            class: (0, 1),
             object_flags: 0,
             world: None,
             local_sphere: None,
@@ -94,6 +96,52 @@ fn live_visibility_composes_entry_prefix_children_and_group_override() -> std::i
     // the renderer.
     let _typed_boundary: Option<DecodedCommand> = None;
     Ok(())
+}
+
+/// SetBgDisp 274328 hid the map, then ChangeBgZone 273D60 showed "Zone1":
+/// the map draws per object, the shown Zone object alone. With no object
+/// shown the whole-map hide stands.
+#[test]
+fn a_zone_shown_after_a_hide_draws_the_map_per_object() {
+    use lycoris_engine::background::{BackgroundVisibility, LandscapeVisibility};
+    let node = |index: u32, name: &[u8]| lycoris_render::map_scene::RuntimeVisibilityNode {
+        node_index: index,
+        parent: None,
+        name: Some(name.to_vec()),
+        class: (0, 1),
+        object_flags: 0,
+        world: None,
+        local_sphere: None,
+    };
+    let placements = [PlacementFacts {
+        model_index: 0,
+        tree_index: 0,
+        segment_index: 0,
+        nodes: 2,
+        items: 2,
+        hidden_at_spawn: 0,
+        hidden_by_script: 0,
+        hidden_by_script_nodes: Vec::new(),
+        hidden_by_script_named: Vec::new(),
+        visibility_nodes: vec![node(0, b"Zone1"), node(1, b"Floor")],
+        lod_groups: Vec::new(),
+        hidden_at_spawn_named: Vec::new(),
+        zone_named: Vec::new(),
+        hidden_by_zone_named: Vec::new(),
+        lights: 0,
+        receiver: true,
+    }];
+    let landscape = LandscapeVisibility::default();
+    let mut visibility = BackgroundVisibility::default();
+    visibility.set_display(0, false);
+    visibility.change_zone(0, 1);
+    assert!(zone_draws_while_hidden(&placements, &visibility));
+    assert_eq!(
+        compose_live_hidden_nodes(&placements, &[], Vec::new(), &visibility, &landscape),
+        vec![(0, 1)]
+    );
+    visibility.change_zone(0, 2);
+    assert!(!zone_draws_while_hidden(&placements, &visibility));
 }
 
 #[test]

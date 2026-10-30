@@ -45,6 +45,8 @@ clap.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 flate2 = "1.1.10"
+# settings_text.toml; the same version another dependency already locks.
+toml_edit = { version = "0.25.15", default-features = false, features = ["parse"] }
 raw-window-handle = "0.6.2"
 lycoris-input-windows = { path = "../lycoris-input-windows" }
 egui = "=0.36.1"

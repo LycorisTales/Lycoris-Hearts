@@ -308,6 +308,54 @@ pub enum TileOrigin {
     MessageLocalBlock,
 }
 
+/// Tile members whose heap block the console places directly after another
+/// tile member's buffer: `(page, half)` of the first, then of the one behind it.
+///
+/// `CTextMessage::AttachFont` (USA 0x002BA200) allocates member 2
+/// (0x002BA334), then spacing member 0x16 (0x002BA3B0), then member 3 (the next
+/// pass through 0x002BA334), each through `operator new[]` (0x00124F50) and
+/// `CMemoryManager::MallocHigh` (0x0012C050). That carves a block from the low
+/// end of the first free block it fits and leaves the remainder directly after
+/// it (0x0012C0C0-0x0012C118). The 0x150-byte spacing block lands in an
+/// earlier hole, so member 3's block starts where member 2's buffer ends: in
+/// every USA savestate here, `+0xA34 - 0x20 == +0xA30 + 155,648` on the text
+/// message object `CRadiApp::Startup` stores at `[0x0037FE60]` (0x002B6484),
+/// seven of seven.
+pub const RESIDENT_SUCCESSORS: [((u8, u8), (u8, u8)); 1] = [((1, 0), (1, 1))];
+
+/// `MallocHigh`'s block header, `0x20` bytes ahead of the pointer it returns
+/// (`v1 + 0x20` at 0x0012C154).
+pub const HEAP_BLOCK_HEADER: usize = 0x20;
+/// `[manager+0x28]`, the main heap's alignment (0x0012C088): 16 in every USA
+/// savestate.
+pub const HEAP_ALIGNMENT: usize = 0x10;
+/// The main heap's manager, `[0x0019EA40]` (`operator new[]` 0x00124F60): the
+/// static object at 0x0037FA1C in every USA savestate.
+pub const MAIN_HEAP_MANAGER: u32 = 0x0037_FA1C;
+
+/// The header `MallocHigh` writes for a block of `user_bytes`, with every word
+/// it does not write left zero.
+///
+/// The size is `(size + 0x1F + align) & -align` (0x0012C08C-0x0012C09C,
+/// stored at 0x0012C118), `+0x05 = 1` (0x0012C158), `+0x06 = 0x4058`
+/// (0x0012C148), `+0x10` the manager (0x0012C150) and `+0x1C = 'MeRy'`
+/// (0x0012C138-0x0012C140). The address links at `+0x08`/`+0x0C`, the stale
+/// free-list links at `+0x14`/`+0x18` and the byte at `+0x04` depend on where
+/// the heap put the block, which no disc byte records: those stay zero, the
+/// transparent index of every text CLUT bank.
+#[must_use]
+pub fn heap_block_header(user_bytes: usize) -> Option<[u8; HEAP_BLOCK_HEADER]> {
+    let size = user_bytes.checked_add(0x1F + HEAP_ALIGNMENT)? & !(HEAP_ALIGNMENT - 1);
+    let size = u32::try_from(size).ok()?;
+    let mut header = [0u8; HEAP_BLOCK_HEADER];
+    header[0x00..0x04].copy_from_slice(&size.to_le_bytes());
+    header[0x05] = 1;
+    header[0x06..0x08].copy_from_slice(&0x4058u16.to_le_bytes());
+    header[0x10..0x14].copy_from_slice(&MAIN_HEAP_MANAGER.to_le_bytes());
+    header[0x1C..0x20].copy_from_slice(&0x4D65_5279u32.to_le_bytes());
+    Some(header)
+}
+
 #[derive(Debug, Clone)]
 pub struct TilePage {
     pub page: u8,
@@ -318,7 +366,12 @@ pub struct TilePage {
     /// Bytes past the last whole tile. Preserved rather than dropped: no font
     /// member on either disc has any, so a non-empty tail is a finding.
     trailing: Vec<u8>,
-    /// SHA-256 of `bytes`, taken on first use; see [`Self::fingerprint`].
+    /// What the console's tile reads find at and past `tile_count`, as far as
+    /// that memory is known, padded with zeros to whole tiles; see
+    /// [`Self::tile`]. Empty when nothing past the member is known.
+    beyond: Vec<u8>,
+    /// SHA-256 of `bytes` (and `beyond`), taken on first use; see
+    /// [`Self::fingerprint`].
     fingerprint: std::sync::OnceLock<[u8; 32]>,
 }
 
@@ -331,6 +384,7 @@ impl PartialEq for TilePage {
             && self.bytes == other.bytes
             && self.tile_count == other.tile_count
             && self.trailing == other.trailing
+            && self.beyond == other.beyond
     }
 }
 
@@ -368,17 +422,60 @@ impl TilePage {
             bytes,
             tile_count,
             trailing,
+            beyond: Vec::new(),
             fingerprint: std::sync::OnceLock::new(),
         })
     }
 
-    /// SHA-256 of the whole tiles, computed once per page. Two pages with the
-    /// same fingerprint hold the same tiles, so it can key anything derived
-    /// from them across frames without rehashing.
+    /// The member's whole decoded buffer: its tiles, then its partial tail.
+    fn resident_bytes(&self) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(self.bytes.len() + self.trailing.len())
+            .map_err(io::Error::other)?;
+        out.extend_from_slice(&self.bytes);
+        out.extend_from_slice(&self.trailing);
+        Ok(out)
+    }
+
+    /// Record that the console's heap block for `next` directly follows this
+    /// member's buffer (see [`RESIDENT_SUCCESSORS`]).
+    ///
+    /// What a tile read past the last whole tile finds is then this member's
+    /// own tail, the alignment slack `MallocHigh` rounded its block up by (not
+    /// written: zero), the next block's header ([`heap_block_header`]) and that
+    /// member's decoded bytes. Past those the memory is unknown, so the last
+    /// tile is completed with zeros and no further tile is readable.
+    fn read_on_into(&mut self, next: &[u8]) -> io::Result<()> {
+        let own = self.bytes.len() + self.trailing.len();
+        let slack = own.next_multiple_of(HEAP_ALIGNMENT) - own;
+        let header = heap_block_header(next.len())
+            .ok_or_else(|| invalid("font member heap block size overflows"))?;
+        let known = self.trailing.len() + slack + header.len() + next.len();
+        let padded = known.next_multiple_of(TILE_BYTES);
+        let mut beyond = Vec::new();
+        beyond.try_reserve_exact(padded).map_err(io::Error::other)?;
+        beyond.extend_from_slice(&self.trailing);
+        beyond.resize(beyond.len() + slack, 0);
+        beyond.extend_from_slice(&header);
+        beyond.extend_from_slice(next);
+        beyond.resize(padded, 0);
+        self.beyond = beyond;
+        self.fingerprint = std::sync::OnceLock::new();
+        Ok(())
+    }
+
+    /// SHA-256 of the whole tiles, and of what reads on past them when that
+    /// is known, computed once per page. Two pages with the same fingerprint
+    /// hold the same tiles, so it can key anything derived from them across
+    /// frames without rehashing.
     pub fn fingerprint(&self) -> &[u8; 32] {
         self.fingerprint.get_or_init(|| {
             let mut hash = lycoris_core::sha256::Sha256::new();
             hash.update(&self.bytes);
+            if !self.beyond.is_empty() {
+                hash.update(b"\0beyond\0");
+                hash.update(&self.beyond);
+            }
             hash.finish()
         })
     }
@@ -386,13 +483,29 @@ impl TilePage {
     pub fn tile_count(&self) -> usize {
         self.tile_count
     }
+    /// Tiles [`Self::tile`] answers: the member's own, then those whose read
+    /// runs on into memory the console is known to hold after it.
+    pub fn readable_tiles(&self) -> usize {
+        self.tile_count + self.beyond.len() / TILE_BYTES
+    }
     pub fn trailing(&self) -> &[u8] {
         &self.trailing
     }
 
+    /// The 512 bytes `PutText`'s cache blit copies for `index`.
+    ///
+    /// The blit (USA 0x002B94F0-0x002B9608) reads from `base + (index << 9)`
+    /// with no bound against the member's size, so an index past the last
+    /// whole tile reads on into whatever memory follows the member's buffer.
+    /// That is answered where it is known ([`RESIDENT_SUCCESSORS`]) and is
+    /// `None` where it is not, so a caller leaves out just that glyph.
     pub fn tile(&self, index: usize) -> Option<&[u8]> {
         let start = index.checked_mul(TILE_BYTES)?;
-        self.bytes.get(start..start.checked_add(TILE_BYTES)?)
+        let end = start.checked_add(TILE_BYTES)?;
+        self.bytes.get(start..end).or_else(|| {
+            let start = start.checked_sub(self.bytes.len())?;
+            self.beyond.get(start..start.checked_add(TILE_BYTES)?)
+        })
     }
     /// The tile as 1,024 four-bit indices, low nibble first, row-major.
     pub fn indices(&self, index: usize) -> Option<Vec<u8>> {
@@ -656,6 +769,19 @@ impl Font {
                 Err(error) => record.error = Some(error.to_string()),
             }
             slots.push(record);
+        }
+
+        // The heap order the USA AttachFont leaves behind; another build's
+        // allocations are not established, so nothing past its members is.
+        if build == GameBuild::Usa {
+            for (first, next) in RESIDENT_SUCCESSORS {
+                let Some(next) = pages.get(&next).map(TilePage::resident_bytes).transpose()? else {
+                    continue;
+                };
+                if let Some(page) = pages.get_mut(&first) {
+                    page.read_on_into(&next)?;
+                }
+            }
         }
 
         Ok(Self {

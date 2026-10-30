@@ -34,6 +34,16 @@ pub struct MessageStats {
     pub requests_reported: u64,
 }
 
+/// `CTalk::CalcuCamSide` 0x2EB8B0's inputs as rmf start found them, held
+/// until this Run's camera supplies the look that `MakeCameraMatrix` gives.
+#[derive(Debug, Clone)]
+pub struct PendingCameraSide {
+    /// The camera world matrix translation (0x2EB91C..0x2EB930).
+    pub eye: [f32; 3],
+    /// Each speaker's world position, in the packet's speaker order.
+    pub speakers: Vec<Option<[f32; 3]>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct TalkState {
     pub runtime: TalkRuntime,
@@ -45,6 +55,11 @@ pub struct TalkState {
     pub packet_index: u16,
 
     pub stream_packet_index: u16,
+    /// Where a taken Jump left the text reader inside `packet_bytes` when no
+    /// record of the packet's own walk starts there (`CTalk::_CbJump` USA
+    /// 2F1728 stores any address in MES_DATA+0x34); the records are then
+    /// walked from this byte.
+    pub jump_stream: Option<usize>,
     pub attach_mode: AttachMode,
     /// Script number that supplied a live slot-2 RMF attachment.
     pub origin_script: Option<u32>,
@@ -52,6 +67,8 @@ pub struct TalkState {
     /// `MessageEvent`'s 1-based speaker index resolves to a character without
     /// re-walking the stream.
     pub speakers: Vec<SpeakerEntry>,
+    /// A talk start's camera side, completed by the same Run's camera phase.
+    pub pending_camera_side: Option<PendingCameraSide>,
 
     pub pad: PadInput,
     pub stats: MessageStats,
@@ -75,9 +92,11 @@ impl Default for TalkState {
             message_asset: None,
             packet_index: 0,
             stream_packet_index: 0,
+            jump_stream: None,
             attach_mode: AttachMode::None,
             origin_script: None,
             speakers: Vec::new(),
+            pending_camera_side: None,
             pad: PadInput::none(),
             stats: MessageStats::default(),
             snapshot,
@@ -134,19 +153,22 @@ impl TalkState {
             return Ok(false);
         }
         self.runtime.config.file_slot = request.attach_mode.file_slot();
-        self.runtime.config.default_character = request.character;
+        // RmfStart's default is the script's own SCR_DATA+0x10/+0x12 even
+        // when 0x89 attached an explicit character (USA2D997C..2D9984).
+        self.runtime.config.default_character = request.speaker_default;
         self.runtime.config.raise_obi = request.raise_obi;
 
         self.runtime.config.suppress_obi = !request.argument5;
         self.attach_mode = request.attach_mode;
         self.packet_index = request.packet;
         self.stream_packet_index = request.packet;
+        self.jump_stream = None;
         self.speakers.clear();
         self.speakers.extend(packet.speakers.iter().copied());
 
         for speaker in &mut self.speakers {
             if speaker.character == 0 {
-                *speaker = request.character;
+                *speaker = request.speaker_default; // USA2EC330..2EC340
             } else if speaker.character == 0x26AC {
                 speaker.character = current_character;
             }
@@ -230,11 +252,12 @@ impl TalkState {
             return Ok(());
         }
         self.runtime.config.sync = sync;
-        let packet = MessagePacket::parse(
+        let packet = MessagePacket::parse_stream(
             usize::from(self.stream_packet_index),
             &bytes,
             self.runtime.config.initial_style,
             MAX_PACKET_TOKENS,
+            self.jump_stream,
         )?;
 
         self.pad = if session_confirm || (auto_advance && self.runtime.waits_forever()) {
@@ -357,25 +380,28 @@ impl TalkState {
             self.runtime.config.initial_style,
             MAX_PACKET_TOKENS,
         )?;
+        // USA 2F16A8/2F1700: a speaker-table mismatch is no error. _CbJump
+        // returns 0xFF through +0x1E0 without moving +0x34, so the text steps
+        // past the record exactly as on the false branch.
         if original.speakers != destination.speakers {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "WG05: Jump target packet speaker table differs from source",
-            ));
+            return Ok(());
         }
         let relative = target - start;
-        let cursor = destination
+        // USA 2F1728 stores the target address itself in MES_DATA+0x34, and
+        // the reader decodes records from that byte. A target inside a
+        // record (or between the header's records) walks a stream of its
+        // own from there.
+        let (cursor, jump_stream) = match destination
             .tokens
             .iter()
             .position(|token| token.offset == relative)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "WG05: Jump target is not a reachable record boundary",
-                )
-            })?;
+        {
+            Some(cursor) => (cursor, None),
+            None => (0, Some(relative)),
+        };
         self.stream_packet_index = u16::try_from(index).map_err(io::Error::other)?;
         self.packet_bytes = Some(Arc::from(raw));
+        self.jump_stream = jump_stream;
         self.runtime.set_jump_cursor(cursor);
         Ok(())
     }
@@ -397,11 +423,12 @@ impl TalkState {
                 "WG05: Jump lost the active packet",
             )
         })?;
-        let packet = MessagePacket::parse(
+        let packet = MessagePacket::parse_stream(
             usize::from(self.stream_packet_index),
             &bytes,
             self.runtime.config.initial_style,
             MAX_PACKET_TOKENS,
+            self.jump_stream,
         )?;
         let font = match self.metrics.as_ref() {
             Some(FontMetrics::Attached(font)) => Some(Arc::clone(font)),

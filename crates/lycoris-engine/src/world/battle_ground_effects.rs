@@ -17,7 +17,7 @@ impl World {
     }
 
     /// GroundEffect294410 lazily creates the shared4014/0 model1 actor.
-    fn battle_ground_effect_actor(
+    pub(super) fn battle_ground_effect_actor(
         &mut self,
         assets: &mut dyn EventAssets,
         interpreter: &mut crate::interpreter::Interpreter,
@@ -105,7 +105,7 @@ impl World {
                 None => self.ground_effect_origin(assets, owner)?,
             };
             let position = origin.position;
-            let yaw = origin.yaw;
+            let yaw = origin.posture.yaw;
             // 295C88 clears the request even if subsequent allocation fails.
             self.actors
                 .get_mut(owner)

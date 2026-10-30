@@ -59,6 +59,8 @@ const FLAG_SCREEN_CAPTURE: u32 = 512u;
 
 // 128 is the GS 1.0. 255 is the byte ceiling every stage clamps to.
 const GS_ONE: f32 = 128.0;
+// The native draw grid, the one the particle POINT snap below also uses.
+const NATIVE_DRAW: vec2<f32> = vec2(576.0, 416.0);
 const GS_MAX: f32 = 255.0;
 
 struct VertexOutput {
@@ -87,6 +89,10 @@ struct VertexOutput {
     // Centroid for the same reason as `uv`.
     @location(4) @interpolate(linear, centroid) sphere_stq: vec3<f32>,
     @location(5) view_depth: f32,
+    // Normalized device position, walked linearly in screen space, so the
+    // alpha test can find the native pixel a fragment belongs to. Location 6
+    // is the ordered-Alpha collector's.
+    @location(7) @interpolate(linear) ndc: vec2<f32>,
 }
 
 @vertex
@@ -112,6 +118,7 @@ fn vs_main(
         output.clip.x = (corner.x - 1.0) * output.clip.w;
         output.clip.y = (1.0 - corner.y) * output.clip.w;
     }
+    output.ndc = select(vec2(0.0), output.clip.xy / output.clip.w, output.clip.w > 0.0);
 
     output.view_depth = dot(camera.view_rows[2], v);
     output.colour = vec4<f32>(colour);
@@ -169,6 +176,13 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
     // control flow for the alpha test below.
     let texel_position = resolved_texture_coordinate(input) * vec2<f32>(textureDimensions(image));
     let texel_footprint = fwidth(texel_position);
+    let texel_dx = dpdx(texel_position);
+    let texel_dy = dpdy(texel_position);
+    // The same position on the native 576x416 draw grid, and how far one
+    // host pixel moves along it.
+    let native = vec2((input.ndc.x * 0.5 + 0.5) * NATIVE_DRAW.x,
+                      (0.5 - input.ndc.y * 0.5) * NATIVE_DRAW.y);
+    let native_step = vec2(dpdx(native.x), dpdy(native.y));
     var rgb: vec3<f32>;
     var alpha_byte: f32;
     if (input.flags & FLAG_TEXTURED) != 0u {
@@ -214,23 +228,45 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
         rgb = min(vec3(GS_MAX),
                   floor((rgb * f + camera.fog_colour.rgb * (GS_MAX - f)) / 256.0));
     }
-    // Camera Setup's TEX1_1 0x61 filters bilinearly, and at the native 640x448
-    // a map texel covers about one pixel, so ATST GREATER 0 keeps each nonzero
-    // texel's footprint. Magnified, every fragment between an opaque and a
-    // transparent texel would pass and widen the cut-out by a texel (the Jack's
-    // House clock hand). Test the nearest texel's alpha there instead; colour
-    // stays filtered and minified draws keep the filtered test.
+    // Camera Setup's TEX1_1 0x61 filters bilinearly, and ATST GREATER 0 tests
+    // that filtered alpha once per native pixel, at the pixel's integer
+    // coordinate. Magnified on the host, the extra fragments between an opaque
+    // and a transparent texel would pass and widen a cut-out by a texel (the
+    // Jack's House clock hand), so test the filtered alpha at the native
+    // pixel's own sample instead. That is not the nearest texel: a texture
+    // magnified on the console too keeps every native pixel whose sample has
+    // alpha, as on the mirrored seam of the Limit Break logo's EyeFlashRing1
+    // (2271), whose last texel column is clear. Colour stays filtered at the
+    // host pixel and minified draws keep the filtered test.
     var test_alpha = alpha_byte;
     if (input.flags & (FLAG_TEXTURED | FLAG_ALPHA_TEST | FLAG_SCREEN_CAPTURE))
             == (FLAG_TEXTURED | FLAG_ALPHA_TEST)
         && max(texel_footprint.x, texel_footprint.y) < 1.0 {
-        // Gather order: (u0,v1) (u1,v1) (u1,v0) (u0,v0) of the bilinear quad.
-        let quad = textureGather(3, image, image_sampler, resolved_texture_coordinate(input)) * GS_MAX;
-        let toward = fract(texel_position - 0.5) >= vec2(0.5);
-        let near_v0 = select(quad.w, quad.z, toward.x);
-        let near_v1 = select(quad.x, quad.y, toward.x);
-        let nearest = select(near_v0, near_v1, toward.y);
-        test_alpha = min(GS_MAX, floor(nearest * cf.a / GS_ONE));
+        var sample = texel_position;
+        if native_step.x != 0.0 && native_step.y != 0.0 {
+            let to_sample = floor(native) - native;
+            sample += texel_dx * (to_sample.x / native_step.x)
+                + texel_dy * (to_sample.y / native_step.y);
+        }
+        let dimensions = vec2<f32>(textureDimensions(image));
+        // The native sample can lie outside this primitive, past a silhouette
+        // edge, where the GS draws nothing for that pixel. Inside a texture
+        // tile that extrapolation only reaches neighbouring texels, but where
+        // its bilinear footprint crosses a tile edge REPEAT wraps it onto the
+        // texture's opposite edge (map 680's Plane01 town card: its
+        // transparent top rows wrapped onto its opaque bottom row drew lines
+        // in the sky). There the host pixel's own filtered alpha stands.
+        let own_low = floor((texel_position - 0.5) / dimensions);
+        let own_high = floor((texel_position + 0.5) / dimensions);
+        let sample_low = floor((sample - 0.5) / dimensions);
+        let sample_high = floor((sample + 0.5) / dimensions);
+        let same_tile = all(floor(sample / dimensions) == floor(texel_position / dimensions));
+        let new_wrap = any((sample_low != sample_high) & (own_low == own_high));
+        if same_tile && !new_wrap {
+            let native_alpha = round(
+                textureSampleLevel(image, image_sampler, sample / dimensions, 0.0).a * GS_MAX);
+            test_alpha = min(GS_MAX, floor(native_alpha * cf.a / GS_ONE));
+        }
     }
     if (input.flags & FLAG_ALPHA_TEST) != 0u && test_alpha < 1.0 {
         discard;

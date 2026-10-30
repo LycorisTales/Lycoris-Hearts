@@ -152,6 +152,10 @@ pub enum AudioRequestKind {
 
         key: u32,
         params: SeParams,
+        /// Dolby Surround only: the speaker's direction from the camera.
+        /// Retail plays every page voice centred (CTalk::_CbPlaySe USA
+        /// 2F1440 passes no object and pan 0x40); `None` is that.
+        spatial: Option<SpatialVolume>,
     },
 }
 
@@ -371,6 +375,7 @@ impl AudioPublication {
                     alias,
                     key,
                     params,
+                    spatial,
                 } => {
                     word(9);
                     word(base_word);
@@ -378,6 +383,11 @@ impl AudioPublication {
                     word(alias);
                     word(key);
                     fold_params(word, params);
+                    if let Some(volume) = spatial {
+                        word(0x5650_414e);
+                        word(volume.left as u16 as u32);
+                        word(volume.right as u16 as u32);
+                    }
                 }
             }
         }
@@ -418,14 +428,25 @@ pub struct ScriptIdentity {
     pub mode: u8,
 
     pub script: u32,
+    /// A class-3 0x76 stop's character after GetAbstractionCharacterNumber
+    /// (USA2D8DE8 word1, 2D8E18 SCR_DATA+0x10/+0x12); `None` for modes 0/3,
+    /// which resolve nothing ([`stop_se_character_word`]).
+    pub stop_character: Option<(u32, u32)>,
 }
 
 #[must_use]
 pub fn play_se_packed(word0: u32, identity: ScriptIdentity) -> u32 {
     let top_byte = word0 >> 24;
-    let mode_bits = ((word0 >> 21) & 7) << 28;
-    let script = ((u32::from(identity.mode & 0xf) << 16) | (identity.script & 0xffff)) & 0xf_ffff;
-    0x8000_0000 | mode_bits | (script << 8) | top_byte
+    let class = (word0 >> 21) & 7;
+    // USA2D8F7C..2D8FA4 builds the id with bits 8..27 zero. Only type 1 takes
+    // the script identity (2D9268..2D92B4); type 3 takes its character on the
+    // character path alone (2D9168..2D91B8, `bind_character_sound`).
+    let script = if class == 1 {
+        ((u32::from(identity.mode & 0xf) << 16) | (identity.script & 0xffff)) & 0xf_ffff
+    } else {
+        0
+    };
+    0x8000_0000 | (class << 28) | (script << 8) | top_byte
 }
 
 #[must_use]
@@ -457,7 +478,25 @@ pub fn map_swap_stop_type_se() -> [AudioRequestKind; 4] {
     ]
 }
 
-pub const CHARACTER_ABSTRACTION_FLOOR: u32 = 0x26ac;
+/// The (number, variant) a class-3 0x76 stop hands GetAbstractionCharacterNumber
+/// (USA2D8D98..2D8E1C): mode 1 reads word1, mode 2 the caller's
+/// SCR_DATA+0x10/+0x12 (`defaults`); modes 0/3 and other classes resolve none.
+#[must_use]
+pub fn stop_se_character_word(
+    argument: u8,
+    word0: u32,
+    word1: u32,
+    defaults: (u16, u16),
+) -> Option<(u32, u32)> {
+    if argument >> 4 != 3 {
+        return None;
+    }
+    match (word0 >> 24) & 3 {
+        1 => Some((word1 & 0xffff, (word1 >> 16) & 0xff)),
+        2 => Some((u32::from(defaults.0), u32::from(defaults.1))),
+        _ => None,
+    }
+}
 
 #[must_use]
 pub fn stop_se_key(argument: u8, word0: u32, word1: u32, identity: ScriptIdentity) -> (u32, u32) {
@@ -475,8 +514,10 @@ pub fn stop_se_key(argument: u8, word0: u32, word1: u32, identity: ScriptIdentit
         1 => {
             match mode {
                 1 => {
+                    // USA2D8D40 reloads s2 from word1, so word0's low byte is
+                    // dropped: the key is word1's 20 bits alone.
                     mask |= 0x0fff_ff00;
-                    key |= (word1 & 0xf_ffff) << 8;
+                    key = (word1 & 0xf_ffff) << 8;
                 }
                 2 => {
                     mask |= 0x0fff_ff00;
@@ -487,17 +528,12 @@ pub fn stop_se_key(argument: u8, word0: u32, word1: u32, identity: ScriptIdentit
             key |= 1 << 28;
         }
         3 => {
-            let pair = match mode {
-                1 => Some((word1 & 0xffff, (word1 >> 16) & 0xff)),
-
-                _ => None,
-            };
-            if let Some((a, b)) = pair
-                && a != 0
-                && a < CHARACTER_ABSTRACTION_FLOOR
-            {
+            // USA2D8D98..2D8E58: modes 1/2 always narrow to the resolved
+            // character; modes 0/3 add character (0, 0) and keep the class
+            // mask. The caller resolves through GetAbstractionCharacterNumber.
+            if let Some((number, variant)) = identity.stop_character {
                 mask |= 0x0fff_ff00;
-                key |= ((((b & 0x7f) << 13) | (a & 0x1fff)) & 0xf_ffff) << 8;
+                key |= (((variant & 0x7f) << 13) | (number & 0x1fff)) << 8;
             }
             key |= 3 << 28;
         }
@@ -561,9 +597,10 @@ pub fn decode(command: &DecodedCommand, identity: ScriptIdentity) -> Decoded {
                     alias,
                 }]),
                 9 => Decoded::Requests(vec![AudioRequestKind::LoadBank { slot: 9, alias }]),
+                // USA2D9354..2D9370: a 32-bit shift/add product, so it wraps.
                 31 => Decoded::Requests(vec![AudioRequestKind::VoiceBase {
                     word: alias,
-                    base: alias.saturating_mul(VOICE_BASE_MULTIPLIER),
+                    base: alias.wrapping_mul(VOICE_BASE_MULTIPLIER),
                 }]),
                 // Mode0 returns immediately. Other selectors reach the
                 // native bounds failure; Command_74 ignores its return.
@@ -1456,6 +1493,9 @@ pub struct VoiceChannel<'a> {
     pub assets: &'a mut dyn super::EventAssets,
     pub requests: &'a mut Vec<AudioRequestRecord>,
     pub notes: &'a mut Vec<AudioNote>,
+    /// Per speaker row, the direction a positional page voice plays from
+    /// (`World::voice_speaker_pans`); empty keeps every voice centred.
+    pub speaker_pans: &'a [Option<SpatialVolume>],
 }
 
 impl VoiceChannel<'_> {
@@ -1513,8 +1553,21 @@ impl VoiceChannel<'_> {
     }
 }
 
+/// Spatial tokens for Surround page voices, disjoint from footsteps (bit 63)
+/// and script request serials: bit 62, the speaker row in bits 32..48 and
+/// the kind-3 alias below, so the world can follow that speaker.
+const VOICE_PAN_TOKEN: u64 = 1 << 62;
+
+pub(super) fn voice_pan_token(row: usize, alias: u32) -> u64 {
+    VOICE_PAN_TOKEN | ((row as u64 & 0xFFFF) << 32) | u64::from(alias)
+}
+
+pub(super) fn voice_pan_row(token: u64) -> Option<usize> {
+    (token & VOICE_PAN_TOKEN != 0 && token >> 63 == 0).then_some(((token >> 32) & 0xFFFF) as usize)
+}
+
 impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
-    fn play_voice(&mut self, page_voice: u16) -> bool {
+    fn play_voice(&mut self, page_voice: u16, speaker: Option<usize>) -> bool {
         let Some(base_word) = self.state.voice_base_word else {
             self.note(AudioNote::VoiceBaseUnset { page_voice });
             return false;
@@ -1543,6 +1596,13 @@ impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
                 p7: 0x40,
                 p8: 0,
             },
+            spatial: speaker.and_then(|row| {
+                let volume = self.speaker_pans.get(row).copied().flatten()?;
+                Some(SpatialVolume {
+                    token: voice_pan_token(row, alias),
+                    ..volume
+                })
+            }),
         });
         self.state.voices_started = self.state.voices_started.saturating_add(1);
         if !self.voice_timing {

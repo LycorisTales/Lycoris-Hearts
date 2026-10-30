@@ -272,6 +272,9 @@ pub struct ParticleTreeEmitter {
     pub camera_frame_flags: u16,
     /// FSS node `+0x88`, decoded into its direct pass and clone requests.
     pub multipass: lycoris_formats::ssf::MultipassMembership,
+    /// FSS node `+0x8C` bit 0: an actor's engine renders through the actor's
+    /// specified camera (SetSpecifiedCamera 311CB8), like its meshes.
+    pub specified_camera: bool,
 
     pub light_mask: u32,
     pub parameters: EmitterParameters,

@@ -1,7 +1,11 @@
 use super::*;
 
 fn footprint(rect: [u32; 4], fba: bool) -> Footprint {
-    Footprint { rect, fba }
+    Footprint {
+        rect,
+        fba,
+        additive: false,
+    }
 }
 
 #[test]
@@ -33,7 +37,7 @@ fn a_full_batch_then_one_more_retains_every_input_and_resets_only_batch_slots() 
 
 #[test]
 fn memory_limited_batches_preserve_all_ordinals_flags_and_disjoint_source_slots() {
-    for samples in [1, 4] {
+    for samples in [1, 2, 4, 8] {
         let inputs: Vec<_> = (0..130)
             .map(|i| footprint([i, i % 17, 1 + i % 7, 1 + i % 5], i % 3 == 0))
             .collect();
@@ -56,7 +60,9 @@ fn memory_limited_batches_preserve_all_ordinals_flags_and_disjoint_source_slots(
                         for sample in 0..samples {
                             let address =
                                 plan.bases[ordinal] + (row * width + column) * samples + sample;
-                            assert!(u64::from(address) * 16 + 16 <= plan.source_bytes);
+                            assert!(
+                                u64::from(address + 1) * SOURCE_RECORD_BYTES <= plan.source_bytes
+                            );
                             assert!(
                                 addresses.insert(address),
                                 "distinct source ownership aliases"
@@ -65,7 +71,10 @@ fn memory_limited_batches_preserve_all_ordinals_flags_and_disjoint_source_slots(
                     }
                 }
             }
-            assert_eq!(addresses.len() as u64 * 16, plan.source_bytes);
+            assert_eq!(
+                addresses.len() as u64 * SOURCE_RECORD_BYTES,
+                plan.source_bytes
+            );
         }
         assert_eq!(next, inputs.len());
     }
@@ -83,10 +92,13 @@ fn rectangle_and_configuration_errors_are_rejected_before_planning() {
         assert!(plan_batches([64, 64], 4, &[footprint(rect, false)], SOURCE_BYTES).is_err());
     }
     assert!(plan_batches([0, 64], 4, &[], SOURCE_BYTES).is_err());
-    assert!(plan_batches([64, 64], 2, &[], SOURCE_BYTES).is_err());
+    assert!(plan_batches([64, 64], 3, &[], SOURCE_BYTES).is_err());
     assert!(plan_batches([64, 64], 4, &[], 0).is_err());
     assert!(plan_batches([64, 64], 4, &[], SOURCE_BYTES + 1).is_err());
-    assert!(plan_batches([64, 64], 4, &[footprint([0, 0, 1, 1], false)], 63).is_err());
+    // One 4x pixel needs four source records.
+    let pixel = 4 * SOURCE_RECORD_BYTES;
+    assert!(plan_batches([64, 64], 4, &[footprint([0, 0, 1, 1], false)], pixel - 1).is_err());
+    assert!(plan_batches([64, 64], 4, &[footprint([0, 0, 1, 1], false)], pixel).is_ok());
     assert!(
         plan_batches([64, 64], 4, &[], SOURCE_BYTES)
             .unwrap()

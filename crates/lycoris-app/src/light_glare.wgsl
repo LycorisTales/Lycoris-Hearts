@@ -60,7 +60,8 @@ fn sample_level(level: u32, size: f32, pixel: vec2<f32>) -> vec4<i32> {
     let stored = textureLoad(destination, vec2<i32>(position.xy), GS_SAMPLE_INDEX);
     var cd = vec3<i32>(round(clamp(stored.rgb, vec3(0.0), vec3(1.0)) * 255.0));
     var ad = i32(round(clamp(stored.a, 0.0, 1.0) * 255.0));
-    let pixel = position.xy - params.origin;
+    // UV at the pixel's integer coordinate, as the GS evaluates a sprite.
+    let pixel = position.xy - 0.5 - params.origin;
     let colour = vec3<i32>(params.colour.rgb);
     for (var i = 0u; i < params.count; i++) {
         let layer = params.layers[i];

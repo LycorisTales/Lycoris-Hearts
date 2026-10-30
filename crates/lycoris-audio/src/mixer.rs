@@ -51,6 +51,9 @@ pub struct MixBuses<'a> {
     pub sounding: usize,
     pub dry: &'a [i32],
     pub wet: [&'a [i32]; 2],
+    /// The share of `dry` that the speech voices ([`Mixer::set_speech_mask`])
+    /// contributed. It is already inside `dry`; nothing is summed twice.
+    pub speech: &'a [i32],
 }
 
 /// The SPU2 voice bank.
@@ -59,6 +62,11 @@ pub struct Mixer {
     voices: Vec<Option<Voice>>,
     accumulator: Vec<i32>,
     wet_accumulator: [Vec<i32>; 2],
+    speech_accumulator: Vec<i32>,
+    /// `accumulator` before a speech voice added to it.
+    speech_scratch: Vec<i32>,
+    /// Voice slots holding speech, one bit per slot.
+    speech_mask: u64,
     retired: Vec<usize>,
     block_frames: usize,
 }
@@ -73,6 +81,9 @@ impl Mixer {
             voices: vec![None; voice_count],
             accumulator: vec![0; block_frames * 2],
             wet_accumulator: std::array::from_fn(|_| vec![0; block_frames * 2]),
+            speech_accumulator: vec![0; block_frames * 2],
+            speech_scratch: vec![0; block_frames * 2],
+            speech_mask: 0,
             retired,
             block_frames,
         }
@@ -85,6 +96,12 @@ impl Mixer {
     }
     pub fn sounding(&self) -> usize {
         self.voices.iter().filter(|slot| slot.is_some()).count()
+    }
+
+    /// Which voice slots carry speech, so `render_buses` can report their
+    /// dry share. Listener-only: it changes no voice and no summed sample.
+    pub(crate) fn set_speech_mask(&mut self, mask: u64) {
+        self.speech_mask = mask;
     }
 
     pub(crate) fn references_bank(&self, bank: usize) -> bool {
@@ -106,6 +123,7 @@ impl Mixer {
             .saturating_add(
                 self.wet_accumulator
                     .iter()
+                    .chain([&self.speech_accumulator, &self.speech_scratch])
                     .map(|bus| bus.capacity().saturating_mul(size_of::<i32>()))
                     .fold(0usize, usize::saturating_add),
             )
@@ -213,6 +231,7 @@ impl Mixer {
                 &self.wet_accumulator[0][..samples],
                 &self.wet_accumulator[1][..samples],
             ],
+            speech: &self.speech_accumulator[..samples],
         })
     }
 
@@ -230,6 +249,7 @@ impl Mixer {
             for bus in &mut self.wet_accumulator {
                 bus[..samples].fill(0);
             }
+            self.speech_accumulator[..samples].fill(0);
         }
         self.retired.clear();
         let mut sounding = 0;
@@ -244,9 +264,22 @@ impl Mixer {
                 self.retired.push(index);
                 continue;
             };
+            let speech = wet && index < 64 && self.speech_mask & (1 << index) != 0;
+            if speech {
+                self.speech_scratch[..samples].copy_from_slice(accumulator);
+            }
             let wet = wet.then(|| &mut self.wet_accumulator[index / 24][..samples]);
             if voice.render_into_buses(body, accumulator, wet) > 0 {
                 sounding += 1;
+            }
+            if speech {
+                for ((share, after), before) in self.speech_accumulator[..samples]
+                    .iter_mut()
+                    .zip(accumulator.iter())
+                    .zip(&self.speech_scratch[..samples])
+                {
+                    *share += after - before;
+                }
             }
             if voice.finished() {
                 *slot = None;
@@ -272,6 +305,9 @@ impl Clone for Mixer {
             voices: self.voices.clone(),
             accumulator: self.accumulator.clone(),
             wet_accumulator: self.wet_accumulator.clone(),
+            speech_accumulator: self.speech_accumulator.clone(),
+            speech_scratch: self.speech_scratch.clone(),
+            speech_mask: self.speech_mask,
             retired,
             block_frames: self.block_frames,
         }

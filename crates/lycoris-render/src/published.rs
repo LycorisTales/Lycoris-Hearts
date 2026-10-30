@@ -869,6 +869,26 @@ impl PublishedPoses {
         pose.set_node_visibilities(nodes, values)
     }
 
+    /// Ungated objects with CSsfHandler2::SetVisibility's sticky bit 0x40.
+    pub fn apply_forced_visibility<I>(
+        &mut self,
+        index: usize,
+        nodes: usize,
+        values: I,
+    ) -> io::Result<()>
+    where
+        I: IntoIterator<Item = (u32, f32, bool)>,
+    {
+        if index >= self.live {
+            return Err(invalid("pose visibility index outside live poses"));
+        }
+        let pose = self
+            .poses
+            .get_mut(index)
+            .ok_or_else(|| invalid("pose visibility slot vanished"))?;
+        pose.set_forced_visibilities(nodes, values)
+    }
+
     /// Apply retained IDOM kind-5 values after sparse SAF publication.
     pub fn apply_uv_modifiers(
         &mut self,

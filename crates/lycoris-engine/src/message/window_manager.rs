@@ -119,6 +119,8 @@ pub struct WindowRuntime {
     pub session_recruited: Vec<u16>,
 
     pub session_party_roster: Vec<super::camp_windows::PartyRosterEntry>,
+    /// Info rows for current-party members off the friends list.
+    pub session_party_members: Vec<super::camp_windows::PartyRosterEntry>,
 
     pub session_current_character: u16,
     pub session_training_weapon: u8,
@@ -472,6 +474,7 @@ impl WindowRuntime {
         self.session_recruited.clear();
         self.session_recruited.extend_from_slice(recruited);
         self.session_party_roster.clear();
+        self.session_party_members.clear();
         self.session_current_character = current_character;
         for process in &mut self.processes {
             if let WindowProcessState::CampStyle(window) = &mut process.state {
@@ -481,10 +484,12 @@ impl WindowRuntime {
     }
 
     /// Set the live selector roster, including the exact values its info card
-    /// draws and all eight native sort modes compare.
+    /// draws and all eight native sort modes compare. `members` are the info
+    /// rows of current-party members the friends list does not hold.
     pub fn set_party_roster_entries(
         &mut self,
         entries: &[super::camp_windows::PartyRosterEntry],
+        members: &[super::camp_windows::PartyRosterEntry],
         current_character: u16,
     ) {
         self.session_recruited.clear();
@@ -492,10 +497,12 @@ impl WindowRuntime {
             .extend(entries.iter().map(|entry| entry.info.character));
         self.session_party_roster.clear();
         self.session_party_roster.extend_from_slice(entries);
+        self.session_party_members.clear();
+        self.session_party_members.extend_from_slice(members);
         self.session_current_character = current_character;
         for process in &mut self.processes {
             if let WindowProcessState::CampStyle(window) = &mut process.state {
-                window.set_party_roster_entries(entries, current_character);
+                window.set_party_roster_entries(entries, members, current_character);
             }
         }
     }
@@ -1299,7 +1306,7 @@ impl WindowRuntime {
                         })
                         .sum::<usize>()
             })
-            + self.session_party_roster.capacity()
+            + (self.session_party_roster.capacity() + self.session_party_members.capacity())
                 * std::mem::size_of::<super::camp_windows::PartyRosterEntry>()
     }
 
@@ -1504,12 +1511,13 @@ impl WindowRuntime {
                 // created, not from the parameter.
                 window.set_party_protection(self.session_party_protected);
                 window.set_session(&self.session_party, self.session_money);
-                if self.session_party_roster.is_empty() {
+                if self.session_party_roster.is_empty() && self.session_party_members.is_empty() {
                     window
                         .set_party_roster(&self.session_recruited, self.session_current_character);
                 } else {
                     window.set_party_roster_entries(
                         &self.session_party_roster,
+                        &self.session_party_members,
                         self.session_current_character,
                     );
                 }

@@ -39,8 +39,13 @@ impl AttachMode {
 pub struct TalkRmfRequest {
     pub attach_mode: AttachMode,
 
+    /// AttachMessageData's character: word0 with argument bit0, otherwise
+    /// the caller's default (USA2D990C..2D992C).
     pub character: SpeakerEntry,
     pub explicit_character: bool,
+    /// RmfStart's t1/t2, always `SCR_DATA+0x10`/`+0x12` (USA2D997C/2D9984);
+    /// it replaces every character-0 speaker (2EC330..2EC340).
+    pub speaker_default: SpeakerEntry,
 
     pub packet: u16,
 
@@ -74,6 +79,7 @@ impl TalkRmfRequest {
             attach_mode: AttachMode::from_bits((argument >> 1) & 3),
             character,
             explicit_character,
+            speaker_default: slot_default,
             packet: (packet_word & 0xFFFF) as u16,
             raise_obi: (argument >> 6) & 1 != 0,
             argument5: (argument >> 7) & 1 != 0,

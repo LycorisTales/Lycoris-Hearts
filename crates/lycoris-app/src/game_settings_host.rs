@@ -30,6 +30,9 @@ impl AudioSourceValidation {
     }
 }
 
+/// Speaker Settings' BGM fade, per 60 Hz menu tick: 30 ticks either way.
+const MUSIC_DUCK_STEP: f32 = 1.0 / 30.0;
+
 pub(super) fn append_navigation_events(events: &mut Vec<egui::Event>, previous: u16, held: u16) {
     for (bit, key) in [
         (16, egui::Key::ArrowUp),
@@ -40,6 +43,10 @@ pub(super) fn append_navigation_events(events: &mut Vec<egui::Event>, previous: 
         (8192, egui::Key::Escape),
         (1024, egui::Key::PageUp),
         (2048, egui::Key::PageDown),
+        // Triangle: Speaker Settings opens and plays Flau's voice with it.
+        (4096, egui::Key::Tab),
+        // Select: Speaker Settings puts the speakers back.
+        (1, egui::Key::Backspace),
     ] {
         if (previous ^ held) & bit != 0 {
             events.push(egui::Event::Key {
@@ -121,6 +128,36 @@ impl<'a> HostEffects<'a> {
         Ok(())
     }
 
+    /// A live Audio Language change: the running session records the new
+    /// spoken-audio source at its next Run boundary and the audio lane reads
+    /// speech from it from then on. Without a session it is resolved again
+    /// when the next one starts.
+    fn set_voice_language(&mut self, target: &SettingsBundle) -> io::Result<()> {
+        let Some(path) = self.game.source.clone() else {
+            return Ok(());
+        };
+        let language = crate::audio_language::resolve_primary_source(&path, &target.app.audio)?;
+        if let Some(runtime) = &mut self.game.runtime {
+            runtime
+                .set_primary_voice_source(language.primary_voice_source.clone())
+                .map_err(io::Error::other)?;
+        }
+        self.game
+            .movies
+            .set_primary_movie_policy(language.movie_policy);
+        eprintln!(
+            "settings.audio-language live: effective={} source={}",
+            language.effective.label(),
+            language
+                .primary_voice_source
+                .as_deref()
+                .map_or_else(|| "active game".into(), |path| path.display().to_string())
+        );
+        self.game.settings_audio_status = Some(language.status);
+        self.game.settings_alternate_audio = language.alternate;
+        Ok(())
+    }
+
     fn set_wide_display(&mut self, target: &SettingsBundle) -> io::Result<()> {
         #[cfg(test)]
         if let Some(result) = self.test_step(HostEffectStep::WideDisplay, target) {
@@ -138,6 +175,15 @@ impl<'a> HostEffects<'a> {
         if let Some(runtime) = &self.game.runtime {
             runtime
                 .set_sound_output(target.app.audio.output_mode.native_mode())
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    fn set_speaker_angles(&mut self, target: &SettingsBundle) -> io::Result<()> {
+        if let Some(runtime) = &self.game.runtime {
+            runtime
+                .set_speaker_angles(target.app.audio.speaker_radians())
                 .map_err(io::Error::other)?;
         }
         Ok(())
@@ -212,10 +258,13 @@ impl<'a> HostEffects<'a> {
         best_effort: bool,
     ) -> io::Result<()> {
         let mut errors = Vec::new();
+        let resolution_changed = self.game.playback_settings.resolution != target.app.resolution;
         let redraw_picture = force
+            || resolution_changed
             || self.game.playback_settings.texture_filter != target.app.texture_filter
             || self.game.playback_settings.texture_filtering != target.app.texture_filtering
             || self.game.playback_settings.depth_of_field != target.app.depth_of_field
+            || self.game.playback_settings.black_bars != target.app.black_bars
             || self.game.settings.aspect_ratio != target.game.aspect_ratio
             || !font_equal(
                 &self.game.playback_settings.message_font,
@@ -234,6 +283,27 @@ impl<'a> HostEffects<'a> {
             Self::complete_step(
                 self.set_sound_output(target),
                 "native sound output",
+                best_effort,
+                &mut errors,
+            )?;
+        }
+        if force
+            || self.game.playback_settings.audio.speaker_angles != target.app.audio.speaker_angles
+        {
+            Self::complete_step(
+                self.set_speaker_angles(target),
+                "speaker settings",
+                best_effort,
+                &mut errors,
+            )?;
+        }
+        if self.game.playback_settings.audio.primary_language != target.app.audio.primary_language
+            || self.game.playback_settings.audio.alternate_voice_source
+                != target.app.audio.alternate_voice_source
+        {
+            Self::complete_step(
+                self.set_voice_language(target),
+                "audio language",
                 best_effort,
                 &mut errors,
             )?;
@@ -267,6 +337,19 @@ impl<'a> HostEffects<'a> {
                 &mut errors,
             )?;
         }
+        if force || resolution_changed {
+            // Host sizes rebuild the picture view at once. PS2 (Native) is a
+            // property of an unrun session, so it follows the next fresh one.
+            if let Some(size) = target.app.resolution.size() {
+                crate::geometry_view::set_picture_target(
+                    size,
+                    crate::geometry_view::CaptureTarget::picture().sample_count,
+                );
+            }
+            crate::playback::VisualRestoreMode::set_fresh_native(
+                target.app.resolution.size().is_none(),
+            );
+        }
         self.game
             .presenter
             .set_texture_filter(target.app.texture_filter);
@@ -274,6 +357,7 @@ impl<'a> HostEffects<'a> {
             .presenter
             .set_texture_filtering(target.app.texture_filtering);
         self.game.presenter.depth_of_field_enabled = target.app.depth_of_field.enabled();
+        self.game.presenter.black_bars = target.app.black_bars;
         self.game.presenter.display = if target.game.aspect_ratio == AspectRatio::Wide16x9 {
             lycoris_render::view::DisplayMode::SixteenNine
         } else {
@@ -294,16 +378,8 @@ impl<'a> HostEffects<'a> {
         }
         self.game.settings = target.game.clone();
         self.game.playback_settings = target.app.clone();
-        self.game.accuracy_preview = target.app.accuracy_preview;
-        if let Some(window) = &self.game.window
-            && window.window.fullscreen().is_some() != target.game.fullscreen
-        {
-            window.window.set_fullscreen(
-                target
-                    .game
-                    .fullscreen
-                    .then_some(Fullscreen::Borderless(None)),
-            );
+        if let Some(window) = &self.game.window {
+            apply_window_mode(&window.window, &target.game);
         }
         self.game.ui_redraw_pending = true;
         if redraw_picture && let Some(runtime) = &self.game.runtime {
@@ -581,6 +657,59 @@ impl Game {
         }
     }
 
+    /// A hot-plug switch. Inside Settings it is the Controller row's own
+    /// choice, saved with the menu; outside, it is saved at once.
+    pub(super) fn follow_controller(&mut self, device: &ControllerDeviceView) {
+        if let Some(session) = &mut self.settings_session {
+            if self
+                .controls_editor
+                .select_device(&mut session.draft.game, Some(device))
+            {
+                self.handle_settings_action(NativeSettingsAction::Edited(
+                    SettingId::ControllerDevice,
+                ));
+            }
+        } else if let Some(service) = &mut self.settings_service {
+            match service.follow_connected_controller(device) {
+                Ok(true) => self.settings = service.effective().game.clone(),
+                Ok(false) => return,
+                Err(error) => {
+                    eprintln!("controller.follow_failed: {error}");
+                    return;
+                }
+            }
+        } else if !self.settings.follow_connected_controller(device) {
+            return;
+        }
+        eprintln!("controller.follow: {}", device.id);
+        self.keyboard = 0;
+        self.input_release_gate.block();
+        self.controller_applications.clear();
+        self.controls_editor.require_release();
+    }
+    /// Speaker Settings: the BGM fades to silence over half a second while
+    /// the room is up, and back in after; it keeps playing underneath.
+    fn step_settings_music_duck(&mut self) {
+        let target = if self.native_settings.room_shown() {
+            0.0
+        } else {
+            1.0
+        };
+        self.set_settings_music_duck(if self.settings_music_duck < target {
+            (self.settings_music_duck + MUSIC_DUCK_STEP).min(target)
+        } else {
+            (self.settings_music_duck - MUSIC_DUCK_STEP).max(target)
+        });
+    }
+    pub(super) fn set_settings_music_duck(&mut self, scale: f32) {
+        if scale == self.settings_music_duck {
+            return;
+        }
+        self.settings_music_duck = scale;
+        if let Err(error) = self.media.client().set_music_duck(scale) {
+            eprintln!("settings.audio stage=music-duck error={error}");
+        }
+    }
     pub(super) fn handle_settings_action(&mut self, action: NativeSettingsAction) {
         use NativeSettingsAction as A;
         if self.settings_session.is_none() {
@@ -589,6 +718,23 @@ impl Game {
         if let A::Sound(sound) = action {
             if let Some(audio) = &mut self.settings_audio {
                 audio.queue(sound);
+            }
+            return;
+        }
+        if let A::RoomVoice(relative) = action {
+            // Flau speaks from her place round the listener, panned between
+            // the speaker angles being set, at full level whatever the distance.
+            let speakers = self
+                .settings_session
+                .as_ref()
+                .map(|session| session.draft.app.audio.speaker_radians());
+            if let (Some(audio), Some(speakers)) = (&mut self.settings_audio, speakers) {
+                match lycoris_engine::world::spatial_audio::stereo_volume(
+                    0, relative, 0.0, 1.0e6, speakers,
+                ) {
+                    Ok(volume) => audio.queue_voice(volume),
+                    Err(error) => eprintln!("settings.audio stage=flau-voice error={error}"),
+                }
             }
             return;
         }
@@ -647,20 +793,12 @@ impl Game {
                     self.settings_audio_status = None;
                 }
                 session.mark_edited(id);
-                let display = id == SettingId::Fullscreen
-                    && session.draft.game.fullscreen != service.effective().game.fullscreen;
-                let result = if display {
-                    service.preview_display(
-                        &mut session,
-                        Duration::from_secs(15),
-                        &mut HostEffects::new(self).with_effective_known(known),
-                    )
-                } else {
-                    service.preview(
-                        &mut session,
-                        &mut HostEffects::new(self).with_effective_known(known),
-                    )
-                };
+                // Confirm applies at once, as CConfigSettingWindowBase::Decide
+                // does; fullscreen has no keep-or-revert countdown.
+                let result = service.preview(
+                    &mut session,
+                    &mut HostEffects::new(self).with_effective_known(known),
+                );
                 eprintln!(
                     "settings.preview id={} world_tick={} aspect={:?} fullscreen={} result={}",
                     id.stable_id(),
@@ -680,44 +818,14 @@ impl Game {
                 &mut session,
                 &mut HostEffects::new(self).with_effective_known(known),
             ),
-            A::ResetTab(tab) => {
-                if tab == crate::settings_service::SettingsTab::Controls {
-                    self.controls_editor
-                        .restore_controls_defaults(&mut session.draft.game, &self.devices);
-                    session.mark_edited(SettingId::ControllerDevice);
-                    session.mark_edited(SettingId::ControlBindings);
-                } else {
-                    session.reset_tab(tab);
-                }
-                if session.draft.game.fullscreen != service.effective().game.fullscreen {
-                    service.preview_display(
-                        &mut session,
-                        Duration::from_secs(15),
-                        &mut HostEffects::new(self).with_effective_known(known),
-                    )
-                } else {
-                    service.preview(
-                        &mut session,
-                        &mut HostEffects::new(self).with_effective_known(known),
-                    )
-                }
-            }
             A::ResetAll => {
                 session.reset_all();
                 self.controls_editor
                     .restore_controls_defaults(&mut session.draft.game, &self.devices);
-                if session.draft.game.fullscreen != service.effective().game.fullscreen {
-                    service.preview_display(
-                        &mut session,
-                        Duration::from_secs(15),
-                        &mut HostEffects::new(self).with_effective_known(known),
-                    )
-                } else {
-                    service.preview(
-                        &mut session,
-                        &mut HostEffects::new(self).with_effective_known(known),
-                    )
-                }
+                service.preview(
+                    &mut session,
+                    &mut HostEffects::new(self).with_effective_known(known),
+                )
             }
             A::Close(intent) => {
                 if self.controls_editor.capturing()
@@ -805,6 +913,7 @@ impl Game {
     }
 
     fn finish_settings(&mut self, outcome: SettingsOutcome) {
+        self.set_settings_music_duck(1.0);
         if self.settings_finishing.is_none() && !self.native_settings.close_ready() {
             if let Some(audio) = &mut self.settings_audio {
                 audio.close();
@@ -1022,6 +1131,7 @@ impl Game {
                     break;
                 }
                 self.native_settings.advance_ui(1.0);
+                self.step_settings_music_duck();
                 if let Some(audio) = &mut self.settings_audio {
                     if let Err(error) = audio.tick() {
                         if let Some(session) = &mut self.settings_session {
@@ -1797,7 +1907,7 @@ mod tests {
     }
 
     #[test]
-    fn aspect_preview_needs_no_confirmation_and_survives_fullscreen_revert() {
+    fn display_changes_apply_without_confirmation_and_back_keeps_them() {
         let mut game = isolated_game();
         game.open_settings(SettingsCaller::Application);
         game.controls_editor = ControlsEditor::new();
@@ -1809,14 +1919,6 @@ mod tests {
             .aspect_ratio = AspectRatio::Standard4x3;
         game.handle_settings_action(NativeSettingsAction::Edited(SettingId::AspectRatio));
         assert_eq!(game.settings.aspect_ratio, AspectRatio::Standard4x3);
-        assert!(
-            game.settings_session
-                .as_ref()
-                .unwrap()
-                .display_confirmation()
-                .is_none()
-        );
-
         game.settings_session
             .as_mut()
             .unwrap()
@@ -1829,25 +1931,20 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .display_confirmation()
-                .is_some()
+                .is_none(),
+            "Decide applies at once, with no keep-or-revert countdown"
         );
-        game.handle_settings_action(NativeSettingsAction::RevertDisplay);
-        let session = game.settings_session.as_ref().unwrap();
-        assert!(!game.settings.fullscreen);
-        assert_eq!(game.settings.aspect_ratio, AspectRatio::Standard4x3);
-        assert_eq!(session.draft.game.aspect_ratio, AspectRatio::Standard4x3);
-        assert!(session.edited_ids().contains(&SettingId::AspectRatio));
+        assert!(game.settings.fullscreen);
+        // CInitialSetting's Cancel reverts nothing: Back saves like End.
         game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
-        game.handle_settings_action(NativeSettingsAction::ChooseClose(
-            crate::settings_service::CloseChoice::Discard,
-        ));
         complete_close_after_surface_paint(&mut game);
         assert!(game.settings_session.is_none());
-        assert_eq!(game.settings.aspect_ratio, AspectRatio::Wide16x9);
+        assert_eq!(game.settings.aspect_ratio, AspectRatio::Standard4x3);
+        assert!(game.settings.fullscreen);
     }
 
     #[test]
-    fn discard_restores_real_presenter_and_listener_settings() {
+    fn back_keeps_presenter_and_listener_settings_like_end() {
         use crate::materials::{TextureFilter, TextureFiltering};
         let mut game = isolated_game();
         game.open_settings(SettingsCaller::Application);
@@ -1875,17 +1972,17 @@ mod tests {
         assert!(!game.presenter.depth_of_field_enabled);
         assert!(game.media.client().effective_config().unwrap().mute);
         game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
-        game.handle_settings_action(NativeSettingsAction::ChooseClose(
-            crate::settings_service::CloseChoice::Discard,
-        ));
         complete_close_after_surface_paint(&mut game);
         assert!(game.settings_session.is_none());
-        assert_eq!(game.presenter.texture_filter, TextureFilter::Bilinear);
-        assert_eq!(game.presenter.texture_filtering, TextureFiltering::Console);
-        assert!(game.presenter.depth_of_field_enabled);
+        assert_eq!(game.presenter.texture_filter, TextureFilter::Nearest);
+        assert_eq!(
+            game.presenter.texture_filtering,
+            TextureFiltering::Mipmapped
+        );
+        assert!(!game.presenter.depth_of_field_enabled);
         let audio = game.media.client().effective_config().unwrap();
-        assert!(!audio.mute);
-        assert_eq!(audio.volume, audio_lane::volume_scale(1.0));
+        assert!(audio.mute);
+        assert_eq!(audio.volume, audio_lane::volume_scale(0.25));
     }
 
     #[test]

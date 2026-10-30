@@ -38,7 +38,14 @@ fn reset_all_config_preserves_only_six_settings_bytes_and_selects_jack() -> io::
     expected[..2].copy_from_slice(&bytes[..2]);
     expected[4..8].copy_from_slice(&bytes[4..8]);
     expected[0x830] = 1;
+    // SetConfigSpeakerAngle(-1) writes the live speaker angles back.
+    expected[0x854..0x864].copy_from_slice(&bytes[0x854..0x864]);
     assert_eq!(config.bytes(), expected);
+    let (config, _) = reset_all_config(&ConfigState::cleared()?)?;
+    assert_eq!(
+        config.speaker_angles(),
+        Some(crate::game_state::DEFAULT_SPEAKER_ANGLES)
+    );
     Ok(())
 }
 
@@ -111,5 +118,64 @@ fn reset_preserves_cpp_stores_rng_people_and_absolute_tick() -> io::Result<()> {
     let mut cloned = Vec::new();
     clone.fold_digest(&mut |word| cloned.push(word));
     assert_eq!(words, cloned);
+    Ok(())
+}
+
+/// GameModeChangeProc_Field 2C42C0 from a live field: the released field row
+/// refuses SetProcessTask(2,3) (2B4640), and RunProcessTask(2,0) only clears
+/// its flags, so no CGame follows.
+#[test]
+fn field_mode_one_releases_a_live_field_without_reloading_it() -> io::Result<()> {
+    let (mut world, mut interpreter) = reset_world()?;
+    let field = world.application.set_process_task(2, 0).unwrap();
+    assert!(
+        world
+            .application
+            .publish_artifact(application::TaskArtifact {
+                number: 2,
+                disk: 0,
+                overlay_index: 0,
+                sha256: String::new(),
+                decoded: vec![2, 0, 1].into(),
+            })
+    );
+    assert!(world.application.publish_started(2));
+    let command = crate::commands::DecodedCommand {
+        offset: 12,
+        header: 0x0001_000a,
+        opcode: 0x0a,
+        argument: 1,
+        operand_count: 0,
+        keep_going: false,
+        operands: vec![],
+    };
+    assert!(world.apply_unhandled_mode_request(&command));
+    assert_eq!(world.field_transition_flags, [(0, true), (99, true)]);
+    assert_eq!((world.game_mode.pending, world.game_mode.stage), (1, 0));
+    world.run_field_mode(&mut Assets, &mut interpreter)?;
+    assert_eq!(world.game_mode.stage, 2);
+    assert_eq!(world.application.records[field].status, 9);
+    assert!(world.field_task_removed());
+    assert_eq!(
+        world
+            .application
+            .records
+            .iter()
+            .filter(|row| row.number == 2)
+            .count(),
+        1
+    );
+    // The 60-frame black fade holds stage 2.
+    world.run_field_mode(&mut Assets, &mut interpreter)?;
+    assert_eq!(world.game_mode.stage, 2);
+    world.fade.stop(0);
+    for _ in 0..3 {
+        world.run_field_mode(&mut Assets, &mut interpreter)?;
+    }
+    assert_eq!((world.game_mode.pending, world.game_mode.stage), (0, 0));
+    assert!(!interpreter.flags.get(0));
+    assert!(!world.clock_environment.scripts_halted);
+    assert_eq!(world.application.records[field].status, 9);
+    assert_eq!(world.application.records[field].flags, 0);
     Ok(())
 }

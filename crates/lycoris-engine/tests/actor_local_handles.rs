@@ -50,7 +50,8 @@ fn actor_view_uses_callers_local_handles_defaults_and_variant_bytes() {
         script_characters: Some((&defaults, &values)),
         current_character: 3,
         armour_type: None,
-        person_action_present: false,
+        persons: None,
+        battle: false,
     };
     assert_eq!(view.resolve(0, 99).unwrap(), (12, 4));
     assert_eq!(view.resolve(9953, 99).unwrap(), (4009, 7));

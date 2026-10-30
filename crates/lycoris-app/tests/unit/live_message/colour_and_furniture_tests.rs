@@ -100,6 +100,76 @@ fn the_published_runs_take_the_right_colour_each() -> io::Result<()> {
     Ok(())
 }
 
+/// `PutText`'s shadow pass: a glyph reached with a non-zero `[mes+0x04]` gets
+/// its own tile again at (+3, +3), one priority behind and in that colour,
+/// created just before the glyph; a zero word or font page 0 draws none.
+#[test]
+fn a_non_zero_shadow_word_draws_the_shadow_sprite_first() {
+    let quad = text_layout::GlyphQuad {
+        rect: overlay::PlaneRect {
+            x: -10,
+            y: 20,
+            width: 22,
+            height: 44,
+        },
+        slot: GlyphSlot {
+            source: 0,
+            page: 1,
+            half: 0,
+            index: 0x5A,
+        },
+        word: 0x006A,
+        colour: 0x80DD_864D,
+        shadow: 0x4025_25DE,
+        font_page: 1,
+        texture: TextureRef {
+            key: TextureKey { id: 1, revision: 0 },
+            uv: [0.0, 0.0, 1.0, 1.0],
+        },
+        draw_index: 0,
+    };
+    let unshadowed = text_layout::GlyphQuad { shadow: 0, ..quad };
+    let page_zero = text_layout::GlyphQuad {
+        font_page: 0,
+        ..quad
+    };
+    let mut items = Vec::new();
+    let mut sequence = 7;
+    push_glyph_items(
+        &mut items,
+        &[quad, unshadowed, page_zero],
+        50,
+        true,
+        &mut sequence,
+    );
+    assert_eq!(sequence, 11);
+    let drawn: Vec<_> = items
+        .iter()
+        .map(|item| {
+            (
+                item.priority,
+                item.sequence,
+                item.corners[0],
+                item.rect[0],
+                item.rect[1],
+            )
+        })
+        .collect();
+    assert_eq!(
+        drawn,
+        [
+            (51, 7, 0x4025_25DE, -7.0, 23.0),
+            (50, 8, 0x80DD_864D, -10.0, 20.0),
+            (50, 9, 0x80DD_864D, -10.0, 20.0),
+            (50, 10, 0x80DD_864D, -10.0, 20.0),
+        ]
+    );
+    // The name text's shadow belongs to the name window; it is not drawn here.
+    let mut items = Vec::new();
+    push_glyph_items(&mut items, &[quad], 95, false, &mut sequence);
+    assert_eq!(items.len(), 1);
+}
+
 // ------------------------------------------------------- the talk cursor
 
 /// A published snapshot with the cursor raised draws it, on top of the

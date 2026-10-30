@@ -18,7 +18,7 @@ pub(super) fn condition_base_with_values(
     get: &mut dyn FnMut(i32) -> Option<u32>,
 ) -> Option<BaseResult> {
     let answer = match base {
-        0x03 => pad_buttons(host.world, word0, word1),
+        0x03 => pad_buttons(host.world, word0, word1, slots),
         0x04 => world_clock(host.world, word0, word1),
         0x05 => selection(host.world, word0, word1),
         0x06 => distance(host, word0, word1, slots),
@@ -100,7 +100,14 @@ fn battle_attack_count(
     ))
 }
 
+/// A NULL SCR_DATA caller (exit rows, RMF Jump). 2C7840 reads no SCR_DATA
+/// for 9900..9949 (2A88F0) or for the unused numbers that give (0, 0); the
+/// other arms dereference near-NULL memory and keep the port's stand-ins.
 fn resolve(world: &World, number: u32, variant: u32) -> Option<(u32, u32)> {
+    // USA 2C7A80: 9963..9969 and numbers above 9971 resolve to (0, 0).
+    if matches!(number, 9963..=9969 | 9972..) {
+        return Some((0, 0));
+    }
     if variant >= 200 {
         return None;
     }
@@ -117,89 +124,45 @@ fn resolve(world: &World, number: u32, variant: u32) -> Option<(u32, u32)> {
         9970..=9971 => world
             .person_attachment_reference(number, world.slot_defaults.0)
             .map(|(number, variant)| (u32::from(number), u32::from(variant))),
-
-        9900 => Some((
-            u32::from(
-                world
-                    .session_seed
-                    .as_ref()
-                    .map_or(world.policy.current_character, |seed| {
-                        seed.state.config.current_character()
-                    }),
-            ),
-            variant,
-        )),
+        9900..=9949 => Some((world.resolve_inventory_character(number).ok()?, variant)),
         _ => None,
     }
 }
 
-/// Native CheckCondition07/08 receive the caller's SCR_DATA. In particular,
+/// Native condition handlers receive the caller's SCR_DATA. In particular,
 /// 9953..9962 are packed references in its ten locals, not global persons.
+/// A 99xx number that survives 2C7840 (a local holding 9900, say) resolves
+/// again: GetCharacterClass2 does so for every character lookup (280EF0), and
+/// bases 07/0C/0D/0E/10 call 2A88F0 explicitly (2C9778, 2C87F8, 2C86D8,
+/// 2C85E8, 2C8390), as SieveByNumberID does for base 13 (3B6DE4).
 fn resolve_with_slot(
     host: &mut WorldHost<'_>,
     number: u32,
     variant: u32,
     slots: &ConditionSlots<'_>,
 ) -> Option<(u32, u32)> {
-    let Some(slot) = slots.caller() else {
-        return resolve(host.world, number, variant);
-    };
-    let pre = if number == 9906 {
-        Some((
-            host.world
-                .talk
-                .snapshot
-                .speaker
-                .map_or(9906, |(_, speaker)| speaker.character),
-            0,
-        ))
-    } else if (9907..=9911).contains(&number) {
-        // The common helper sorts five party entries by personal ranking key;
-        // the seeded person store carries exactly that byte at +0x57.
-        host.world.session_seed.as_ref().and_then(|seed| {
-            let people = &seed.state.people;
-            let common = crate::abstraction::CommonCharacters {
-                current: seed.state.config.current_character(),
-                party: seed.state.config.party(),
-            };
-            common
-                .resolve(
-                    number,
-                    || Ok(None),
-                    |character| Ok(people.get(u32::from(character)).map(|p| p.ranking_key())),
-                )
-                .ok()
-                .map(|character| (character as u16, 0))
-        })
-    } else if matches!(number, 9950..=9952) {
-        // USA 2C78D0/+D4 reads this caller's SCR_DATA defaults, which may
-        // differ from the defaults currently published by WorldHost.
-        host.world
-            .equipment_reference(number, (slot.defaults.character, slot.defaults.variant))
-            .ok()
-    } else if matches!(number, 9970..=9971) {
-        host.world
-            .person_attachment_reference(number, slot.defaults.character)
-    } else if matches!(number, 9900..=9952) {
-        host.resolve_common_character(number)
-    } else {
-        None
-    };
-    crate::abstraction::character(
-        number,
+    let (number, variant) = abstract_with_slot(host, number, variant, slots)?;
+    Some((
+        host.world.resolve_inventory_character(number).ok()?,
         variant,
-        &slot.defaults,
-        &slot.values,
-        |_| {
-            pre.map(|v| u32::from(v.0))
-                .ok_or_else(|| std::io::Error::other("unowned common character"))
-        },
-        |_| {
-            pre.map(|v| (u32::from(v.0), u32::from(v.1)))
-                .ok_or_else(|| std::io::Error::other("unowned external character"))
-        },
-    )
-    .ok()
+    ))
+}
+
+/// CRadiScript::GetAbstractionCharacterNumber (USA 2C7840) alone, for base
+/// 0A, whose SearchScriptSlot (2C69D0) compares the result as it stands.
+fn abstract_with_slot(
+    host: &mut WorldHost<'_>,
+    number: u32,
+    variant: u32,
+    slots: &ConditionSlots<'_>,
+) -> Option<(u32, u32)> {
+    match slots.caller() {
+        Some(slot) => host
+            .world
+            .resolve_script_character(number, variant, &slot.defaults, &slot.values)
+            .ok(),
+        None => resolve(host.world, number, variant),
+    }
 }
 fn character_parameter_with_slot(
     host: &mut WorldHost<'_>,
@@ -211,7 +174,10 @@ fn character_parameter_with_slot(
     let code = (word0 >> 16) & 255;
     // CheckCondition07 passes getter mode1. Native26 returns the packed
     // resolved identity (USA2885C0), including empty party slots as zero.
-    let left = if code == 26 {
+    // USA 2C9780: a code of 75 or more calls no getter and compares 0.
+    let left = if code >= 75 {
+        Some(0)
+    } else if code == 26 {
         Some((number | (variant << 16)) as i32)
     } else {
         host.character_parameter(number, variant, code, None)
@@ -231,8 +197,10 @@ fn identity_with_slot(
     word0: u32,
     slots: &ConditionSlots<'_>,
 ) -> Option<BaseResult> {
-    let (number, _) = resolve_with_slot(host, word0 & 0xffff, 0, slots)?;
-    identity_resolved(host.world, number, (word0 >> 24) as u8)
+    // 2C950C passes an unwritten variant slot; 2C7840 fills it only for the
+    // forms that carry one, and the port starts it at zero.
+    let (number, variant) = resolve_with_slot(host, word0 & 0xffff, 0, slots)?;
+    identity_resolved(host.world, number, variant, (word0 >> 24) as u8)
 }
 
 /// Resolve character parameters from the session's owned state.
@@ -296,10 +264,9 @@ fn facing_orientation_with_slot(
     word1: u32,
     slots: &ConditionSlots<'_>,
 ) -> Option<BaseResult> {
-    if !host.world.field_active {
-        return None;
-    }
+    // USA 2C8E10 has no field gate: the facing test also runs in battle.
     let selector = (word1 >> 28) & 7;
+    // 2C8F60/2C92EC: selectors 3..7 compare against an unwritten f22.
     if selector > 2 {
         return None;
     }
@@ -334,9 +301,6 @@ fn facing_orientation_resolved(
     target_ref: Option<(u32, u32)>,
     stand: Option<StandLookup>,
 ) -> Option<BaseResult> {
-    if !world.field_active {
-        return None;
-    }
     let selector = (word1 >> 28) & 7;
     if selector > 2 {
         return None;
@@ -382,6 +346,14 @@ fn facing_orientation_resolved(
         2 => {
             let pose = match stand? {
                 StandLookup::Pose(pose) => pose,
+                // USA 2C93A0: orientation mode compares against angle 0.
+                StandLookup::Missing if orientation => {
+                    return Some(BaseResult::returned(facing_yaws(
+                        yaw + offset,
+                        0.0,
+                        tolerance,
+                    )));
+                }
                 StandLookup::Missing => return Some(BaseResult::returned(false)),
             };
             let answer = if orientation {
@@ -432,14 +404,33 @@ fn facing_yaws(subject: f32, target: f32, tolerance: f32) -> bool {
     delta <= tolerance
 }
 
-fn pad_buttons(world: &mut World, word0: u32, word1: u32) -> Option<BaseResult> {
-    let (flag_891, flag_892) = world.session_seed.as_ref().map_or((false, false), |seed| {
-        (
-            seed.state.flags.get(pad::BUTTON_CONFIG_FLAG_A),
-            seed.state.flags.get(pad::BUTTON_CONFIG_FLAG_B),
-        )
-    });
+fn pad_buttons(
+    world: &mut World,
+    word0: u32,
+    word1: u32,
+    slots: &ConditionSlots<'_>,
+) -> Option<BaseResult> {
+    // USA 2C9E10/2C9E60 read GetConfigEventFlag(891/892) live, so a Command10
+    // earlier in the same Run is seen; the seed is the fallback without one.
+    let flag = |id| {
+        slots
+            .config_flag(id)
+            .or_else(|| {
+                world
+                    .session_seed
+                    .as_ref()
+                    .map(|seed| seed.state.flags.get(id))
+            })
+            .unwrap_or(false)
+    };
+    let (flag_891, flag_892) = (
+        flag(pad::BUTTON_CONFIG_FLAG_A),
+        flag(pad::BUTTON_CONFIG_FLAG_B),
+    );
 
+    // IsWorkingFade(-1) (USA 2C9ED8 → 2B1770) ORs every fade slot, the
+    // battle-in fade included, as the port's own evidence does
+    // (battle_lifecycle `any_fade_working`).
     let fade_running = world
         .dissolve
         .as_ref()
@@ -449,7 +440,8 @@ fn pad_buttons(world: &mut World, word0: u32, word1: u32) -> Option<BaseResult> 
                 .fade
                 .get(slot)
                 .is_some_and(|effect| crate::fade::FadeEffect::working(effect) != 0)
-        });
+        })
+        || world.battle.presentation.battle_in_frame().is_some();
     world.pad.apply_policy(
         world.policy.debug_pad_auto_press,
         world.policy.debug_pad_row.unwrap_or(0),
@@ -582,6 +574,39 @@ fn world_clock(world: &mut World, word0: u32, word1: u32) -> Option<BaseResult> 
     ))
 }
 
+impl World {
+    /// Stand 1012 of GetAbstractionStandPosNumber (USA 2C76F0..2C7750) with
+    /// config flag 220 set: step1_02 SieveByNumberID 3B6DC0 takes the
+    /// caller's raw default through 2A88F0 and the low byte of each order
+    /// instance, in SetAll 3B6360's physical slot order. The first match's
+    /// CBtlCharacter+8 (the order's stand, Initialize 38A91C) is the stand;
+    /// `Some(None)` is its -1 (no match). `None`: no battle task keeps
+    /// step1_02 resident, so the console calls whatever overlay is loaded.
+    pub(crate) fn battle_formation_stand(
+        &self,
+        character: u16,
+        variant: u16,
+    ) -> Option<Option<u32>> {
+        if !self.battle.active() {
+            return None;
+        }
+        let number = self
+            .resolve_inventory_character(u32::from(character))
+            .ok()?;
+        Some(
+            self.battle
+                .characters
+                .iter()
+                .filter(|battler| {
+                    battler.order.character == number
+                        && battler.order.instance & 0xff == u32::from(variant)
+                })
+                .min_by_key(|battler| battler.actor.index)
+                .map(|battler| u32::from(battler.order.stand)),
+        )
+    }
+}
+
 enum StandLookup {
     Pose(crate::trigger_entry::StandPose),
     Missing,
@@ -632,17 +657,40 @@ fn stand_lookup(
                 empty: false,
             }));
         }
-        // 1012 reads battle character state gated by config flag 220.
-        1012 => return None,
+        // USA 2C76D0..2C76E8: with config flag 220 clear 1012 fails (-1).
+        // Set, the caller's default names a battle character (2C7718,
+        // step1 3B6DC0) whose formation stand is read like a literal one.
+        1012 => {
+            let battle = slots.config_flag(220).or_else(|| {
+                host.world
+                    .session_seed
+                    .as_ref()
+                    .map(|seed| seed.state.flags.get(220))
+            })?;
+            if !battle {
+                return Some(StandLookup::Missing);
+            }
+            let slot = slot?;
+            match host
+                .world
+                .battle_formation_stand(slot.defaults.character, slot.defaults.variant)?
+            {
+                Some(stand) => stand,
+                None => return Some(StandLookup::Missing),
+            }
+        }
         0..=999 => code,
         // Native SetError then -1 for values above 1013.
         _ => return Some(StandLookup::Missing),
     };
     let map = host.world.map.data_map()?;
+    // CBackGround::GetStandPosition (USA 2735B0) returns -1 with no
+    // landscape, for an index past the count (2B3CF8) and for an empty record;
+    // the provider answers `Ok(None)` for the first two.
     match host.assets.map_stand_position(map, code) {
         Ok(Some(pose)) if !pose.empty => Some(StandLookup::Pose(pose)),
-        Ok(Some(_)) => Some(StandLookup::Missing),
-        Ok(None) | Err(_) => None,
+        Ok(_) => Some(StandLookup::Missing),
+        Err(_) => None,
     }
 }
 
@@ -686,7 +734,12 @@ fn distance(
     ))
 }
 
-fn identity_resolved(world: &mut World, number: u32, selector: u8) -> Option<BaseResult> {
+fn identity_resolved(
+    world: &mut World,
+    number: u32,
+    variant: u32,
+    selector: u8,
+) -> Option<BaseResult> {
     if selector >= 8 {
         return Some(BaseResult::returned(false));
     }
@@ -722,8 +775,15 @@ fn identity_resolved(world: &mut World, number: u32, selector: u8) -> Option<Bas
         4 => (2001..2251).contains(&number),
         5 => (3001..3187).contains(&number),
         6 => (4001..4300).contains(&number),
-
-        7 => false,
+        // USA 2C9688..2C96F4: CBtlCharacterManager (sub-manager 0x12) holds
+        // a battle character in this character's slot (+0x20 + 4 * index).
+        7 => {
+            world.battle.managers_present
+                && world
+                    .actors
+                    .find(number, variant)
+                    .is_some_and(|id| world.battle.character(id).is_some())
+        }
         _ => unreachable!(),
     };
     Some(BaseResult::returned(answer))
@@ -782,7 +842,7 @@ fn script_running_or_resolvable(
 
     let (character, variant) = if byte7 & 0x40 != 0 {
         let (character, variant) =
-            resolve_with_slot(host, word0 & 0xffff, (word0 >> 16) & 0xff, slots)?;
+            abstract_with_slot(host, word0 & 0xffff, (word0 >> 16) & 0xff, slots)?;
         (character as u16, variant as u16)
     } else {
         (0, 0)
@@ -1045,14 +1105,10 @@ fn line_of_sight(
     };
     let map = host.world.map.data_map();
     let mut ground = AssetGround::new(host.assets, map);
+    // CheckChara(s)BetweenLandLine (USA 2A2E20..2A2E44, 2A1CF0..2A1D10)
+    // return 0 when gpBackGround has no landscape.
     if !ground.landscape() {
-        host.world.note_once(
-            "session.condition.line_of_sight_unowned",
-            "condition base 0x11 requires the displayed landscape's collision groups and line queries"
-                .to_owned(),
-            Some(0x02),
-        );
-        return None;
+        return Some(BaseResult::returned(false));
     }
     let clear = if point_mode {
         super::line_of_sight::between_character_and_point(

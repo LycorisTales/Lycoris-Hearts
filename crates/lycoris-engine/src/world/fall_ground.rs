@@ -399,11 +399,9 @@ impl PreparedFallGround {
     }
 
     fn get_height(&mut self, point: NativeQuad) -> io::Result<f32> {
-        finite_xyz(point)?;
+        // The prepared search answers in EE words (landscape_height): an
+        // exponent-255 query Y comes back as the console's height word.
         let answer = self.source.height(point)?;
-        if !answer.height.is_finite() {
-            return Err(gap("Fall native height is nonfinite"));
-        }
         if matches!(self.source.admission(), GroundAdmission::Enabled { .. })
             && matches!(answer.cache_write, BackgroundWrite::Preserve)
         {
@@ -428,8 +426,6 @@ impl PreparedFallGround {
         from: NativeQuad,
         to: NativeQuad,
     ) -> io::Result<FallCross> {
-        finite_xyz(from)?;
-        finite_xyz(to)?;
         if !matches!(self.source.admission(), GroundAdmission::Enabled { .. }) {
             self.query.apply(
                 BackgroundWrite::Replace(BackgroundPayload::reset(false)),
@@ -522,7 +518,7 @@ fn edge_slide(
     to: NativeQuad,
     segment: &crate::movement::CrossSegment,
 ) -> io::Result<Option<NativeQuad>> {
-    use crate::camera_runtime::r5900::{add, mul, sub};
+    use crate::fall_control::ee::{add, le, length2, lt, mul, neg, sqrt, sub};
     const PI: f32 = f32::from_bits(0x4049_0fdb);
     const TAU: f32 = f32::from_bits(0x40c9_0fdb);
     const HALF_PI: f32 = f32::from_bits(0x3fc9_0fdb);
@@ -531,8 +527,8 @@ fn edge_slide(
     const BIAS: f32 = f32::from_bits(0x3e19_999a);
     // fmodf(angle, 2pi), then add.s 2pi when negative.
     let wrap = |angle: f32| {
-        let wrapped = angle % TAU;
-        if wrapped < 0.0 {
+        let wrapped = fmodf(angle, TAU);
+        if lt(wrapped, 0.0) {
             add(wrapped, TAU)
         } else {
             wrapped
@@ -543,57 +539,551 @@ fn edge_slide(
         let (motion, line) = (wrap(motion), wrap(line));
         let mut delta = sub(line, motion);
         let mut positive = true;
-        if delta < 0.0 {
+        if lt(delta, 0.0) {
             delta = sub(motion, line);
             positive = false;
         }
-        if PI < delta {
+        if lt(PI, delta) {
             positive = !positive;
             delta = sub(TAU, delta);
         }
-        if positive { delta } else { -delta }
+        if positive { delta } else { neg(delta) }
     };
-    let (from_f, to_f) = (from.to_f32(), to.to_f32());
-    // 2729BC..2729FC: direction operands are FPU sub.s with Y cleared.
-    // atan2f(z, x) is the SDK libm wrapper121678, evaluated in host f32.
-    let motion = sub(to_f[2], from_f[2]).atan2(sub(to_f[0], from_f[0]));
-    let mut line = sub(segment.b[2], segment.a[2]).atan2(sub(segment.b[0], segment.a[0]));
+    // 2729BC..2729FC: direction operands are FPU sub.s with Y cleared,
+    // handed to atan2f 121678 (__ieee754_atan2f 11F0B8).
+    let motion = atan2f(sub(to.lane(2), from.lane(2)), sub(to.lane(0), from.lane(0)));
+    let mut line = atan2f(
+        sub(segment.b[2], segment.a[2]),
+        sub(segment.b[0], segment.a[0]),
+    );
     let mut turn = arc(motion, line);
-    let magnitude = turn.abs();
-    if REJECT_LOW < magnitude && magnitude < REJECT_HIGH {
+    // abs.s clears the sign bit.
+    let magnitude = f32::from_bits(turn.to_bits() & 0x7fff_ffff);
+    if lt(REJECT_LOW, magnitude) && lt(magnitude, REJECT_HIGH) {
         return Ok(None);
     }
-    if !(magnitude <= HALF_PI) {
+    if !le(magnitude, HALF_PI) {
         line = add(line, PI);
         turn = arc(motion, line);
     }
-    line = if turn <= 0.0 {
+    line = if le(turn, 0.0) {
         sub(line, BIAS)
     } else {
         add(line, BIAS)
     };
-    // 272D78..272DC8: VU length of (cross - to) with the cross point's Y.
-    let dx = sub(segment.cross[0], to_f[0]);
-    let dy = segment.cross[1];
-    let dz = sub(segment.cross[2], to_f[2]);
-    let distance = add(add(mul(dx, dx), mul(dy, dy)), mul(dz, dz)).sqrt();
+    // 272D78..272DC8: VU length of (cross - to) with the cross point's Y,
+    // then VSQRT.
+    let distance = sqrt(length2([
+        sub(segment.cross[0], to.lane(0)),
+        segment.cross[1],
+        sub(segment.cross[2], to.lane(2)),
+        0.0,
+    ]));
     // precious_cosf1E8F70 / precious_sinf1E9140.
     let [cosine, sine] = crate::head_look::precious_sincos(line)?;
     let mut out = from;
     out.0[0] = add(segment.cross[0], mul(distance, cosine)).to_bits();
     out.0[2] = add(segment.cross[2], mul(distance, sine)).to_bits();
     // Y is from.y (272DE8); only XYZ of the result escapes the Fall caller.
-    finite_xyz(out)?;
     Ok(Some(out))
 }
 
-fn finite_xyz(point: NativeQuad) -> io::Result<()> {
-    if point.to_f32()[..3].iter().all(|value| value.is_finite()) {
-        Ok(())
+/// __ieee754_atan2f 11F0B8 as LIBM.A ships it: no NaN/Inf arms, so every EE
+/// word takes the integer tests (a zero or denormal word counts as zero).
+fn atan2f(y: f32, x: f32) -> f32 {
+    use crate::fall_control::ee::{div, sub};
+    const PI: f32 = f32::from_bits(0x4049_0fda);
+    const PI_LO: f32 = f32::from_bits(0x3422_2168);
+    const HALF_PI: f32 = f32::from_bits(0x3fc9_0fda);
+    let (hx, hy) = (x.to_bits() as i32, y.to_bits() as i32);
+    let (ix, iy) = (hx & 0x7fff_ffff, hy & 0x7fff_ffff);
+    if hx == 0x3f80_0000 {
+        return atanf(y);
+    }
+    // 11F0FC..11F114: 2 * sign(x) + sign(y).
+    let m = ((hy as u32) >> 31) as i32 | ((hx >> 30) & 2);
+    if iy <= 0x7f_ffff {
+        return match m {
+            0 | 1 => y,
+            2 => PI,
+            _ => f32::from_bits(0xc049_0fda),
+        };
+    }
+    if ix <= 0x7f_ffff {
+        return f32::from_bits(if hy < 0 { 0xbfc9_0fda } else { 0x3fc9_0fda });
+    }
+    // 11F16C..11F1E4: |y/x| past 2^60, a negative x below 2^-60, else
+    // atanf(fabsf(y/x)); fabsf 1213D0 clears the sign bit.
+    let k = (iy - ix) >> 23;
+    let z = if k >= 0x3d {
+        HALF_PI
+    } else if hx < 0 && k < -0x3c {
+        0.0
     } else {
-        Err(gap("Fall background query has unqualified nonfinite XYZ"))
+        atanf(f32::from_bits(div(y, x).to_bits() & 0x7fff_ffff))
+    };
+    match m {
+        0 => z,
+        1 => f32::from_bits(z.to_bits() ^ 0x8000_0000),
+        2 => sub(PI, sub(z, PI_LO)),
+        _ => sub(sub(z, PI_LO), PI),
     }
 }
+
+/// atanf 121068 as LIBM.A ships it (no NaN arm), with its 14DB88 tables.
+fn atanf(x: f32) -> f32 {
+    use crate::fall_control::ee::{add, div, lt, mul, neg, sub};
+    const ATANHI: [u32; 4] = [0x3eed_6338, 0x3f49_0fda, 0x3f7b_985d, 0x3fc9_0fda];
+    const ATANLO: [u32; 4] = [0x31ac_3769, 0x3322_2167, 0x3314_0fb4, 0x33a2_2168];
+    const AT: [u32; 11] = [
+        0x3eaa_aaab,
+        0xbe4c_cccc,
+        0x3e12_4924,
+        0xbde3_8e38,
+        0x3dba_2e6e,
+        0xbd9d_8795,
+        0x3d88_6b34,
+        0xbd6e_f16a,
+        0x3d4b_da59,
+        0xbd15_a221,
+        0x3c85_69d7,
+    ];
+    let at = |index: usize| f32::from_bits(AT[index]);
+    let hx = x.to_bits() as i32;
+    let ix = hx & 0x7fff_ffff;
+    if ix > 0x507f_ffff {
+        let (high, low) = (f32::from_bits(ATANHI[3]), f32::from_bits(ATANLO[3]));
+        return if hx > 0 {
+            add(high, low)
+        } else {
+            sub(neg(high), low)
+        };
+    }
+    let mut x = x;
+    let id = if ix < 0x3ee0_0000 {
+        // 1210F4..121110: huge + x > 1 returns a tiny x unchanged.
+        if ix < 0x3100_0000 && lt(1.0, add(x, f32::from_bits(0x7149_f2c9))) {
+            return x;
+        }
+        None
+    } else {
+        x = f32::from_bits(x.to_bits() & 0x7fff_ffff);
+        Some(if ix < 0x3f98_0000 {
+            if ix < 0x3f30_0000 {
+                x = div(sub(add(x, x), 1.0), add(x, 2.0));
+                0
+            } else {
+                x = div(sub(x, 1.0), add(x, 1.0));
+                1
+            }
+        } else if ix < 0x401c_0000 {
+            x = div(sub(x, 1.5), add(mul(x, 1.5), 1.0));
+            2
+        } else {
+            x = div(-1.0, x);
+            3
+        })
+    };
+    // 121204..121290: the odd and even halves in w = z*z.
+    let z = mul(x, x);
+    let w = mul(z, z);
+    let mut odd = mul(w, at(10));
+    for index in [8, 6, 4, 2] {
+        odd = mul(w, add(at(index), odd));
+    }
+    let s1 = mul(z, add(at(0), odd));
+    let mut s2 = mul(w, at(9));
+    for index in [7, 5, 3, 1] {
+        s2 = mul(w, add(at(index), s2));
+    }
+    let Some(id) = id else {
+        return sub(x, mul(x, add(s1, s2)));
+    };
+    let tail = sub(sub(mul(x, add(s1, s2)), f32::from_bits(ATANLO[id])), x);
+    let result = sub(f32::from_bits(ATANHI[id]), tail);
+    if hx < 0 { neg(result) } else { result }
+}
+
+/// __ieee754_fmodf 11F4F0 as LIBM.A ships it: no NaN arms; the remainder is
+/// formed on the integer significands, so any EE word has its exact answer.
+fn fmodf(x: f32, y: f32) -> f32 {
+    use crate::fall_control::ee::{div, mul};
+    // 14D6A0: Zero[] = {+0, -0}, by the sign of x.
+    let zero = |sign: i32| f32::from_bits(if sign == 0 { 0 } else { 0x8000_0000 });
+    let mut hx = x.to_bits() as i32;
+    let mut hy = (y.to_bits() & 0x7fff_ffff) as i32;
+    let sign = hx & i32::MIN;
+    hx ^= sign;
+    if hy <= 0x7f_ffff {
+        let product = mul(x, y);
+        return div(product, product);
+    }
+    if hx < hy {
+        return x;
+    }
+    if hx == hy {
+        return zero(sign);
+    }
+    let ix = (hx >> 23) - 127;
+    hx = if ix < -126 {
+        hx << (-126 - ix)
+    } else {
+        (hx & 0x7f_ffff) | 0x80_0000
+    };
+    let mut iy = (hy >> 23) - 127;
+    let mut subnormal = iy < -126;
+    hy = if subnormal {
+        hy << (-126 - iy)
+    } else {
+        (hy & 0x7f_ffff) | 0x80_0000
+    };
+    // 11F5C0..11F618: one shift-subtract step per exponent difference.
+    for _ in 0..ix - iy {
+        let hz = hx - hy;
+        if hz < 0 {
+            hx += hx;
+        } else if hz == 0 {
+            return zero(sign);
+        } else {
+            hx = hz + hz;
+        }
+    }
+    let hz = hx - hy;
+    if hz >= 0 {
+        hx = hz;
+    }
+    if hx == 0 {
+        return zero(sign);
+    }
+    // 11F640..11F6B4: renormalise, then rebuild the word.
+    if hx <= 0x7f_ffff {
+        while hx <= 0x7f_ffff {
+            hx += hx;
+            iy -= 1;
+        }
+        subnormal = iy < -126;
+    }
+    f32::from_bits(if subnormal {
+        ((hx >> (-126 - iy)) | sign) as u32
+    } else {
+        ((hx - 0x80_0000) | ((iy + 127) << 23) | sign) as u32
+    })
+}
+
+/// CBackGround::GetHeight 273000 over an enabled prepared landscape, in EE
+/// words: an exponent-255 coordinate is an ordinary value. Background+1430
+/// starts as reset(true) (2730F0..273120); `group` returns each retained
+/// group state after its attached-object refresh, then CRadiLandscape::
+/// GetHeight 2B38C0 reports. The answer is the selected normal height, else
+/// the query Y.
+pub fn landscape_height(
+    landscape: &lycoris_formats::rlf::Landscape<'_>,
+    point: NativeQuad,
+    max_triangles: usize,
+    mut group: impl FnMut(usize) -> io::Result<field_landscape::Group>,
+) -> io::Result<(f32, BackgroundPayload)> {
+    use crate::fall_control::ee::{add, le, lt, neg, sub};
+    const QUERY_DROP: f32 = 28.0;
+    if landscape.groups.len() > 255 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "background group count exceeds its byte",
+        ));
+    }
+    let reset = BackgroundPayload::reset(true);
+    let (mut words, mut rejected) = (reset.words_1430_145f, reset.rejected_14e0);
+    // 273128..27314C: f24 = Y, f22 = Y - 28, f20 = 28 + f22, f21 = FLT_MAX.
+    let mut height = point.lane(1);
+    let query_y = sub(height, QUERY_DROP);
+    let event_y = add(QUERY_DROP, query_y);
+    let mut camera = f32::MAX;
+    let mut nearest: Option<f32> = None;
+    for (index, record) in landscape.groups.iter().enumerate() {
+        let state = group(index)?;
+        let query = [point.lane(0), query_y, point.lane(2)];
+        let Some(hit) = group_height(record, landscape.vertices, state, query, max_triangles)?
+        else {
+            continue;
+        };
+        let tag = (index as u32) << 24;
+        match hit.kind {
+            0 => {
+                // 2731BC..273250: past 250 below is ignored; then the first
+                // hit, the nearest above, or nearer below while below.
+                if lt(hit.height, sub(query_y, 250.0)) {
+                    continue;
+                }
+                let delta = sub(hit.height, query_y);
+                let accept = match nearest {
+                    None => true,
+                    Some(previous) if lt(previous, 0.0) => lt(previous, delta),
+                    Some(previous) => !le(delta, 0.0) && !le(previous, delta),
+                };
+                if accept {
+                    height = hit.height;
+                    nearest = Some(delta);
+                    words[0] = (hit.payload & 0x00ff_ffff) | tag;
+                    words[8..].copy_from_slice(&hit.auxiliary);
+                    words[4] |= 1;
+                    rejected = 0;
+                }
+            }
+            1 | 3 => {
+                // 273258..273358 and 2733A8..2733FC: within 50 of 28 + f22.
+                let difference = sub(hit.height, event_y);
+                let distance = if lt(difference, 0.0) {
+                    neg(difference)
+                } else {
+                    difference
+                };
+                if !le(distance, 50.0) {
+                    continue;
+                }
+                if hit.kind == 3 {
+                    words[1] = hit.payload;
+                    words[4] |= 8;
+                } else {
+                    // Header byte0 bits 4..6 keep payload bytes 0..2.
+                    let mut event = hit.payload;
+                    for (bit, mask) in [(0x10, 0xffu32), (0x20, 0xff00), (0x40, 0x00ff_0000)] {
+                        if state.flags & bit == 0 {
+                            event &= !mask;
+                        }
+                    }
+                    words[1] |= event;
+                    words[4] |= 2;
+                }
+            }
+            _ => {
+                // 273360..2733A0: the lowest ceiling above the query.
+                if lt(query_y, hit.height) && lt(hit.height, camera) {
+                    camera = hit.height;
+                    words[2] = (hit.payload & 0x00ff_ffff) | tag;
+                    words[4] |= 4;
+                }
+            }
+        }
+    }
+    Ok((
+        height,
+        BackgroundPayload {
+            words_1430_145f: words,
+            rejected_14e0: rejected,
+        },
+    ))
+}
+
+struct GroupHeight {
+    kind: u8,
+    height: f32,
+    payload: u32,
+    auxiliary: [u32; 4],
+}
+
+/// CRadiLandscape::GetHeight 2B38C0 for one group: the hidden bit and local
+/// X/Z bounds (2B3978..2B3A04), then the first triangle all three edge tests
+/// admit (2B3A28..2B3AC0). Kinds 4..7 leave +0x39 at 1, which the caller
+/// ignores (2B3AF4).
+fn group_height(
+    group: &lycoris_formats::rlf::Group<'_>,
+    vertices: &[u8],
+    state: field_landscape::Group,
+    point: [f32; 3],
+    max_triangles: usize,
+) -> io::Result<Option<GroupHeight>> {
+    use crate::fall_control::ee::{add, le, lt, mul, sub};
+    use lycoris_formats::reader::Reader;
+    if state.flags & 0x8000 != 0 {
+        return Ok(None);
+    }
+    let header = Reader::new(group.header);
+    let bound = |offset| {
+        header
+            .u32(offset)
+            .map(f32::from_bits)
+            .map_err(io::Error::other)
+    };
+    let x = sub(point[0], state.origin[0]);
+    let z = sub(point[2], state.origin[2]);
+    if !le(bound(0x18)?, x) || !le(bound(0x20)?, z) || lt(bound(0x24)?, x) || lt(bound(0x2c)?, z) {
+        return Ok(None);
+    }
+    let (triangles, tail) = group.triangles.as_chunks::<12>();
+    if !tail.is_empty() || triangles.len() > max_triangles {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid or over-budget landscape triangles",
+        ));
+    }
+    let vertex = |index: u16| -> io::Result<[u32; 4]> {
+        let reader = Reader::new(vertices);
+        let base = usize::from(index) * 16;
+        let mut quad = [0; 4];
+        for (lane, word) in quad.iter_mut().enumerate() {
+            *word = reader.u32(base + lane * 4).map_err(io::Error::other)?;
+        }
+        Ok(quad)
+    };
+    // (q - p) x (point - p) in X/Z: mula.s, then msub.s's own product.
+    let edge = |p: [f32; 4], q: [f32; 4]| {
+        sub(
+            mul(sub(q[0], p[0]), sub(z, p[2])),
+            mul(sub(q[2], p[2]), sub(x, p[0])),
+        )
+    };
+    for triangle in triangles {
+        let reader = Reader::new(triangle);
+        let index = |offset| reader.u16(offset).map_err(io::Error::other);
+        let [a, b, c] = [vertex(index(0)?)?, vertex(index(2)?)?, vertex(index(4)?)?]
+            .map(|quad| quad.map(f32::from_bits));
+        if lt(edge(a, b), 0.0) || lt(edge(b, c), 0.0) || lt(edge(c, a), 0.0) {
+            continue;
+        }
+        let kind = (state.flags & 7) as u8;
+        let (height, auxiliary) = match kind {
+            0 => (cross_point_y(x, z, a, b, c), vertex(index(6)?)?),
+            1..=3 => (middle_point(a[1], b[1], c[1]), [0; 4]),
+            _ => return Ok(None),
+        };
+        return Ok(Some(GroupHeight {
+            kind,
+            height: add(height, state.origin[1]),
+            payload: reader.u32(8).map_err(io::Error::other)?,
+            auxiliary,
+        }));
+    }
+    Ok(None)
+}
+
+/// cross_point_y 2B3800, VU0 macro lanes then FPU: the plane through a, b, c
+/// at local x/z. vf0/the cleared vf20 add a zero before each product; a zero
+/// X/Z determinant divides by one (2B3898).
+fn cross_point_y(x: f32, z: f32, a: [f32; 4], b: [f32; 4], c: [f32; 4]) -> f32 {
+    use crate::fall_control::ee::{add, div, eq, mul, sub};
+    let lift = |value| add(0.0, value);
+    let first = [sub(b[0], a[0]), sub(b[1], a[1]), sub(b[2], a[2])];
+    let second = [sub(c[0], a[0]), sub(c[1], a[1]), sub(c[2], a[2])];
+    let determinant = sub(lift(mul(first[0], second[2])), mul(first[2], second[0]));
+    let normal_x = sub(
+        mul(lift(first[1]), lift(second[2])),
+        mul(lift(first[2]), lift(second[1])),
+    );
+    let normal_z = sub(
+        mul(lift(first[0]), lift(second[1])),
+        mul(lift(first[1]), lift(second[0])),
+    );
+    let sum = add(
+        lift(mul(sub(x, a[0]), normal_x)),
+        mul(sub(z, a[2]), normal_z),
+    );
+    let divisor = if eq(0.0, determinant) {
+        1.0
+    } else {
+        determinant
+    };
+    add(div(sum, divisor), a[1])
+}
+
+/// GetMiddlePoint 2B37A0: the mean of the lowest and highest Y.
+fn middle_point(a: f32, b: f32, c: f32) -> f32 {
+    use crate::fall_control::ee::{add, le, lt, mul};
+    let (mut low, mut high) = if lt(a, b) { (a, b) } else { (b, a) };
+    if !le(low, c) {
+        low = c;
+    } else if lt(high, c) {
+        high = c;
+    }
+    mul(0.5, add(low, high))
+}
+
+/// CRadiLandscape::SearchCrossLine 2B3430 in the first-crossing form
+/// GetCrossVector uses (nearest false, 2729AC), in EE words: local X/Z
+/// straddle tests per edge, the crossing as start + motion*num/den, and the
+/// outputs moved by the retained origin with cross Y zero (2B36A0..2B373C).
+pub fn landscape_cross_line(
+    group: &lycoris_formats::rlf::Group<'_>,
+    vertices: &[u8],
+    state: field_landscape::Group,
+    from: NativeQuad,
+    to: NativeQuad,
+    max_edges: usize,
+) -> io::Result<Option<crate::movement::CrossSegment>> {
+    use crate::fall_control::ee::{add, div, eq, lt, mul, sub};
+    use lycoris_formats::reader::Reader;
+    let (edges, tail) = group.edges.as_chunks::<4>();
+    if !tail.is_empty() || edges.len() > max_edges {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid or over-budget landscape edges",
+        ));
+    }
+    let origin = state.origin;
+    let start = [sub(from.lane(0), origin[0]), sub(from.lane(2), origin[2])];
+    let end = [sub(to.lane(0), origin[0]), sub(to.lane(2), origin[2])];
+    let motion = [sub(end[0], start[0]), sub(end[1], start[1])];
+    let vertex = |index: u16| -> io::Result<[f32; 3]> {
+        let reader = Reader::new(vertices);
+        let base = usize::from(index) * 16;
+        let mut point = [0.0; 3];
+        for (lane, value) in point.iter_mut().enumerate() {
+            *value = f32::from_bits(reader.u32(base + lane * 4).map_err(io::Error::other)?);
+        }
+        Ok(point)
+    };
+    let placed = |p: [f32; 3]| {
+        [
+            add(p[0], origin[0]),
+            add(p[1], origin[1]),
+            add(p[2], origin[2]),
+        ]
+    };
+    for edge in edges {
+        let reader = Reader::new(edge);
+        let first = vertex(reader.u16(0).map_err(io::Error::other)?)?;
+        let second = vertex(reader.u16(2).map_err(io::Error::other)?)?;
+        // 2B3558..2B35B8: the edge's ends lie on both sides of the motion.
+        let behind = sub(start[1], first[2]);
+        let side_a = add(
+            mul(motion[0], behind),
+            mul(motion[1], sub(first[0], start[0])),
+        );
+        let side_b = add(
+            mul(motion[0], sub(start[1], second[2])),
+            mul(motion[1], sub(second[0], start[0])),
+        );
+        if !lt(mul(side_a, side_b), 0.0) {
+            continue;
+        }
+        // 2B35BC..2B35E8: the motion's ends lie on both sides of the edge.
+        let span = [sub(second[0], first[0]), sub(second[2], first[2])];
+        let across = mul(span[1], sub(start[0], first[0]));
+        let side_from = add(mul(span[0], sub(first[2], start[1])), across);
+        let side_to = add(
+            mul(span[0], sub(first[2], end[1])),
+            mul(span[1], sub(end[0], first[0])),
+        );
+        if !lt(mul(side_from, side_to), 0.0) {
+            continue;
+        }
+        // 2B35F0..2B3630: the product divides, not a precomputed parameter.
+        let denominator = sub(mul(motion[0], span[1]), mul(motion[1], span[0]));
+        if eq(0.0, denominator) {
+            continue;
+        }
+        let numerator = sub(mul(span[0], behind), across);
+        let cross = [
+            add(start[0], div(mul(motion[0], numerator), denominator)),
+            add(start[1], div(mul(motion[1], numerator), denominator)),
+        ];
+        return Ok(Some(crate::movement::CrossSegment {
+            a: placed(first),
+            b: placed(second),
+            cross: [add(cross[0], origin[0]), 0.0, add(cross[1], origin[2])],
+        }));
+    }
+    Ok(None)
+}
+
 fn runtime_digest(runtime: Option<&field_landscape::Runtime>) -> Option<[u8; 32]> {
     runtime.map(|runtime| {
         let mut hash = lycoris_core::sha256::Sha256::new();

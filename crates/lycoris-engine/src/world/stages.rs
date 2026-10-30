@@ -26,6 +26,96 @@ const NO_LOOK_RECORD: LookAttributes = LookAttributes {
     },
 };
 
+/// R5900 COP1 `div.s`/`mul.s` on stored words. The EE has no Inf or NaN:
+/// exponent 255 is an ordinary binade, denormal operands read as zero,
+/// results below 2^-126 store a signed zero and results at or past
+/// 0x7FFFFFFF clamp to it; a zero divisor gives that signed maximum.
+/// Inside the IEEE range these are `camera_runtime::r5900`'s div/mul.
+mod ee_float {
+    use crate::camera_runtime::r5900;
+
+    const SIGN: u32 = 0x8000_0000;
+    const MAX: u32 = 0x7fff_ffff;
+
+    /// Denormal operands read as a signed zero.
+    fn operand(bits: u32) -> u32 {
+        if bits & 0x7f80_0000 == 0 {
+            bits & SIGN
+        } else {
+            bits
+        }
+    }
+
+    /// The word's EE value; exponent 255 is 2^128 times 1.mantissa.
+    fn value(bits: u32) -> f64 {
+        let bits = operand(bits);
+        let exponent = ((bits >> 23) & 0xff) as i32;
+        let magnitude = if exponent == 0 {
+            0.0
+        } else {
+            f64::from((bits & 0x7f_ffff) | 0x80_0000) * 2f64.powi(exponent - 150)
+        };
+        if bits & SIGN != 0 {
+            -magnitude
+        } else {
+            magnitude
+        }
+    }
+
+    /// An exact value stored as the EE does: truncated toward zero.
+    fn store(exact: f64) -> u32 {
+        let sign = if exact.is_sign_negative() { SIGN } else { 0 };
+        let magnitude = exact.abs();
+        if magnitude < 2f64.powi(-126) {
+            return sign;
+        }
+        if magnitude >= value(MAX) {
+            return sign | MAX;
+        }
+        let bits = magnitude.to_bits();
+        let exponent = (((bits >> 52) & 0x7ff) as i32 - 1023 + 127) as u32;
+        sign | (exponent << 23) | ((bits >> 29) & 0x7f_ffff) as u32
+    }
+
+    pub(super) fn mul(a: u32, b: u32) -> u32 {
+        let (a, b) = (operand(a), operand(b));
+        let (x, y) = (f32::from_bits(a), f32::from_bits(b));
+        if x.is_finite() && y.is_finite() {
+            let product = r5900::mul(x, y);
+            if product.is_finite() {
+                return operand(product.to_bits());
+            }
+        }
+        // The product of two words is exact in f64.
+        store(value(a) * value(b))
+    }
+
+    pub(super) fn div(a: u32, b: u32) -> u32 {
+        let (a, b) = (operand(a), operand(b));
+        if b & !SIGN == 0 {
+            return ((a ^ b) & SIGN) | MAX;
+        }
+        let (x, y) = (f32::from_bits(a), f32::from_bits(b));
+        if x.is_finite() && y.is_finite() {
+            let quotient = r5900::div(x, y);
+            if quotient.is_finite() {
+                return operand(quotient.to_bits());
+            }
+        }
+        // Exponent-255 operands or a clamping quotient: truncate the f64
+        // quotient, then step toward zero when it overshot, as r5900::div.
+        let (x, y) = (value(a), value(b));
+        let stored = store(x / y);
+        if stored & !SIGN != 0 {
+            let residual = x - value(stored) * y;
+            if residual != 0.0 && (residual < 0.0) != (x < 0.0) {
+                return operand(stored - 1);
+            }
+        }
+        stored
+    }
+}
+
 /// Native collision cache for one CharacterManager walk. FirstSetting is lazy;
 /// the previous character's collider is refreshed before the next call.
 #[derive(Default)]
@@ -195,7 +285,7 @@ impl World {
                 offset,
                 copy_posture,
             } => {
-                let target = self.actors.find(*character, *variant)?;
+                let target = self.find_character(*character, *variant)?;
                 let target = self.actors.get(target)?;
                 if *copy_posture {
                     Some(target.placement.posture)
@@ -226,7 +316,9 @@ impl World {
                 variant,
                 lanes,
             } => {
-                let target = self.actors.get(self.actors.find(*character, *variant)?)?;
+                let target = self
+                    .actors
+                    .get(self.find_character(*character, *variant)?)?;
                 let mut differ = super::movement_connect::connect_incoming_differ(target);
                 if lanes & 1 == 0 {
                     differ[1] = 0.0;
@@ -640,14 +732,22 @@ impl World {
                 Some(stored)
             }
             LookTarget::Character {
-                character, variant, ..
+                character,
+                variant,
+                name: target_name,
+                ..
             } => {
                 if *character == 0 {
                     None
                 } else {
-                    match self.actors.find(u32::from(*character), u32::from(*variant)) {
+                    // Capture+0x90 holds the script's node; only a null name
+                    // became "LOOK" (CCharacterOption 29D2E0..29D300).
+                    let node = target_name.unwrap_or(name);
+                    // The capture searches through GetCharacterClass2 (USA
+                    // 280EF0), which resolves a 99xx number again.
+                    match self.find_character(u32::from(*character), u32::from(*variant)) {
                         None => None,
-                        Some(target) => match self.actor_node_matrix(assets, target, &name)? {
+                        Some(target) => match self.actor_node_matrix(assets, target, &node)? {
                             Some(matrix) => Some(matrix),
 
                             // Capture_sub 291588: the handler's +0x90.
@@ -656,7 +756,18 @@ impl World {
                     }
                 }
             }
-            LookTarget::MapObject { .. } | LookTarget::Camera => {
+            // Capture_sub 291450..2914C8: the named background node, with no
+            // "Root" fallback (option capture+0x05 bit 5 stays clear).
+            LookTarget::MapObject {
+                name: target_name, ..
+            } => self
+                .movement_connect_target(
+                    assets,
+                    Some(crate::movement::connect::CaptureTarget::Map),
+                    &target_name.unwrap_or([0; 16]),
+                )?
+                .map(|sample| sample.matrix),
+            LookTarget::Camera => {
                 return Ok(CaptureResolution::MatricesUnavailable);
             }
         };
@@ -664,7 +775,7 @@ impl World {
             return Ok(CaptureResolution::Failed);
         };
         let offset = match &selection {
-            LookTarget::Character { offset, .. } | LookTarget::MapObject { offset } => *offset,
+            LookTarget::Character { offset, .. } | LookTarget::MapObject { offset, .. } => *offset,
             _ => crate::head_look::CaptureOffset::default(),
         };
 
@@ -779,31 +890,8 @@ impl World {
         battle: bool,
     ) -> io::Result<()> {
         // USA2A2520 initializes/refreshes the cache before loading the nullable
-        // per-character Collision row at2A2594 (null branch2A26F8). A qualified
-        // reciprocal is only required by a present row's later Collision tail.
-        let reciprocal_needed = only.map_or_else(
-            || {
-                self.actors.iter().any(|actor| {
-                    actor.data_attached
-                        && !actor.render.no_render
-                        && actor.halt_mask == 0
-                        && actor.collision_present
-                })
-            },
-            |id| {
-                self.actors
-                    .get(id)
-                    .is_some_and(|actor| actor.collision_present)
-            },
-        );
-        if reciprocal_needed && !(1.0 / sync).is_finite() {
-            return Err(crate::accuracy::UnsupportedBehavior::new(
-                "AM02",
-                "Collision prior velocity requires qualified exceptional EE reciprocal arithmetic",
-                self.tick,
-            )
-            .into_error());
-        }
+        // per-character Collision row at2A2594 (null branch2A26F8). A present
+        // row's Collision tail takes 1/sync in EE arithmetic (ee_float below).
         if frame.initialized {
             // USA29F988/29F9F0 clear only the retired class's cache pointer.
             // Creation/reattachment does not rerun FirstSetting or admit a new
@@ -969,10 +1057,11 @@ impl World {
             if actor.fall.is_some() && !actor.collision_present {
                 continue;
             }
-            // USA2A2A24 computes 1/sync once before the Collision tail.
-            // Exceptional EE arithmetic needs qualification before any query
-            // or collision state is changed; negative finite sync is allowed.
-            let native_reciprocal = actor.collision_present.then(|| 1.0 / sync);
+            // USA2A2A24 computes 1/sync once (div.s) before the Collision tail;
+            // a zero or denormal sync gives the EE's signed 0x7FFFFFFF.
+            let native_reciprocal = actor
+                .collision_present
+                .then(|| ee_float::div(1f32.to_bits(), sync.to_bits()));
             let input = FloorInput {
                 sync_count: sync,
 
@@ -1079,10 +1168,13 @@ impl World {
             // USA2A2C40..2A2CB4 publishes the completed collision velocity
             // and the live handler quaternion; Option reads these next Run.
             if let Some(reciprocal) = native_reciprocal {
+                // 2A2C80..2A2C88: three mul.s lanes, stored as the EE leaves
+                // them (clamped, never Inf or NaN on the console).
+                let lane = |value: f32| f32::from_bits(ee_float::mul(value.to_bits(), reciprocal));
                 actor.floor.previous_velocity = [
-                    outcome.differ[0] * reciprocal,
-                    outcome.differ[1] * reciprocal,
-                    outcome.differ[2] * reciprocal,
+                    lane(outcome.differ[0]),
+                    lane(outcome.differ[1]),
+                    lane(outcome.differ[2]),
                     0.0,
                 ];
                 actor.floor.previous_posture = actor.world_quaternion();

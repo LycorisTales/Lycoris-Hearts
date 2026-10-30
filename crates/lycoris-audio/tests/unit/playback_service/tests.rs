@@ -37,6 +37,7 @@ fn native_dispatch_keeps_full_se_voice_order_and_pause_without_legacy_bgm_demand
                 p7: 21,
                 p8: -37,
             },
+            spatial: None,
         },
         EngineAudioRequestKind::BgmVolume {
             bank: 0,

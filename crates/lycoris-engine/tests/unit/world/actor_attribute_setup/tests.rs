@@ -128,3 +128,40 @@ fn shared_rcad_halfwords_sign_extend_and_checkpoint_model_lifetime_stays_owned()
             .any(|event| event.code == "session.actor.engine_error")
     );
 }
+
+#[test]
+fn every_flag_form_writes_the_rcad_and_the_selected_walk_record() {
+    let (mut world, _, weapon) = fixture();
+    let actor = world.actors.get_mut(weapon).unwrap();
+    actor.collision_present = true;
+    actor.camera_walk = Some(crate::character_display::CharacterWalk {
+        height: 50.0,
+        radius: 20.0,
+        half_x: 1.0,
+        half_z: 2.0,
+        kind: 1,
+        centre_x: 3.0,
+        centre_z: 4.0,
+    });
+    // 0x20 = +0C rotation speed, (flags >> 10) & 3 == 2 sets +0B bit6, and
+    // 0x1000 writes walk record +10/+14 from word one and +0C from word two.
+    let operands = vec![2070, 0x1820, 0.25f32.to_bits(), (500 << 16) | 250, 1200];
+    let command = DecodedCommand {
+        offset: 12,
+        header: 0x8000_0031 | (1 << 16) | ((operands.len() as u32) << 8),
+        opcode: 0x31,
+        argument: 1,
+        operand_count: operands.len() as u8,
+        keep_going: true,
+        operands,
+    };
+    let mutation = world.decode_actor_mutation(&command, None).unwrap();
+    world
+        .apply_mutation(&mut NoAssets, origin(), 0x31, mutation, None)
+        .unwrap();
+    let actor = world.actors.get(weapon).unwrap();
+    assert_eq!(actor.default_rotation_speed, Some(0.25));
+    assert_eq!(actor.attributes.unwrap().ground_sound_flags & 0x40, 0x40);
+    let walk = actor.camera_walk.unwrap();
+    assert_eq!((walk.half_x, walk.half_z, walk.radius), (2.5, 5.0, 12.0));
+}

@@ -100,6 +100,21 @@ impl<'a> MessagePacket<'a> {
         initial: PageStyle,
         max_tokens: usize,
     ) -> io::Result<Self> {
+        Self::parse_stream(index, raw, initial, max_tokens, None)
+    }
+
+    /// [`Self::parse`] with the record walk started at `stream` rather than
+    /// the header's stream offset. `CTalk::_CbJump` (USA 2F1728) stores its
+    /// target address in MES_DATA+0x34, and the text reader decodes records
+    /// from there whether or not the header's walk has a record boundary at
+    /// that byte.
+    pub fn parse_stream(
+        index: usize,
+        raw: &'a [u8],
+        initial: PageStyle,
+        max_tokens: usize,
+        stream: Option<usize>,
+    ) -> io::Result<Self> {
         let mut packet = Self {
             index,
             raw,
@@ -152,7 +167,7 @@ impl<'a> MessagePacket<'a> {
                     packet_bytes: raw.len(),
                 });
         }
-        packet.tokens = walk_message_tokens(raw, stream_offset, max_tokens)?;
+        packet.tokens = walk_message_tokens(raw, stream.unwrap_or(stream_offset), max_tokens)?;
         for token in &packet.tokens {
             if token.truncated() {
                 packet.diagnostics.push(MessageDiagnostic::RecordTruncated {

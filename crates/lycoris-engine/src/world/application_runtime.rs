@@ -909,12 +909,15 @@ impl World {
             let points = super::camp_personal::personal_focus_points(&next)?;
             if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
                 personal.change_character(index, character);
-
-                if !points
-                    .as_ref()
-                    .is_some_and(|points| points.contains(&personal.focus))
-                {
-                    personal.focus = 1;
+                // OnPush L1/R1 0x404710..0x404744 keeps the pushed point's
+                // userdata as +0x10C and runs UpdatPersonalData, which
+                // settles it on the new member's points.
+                match points.as_ref() {
+                    Some(points) => {
+                        personal.focus =
+                            super::camp_personal::personal_focus_settle(points, personal.focus);
+                    }
+                    None => personal.focus = 1,
                 }
             }
             self.game_mode.menu.personal_facts = Some(next);
@@ -1367,6 +1370,9 @@ impl World {
             return true;
         }
         if self.map.time_transition.is_some() {
+            // The clock transition holds Radi+174 bits 2..3 (Command_c5
+            // 2DAA10), so ChangeGameMode 2C2F18..2C2F64 rejects it.
+            self.publish_game_mode_flags(false);
             self.executed();
             return true;
         }
@@ -1376,10 +1382,7 @@ impl World {
             .game_mode
             .request(mode, &mut self.application, background_mode)
         {
-            super::game_mode::ModeRequest::Accepted => {
-                self.field_transition_flags.push((0, true));
-                self.field_transition_flags.push((99, true));
-            }
+            super::game_mode::ModeRequest::Accepted => self.publish_game_mode_flags(true),
             super::game_mode::ModeRequest::BackgroundUnknown => {
                 self.refuse_accuracy(
                     "FL02",
@@ -1387,10 +1390,102 @@ impl World {
                 );
                 return true;
             }
-            _ => {}
+            // Pending scene, busy background or application transition.
+            _ => self.publish_game_mode_flags(false),
         }
         self.executed();
         true
+    }
+
+    /// ChangeGameMode USA2C2E64..2C2EB4 rejects mode 0 before reading any
+    /// owner, so Command_0a only clears config flag 0.
+    pub(crate) fn apply_zero_mode_request(
+        &mut self,
+        command: &crate::commands::DecodedCommand,
+    ) -> bool {
+        if command.opcode != 0x0a || command.argument & 0x3f != 0 {
+            return false;
+        }
+        self.publish_game_mode_flags(false);
+        self.executed();
+        true
+    }
+
+    /// Modes 7..63: ChangeGameMode USA2C2E50 admits them like any other
+    /// (2C2F68 stores scene+28, clears +2C, Radi+174 bits 2-3 and +176 bit5),
+    /// but GameModeChangeProc's table 372900 has no arm past 6 (2C467C), so
+    /// the scene keeps the request and every later change is refused.
+    /// Mode 1 outside a live battle takes the same admission; its table arm
+    /// GameModeChangeProc_Field 2C42C0 runs in `run_field_mode`.
+    pub(crate) fn apply_unhandled_mode_request(
+        &mut self,
+        command: &crate::commands::DecodedCommand,
+    ) -> bool {
+        let mode = command.argument & 0x3f;
+        if command.opcode != 0x0a || (mode < 7 && mode != 1) {
+            return false;
+        }
+        if !self.application.installed {
+            self.refuse_accuracy(
+                "FL02",
+                "game mode request has no installed application task".to_owned(),
+            );
+            return true;
+        }
+        let pending = self.game_mode.pending != 0 || self.battle.scene_mode != 0;
+        let accepted = if pending {
+            false
+        } else {
+            let Some(background) = self.background_mode_low6() else {
+                self.refuse_accuracy(
+                    "FL02",
+                    "game mode request has no qualified background task state".to_owned(),
+                );
+                return true;
+            };
+            // The clock transition holds Radi+174 bits 2..3 (Command_c5
+            // 2DAA10), as for the camp request.
+            background == 0
+                && self.map.time_transition.is_none()
+                && self.application.flags_174 & 0x0c == 0
+        };
+        self.publish_game_mode_flags(accepted);
+        if accepted {
+            self.game_mode.pending = mode;
+            self.game_mode.stage = 0;
+            self.application.flags_174 &= !0x0c;
+            self.application.flags_176 &= !0x20;
+        }
+        self.executed();
+        true
+    }
+
+    /// ReleaseProcessTaskNum USA2B44C8..2B44F4 removes a started task from the
+    /// task list (CTask::Remove) before its TaskEnd: once the field row is
+    /// releasing (9) or released (8), CGame::Run no longer runs.
+    pub(crate) fn field_task_removed(&self) -> bool {
+        self.application.installed
+            && self
+                .application
+                .records
+                .iter()
+                .any(|row| row.number == 2 && matches!(row.status, 8 | 9))
+    }
+
+    /// ChangeGameMode USA2C2E50 sets config flag 0 on accept (2C2F80) and
+    /// clears it on every reject (2C2E88/2C2EE8/2C2F38); Command_0a 2CD4F8
+    /// then sets flag 99 for an accepted mode.
+    pub(crate) fn publish_game_mode_flags(&mut self, accepted: bool) {
+        self.field_transition_flags.push((0, accepted));
+        if accepted {
+            self.field_transition_flags.push((99, true));
+        }
+        if let Some(seed) = &mut self.session_seed {
+            seed.state.set_config_event_flag(0, accepted);
+            if accepted {
+                seed.state.set_config_event_flag(99, true);
+            }
+        }
     }
     /// Run after the native pause watcher decrement and task status events.
     /// The caller applies the emitted environment/audio/script/window effects
@@ -1762,7 +1857,16 @@ impl World {
             if personal.run_tec_work() && interpreter.flags.get(220) {
                 self.battle_camp_reflect_hero_combo(personal.character, &interpreter.flags)?;
             }
+            // Work 0x403330 runs UpdatPersonalData once +0xE8 reaches zero;
+            // its cursor points come from the refreshed page facts.
+            let updating = personal.rebuild_countdown == 0;
             personal.run_rebuild();
+            if updating
+                && let Some(facts) = self.game_mode.menu.personal_facts.as_ref()
+                && let Some(points) = super::camp_personal::personal_focus_points(facts)?
+            {
+                personal.reflect_cursor_points(&points);
+            }
             self.game_mode.menu.status_personal = Some(personal);
         }
         if self.game_mode.menu.kind == 4 {

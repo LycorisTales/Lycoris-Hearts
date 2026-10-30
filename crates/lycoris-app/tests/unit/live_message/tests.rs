@@ -293,6 +293,7 @@ pub(super) fn published_snapshot(
             message: 0,
             speaker: Some(0),
             name: None,
+            flipped: false,
         }),
         box_extent: [0, 0],
         ended: false,

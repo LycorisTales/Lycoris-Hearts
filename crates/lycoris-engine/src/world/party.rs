@@ -22,7 +22,16 @@ pub enum PartyMutation {
 }
 
 impl World {
-    pub fn apply_party_mutation(&mut self, mutation: PartyMutation) -> io::Result<i32> {
+    /// `random` is the global Random 1239F0 an installed item's Execute can
+    /// draw; `assets` answers the 2082 forms' text owner.
+    pub fn apply_party_mutation(
+        &mut self,
+        mutation: PartyMutation,
+        assets: &mut dyn super::EventAssets,
+        random: Option<&mut crate::rng::EngineRandom>,
+    ) -> io::Result<i32> {
+        // Every native path writes the config block at Radi+164 (+830..+848);
+        // an unseeded run has no such block, so this is port policy only.
         let Some(seed) = self.session_seed.as_ref() else {
             return Err(crate::accuracy::UnsupportedBehavior::new(
                 "FL07",
@@ -73,19 +82,9 @@ impl World {
                 }
                 _ => false,
             };
-        if has_effect_call
-            && self
-                .special_effects
-                .as_ref()
-                .is_some_and(|e| !e.equipment_owned)
-        {
-            return Err(crate::accuracy::UnsupportedBehavior::new(
-                "FL07",
-                "party equipment-effect installation/finish effect requires P24 manager ownership",
-                self.tick(),
-            )
-            .into_error());
-        }
+        // AddParty 277490..2774A4 and ReleaseParty 277320..277338 call the
+        // manager whenever gpCharaManager+60 is set; its own Execute/Abort
+        // owners decide each record, so there is no up-front refusal here.
         let battle_context = self.application.task_readiness(4) == 4 || seed.state.flags.get(220);
         if has_effect_call && battle_context {
             let before = seed.state.config.party();
@@ -110,7 +109,9 @@ impl World {
             }
             let state = &self.session_seed.as_ref().unwrap().state;
             config.set_hero_speed_setting(state.config.hero_speed_setting());
-            config.set_event_flag(914, state.flags.get(914));
+            for flag in super::special_effects::field_effect_flags() {
+                config.set_event_flag(flag, state.flags.get(flag));
+            }
         } else if has_effect_call && let Some(mut effects) = self.special_effects.clone() {
             self.require_field_effect_context()?;
             let mut state = seed.state.clone();
@@ -135,15 +136,27 @@ impl World {
                     )?;
                 }
             }
+            // AddParty's SetItemEquipmentSpecialEffect 2DFA70 shares the
+            // global Random and the 2082 forms with every Execute caller.
+            let mut host = self.field_effect_host(assets, random);
             for character in after.into_iter().filter(|c| *c != 0 && !before.contains(c)) {
-                effects.install_character_equipment(&mut state, u32::from(character), &table)?;
+                effects.install_character_equipment(
+                    &mut state,
+                    u32::from(character),
+                    &table,
+                    &mut host,
+                )?;
             }
+            let written = host.written_form();
             // Effects can also write config: USA SpeedUp changes +0x4E0.
             // Retain that staged result when publishing the party selection.
             config.set_hero_speed_setting(state.config.hero_speed_setting());
-            config.set_event_flag(914, state.flags.get(914));
+            for flag in super::special_effects::field_effect_flags() {
+                config.set_event_flag(flag, state.flags.get(flag));
+            }
             self.session_seed.as_mut().unwrap().state = state;
             self.special_effects = Some(effects);
+            self.publish_person_form(written);
         }
         if let Some(seed) = self.session_seed.as_mut() {
             seed.state.config = config;
@@ -155,6 +168,8 @@ impl World {
     pub fn apply_event_party(
         &mut self,
         action: crate::message::event_party::Action,
+        assets: &mut dyn super::EventAssets,
+        mut random: Option<&mut crate::rng::EngineRandom>,
     ) -> io::Result<()> {
         use crate::message::event_party::Action;
         let Some(seed) = self.session_seed.as_ref() else {
@@ -178,21 +193,33 @@ impl World {
                     force,
                 } => {
                     if outgoing != 0 {
-                        self.apply_party_mutation(PartyMutation::Release {
-                            character: u32::from(outgoing),
-                            compact: true,
-                            force,
-                        })?;
+                        self.apply_party_mutation(
+                            PartyMutation::Release {
+                                character: u32::from(outgoing),
+                                compact: true,
+                                force,
+                            },
+                            &mut *assets,
+                            random.as_deref_mut(),
+                        )?;
                     }
                     if incoming != 0 {
-                        self.apply_party_mutation(PartyMutation::Add {
-                            character: u32::from(incoming),
-                            protected: force,
-                        })?;
+                        self.apply_party_mutation(
+                            PartyMutation::Add {
+                                character: u32::from(incoming),
+                                protected: force,
+                            },
+                            &mut *assets,
+                            random.as_deref_mut(),
+                        )?;
                     }
                 }
                 Action::Breakup { force: true } => {
-                    self.apply_party_mutation(PartyMutation::ReleaseAll { keep_current: true })?;
+                    self.apply_party_mutation(
+                        PartyMutation::ReleaseAll { keep_current: true },
+                        &mut *assets,
+                        random.as_deref_mut(),
+                    )?;
                 }
                 Action::Breakup { force: false } => {
                     let mut captured = [0; 4];
@@ -207,11 +234,15 @@ impl World {
                     }
                     for id in captured {
                         if id != current {
-                            self.apply_party_mutation(PartyMutation::Release {
-                                character: u32::from(id),
-                                compact: true,
-                                force: false,
-                            })?;
+                            self.apply_party_mutation(
+                                PartyMutation::Release {
+                                    character: u32::from(id),
+                                    compact: true,
+                                    force: false,
+                                },
+                                &mut *assets,
+                                random.as_deref_mut(),
+                            )?;
                         }
                     }
                 }
@@ -229,6 +260,7 @@ impl World {
 
     pub(super) fn party_command(
         &mut self,
+        assets: &mut dyn super::EventAssets,
         command: &crate::commands::DecodedCommand,
         mut values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<()> {
@@ -253,13 +285,21 @@ impl World {
             &defaults,
             &locals,
             |code| self.resolve_inventory_character(code),
-            |_| {
-                Err(crate::accuracy::UnsupportedBehavior::new(
-                    "FL07",
-                    "party external character reference has no owner",
-                    self.tick(),
-                )
-                .into_error())
+            // USA Command_18 2CBA78 uses GetAbstractionCharacterNumber
+            // 2C7840: 9950..9952 name an equipment holder (2C7898..2C7970),
+            // 9970/9971 the default person's +350 words (2C79A8..2C7A6C).
+            |code| {
+                let pair = match code {
+                    9950..=9952 => {
+                        self.equipment_reference(code, (defaults.character, defaults.variant))?
+                    }
+                    _ => self
+                        .person_attachment_reference(code, defaults.character)
+                        .ok_or_else(|| {
+                            io::Error::other("party attachment reference unavailable")
+                        })?,
+                };
+                Ok((u32::from(pair.0), u32::from(pair.1)))
             },
         )?;
         if character == 0 || (character >= 305 && command.argument & 3 != 3) {
@@ -282,13 +322,18 @@ impl World {
         };
         if let (Some(values), Some(seed)) = (values.as_deref_mut(), self.session_seed.as_mut()) {
             seed.state.set_hero_speed_setting(values.get(52)? as i32);
-            seed.state
-                .set_config_event_flag(914, values.flags().get(914));
+            for number in super::special_effects::field_effect_flags() {
+                seed.state
+                    .set_config_event_flag(number, values.flags().get(number));
+            }
         }
-        self.apply_party_mutation(mutation)?;
+        let random = values.as_deref_mut().map(|v| v.shared_random());
+        self.apply_party_mutation(mutation, assets, random)?;
         if let (Some(values), Some(seed)) = (values.as_deref_mut(), self.session_seed.as_ref()) {
             values.set(52, seed.state.global_values[52]);
-            values.set_flag(914, seed.state.flags.get(914));
+            for number in super::special_effects::field_effect_flags() {
+                values.set_flag(number, seed.state.flags.get(number));
+            }
         }
         self.executed();
         Ok(())

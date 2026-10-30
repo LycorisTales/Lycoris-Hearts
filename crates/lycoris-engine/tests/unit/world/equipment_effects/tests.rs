@@ -7,13 +7,14 @@ fn all_stat_skill_full_word_wrapping_and_hp_clamp() -> io::Result<()> {
     for (o, v) in [(0, 120i32), (4, 100), (12, 999)] {
         p.prefix_mut()[o..o + 4].copy_from_slice(&v.to_le_bytes());
     }
-    effects.execute_equipment_effect(&mut state, 1, 0xc081, 0x10001)?;
+    let host = &mut FieldEffectHost::default();
+    effects.execute_equipment_effect(&mut state, 1, 0xc081, 0x10001, host)?;
     assert_eq!(i32_at(state.people.get(1).unwrap(), 8), 65537);
     assert_eq!(i16_at(state.people.get(1).unwrap(), 0x16), 1);
     assert_eq!(i32_at(state.people.get(1).unwrap(), 0), 120);
     effects.abort_equipment_effect(&mut state, 1, 0xc081, 0x10001)?;
     assert_eq!(i32_at(state.people.get(1).unwrap(), 0), 100);
-    effects.execute_equipment_effect(&mut state, 1, 0xc081, (-20i32) as u32)?;
+    effects.execute_equipment_effect(&mut state, 1, 0xc081, (-20i32) as u32, host)?;
     assert_eq!(i32_at(state.people.get(1).unwrap(), 0), 80);
     assert_eq!(i32_at(state.people.get(1).unwrap(), 8), -20);
     effects.abort_equipment_effect(&mut state, 1, 0xc081, (-20i32) as u32)?;
@@ -69,12 +70,15 @@ fn normal_save_reconstructs_duplicates_and_rolls_back_unowned_producers() -> io:
         let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
         world.install_session_seed(seed.ready().unwrap().clone());
         let before = world.session_seed.as_ref().unwrap().state.clone();
+        let random = &mut crate::rng::EngineRandom::from_seed(0);
         let result = if failure == 3 {
-            world.initialize_fresh_equipment_effects(&mut super::super::NoAssets)
+            world.initialize_fresh_equipment_effects(&mut super::super::NoAssets, random)
         } else {
-            world.initialize_fresh_equipment_effects(&mut Assets)
+            world.initialize_fresh_equipment_effects(&mut Assets, random)
         };
-        if failure != 0 {
+        // USA2DFC18: saved byte 10 is cleared and reaches the 900A cure row;
+        // skill C061 fails the 0x61 group test (2E3010). Neither creates.
+        if failure == 3 {
             assert!(result.is_err());
             assert_eq!(world.session_seed.as_ref().unwrap().state, before);
             assert!(world.special_effects.is_none());
@@ -105,6 +109,15 @@ fn normal_save_reconstructs_duplicates_and_rolls_back_unowned_producers() -> io:
                     .len(),
                 2
             );
+            let person = world
+                .session_seed
+                .as_ref()
+                .unwrap()
+                .state
+                .people
+                .get(1)
+                .unwrap();
+            assert_eq!(person.prefix()[0x54], 0);
         }
     }
     Ok(())
@@ -132,7 +145,13 @@ fn walking_hp_obeys_field_flags_party_and_hero_counter_with_single_heals() -> io
         equipment_owned: true,
         ..Default::default()
     };
-    effects.execute_equipment_effect(state, 1, 0x2078, 60f32.to_bits())?;
+    effects.execute_equipment_effect(
+        state,
+        1,
+        0x2078,
+        60f32.to_bits(),
+        &mut FieldEffectHost::default(),
+    )?;
     let mut flags = state.flags.clone();
     let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
     world.install_session_seed(seed.ready().unwrap().clone());
@@ -298,10 +317,12 @@ fn party_speed_config_survives_publication_and_failed_replacement_rolls_back() -
         world::{PlaybackPolicy, World, party::PartyMutation},
     };
     let mut raw = vec![0; crate::game_state::ITEM_PARAMETER_BYTES];
-    for (item, effect) in [(1usize, 0x2039u16), (2, 0x20ff)] {
+    // 0x20FF returns -1 at type table 372D50 (no failure); grow 0x34 draws
+    // the global Random (2E1808), which this caller does not pass.
+    for (item, effect, value) in [(1usize, 0x2039u16, 30u32), (2, 0x9034, 1)] {
         let row = &mut raw[item * 28..(item + 1) * 28];
         row[6..8].copy_from_slice(&effect.to_le_bytes());
-        row[8..12].copy_from_slice(&30u32.to_le_bytes());
+        row[8..12].copy_from_slice(&value.to_le_bytes());
         row[0x14] = 0x30;
         row[0x16] = 8;
     }
@@ -329,7 +350,12 @@ fn party_speed_config_survives_publication_and_failed_replacement_rolls_back() -
         &ready.resources.item_parameters,
         1024,
     )?;
-    effects.install_character_equipment(&mut ready.state, 1, &table)?;
+    effects.install_character_equipment(
+        &mut ready.state,
+        1,
+        &table,
+        &mut FieldEffectHost::default(),
+    )?;
     let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
     world.install_session_seed(ready.clone());
     world.special_effects = Some(effects);
@@ -337,20 +363,28 @@ fn party_speed_config_survives_publication_and_failed_replacement_rolls_back() -
     let before_effects = world.special_effects.clone();
     assert!(
         world
-            .apply_event_party(Action::InOut {
-                incoming: 2,
-                outgoing: 1,
-                force: false
-            })
+            .apply_event_party(
+                Action::InOut {
+                    incoming: 2,
+                    outgoing: 1,
+                    force: false
+                },
+                &mut super::super::NoAssets,
+                None,
+            )
             .is_err()
     );
     assert_eq!(world.session_seed.as_ref().unwrap().state, before);
     assert_eq!(world.special_effects, before_effects);
-    world.apply_party_mutation(PartyMutation::Release {
-        character: 1,
-        compact: true,
-        force: false,
-    })?;
+    world.apply_party_mutation(
+        PartyMutation::Release {
+            character: 1,
+            compact: true,
+            force: false,
+        },
+        &mut super::super::NoAssets,
+        None,
+    )?;
     assert_eq!(
         world
             .session_seed
@@ -361,10 +395,14 @@ fn party_speed_config_survives_publication_and_failed_replacement_rolls_back() -
             .hero_speed_setting(),
         120
     );
-    world.apply_party_mutation(PartyMutation::Add {
-        character: 1,
-        protected: false,
-    })?;
+    world.apply_party_mutation(
+        PartyMutation::Add {
+            character: 1,
+            protected: false,
+        },
+        &mut super::super::NoAssets,
+        None,
+    )?;
     assert_eq!(
         world
             .session_seed
@@ -386,11 +424,12 @@ fn removing_hp_bonus_clamps_current_hp_and_retained_weapon_effect_does_not_poiso
     for (offset, value) in [(0, 100i32), (4, 100), (12, 9999)] {
         p.prefix_mut()[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
-    effects.execute_equipment_effect(&mut state, 1, 0x206c, 500)?;
+    let host = &mut FieldEffectHost::default();
+    effects.execute_equipment_effect(&mut state, 1, 0x206c, 500, host)?;
     state.people.get_mut(1).unwrap().prefix_mut()[0..4].copy_from_slice(&600i32.to_le_bytes());
     effects.abort_equipment_effect(&mut state, 1, 0x206c, 500)?;
     assert_eq!(i32_at(state.people.get(1).unwrap(), 0), 100);
-    effects.execute_equipment_effect(&mut state, 1, 0x5001, 1f32.to_bits())?;
+    effects.execute_equipment_effect(&mut state, 1, 0x5001, 1f32.to_bits(), host)?;
     assert_eq!(state.people.get(1).unwrap().prefix()[0x54], 0);
     assert!(
         effects

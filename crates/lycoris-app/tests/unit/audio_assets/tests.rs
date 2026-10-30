@@ -94,3 +94,53 @@ fn a_voice_page_is_recorded_once_per_page_and_read_once() {
     assert_eq!(report.outcome.voices[0].tick, 79);
     drop(inbox);
 }
+
+#[test]
+fn a_primary_speech_switch_reads_an_already_read_voice_again() {
+    let (delivery, inbox): (AssetDelivery, AssetInbox) = asset_channel();
+    let Some(mut loader) = loader(delivery) else {
+        panic!("the loader thread starts");
+    };
+    let sender = loader.demand_sender();
+    let voice = |tick| AssetDemand {
+        tick,
+        key: AssetKey::Voice(340_201_001),
+        alias: 340_201_001,
+        hold_ticks: 0,
+        fresh: true,
+        bank: None,
+    };
+    // Every read of this pathless loader is a refusal named in the notes.
+    let reads = |loader: &AssetLoader| {
+        loader
+            .report()
+            .facts
+            .notes
+            .iter()
+            .filter(|note| note.contains("was not prepared"))
+            .count()
+    };
+    for tick in [1, 2] {
+        assert!(sender.send(voice(tick)).is_ok());
+    }
+    let ready = wait_until(Duration::from_secs(10), || {
+        loader.report().outcome.voices.len() >= 2
+    });
+    assert!(ready, "both demands were recorded");
+    assert_eq!(reads(&loader), 1, "an alias already read is not read again");
+    loader.switch_primary_voice_source(Some(PathBuf::from("this-path-holds-no-speech")));
+    assert!(sender.send(voice(3)).is_ok());
+    let ready = wait_until(Duration::from_secs(10), || reads(&loader) >= 2);
+    assert!(ready, "the switch makes the alias fresh again");
+    let report = loader.finish();
+    assert_eq!(report.outcome.voices.len(), 3);
+    assert!(
+        report
+            .facts
+            .notes
+            .iter()
+            .any(|note| note.contains("primary speech switched to")),
+        "the switch is named"
+    );
+    drop(inbox);
+}

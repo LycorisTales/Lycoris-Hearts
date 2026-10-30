@@ -187,10 +187,12 @@ fn a_negative_look_duration_is_the_only_continuous_capture() -> io::Result<()> {
         LookTarget::Character {
             character: 280,
             variant: 0,
+            name: None,
             offset: Default::default(),
         },
         LookTarget::Vector([1., 2., 3.]),
         LookTarget::MapObject {
+            name: Some(*b"OBJ\0\0\0\0\0\0\0\0\0\0\0\0\0"),
             offset: Default::default(),
         },
     ];
@@ -226,6 +228,7 @@ fn a_negative_look_duration_is_the_only_continuous_capture() -> io::Result<()> {
         LookTarget::Character {
             character: 280,
             variant: 0,
+            name: None,
             offset: Default::default(),
         },
         -1.0,

@@ -286,7 +286,7 @@ impl World {
         self.battle.background_camera_bytes.clear();
     }
 
-    fn battle_delete_background_cameras(&mut self) {
+    pub(super) fn battle_delete_background_cameras(&mut self) {
         self.camera_system.system.clear_scene_process_state();
         self.camera_system.reset_scene_objects();
         self.camera_system.bound_lens = None;
@@ -325,7 +325,7 @@ impl World {
         Ok(())
     }
 
-    fn battle_stop_windows_for_task_with_scripts(
+    pub(super) fn battle_stop_windows_for_task_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
         mut interpreter: Option<&mut Interpreter>,
@@ -464,9 +464,10 @@ impl World {
             // session has no BattleRuntime, but still finishes TaskEnd9. That
             // includes the field itself when a field event's GameMode 5 has
             // Reset release every task (USA2B51A8, CGame::TaskEnd 385550).
+            // Only task4's TaskEnd needs the battle runtime.
             for index in 0..self.application.records.len() {
                 let row = self.application.records[index];
-                if matches!(row.number, 2 | 3) && row.status == 9 {
+                if row.number != 4 && row.status == 9 {
                     self.battle_stop_windows_for_task_with_scripts(
                         assets,
                         Some(interpreter),
@@ -474,12 +475,31 @@ impl World {
                     )?;
                     if row.number == 2 {
                         self.battle_retire_field_task(assets, interpreter)?;
-                    } else {
+                    } else if row.number == 3 {
                         self.retire_camp_application_task()?;
+                    } else if row.number == 1 {
+                        // CTitle::TaskEnd 3842D0 returns 0 in the same call.
+                        // IsOverlayRunning 302150 is ProcessTaskReady()==4.
+                        self.messages
+                            .windows
+                            .set_overlay_running(crate::message::window::Overlay::Title, false);
                     }
                     self.application.records[index].status = 8;
                     self.application.records[index].task_present = false;
                     self.application.records[index].task_ready_byte = 0;
+                }
+                // GameModeChangeProc_Field 2C4550's RunProcessTask(2,0) on a
+                // field row SetProcessTask could reload (none was live) lets
+                // the watcher start CGame (TaskStart 385580) once its overlay
+                // group is free. Step0 384ED0 routes on Radi+182 in
+                // run_battle_field_return: new game, load, battle return or
+                // the repeating state1.
+                if row.number == 2
+                    && (3..=6).contains(&row.status)
+                    && row.flags & 3 == 0
+                    && self.battle_admit_task_group(assets, Some(interpreter), 2)?
+                {
+                    self.battle_start_field_task()?;
                 }
             }
             return Ok(());
@@ -988,6 +1008,8 @@ impl BattleHost<'_> {
                 // releasing the map and before the scene resumes scripts.
                 // Secondary and already-detached data have no such owner.
                 if *slot == 0 && self.world.map.slots.slots()[0].status & 0x40 != 0 {
+                    // 2754E0..2754F8 stops a kind-2 vibration before StopScript27550C.
+                    self.world.vibration.stop_source_kind(2)?;
                     self.world.pending_script_starts.retain(|start| start.mode != map_change::MAP_SCRIPT_MODE);
                     self.interpreter.stop_mode(&mut WorldHost { world: self.world, assets: self.assets }, map_change::MAP_SCRIPT_MODE)?;
                 }
@@ -1084,7 +1106,7 @@ impl BattleHost<'_> {
                 && let Some(actor) = self.world.actors.get_mut(id) { actor.render.no_render = true; },
             E::ReleaseEndlessData => self.world.battle_release_endless_data()?,
             E::SelectCamera { kind, number, .. } => {
-                let mut source = AssetCameraScene { assets: self.assets, map: self.world.map.data_map(), frame: self.world.map.animation.frame };
+                let mut source = AssetCameraScene { assets: self.assets, map: self.world.map.data_map(), frame: self.world.map.animation.frame, map_frame: self.world.map.animation.frame };
                 let mut scene = camera::CameraScene { source: &mut source, screen: camera::DEFAULT_SCREEN };
                 let _ = self.world.camera_system.apply(crate::camera_runtime::CameraRequest::SelectCamera { selector: *kind, cut: *number }, &mut scene, false);
             }

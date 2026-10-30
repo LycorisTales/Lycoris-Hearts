@@ -97,15 +97,14 @@ impl FrameFocus {
         if ![optics.focal, focused, gain].iter().all(|v| v.is_finite()) {
             return None;
         }
-        // `filter+0x4B0` and the shift ladder, from the console's own z.
+        // `filter+0x4B0` and the shift ladder, from the console's own z: the
+        // camera's +0x3CC/+0x3D0 ScreenMatrix and its +0x3D8 ceiling, which
+        // CCameraManager::Run hands the filter as +0x5FC (1B5EC8..1B5EF4).
         let focus_scaled = (console_offset + console_scale / focus_distance) / 65536.0;
         if !focus_scaled.is_finite() || focus_scaled <= 0.0 {
             return None;
         }
-        let shift = lycoris_render::depth_of_field::clut_shift(
-            focus_scaled,
-            lycoris_engine::depth_of_field::SHIFT_CEILING_3D8,
-        );
+        let shift = lycoris_render::depth_of_field::clut_shift(focus_scaled, state.shift_ceiling());
         let plan = DofPlan::new(
             &optics,
             |z| console_scale / (z - console_offset),

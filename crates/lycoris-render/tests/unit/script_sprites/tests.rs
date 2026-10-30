@@ -19,6 +19,7 @@ fn wash(alpha: u32) -> PublishedSprite {
         render_support: RenderSupport::AxisAlignedUntextured,
         texture: None,
         texture_identity: 0,
+        packet_descriptors: None,
     }
 }
 
@@ -66,5 +67,23 @@ fn rotated_adjacent_tiles_keep_their_shared_edges() -> io::Result<()> {
             assert_eq!(pa[3], pb[1]);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_packet_without_vertex_one_draws_triangle_v0_v2_v3() -> io::Result<()> {
+    // Descriptor 8 = UV (0x69 helper 5): the strip queues v0, v2, v3 only.
+    let mut sprite = wash(128);
+    sprite.sprite.position = [0, 0];
+    sprite.sprite.size = [8, 4];
+    sprite.sprite.corners = [1, 2, 3, 4];
+    sprite.packet_descriptors = Some(0x13);
+    let item = overlay_item(&sprite)?.unwrap();
+    let OverlayKind::ScriptSprite { points, .. } = item.kind else {
+        panic!("wrong geometry")
+    };
+    let points = points.map(|point| point.map(f64::from_bits));
+    assert_eq!(points, [[0.0, 0.0], [0.0, 0.0], [8.0, 4.0], [0.0, 4.0]]);
+    assert_eq!(item.corners, [1, 1, 4, 3]);
     Ok(())
 }

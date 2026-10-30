@@ -629,6 +629,17 @@ fn focus_state(
         far_z: float(0x2A8)?,
         window_height: float(0x2A4)? - float(0x294)?,
         ratio_27c: float(0x27C)?,
+        // CCameraManager::Run's +0x3D4/+0x3D8/+0x3D9 (1B5E5C..1B5F20) and
+        // MakeCameraMatrix's `cvt.s.w` depth words (1B506C, 1B5080).
+        layer_base_3d4: ee_word(&bytes, camera + 0x3D4)? as i32,
+        shift_3d8: byte(0x3D8)?,
+        mode_3d9: byte(0x3D9)?,
+        depth_3cc: lycoris_engine::camera_runtime::r5900::cvt_s_w(
+            ee_word(&bytes, camera + 0x3CC)? as i32
+        ),
+        depth_3d0: lycoris_engine::camera_runtime::r5900::cvt_s_w(
+            ee_word(&bytes, camera + 0x3D0)? as i32
+        ),
     })
 }
 
@@ -1041,7 +1052,7 @@ fn build_scene_with_actors(
         }
     };
     if let (Some(bindings), Some(map)) = (&mut lights, &prepared.ambient) {
-        bindings.ambient = map.selected(bindings.hemisphere.map(|_| map.manager_310));
+        bindings.ambient = map.selected(bindings.hemisphere_390(map.manager_310));
         bindings.ambient_source = map.source;
     }
 

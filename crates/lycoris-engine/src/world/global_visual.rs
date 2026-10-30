@@ -121,15 +121,13 @@ impl CopyPlan {
         if generation == 0 || packet_bank > 1 {
             return Err(invalid("AA copy plan has an invalid generation/bank"));
         }
-        let blend = f32::from_bits(blend_bits);
-        // The raw writer accepts every native bit pattern. This bounded
-        // consumer qualifies the shipped finite [0,1] conversion domain only.
-        if !blend.is_finite() || blend.is_subnormal() || !(0.0..=1.0).contains(&blend) {
-            return Err(unsupported(
-                "AA EE coefficient conversion outside zero/normal finite [0,1] is unqualified",
-            ));
-        }
-        let coefficient = (f64::from(blend) * 128.0).trunc() as u8;
+        // MakeAntialiasPrimitive127B58..127B88 converts cvt.w.s(128 * +3E70)
+        // for every bit pattern; MakeCopyPrimitive12862C shifts it into the
+        // RGBAQ alpha byte, so only its low byte reaches the packet.
+        let coefficient = persistence::ee_word(persistence::ee_mul(
+            128.0,
+            persistence::ee_value(blend_bits),
+        )) as u8;
         let origin = (2048 - i32::from(config.display_width) / 2) * 16;
         // 128404/420 computes (512 * displayWidth) / sourceWidth; each
         // 1288B4/128A7C add.s advances the ABSOLUTE XY before cvt.w.s.
@@ -154,7 +152,7 @@ impl CopyPlan {
             generation,
             packet_bank,
             config,
-            enabled: blend != 0.0,
+            enabled: ee_nonzero(blend_bits),
             blend_bits,
             coefficient,
             strips,
@@ -279,6 +277,11 @@ pub struct GlobalVisualState {
     pub main_loop: Option<MainLoopPlan>,
     pub video_provider: Option<[u8; 32]>,
     pub persistence: Option<persistence::PersistenceState>,
+    /// MainLoop serial of the latest SystemParaCode_001 video-mode store,
+    /// whose SetProgressiveMode calls sceGsResetGraph (USA 124174/124194)
+    /// before InitializeDB(true) deletes this CDB (2B5B30). Its S/H owner
+    /// starts again in the new mode.
+    pub reset_graph: Option<u64>,
 }
 
 impl GlobalVisualState {
@@ -352,18 +355,13 @@ impl GlobalVisualState {
         Ok(true)
     }
 
-    pub(crate) fn persistence_command_is_qualified(&self, command: &DecodedCommand) -> bool {
-        if command.opcode != 0x68 || command.argument & 2 == 0 {
-            return false;
+    /// The previous MainLoop painted its list after its scripts ran
+    /// (MakePaintingListSub1F1C08), so its PrepareForRendering has replaced
+    /// CPersistence+120 before the next Run's scripts.
+    pub fn finish_persistence_painting(&mut self) {
+        if let Some(state) = self.persistence.as_mut() {
+            state.painted();
         }
-        let Some(mut state) = self.persistence else {
-            return false;
-        };
-        let cursor = if command.argument & 1 != 0 { 2 } else { 0 };
-        command
-            .operands
-            .get(cursor..)
-            .is_some_and(|words| state.command(words).is_ok() && state.compile(false, 0x61).is_ok())
     }
 
     /// Ordinary source startup proves the native packet compiler while keeping
@@ -416,42 +414,116 @@ impl GlobalVisualState {
         Ok(())
     }
 
-    /// Command68's AA word is read; its second word is skipped unread.
-    /// A zero CPersistence control word selects no reads or writes (USA
-    /// 2D7A64..2D7D74). Other CPersistence forms are refused before an AA
-    /// mutation, unless the ordinary persistence state owner is installed.
+    /// SetProgressive124150 before the first Run, as the game's own
+    /// progressive-scan boot choice: the same 576x416 draw, a 640x448 display
+    /// copied whole every VSync (field zero) instead of alternating 224-line
+    /// fields.
+    pub fn set_progressive_pre_run(&mut self) -> io::Result<()> {
+        if self.main_loop_serial != 0 || self.event_serial != 0 || self.copy_serial != 0 {
+            return Err(invalid("progressive video requires the pre-Run AA owner"));
+        }
+        let mut candidate = self.clone();
+        candidate.config = None;
+        candidate.plans = [None; 2];
+        candidate.install_config(CopyConfig::ordinary(true))?;
+        *self = candidate;
+        Ok(())
+    }
+
+    /// SystemParaCode_001 USA276D20's store: SetDispMask(false,false) 276D48,
+    /// CBios::SetProgressiveMode 124150 (CBios+11484), then InitializeDB(true)
+    /// 2B5B00 deletes and rebuilds CDB with the ordinary 576x416 draw and the
+    /// mode's display height. The CDB constructor zeroes the AA enable +3E6C
+    /// (12A3EC), InitializeDB zeroes the packet bank +3C7C (2B5B98) and
+    /// MakeAntialiasBuffer 2B5D38 compiles bank 0 at once. MakeAntialiasPrimitive
+    /// 127B84 hands that zero enable to the Copy, so the unwritten +3E70 is
+    /// never blended until Command68 stores both: the merged store is zero.
+    /// CPersistence::Init 2B5E00 and InitializePersist 2B5A40 restart the
+    /// persistence stores. The sceGsResetGraph (124174/124194) before it is
+    /// recorded for the video owner, which rebuilds its S/H in the new mode.
+    pub fn initialize_db(&mut self, progressive: bool) -> io::Result<()> {
+        if self.native_dimensions().is_none() {
+            return Err(unsupported(
+                "InitializeDB has no source-qualified CDB owner",
+            ));
+        }
+        let config = CopyConfig::ordinary(progressive);
+        let generation = self
+            .build_serial
+            .checked_add(1)
+            .ok_or_else(|| invalid("AA build serial overflow"))?;
+        let mut candidate = self.clone();
+        candidate.blend_bits = 0;
+        candidate.enabled = false;
+        candidate.config = Some(config);
+        candidate.active_bank = 0;
+        candidate.plans = [Some(CopyPlan::compile(config, 0, generation, 0)?), None];
+        candidate.build_serial = generation;
+        // 276D5C: SetProgressiveMode resets the GS for this MainLoop's Run.
+        candidate.reset_graph = Some(self.main_loop_serial);
+        let mut restarted = persistence::PersistenceState::ordinary_main_loop();
+        // InitializePersist 2B5A40 rewrites only the MainLoop words: the
+        // +96/+98/+99 switches and +9E count, both coefficients, the warp
+        // quad and RGBAs, row 0 (+B8/+DC/+FC) and +128; Init208C04 rewrites
+        // +124. The +9A capture switch (Command_68 2D7D34), rows 1..7, +120
+        // and the +12C CPrimitive pointer keep what scripts stored.
+        if let Some(previous) = self.persistence {
+            restarted.capture = previous.capture;
+            restarted.layer_rgba[1..].copy_from_slice(&previous.layer_rgba[1..]);
+            restarted.layer_offsets[1..].copy_from_slice(&previous.layer_offsets[1..]);
+            restarted.tail_rows[0] = previous.tail_rows[0];
+            restarted.tail_rows[3] = previous.tail_rows[3];
+            // 2B5ADC clears +97: the next painted frame initialises again.
+            restarted.restarts = previous
+                .restarts
+                .checked_add(1)
+                .ok_or_else(|| invalid("CPersistence restart count overflow"))?;
+        }
+        // InitializePersist sets +96, so the next paint dereferences a
+        // script-written +12C (207458).
+        restarted.compile(true, 0x61)?;
+        candidate.persistence = Some(restarted);
+        *self = candidate;
+        Ok(())
+    }
+
+    /// USA Command68 2D7A00..2D7A54 stores the AA word first and advances the
+    /// cursor eight bytes; the second word is skipped unread. CPersistence
+    /// follows (2D7A58..2D7D74); a zero control word selects no reads or
+    /// writes. A refused CPersistence remainder (no installed owner, rows
+    /// past the object, a painted script pointer or spilled XYZ2) errors
+    /// after the AA store, which the console has already made by then.
     pub fn command(&mut self, command: &DecodedCommand, flags_174: &mut u8) -> io::Result<bool> {
         if command.opcode != 0x68 {
             return Err(invalid("global visual owner received another opcode"));
         }
-        let mut persistence = self.persistence;
-        let mut persistence_changed = false;
-        if command.argument & 2 != 0 && !command_persistence_is_noop(command) {
-            let candidate = persistence
-                .as_mut()
-                .ok_or_else(|| unsupported("Command68 CPersistence render owner is unqualified"))?;
-            let cursor = if command.argument & 1 != 0 { 2 } else { 0 };
-            persistence_changed = candidate.command(
-                command
-                    .operands
-                    .get(cursor..)
-                    .ok_or_else(|| invalid("CPersistence control cursor is missing"))?,
-            )?;
-            // Validate arithmetic before either combined store. Actual Draw
-            // compilation separately receives the real inherited TEX1.
-            candidate.compile(false, 0x61)?;
+        let mut changed = false;
+        let mut cursor = 0;
+        if command.argument & 1 != 0 {
+            let bits = command.word(0)?;
+            self.store(bits, flags_174)?;
+            changed = true;
+            cursor = 2;
         }
-        if command.argument & 1 == 0 {
-            self.persistence = persistence;
-            return Ok(persistence_changed);
+        if command.argument & 2 == 0 || command_persistence_is_noop(command) {
+            return Ok(changed);
         }
-        let bits = command.word(0)?;
-        // Validate the handler's unconditional +8 cursor advance, but do not
-        // turn the second word into a parameter or visual identity.
-        let _ = command.word(1)?;
-        self.store(bits, flags_174)?;
-        self.persistence = persistence;
-        Ok(true)
+        let mut candidate = self
+            .persistence
+            .ok_or_else(|| unsupported("Command68 CPersistence owner is not installed"))?;
+        changed |= candidate.command(
+            command
+                .operands
+                .get(cursor..)
+                .ok_or_else(|| invalid("CPersistence control cursor is missing"))?,
+        )?;
+        // The stores take any bit pattern; this checks only what this
+        // frame's PrepareForRendering would read. +97 is set from the first
+        // painted frame on (207680), so the warp sprite counts as drawn.
+        // Draw compiles separately with the real TEX1.
+        candidate.compile(true, 0x61)?;
+        self.persistence = Some(candidate);
+        Ok(changed)
     }
 
     fn store(&mut self, bits: u32, flags_174: &mut u8) -> io::Result<()> {
@@ -460,7 +532,7 @@ impl GlobalVisualState {
             .checked_add(1)
             .ok_or_else(|| invalid("AA writer serial overflow"))?;
         self.blend_bits = bits;
-        self.enabled = f32::from_bits(bits) != 0.0;
+        self.enabled = ee_nonzero(bits); // 2D7A10 c.eq.s against zero.
         self.rebuild_requested = true;
         self.writer_serial = serial;
         *flags_174 |= 2; // 2D7A48..64 and ResetParameter preserve busy bit0.
@@ -673,6 +745,10 @@ impl GlobalVisualState {
             word(0x5052_5354);
             persistence.fold_digest(&mut word);
         }
+        if let Some(main_loop) = self.reset_graph {
+            word(0x5253_4752);
+            fold_u64(main_loop, &mut word);
+        }
     }
 }
 
@@ -721,6 +797,11 @@ pub(crate) fn command_persistence_is_noop(command: &DecodedCommand) -> bool {
             .operands
             .get(if command.argument & 1 != 0 { 2 } else { 0 })
             == Some(&0)
+}
+
+/// EE c.eq.s reads exponent-zero patterns (zeros and denormals) as zero.
+fn ee_nonzero(bits: u32) -> bool {
+    bits & 0x7f80_0000 != 0
 }
 
 fn fold_u64(value: u64, word: &mut dyn FnMut(u32)) {

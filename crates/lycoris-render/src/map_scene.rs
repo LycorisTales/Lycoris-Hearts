@@ -296,6 +296,9 @@ pub struct RuntimeVisibilityNode {
     pub node_index: u32,
     pub parent: Option<u32>,
     pub name: Option<Vec<u8>>,
+    /// The tree entry's +0x0E category and +0x0F type, which decide whether
+    /// the slot's SetNoRenderFlag (USA 239020) reaches the object.
+    pub class: (u8, u8),
 
     pub object_flags: u16,
     /// The node's evaluated world matrix, when the hierarchy evaluator visits
@@ -856,6 +859,7 @@ fn place_tree<'a>(
                 .transpose()
                 .map_err(io::Error::other)?,
             name: node.name.map(ToOwned::to_owned),
+            class: (node.category(), node.node_type()),
 
             object_flags: if node.is_mesh() {
                 node.object_flags().unwrap_or(0)

@@ -72,6 +72,7 @@ fn pack(flags: u16, follows: bool) -> io::Result<Arc<MapParticlePack>> {
             node_index: 2,
             camera_frame_flags: flags,
             multipass: Default::default(),
+            specified_camera: false,
             light_mask: 0,
             parameters: p,
             sequence: Vec::new(),
@@ -116,6 +117,11 @@ fn camera(world: crate::dynamics::Matrix) -> crate::camera_runtime::CameraFrame 
         scale_x: 1.0,
         scale_y: 1.0,
         near_z: 1.0,
+        centre_284: None,
+        centre_288: None,
+        depth_3cc: None,
+        depth_3d0: None,
+        context_3dc: None,
     }
 }
 

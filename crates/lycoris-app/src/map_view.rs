@@ -513,6 +513,18 @@ impl PreparedMap {
             landscape,
         )
     }
+
+    /// Whether slot 0 draws at all: its display write, unless a later
+    /// ChangeBgZone showed "Zone" objects of a hidden map, which are then
+    /// drawn alone ([`Self::live_hidden_nodes`] hides the rest per object).
+    #[must_use]
+    pub fn display_visible(
+        &self,
+        visibility: &lycoris_engine::background::BackgroundVisibility,
+    ) -> bool {
+        visibility.display(0).unwrap_or(true)
+            || zone_draws_while_hidden(&self.placements, visibility)
+    }
 }
 
 fn compose_live_hidden_nodes(
@@ -568,7 +580,45 @@ fn compose_live_hidden_nodes(
             hidden.remove(&(tree, node));
         }
     }
+    // ChangeBgZone 273D0C: a "Zone" object's +0x6C no-render bit, while that
+    // write is later than the slot's display write. It only adds: the
+    // writers above own bit 0x40, which a clear bit 0 does not undo. When the
+    // display write hid the map and a later zone shows objects, the map is
+    // drawn per object: every object keeps its own bit 0 (SetNoRenderFlag
+    // 239020 for its class, ChangeBgZone for "Zone" names).
+    let per_object = zone_draws_while_hidden(placements, visibility);
+    for placement in placements {
+        for node in &placement.visibility_nodes {
+            let name = node.name.as_deref().unwrap_or_default();
+            let no_render = if per_object {
+                visibility.object_no_render(0, name, node.class.0, node.class.1)
+            } else {
+                visibility.zone_hidden(0, name) == Some(true)
+            };
+            if no_render {
+                hidden.insert((placement.tree_index, node.node_index));
+            }
+        }
+    }
     hidden.into_iter().collect()
+}
+
+/// SetBgDisp 274328 hid the slot and a later ChangeBgZone 273D60 showed at
+/// least one "Zone" object again. Otherwise the whole-map display answer
+/// stands and no object needs its own bit.
+fn zone_draws_while_hidden(
+    placements: &[PlacementFacts],
+    visibility: &lycoris_engine::background::BackgroundVisibility,
+) -> bool {
+    visibility.zone_overrides_display(0)
+        && placements.iter().any(|placement| {
+            placement.visibility_nodes.iter().any(|node| {
+                node.name
+                    .as_deref()
+                    .and_then(|name| visibility.zone_hidden(0, name))
+                    == Some(false)
+            })
+        })
 }
 
 impl PreparedMap {
@@ -2238,7 +2288,7 @@ pub fn tick_map_lighting(
 ) -> (crate::materials::LightBindings, Vec<String>) {
     let mut bindings = base.clone();
     if let Some(ambient) = ambient {
-        bindings.ambient = ambient.selected(bindings.hemisphere.map(|_| ambient.manager_310));
+        bindings.ambient = ambient.selected(bindings.hemisphere_390(ambient.manager_310));
         bindings.ambient_source = ambient.source;
     }
     let mut notes = Vec::new();
@@ -2293,7 +2343,7 @@ pub fn map_lights_at(
                 bindings.ambient_source = AmbientSource::Substituted;
             }
             (None, Some(map)) => {
-                bindings.ambient = map.selected(bindings.hemisphere.map(|_| map.manager_310));
+                bindings.ambient = map.selected(bindings.hemisphere_390(map.manager_310));
                 bindings.ambient_source = map.source;
             }
             (None, None) => {}

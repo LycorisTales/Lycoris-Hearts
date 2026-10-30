@@ -37,6 +37,8 @@ pub struct TitleLoadMenu {
     pad: Ps2PadState,
     /// Stick directions folded into the previous tick's held word.
     stick_directions: u16,
+    /// The stick words the previous ReadPad stored (USA 2BE1F0..2BE220).
+    stick_words: [i32; 4],
     repeat: lycoris_engine::world::pad::PadState,
     surface: Option<SaveLoadSurface>,
     dirty: bool,
@@ -82,6 +84,7 @@ impl TitleLoadMenu {
             loaded: None,
             pad: Ps2PadState::default(),
             stick_directions: 0,
+            stick_words: [0; 4],
             repeat: Default::default(),
             surface: None,
             dirty: true,
@@ -96,12 +99,11 @@ impl TitleLoadMenu {
     pub fn attach_audio(
         &mut self,
         path: &Path,
-        preview: bool,
         options: &crate::audio_lane::AudioOptions,
         output: crate::media_output::MediaOutputClient,
     ) {
         self.audio = Some(crate::audio_lane::AudioLane::attach_source_to_output(
-            path, preview, options, 0, output,
+            path, options, 0, output,
         ));
     }
     pub fn attach_retained_audio(
@@ -274,7 +276,12 @@ impl TitleLoadMenu {
         // Title_McWindow winInit USA389348 sets CRadiPad+0x58 (Clear 388304
         // restores it), so ReadPad 2BE10C..2BE188 folds the left stick into the
         // held directions before its edge test while this window is open.
-        let directions = self.pad.native_direction_bits();
+        // Its sign-flip zeroing (2BDEE0..2BDF20) reads this Run's copy of the
+        // retained sample against the previous Run's stored words.
+        let mut read = self.pad;
+        read.zero_sign_flips(self.stick_words);
+        self.stick_words = read.native_analog_words();
+        let directions = read.native_direction_bits();
         let pressed = std::mem::take(&mut self.pad.pressed) | (directions & !self.stick_directions);
         self.stick_directions = directions;
         self.pad.released = 0;

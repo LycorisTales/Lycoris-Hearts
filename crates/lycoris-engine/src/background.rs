@@ -343,8 +343,35 @@ pub struct BackgroundVisibility {
     light_shadows: Vec<LightShadowRequest>,
 
     display: [Option<bool>; 4],
+    /// The `applied` count of each slot's last handler-wide SetNoRenderFlag
+    /// 239020 (AttachData_Main 275920, SetBgDisp 274328).
+    display_order: [u64; 4],
+    /// Each slot's last ChangeBgZone 273BE0: the zone it stored at slot +8
+    /// (DeleteData 2752A0 clears it) and its `applied` count.
+    zones: [Option<(u8, u64)>; 4],
     applied: u64,
     dropped: u64,
+}
+
+/// ChangeBgZone 273C74..273CF0: the name starts "Zone" (strncmp 4) and one
+/// character after it, before '_' or byte 16, minus '0' as a signed byte
+/// equals the zone. GetName 2391E0 pads with NULs, which never match.
+#[must_use]
+pub fn zone_object(name: &[u8]) -> Option<&[u8]> {
+    let name = &name[..name.len().min(16)];
+    let end = name
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(name.len());
+    name[..end].strip_prefix(b"Zone")
+}
+
+#[must_use]
+pub fn zone_shows(digits: &[u8], zone: u8) -> bool {
+    digits
+        .iter()
+        .take_while(|byte| **byte != b'_')
+        .any(|byte| i32::from(byte.wrapping_sub(b'0') as i8) == i32::from(zone))
 }
 
 impl BackgroundVisibility {
@@ -400,6 +427,7 @@ impl BackgroundVisibility {
         self.applied = self.applied.saturating_add(1);
         if let Some(entry) = self.display.get_mut(slot) {
             *entry = Some(visible);
+            self.display_order[slot] = self.applied;
         }
     }
 
@@ -409,7 +437,82 @@ impl BackgroundVisibility {
         if let Some(entry) = self.display.get_mut(slot) {
             *entry = visible;
             self.applied = self.applied.saturating_add(1);
+            self.display_order[slot] = self.applied;
         }
+    }
+
+    /// ChangeBgZone 273BE0 as CharacterControlByJoyPad 388BC8 calls it, with
+    /// alpha 0.0: every "Zone" object of the slot shows when it names `zone`
+    /// and otherwise takes no-render (273D00..273D18), and slot +8 takes
+    /// `zone` (273DB8).
+    pub fn change_zone(&mut self, slot: usize, zone: u8) {
+        self.applied = self.applied.saturating_add(1);
+        if let Some(entry) = self.zones.get_mut(slot) {
+            *entry = Some((zone, self.applied));
+        }
+    }
+
+    /// Slot +8, the zone ChangeBgZone last stored (0 from DeleteData).
+    #[must_use]
+    pub fn zone(&self, slot: usize) -> u8 {
+        self.zones
+            .get(slot)
+            .copied()
+            .flatten()
+            .map_or(0, |(zone, _)| zone)
+    }
+
+    /// Bit 0 of one slot object's `+0x6C`. SetNoRenderFlag 239020 writes it
+    /// on categories 0/2/3 except type 0x17, sending type 0x0A to its +0x3E4
+    /// engine instead; ChangeBgZone writes every "Zone" object. Each writes
+    /// its whole set, so the later of the two holds; CreateTree leaves 0.
+    #[must_use]
+    pub fn object_no_render(&self, slot: usize, name: &[u8], category: u8, node_type: u8) -> bool {
+        let displayed = matches!(category, 0 | 2 | 3) && !matches!(node_type, 0x17 | 0x0a);
+        if let Some(hidden) = self.zone_no_render(slot, name)
+            && (!displayed || self.zone_after_display(slot))
+        {
+            return hidden;
+        }
+        displayed && self.display(slot) == Some(false)
+    }
+
+    /// A "Zone" object's bit 0 from the slot's last ChangeBgZone, when that
+    /// call is later than the slot's last SetNoRenderFlag (the renderer's
+    /// whole-map display path answers the rest).
+    #[must_use]
+    pub fn zone_hidden(&self, slot: usize, name: &[u8]) -> Option<bool> {
+        self.zone_no_render(slot, name)
+            .filter(|_| self.zone_after_display(slot))
+    }
+
+    /// The slot's display write hid every object, and a later ChangeBgZone
+    /// rewrote the "Zone" objects' bit 0: the slot no longer draws or hides
+    /// as a whole, but per object.
+    #[must_use]
+    pub fn zone_overrides_display(&self, slot: usize) -> bool {
+        self.display(slot) == Some(false) && self.zone_after_display(slot)
+    }
+
+    /// The slot's last ChangeBgZone zone and whether it follows the slot's
+    /// last SetNoRenderFlag, for state digests.
+    #[must_use]
+    pub fn zone_state(&self, slot: usize) -> Option<(u8, bool)> {
+        let (zone, _) = self.zones.get(slot).copied().flatten()?;
+        Some((zone, self.zone_after_display(slot)))
+    }
+
+    fn zone_no_render(&self, slot: usize, name: &[u8]) -> Option<bool> {
+        let (zone, _) = self.zones.get(slot).copied().flatten()?;
+        zone_object(name).map(|digits| !zone_shows(digits, zone))
+    }
+
+    fn zone_after_display(&self, slot: usize) -> bool {
+        self.zones
+            .get(slot)
+            .copied()
+            .flatten()
+            .is_some_and(|(_, order)| order > self.display_order[slot])
     }
 
     #[must_use]

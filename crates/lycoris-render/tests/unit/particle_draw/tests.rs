@@ -22,6 +22,7 @@ fn draw(elements: Vec<DrawElement>) -> EngineDraw {
         node_index: 37,
         render_pass: 0,
         clone_passes: 0,
+        screen_locked: false,
         bucket: 5,
         blend: BlendMode::Add,
         textured: true,

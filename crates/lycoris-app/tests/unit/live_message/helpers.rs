@@ -16,5 +16,6 @@ pub fn compose_presented(
         },
         fade,
         mode,
+        true,
     )
 }

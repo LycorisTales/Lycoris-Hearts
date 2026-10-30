@@ -632,9 +632,11 @@ pub(crate) fn compose(
         let (atlases, atlas_images) =
             crate::live_message::build_atlases(font, None, &slots, MENU_FIRST_KEY, None)?;
         for g in glyphs {
-            let atlas = atlases
-                .find_in_bank(g.slot, font::DIALOGUE_BANK)
-                .ok_or_else(|| io::Error::other("native debug menu glyph atlas unavailable"))?;
+            // A tile the console's glyph path cannot read draws nothing
+            // (`live_message::build_atlases`); only that glyph is left out.
+            let Some(atlas) = atlases.find_in_bank(g.slot, font::DIALOGUE_BANK) else {
+                continue;
+            };
             let cell = g
                 .slot
                 .index

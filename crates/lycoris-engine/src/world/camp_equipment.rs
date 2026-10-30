@@ -481,6 +481,10 @@ impl World {
                 }
             }
         } else {
+            // SetItemEquipmentSpecialEffect 2DFA70 shares the global Random
+            // and the 2082 forms with every other Execute caller.
+            let random = interpreter.map(|interpreter| &mut interpreter.random);
+            let mut host = self.field_effect_host(assets, random);
             let state = &mut self.session_seed.as_mut().unwrap().state;
             state.config.set_world_clock(self.map.world_clock);
             let effects = self
@@ -495,8 +499,11 @@ impl World {
                     u32::from(character),
                     effect.0,
                     effect.1,
+                    &mut host,
                 )?;
             }
+            let written = host.written_form();
+            self.publish_person_form(written);
         }
         Ok(())
     }
@@ -647,6 +654,8 @@ impl World {
                     // USA GetItemStatusDiff31A6EC..31A700 temporarily removes the
                     // old effect and installs the candidate. Isolate this preview
                     // so even HP clamping/element-list churn cannot leak to play.
+                    let mut host =
+                        super::equipment_effects::FieldEffectHost::new(random.as_deref_mut(), None);
                     if effects
                         .abort_equipment_effect(
                             &mut preview_state,
@@ -661,6 +670,7 @@ impl World {
                                 u32::from(personal.character),
                                 u32::from(new_parameter.special_effect()),
                                 new_parameter.effect_parameter(),
+                                &mut host,
                             )
                             .is_err()
                     {
@@ -832,8 +842,10 @@ impl World {
         if let (Some(interpreter), Some(seed)) = (interpreter, self.session_seed.as_mut()) {
             seed.state
                 .set_hero_speed_setting(interpreter.values.global[52] as i32);
-            seed.state
-                .set_config_event_flag(914, interpreter.flags.get(914));
+            for flag in super::special_effects::field_effect_flags() {
+                seed.state
+                    .set_config_event_flag(flag, interpreter.flags.get(flag));
+            }
         }
     }
 
@@ -843,7 +855,9 @@ impl World {
     ) {
         if let (Some(interpreter), Some(seed)) = (interpreter, self.session_seed.as_ref()) {
             interpreter.values.global[52] = seed.state.global_values[52];
-            interpreter.flags.set(914, seed.state.flags.get(914));
+            for flag in super::special_effects::field_effect_flags() {
+                interpreter.flags.set(flag, seed.state.flags.get(flag));
+            }
         }
     }
 

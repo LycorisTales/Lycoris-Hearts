@@ -126,13 +126,10 @@ impl TitleHost<'_> {
                 count = values.get(count as i32)?;
             }
 
+            // GetAbstractionItemNumber (USA 2C74E0): 9900..9909 read the
+            // caller's locals; a larger number stays the item (2C7538).
             if (9900..9910).contains(&item) {
                 item = values.get((item - 9900 + 1000) as i32)?;
-            } else if item >= 9910 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("opcode 0x19 item abstraction {item} is not a recovered form"),
-                ));
             }
 
             if self.state.people.get(character).is_none() {

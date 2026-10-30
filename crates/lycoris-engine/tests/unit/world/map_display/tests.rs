@@ -140,6 +140,21 @@ fn running_fade_finishes_before_retarget_and_clone_resumes_identically() {
     );
 }
 
+/// 0x1502 bit0 (camera cut): the next capture replays a running fade at 0
+/// frames and clears the bit (USA 271314..27133C).
+#[test]
+fn instant_bit_snaps_a_running_fade_once() {
+    let mut state = fixture();
+    state.config.as_mut().unwrap().duration = 4.;
+    state.run(Some(identity()), &[Some(identity())], 1.);
+    let mut outside = identity();
+    outside[0][3] = 30.;
+    state.instant = true;
+    state.run(Some(outside), &[Some(identity())], 1.);
+    assert!(!state.instant);
+    assert!(state.alphas().is_empty());
+}
+
 #[test]
 fn background_palette_morph_reads_and_writes_every_record_with_the_id() {
     use crate::animation_texture_modifier::{TextureModifierOwner, TextureModifierValue};

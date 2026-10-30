@@ -230,23 +230,20 @@ mod world_integration_tests {
         Ok(())
     }
     #[test]
-    fn unsupported_selected_scratch_is_transactional_and_not_counted_as_executed() -> io::Result<()>
-    {
+    fn selected_scratch_store_executes_with_the_other_selected_words() -> io::Result<()> {
+        // Command_4c 2D5294 stores RBAD+0x10; nothing in retail reads it back.
         let (mut world, mut assets) = fixture_world(754, actual_header_metadata(754))?;
-        let before = world.map.background_globals[&17].clone();
-        let executed = world.stats.requests_executed;
-        assert!(
-            world
-                .background_global_command(
-                    &mut assets,
-                    request(448, vec![14, 0x8000_0000, 0x1234_5678, 1, 503])
-                )
-                .is_err()
+        assert_eq!(
+            world.background_global_command(
+                &mut assets,
+                request(448, vec![14, 0x8000_0000, 0x1234_5678, 1, 503])
+            )?,
+            0
         );
-        assert_eq!(world.map.background_globals[&17], before);
-        assert_eq!(world.application.battle_fallback_map, 0);
-        assert_eq!(world.stats.requests_executed, executed);
-        assert!(assets.seen.is_empty());
+        let owner = &world.map.background_globals[&17];
+        assert_eq!(owner.rbad.as_ref().unwrap().scratch, 0x1234_5678_8000_0000);
+        assert_eq!(owner.phase_offset, 120.0);
+        assert_eq!(world.application.battle_fallback_map, 503);
         Ok(())
     }
 }
@@ -537,11 +534,9 @@ pub fn command_4c(
         None
     };
     let phase_offset = if flags & 4 != 0 {
-        // Exact integer conversion is source-qualified without guessing an
-        // inexact EE cvt.s.w rounding form from a host cast.
+        // 2D52B4: cvt.s.w under the EE FPU's fixed round-to-zero mode.
         let signed = next()? as i32;
-        let converted = exact_cvt_s_w(signed)?;
-        Some(r5900::mul(converted, 120.0))
+        Some(r5900::mul(r5900::cvt_s_w(signed), 120.0))
     } else {
         None
     };
@@ -566,16 +561,6 @@ pub fn command_4c(
         *battle_fallback_map = value;
     }
     Ok(0)
-}
-
-fn exact_cvt_s_w(value: i32) -> io::Result<f32> {
-    let converted = value as f32;
-    if f64::from(converted) != f64::from(value) {
-        return Err(unsupported(
-            "Command4C inexact EE cvt.s.w operand is outside admitted source domain",
-        ));
-    }
-    Ok(converted)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -614,29 +599,18 @@ pub fn environment_phases(
     global_animation_frame: Option<f32>,
     playing_animation_zero: Option<f32>,
 ) -> io::Result<EnvironmentPhases> {
+    // BackGroundProcess 2723F0..27241C and SetWldFog 27A5D4..27A5EC read
+    // slot0+0x98 as an FPU operand. Every register pattern is defined there:
+    // exponent 0 reads as zero, results clamp to +/-Fmax and cvt.w.s
+    // saturates, so no offset is refused.
     let offset = owner.phase_offset;
-    if !finite_normal_or_zero(offset) {
-        return Err(unsupported(
-            "RBAD phase arithmetic input is nonfinite/subnormal",
-        ));
-    }
     let ticks = selected_clock_word % DAY_TICKS; // <=5183999: cvt.s.w exact.
     let day = r5900::div(ticks as f32, DAY_FRAME_DIVISOR);
-    let background = r5900::add(day, offset);
-    let quotient = r5900::div(offset, 120.0);
-    if !finite_normal_or_zero(quotient) {
-        return Err(unsupported(
-            "RBAD fog phase quotient is outside admitted EE domain",
-        ));
-    }
-    let truncated = f64::from(quotient).trunc();
-    if truncated < f64::from(i32::MIN) || truncated > f64::from(i32::MAX) {
-        return Err(unsupported(
-            "RBAD fog phase cvt.w.s overflows admitted word domain",
-        ));
-    }
-    let quantised = exact_cvt_s_w(truncated as i32)?;
-    let fog_distance = r5900::add(day, r5900::mul(quantised, 120.0));
+    let background = r5900::add_register(day, offset);
+    let quotient = r5900::div_register(offset, 120.0);
+    // 27A5DC/27A5E0: cvt.w.s, then cvt.s.w under the fixed round-to-zero mode.
+    let quantised = r5900::cvt_s_w(r5900::cvt_w_s(quotient));
+    let fog_distance = r5900::add_register(day, r5900::mul_register(quantised, 120.0));
     let flags = owner.rbad.as_ref().map_or(0, |raw| raw.source.flags_30);
     let global = |needed: bool| -> io::Result<f32> {
         if !needed {
@@ -645,18 +619,20 @@ pub fn environment_phases(
         let frame = global_animation_frame.ok_or_else(|| {
             unsupported("RBAD selected +718 animation frame owner is unavailable")
         })?;
-        if !finite_normal_or_zero(frame) {
-            return Err(unsupported("RBAD +718 frame is outside admitted EE domain"));
+        // Its readers take it as an FPU operand (exponent 0 is zero). A host
+        // Inf/NaN has no EE producer: the port's own clock arithmetic failed.
+        if !frame.is_finite() {
+            return Err(unsupported("RBAD +718 frame is a host Inf/NaN"));
         }
-        Ok(frame)
+        Ok(r5900::operand(frame))
     };
     let fog_colour_controls = if flags & 1 != 0 {
-        if playing_animation_zero.is_some_and(|frame| !finite_normal_or_zero(frame)) {
+        if playing_animation_zero.is_some_and(|frame| !frame.is_finite()) {
             return Err(unsupported(
-                "RBAD playing-animation frame is outside admitted EE domain",
+                "RBAD playing-animation frame is a host Inf/NaN",
             ));
         }
-        playing_animation_zero
+        playing_animation_zero.map(r5900::operand)
     } else {
         Some(fog_distance)
     };
@@ -667,9 +643,6 @@ pub fn environment_phases(
         fog_distance,
         fog_colour_controls,
     })
-}
-fn finite_normal_or_zero(value: f32) -> bool {
-    value == 0.0 || value.is_normal()
 }
 fn fold64(value: u64, word: &mut dyn FnMut(u32)) {
     word(value as u32);
@@ -828,12 +801,9 @@ impl super::World {
         let clock_word = self.map.world_clock.current() as u32;
         let global_frame = self.map.animation.frame;
         let mut fallback = self.application.battle_fallback_map;
+        // Flag 2's RBAD+0x10 store (2D5294) has no reader in any USA segment
+        // (main, step0_00, step1_xx, step2_xx), so the store is its whole effect.
         let result = command_4c(owner.as_mut(), command, &mut fallback, |plan| {
-            if plan.scratch.is_some() {
-                return Err(unsupported(
-                    "Command4C flag2 scratch reader is not source-qualified",
-                ));
-            }
             if let Some(offset) = plan.phase_offset {
                 let mut candidate = original.clone().unwrap();
                 candidate.phase_offset = offset;
@@ -1170,19 +1140,35 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn inexact_signed_conversion_remains_a_named_unqualified_form() {
+    fn inexact_signed_conversion_rounds_toward_zero() {
         let mut owner = BackgroundGlobalOwner::new(resource(1), &prepared(0)).unwrap();
-        let before = owner.clone();
         let mut fallback = 0;
-        let error = command_4c(
+        let status = command_4c(
             Some(&mut owner),
             &command(vec![4, 16_777_217]),
             &mut fallback,
             |_| Ok(()),
         )
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-        assert_eq!(owner, before);
+        .unwrap();
+        assert_eq!(status, 0);
+        assert_eq!(owner.phase_offset, r5900::mul(16_777_216.0, 120.0));
+    }
+    /// 2723F0 / 27A5D4..27A5EC: a denormal offset reads as zero, and an
+    /// exponent-255 one (1.0 x 2^128 on the EE) saturates SetWldFog's cvt.w.s.
+    #[test]
+    fn environment_phase_offsets_follow_the_ee_register_domain() {
+        let mut owner = BackgroundGlobalOwner::new(resource(1), &prepared(0)).unwrap();
+        owner.phase_offset = f32::from_bits(1);
+        let phases = environment_phases(&owner, 0, None, None).unwrap();
+        assert_eq!(phases.background.to_bits(), 0);
+        assert_eq!(phases.fog_distance.to_bits(), 0);
+        owner.phase_offset = f32::from_bits(0x7f80_0000);
+        let phases = environment_phases(&owner, 0, None, None).unwrap();
+        assert_eq!(phases.background.to_bits(), 0x7f80_0000);
+        assert_eq!(
+            phases.fog_distance,
+            r5900::mul(r5900::cvt_s_w(i32::MAX), 120.0)
+        );
     }
     #[test]
     fn truncated_rbad_does_not_poison_preparation_as_absent() {

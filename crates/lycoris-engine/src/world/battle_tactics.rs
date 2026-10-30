@@ -445,12 +445,22 @@ impl World {
         self.battle.presentation.analysis = Some(manager);
         result
     }
+    /// Inquire_ListTacticsWindowIsDoing 3E31E0: the tactics window's message5
+    /// status 2, else a live Analyze window whose message5 status is still 0
+    /// (an absent window answers -1). IsBattleHalting holds the BattleLoop
+    /// clock on either, so Analyze also stops clock-driven Auto Cure.
     pub(crate) fn battle_tactics_window_doing(&self) -> bool {
         self.battle
             .presentation
             .tactics
             .as_ref()
             .is_some_and(|manager| manager.paused)
+            || self
+                .battle
+                .presentation
+                .analysis
+                .as_ref()
+                .is_some_and(|manager| manager.result == 0)
     }
 
     /// Pad's 3EA/3EB messages have null parameters; QuickMenu reads live pad.

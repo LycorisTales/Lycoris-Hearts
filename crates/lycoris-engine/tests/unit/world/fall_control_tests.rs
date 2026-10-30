@@ -109,8 +109,17 @@ fn normal_actor_route_runs_fall_with_idle_ordinary_move_and_restores_future() ->
 #[test]
 fn collision_publishes_reciprocal_velocity_and_full_quaternion_for_next_option() -> io::Result<()> {
     let (mut world, id) = setup()?;
+    // div.s/mul.s truncate: 1/3 is 0x3EAAAAAA, so 3 * (1/3) is just below 1.
     for (sync, expected) in [
-        (3.0, [0.33333334, 0.6666667, 1.0, 0.0]),
+        (
+            3.0,
+            [
+                f32::from_bits(0x3eaa_aaaa),
+                f32::from_bits(0x3f2a_aaaa),
+                f32::from_bits(0x3f7f_ffff),
+                0.0,
+            ],
+        ),
         (-2.0, [-0.5, -1.0, -1.5, 0.0]),
     ] {
         let actor = world.actors.get_mut(id).unwrap();
@@ -127,17 +136,14 @@ fn collision_publishes_reciprocal_velocity_and_full_quaternion_for_next_option()
         assert_eq!(actor.floor.previous_posture, quaternion);
         assert_ne!(quaternion[3], 1.0);
     }
-    let before = world.actors.get(id).unwrap().floor.clone();
-    let query = world.background_query.clone();
-    assert!(
-        world
-            .floor_stage(&mut Empty, 0.0)
-            .unwrap_err()
-            .to_string()
-            .contains("AM02")
-    );
-    assert_eq!(world.actors.get(id).unwrap().floor, before);
-    assert_eq!(world.background_query, query);
+    // USA2A2A24: 1/0 is the EE's 0x7FFFFFFF, so every lane is a signed
+    // zero or that clamped maximum, never an IEEE infinity.
+    world.actors.get_mut(id).unwrap().animation.root_delta = [1.0, 2.0, 3.0];
+    world.floor_stage(&mut Empty, 0.0)?;
+    let velocity = world.actors.get(id).unwrap().floor.previous_velocity;
+    for lane in &velocity[..3] {
+        assert!(matches!(lane.to_bits() & 0x7fff_ffff, 0 | 0x7fff_ffff));
+    }
     Ok(())
 }
 
@@ -193,6 +199,34 @@ fn ordinary_move_pause_and_controller_pause_have_distinct_native_effects() -> io
             .unwrap()
             .animation
             .root_delta_native_frame
+    );
+    Ok(())
+}
+
+#[test]
+fn pending_set_reads_the_attribute_its_slot_last_attached() -> io::Result<()> {
+    // IsAnimOn(slot, -1, 7): Kods slot 14 present unless it is the sentinel.
+    let mut kods = b"Kods".to_vec();
+    kods.extend_from_slice(&15u32.to_le_bytes());
+    kods.extend_from_slice(&[0; 60]);
+    assert!(motion_attribute_bit(&kods)?);
+    kods[64..68].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(!motion_attribute_bit(&kods)?);
+    let (mut world, id) = setup()?;
+    let actor = world.actors.get_mut(id).unwrap();
+    // LoadAnimationData 2822F0 leaves a pending kind 1 set without data.
+    actor.set_animation_slot(0, 0x0400 | 7);
+    actor.animation.motion_active_slot = 0;
+    // Never attached: the console reads address 8.
+    assert_eq!(automatic_motion(actor)?.clip7, None);
+    // An earlier kind 1/3 attach of the slot left its attribute.
+    actor.animation.motion_attributes[0] = Some(true);
+    assert_eq!(
+        automatic_motion(actor)?,
+        AutomaticMotion {
+            kind: 1,
+            clip7: Some(true),
+        }
     );
     Ok(())
 }

@@ -76,11 +76,15 @@ impl ApplicationReset {
 /// records live in a different allocation and are not cleared by this call.
 pub fn reset_all_config(config: &ConfigState) -> io::Result<(ConfigState, [u8; 6])> {
     let old = config.bytes();
+    let speakers = config.speaker_angles();
     let settings = [old[0], old[1], old[4], old[5], old[6], old[7]];
     let mut bytes = vec![0; crate::game_state::CONFIG_BYTES];
     bytes[..2].copy_from_slice(&settings[..2]);
     bytes[4..8].copy_from_slice(&settings[2..]);
     let mut config = ConfigState::from_bytes(&bytes)?;
+    // 2B4820 SetConfigSpeakerAngle(-1) writes the sound manager's live angles
+    // back: the defaults, or what Speaker Settings chose.
+    config.set_speaker_angles(speakers.unwrap_or(crate::game_state::DEFAULT_SPEAKER_ANGLES));
     config.set_current_character(1); // ResetParameter2B4CF8, after ResetAllConfig.
     Ok((config, settings))
 }
@@ -114,10 +118,8 @@ impl World {
             && self.battle.scene_mode == 0
             && background == Some(0)
             && self.application.flags_174 & 0x0c == 0;
-        self.field_transition_flags.push((0, accepted));
-        if let Some(seed) = &mut self.session_seed {
-            seed.state.set_config_event_flag(0, accepted);
-        }
+        // Command_0a 2CD4F8 adds flag 99 after an accepted change.
+        self.publish_game_mode_flags(accepted);
         if accepted {
             self.game_mode.pending = 5;
             self.game_mode.stage = 0;
@@ -144,20 +146,36 @@ impl World {
             .is_some_and(|reset| reset.receipt.is_none())
     }
 
+    /// GameModeChangeProc USA2C45E4..2C4670 with scene+2C zero: the
+    /// CRadiSceneSaveEnv pushes (RadiTimeEnable 1, MapAnimation/CameraHalt/
+    /// CharacterHalt 8,8), gpCScript+2A41 bit3, then +2C becomes 1.
+    fn push_scene_change_environment(&mut self) {
+        self.map.world_clock.push_environment(1);
+        self.map.animation.set_halt(8, 8);
+        self.clock_environment.camera_halted = true;
+        self.camera_system.system.set_suspended(true);
+        self.clock_environment.scripts_halted = true;
+        self.set_all_character_halts(8, 8);
+        self.game_mode.stage = 1;
+    }
+
     /// Scene task: the common stage0 prelude and TitleProc stage1 execute in
     /// the same Run. Reset itself only sets the application tail request.
     pub(crate) fn run_title_mode(&mut self) -> io::Result<()> {
+        // GameModeChangeProc 2C45CC..2C4670 runs the common prelude for any
+        // pending mode; table 372900 has no arm past 6 (2C467C), so modes
+        // 7..63 keep +28/+2C=1 and the halts for good.
+        if self.game_mode.pending >= 7 {
+            if self.game_mode.stage == 0 {
+                self.push_scene_change_environment();
+            }
+            return Ok(());
+        }
         if self.game_mode.pending != 5 {
             return Ok(());
         }
         if self.game_mode.stage == 0 {
-            self.map.world_clock.push_environment(1);
-            self.map.animation.set_halt(8, 8);
-            self.clock_environment.camera_halted = true;
-            self.camera_system.system.set_suspended(true);
-            self.clock_environment.scripts_halted = true;
-            self.set_all_character_halts(8, 8);
-            self.game_mode.stage = 1;
+            self.push_scene_change_environment();
         }
         if self.game_mode.stage == 1 {
             self.fade
@@ -180,6 +198,173 @@ impl World {
             }
             self.game_mode.pending = 0;
             self.game_mode.stage = 0;
+        }
+        Ok(())
+    }
+
+    /// GameModeChangeProc_Field USA2C42C0, the table arm for an admitted mode 1
+    /// outside a live battle. Stage 0 is the common prelude (2C45E4..2C4670)
+    /// and runs stage 1 in the same Run; every later stage is its own Run.
+    /// A field row that was live is still releasing when stage 1 asks for it
+    /// again, so SetProcessTask refuses (2B4640) and no CGame follows.
+    pub(crate) fn run_field_mode(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: &mut Interpreter,
+    ) -> io::Result<()> {
+        if self.game_mode.pending != 1 {
+            return Ok(());
+        }
+        if self.game_mode.stage == 0 {
+            self.push_scene_change_environment();
+        }
+        match self.game_mode.stage {
+            1 => {
+                // 2C4310..2C4344: IsWorkingFade(-1) asks every fade; only an
+                // idle screen starts the 60-frame black fade (a3=1 holds it).
+                let fading = (0..3)
+                    .any(|slot| self.fade.get(slot).is_some_and(|fade| fade.working() != 0))
+                    || self
+                        .dissolve
+                        .as_ref()
+                        .is_some_and(|fade| fade.working() != 0)
+                    || self.battle.presentation.battle_in_frame().is_some();
+                if !fading {
+                    self.fade
+                        .replace(0, ColorFade::new(0, 0x8000_0000, 60.0, 1, 0)?)?;
+                }
+                // 2C4350..2C4368 ReleaseProcessTask(0..7); ReleaseProcessTaskNum
+                // 2B44D0 stops a started task's windows before CTask::Remove.
+                for number in 0..8u32 {
+                    if self
+                        .application
+                        .records
+                        .iter()
+                        .any(|row| row.number == number && row.status == 7)
+                    {
+                        self.battle_stop_windows_for_task_with_scripts(
+                            assets,
+                            Some(&mut *interpreter),
+                            number,
+                        )?;
+                    }
+                    self.application.publish_releasing(number as u8);
+                }
+                // 2C4378 SetProcessTask(2,3).
+                let _ = self.application.set_process_task(2, 3);
+                self.game_mode.stage = 2;
+            }
+            2 => {
+                // 2C4390..2C43BC: fade slot0 working, or ProcessTaskReady(2)
+                // below 2, waits for a later Run.
+                if self.fade.get(0).is_some_and(|fade| fade.working() & 3 == 1)
+                    || self.application.task_readiness(2) < 2
+                {
+                    return Ok(());
+                }
+                // 2C43C4..2C43DC StopFade(1), StopFade(2).
+                self.fade.stop(1);
+                self.battle.presentation.stop_battle_in();
+                self.fade.stop(2);
+                self.game_mode.stage = 3;
+            }
+            3 => {
+                // 2C43F8 DeleteAllCharacter(1) 282600: descending physical
+                // slots at cost two; a nonzero return retries next Run.
+                let mut index = self
+                    .actors
+                    .iter()
+                    .map(|actor| i32::from(actor.id.index))
+                    .max()
+                    .unwrap_or(-1);
+                let mut remaining = 2;
+                while index >= 0 && remaining >= 0 {
+                    if let Some(id) = self.actors.id_at_index(index as usize) {
+                        let cost = self.actors.clone_deletion_order(id).len() as i32;
+                        if self.battle.character(id).is_some() {
+                            self.battle_delete_character(
+                                assets,
+                                Some(&mut *interpreter),
+                                id,
+                                false,
+                            )?;
+                        } else {
+                            self.remove_actor_with_scripts(assets, Some(&mut *interpreter), id)?;
+                        }
+                        remaining -= cost;
+                    }
+                    index -= 1;
+                }
+                if index >= 0 {
+                    return Ok(());
+                }
+                // 2C440C DeleteData(0): DetachData 2754E0..27550C stops an
+                // attached primary map's kind-2 vibration and mode3 scripts.
+                if self.map.slots.slots()[0].status & 0x40 != 0 {
+                    self.vibration.stop_source_kind(2)?;
+                    self.pending_script_starts
+                        .retain(|start| start.mode != map_change::MAP_SCRIPT_MODE);
+                    interpreter.stop_mode(
+                        &mut WorldHost {
+                            world: self,
+                            assets: &mut *assets,
+                        },
+                        map_change::MAP_SCRIPT_MODE,
+                    )?;
+                }
+                self.delete_background_data(0)?;
+                // 2C4428 SelectCamera(BG+1514, 0, 0, 0.0).
+                {
+                    let mut source = AssetCameraScene {
+                        assets: &mut *assets,
+                        map: self.map.data_map(),
+                        frame: 0.0,
+                        map_frame: self.map.animation.frame,
+                    };
+                    let mut scene = camera::CameraScene {
+                        source: &mut source,
+                        screen: camera::DEFAULT_SCREEN,
+                    };
+                    let _ = self.camera_system.apply(
+                        crate::camera_runtime::CameraRequest::SelectCamera {
+                            selector: 0,
+                            cut: 0,
+                        },
+                        &mut scene,
+                        false,
+                    );
+                }
+                // 2C443C..2C4478: camera system +0/+2 cleared, both scene
+                // objects released.
+                self.battle_delete_background_cameras();
+                self.game_mode.stage = 4;
+            }
+            4 => {
+                // 2C4490..2C44A4 clears gpCScript+2A41 bit3. Every Pop at
+                // 2C44AC..2C451C passes true, which skips its restoring store
+                // (PopRadiTimeEnable 2C2A90), so the saved clock is dropped.
+                self.clock_environment.scripts_halted = false;
+                self.map.world_clock.saved = None;
+                // 2C4550 RunProcessTask(2,0) 2B43E0 writes only the first field
+                // row's flags; a released row stays at status8.
+                if let Some(row) = self
+                    .application
+                    .records
+                    .iter_mut()
+                    .find(|row| row.number == 2)
+                    && row.status != 0
+                {
+                    row.flags = 0;
+                }
+                // 2C4568..2C4594: config flag 0 clear, scene+28/+2C zero.
+                interpreter.flags.set(0, false);
+                if let Some(seed) = self.session_seed.as_mut() {
+                    seed.state.set_config_event_flag(0, false);
+                }
+                self.game_mode.pending = 0;
+                self.game_mode.stage = 0;
+            }
+            _ => return Err(io::Error::other("invalid native field mode stage")),
         }
         Ok(())
     }

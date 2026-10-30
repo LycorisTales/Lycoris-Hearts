@@ -24,6 +24,7 @@ fn character_file_sound_uses_native_alias_and_clears_spatial_source() -> io::Res
         super::super::audio::ScriptIdentity {
             mode: 13,
             script: 0,
+            stop_character: None,
         },
     ) else {
         panic!("decode");

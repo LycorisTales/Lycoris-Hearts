@@ -1,11 +1,10 @@
 use super::{CONSOLE_DRAW_TARGET, CONSOLE_SAMPLE_COUNT, CaptureTarget, SAMPLE_COUNT};
 
-/// Exactly two configurations are accepted, and the sample count is part of
-/// the identity of each: the gate's 1280x720 at 4x and the console draw
-/// target's 576x416 at 1x. The shadow volume, counter, stencil and resolve
-/// pipelines are built for whichever of the two the view was created with,
-/// so a size at the wrong count is refused here rather than reaching a
-/// pipeline that cannot render it.
+/// The console draw target is 576x416 at 1x and nothing else. Every other
+/// picture is a 16:9 size, 64-pixel aligned, at 1, 2, 4 or 8 samples (the
+/// Anti-Aliasing and Resolution settings, §90); the shadow volume, counter,
+/// stencil and resolve pipelines are built for the count the view was created
+/// with, so anything else is refused here rather than reaching a pipeline.
 #[test]
 fn only_the_gate_and_the_console_sample_counts_are_accepted() {
     let gate = CaptureTarget::default();
@@ -25,15 +24,26 @@ fn only_the_gate_and_the_console_sample_counts_are_accepted() {
     assert!(console.validate().is_ok());
     assert!(console.is_console_draw_target());
 
-    // The two counts do not travel: the console size at 4x and the gate
-    // size at 1x are both refused, and so is any other count.
     for (width, height, samples) in [
-        (CONSOLE_DRAW_TARGET.0, CONSOLE_DRAW_TARGET.1, SAMPLE_COUNT),
-        (CONSOLE_DRAW_TARGET.0, CONSOLE_DRAW_TARGET.1, 2),
         (1280, 720, 1),
         (1280, 720, 2),
         (1280, 720, 8),
-        (640, 360, 1),
+        (1920, 1080, 4),
+    ] {
+        let target = CaptureTarget {
+            width,
+            height,
+            sample_count: samples,
+        };
+        assert!(target.validate().is_ok(), "{width}x{height} at {samples}x");
+    }
+    // The console size only travels at 1x, and no other count is drawn.
+    for (width, height, samples) in [
+        (CONSOLE_DRAW_TARGET.0, CONSOLE_DRAW_TARGET.1, SAMPLE_COUNT),
+        (CONSOLE_DRAW_TARGET.0, CONSOLE_DRAW_TARGET.1, 2),
+        (1280, 720, 3),
+        (1280, 720, 16),
+        (1000, 720, 4),
     ] {
         let target = CaptureTarget {
             width,

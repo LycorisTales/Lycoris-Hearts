@@ -25,12 +25,12 @@ fn default_targets_preserve_gates_and_fixed_width_names() -> std::io::Result<()>
     state.status = 2;
     state.command_15(&command, true, |_| unreachable!())?; // unchanged character allowed
     state.character = 9;
-    assert!(
-        state
-            .command_15(&command, true, |_| unreachable!())
-            .is_err()
-    );
+    state.object_name = [0; 16];
+    // USA SetDefaultCharacter 2C69A0 ignores a mode-2/4 change and the name
+    // half still runs (2CC128).
+    state.command_15(&command, true, |_| unreachable!())?;
     assert_eq!(state.character, 9);
+    assert_eq!(state.object_name, *b"abcdefghijklmnop");
     state.status = 0x40;
     command.header = 0x00810115;
     state.command_15(&command, false, |id| {

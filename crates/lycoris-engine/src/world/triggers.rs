@@ -376,28 +376,10 @@ fn camera(world: &mut World, flags: u16) -> Option<bool> {
     if flags & 1 != 0 && system.is_movement_waiting() {
         return Some(true); // Native OR returns before vibration qualification.
     }
-    if flags & 6 != 0 {
-        world.refuse_accuracy(
-            "SC12",
-            format!(
-                "camera wait reads unowned vibration lists {:#06x}",
-                flags & 6
-            ),
-        );
-        world.note_once(
-            "session.trigger.camera_vibration_empty",
-            "trigger type 5 flags 0x0002 / 0x0004 hold while the position vibration manager list at camera system+0x280 (camera) or +0x2A0 (target) is non-empty; opcode 0x57's seven vibration floats have no transcribed field order, so this session pushes no vector and both lists are empty for the whole run"
-                .to_owned(),
-            Some(0x03),
-        );
-    }
-    if world.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
-        && world.accuracy_fault.is_some()
-    {
-        None
-    } else {
-        Some(false)
-    }
+    // USA CVariousTrigger::Checking 2F38F0..2F3964: flag 2 holds while the
+    // camera's position vibration list (+0x280) is non-empty, flag 4 while
+    // the target's (+0x2A0) is. Opcode 0x57 fills both.
+    Some(system.vibration_waiting(flags & 2 != 0, flags & 4 != 0))
 }
 
 fn map_change(world: &mut World, flags: u16) -> Option<bool> {

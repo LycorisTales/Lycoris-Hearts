@@ -34,7 +34,8 @@ fn frame_texel(point: vec2<i32>) -> vec4<i32> {
 }
 
 @fragment fn frame_level(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let texel = (position.xy * params.scale) + params.bias - 0.5;
+    // UV at the pixel's integer coordinate, as the GS evaluates a sprite.
+    let texel = ((position.xy - 0.5) * params.scale) + params.bias - 0.5;
     let lower = vec2<i32>(floor(texel));
     let weight = vec2<i32>(floor(fract(texel) * 16.0));
     let inverse = vec2(16) - weight;

@@ -163,10 +163,11 @@ fn map_motors(pair: lycoris_engine::vibration::MotorPair) -> MotorOutput {
 impl Game {
     pub(super) fn stop_motor_output(&mut self, retire: bool) {
         self.haptics.set(MotorOutput::ZERO, 0);
-        if let Some(manager) = &mut self.controllers {
-            if let Err(error) = manager.stop_motors() {
-                self.controller_error = Some(error.to_string());
-            }
+        // A pad pulled mid-write fails here; that is not a player-facing error.
+        if let Some(manager) = &mut self.controllers
+            && let Err(error) = manager.stop_motors()
+        {
+            eprintln!("controller.motor_stop_failed: {error}");
         }
         if retire {
             self.motor_gate.retire();
@@ -195,6 +196,11 @@ impl Game {
             .filter(|_| self.native_vibration_available())
             .map(|session| session.draft.game.vibration);
         let now = std::time::Instant::now();
+        // Closing Settings ends the buzz now rather than zeroing whatever
+        // the resumed game writes a few frames later.
+        if draft.is_none() && self.vibration_preview.until.take().is_some() {
+            self.play_preview(MotorOutput::ZERO);
+        }
         if draft == Some(true) && self.vibration_preview.last == Some(false) {
             self.vibration_preview.until = Some(now + PREVIEW);
             self.play_preview(MotorOutput {
@@ -219,7 +225,7 @@ impl Game {
             && manager.motor_capability().rumble()
             && let Err(error) = manager.set_motors(output)
         {
-            self.controller_error = Some(error.to_string());
+            eprintln!("controller.motor_preview_failed: {error}");
         }
     }
     fn sync_game_motor_output(&mut self) {
@@ -296,7 +302,7 @@ impl Game {
         })();
         if let Err(error) = result {
             self.motor_gate.failed();
-            self.controller_error = Some(error.to_string());
+            eprintln!("controller.motor_write_failed: {error}");
         }
     }
     /// CConfigTopMenuWindow (r_InitialSetting.cpp) serves both native

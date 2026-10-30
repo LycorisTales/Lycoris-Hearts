@@ -127,6 +127,7 @@ impl World {
             assets,
             requests: &mut self.audio_requests,
             notes: &mut self.audio_notes,
+            speaker_pans: &[],
         };
         self.talk.runtime.rmf_exit(&mut channel);
         self.talk.runtime.take_events(&mut self.talk.events);
@@ -307,6 +308,7 @@ impl World {
                             target: LookTarget::Character {
                                 character: 9900,
                                 variant: 0,
+                                name: None,
                                 offset: CaptureOffset::default(),
                             },
                             postprocess: 1,

@@ -179,6 +179,11 @@ fn identity_camera() -> crate::camera_runtime::CameraFrame {
         scale_x: 1.0,
         scale_y: 1.0,
         near_z: 10.0,
+        centre_284: None,
+        centre_288: None,
+        depth_3cc: None,
+        depth_3d0: None,
+        context_3dc: None,
     }
 }
 

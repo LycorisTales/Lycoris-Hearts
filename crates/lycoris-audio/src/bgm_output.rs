@@ -212,6 +212,7 @@ impl NativeBgmConsumer {
         &mut self,
         primary: &mut [i16],
         mut alternate: Option<&mut [i16]>,
+        mut speech: Option<&mut [i16]>,
     ) -> io::Result<([u8; 2], usize)> {
         if self.reconstruction_target.is_some() {
             // Canonical reconstruction has already consumed each committed
@@ -219,6 +220,9 @@ impl NativeBgmConsumer {
             // schedule advances no additional source voice or DSP sample.
             primary.fill(0);
             if let Some(other) = alternate.as_deref_mut() {
+                other.fill(0);
+            }
+            if let Some(other) = speech.as_deref_mut() {
                 other.fill(0);
             }
             return Ok(([0; 2], primary.len() / 2));
@@ -229,7 +233,7 @@ impl NativeBgmConsumer {
                 "source sound credit is not available for the complete physical block",
             ));
         }
-        self.sound.read(primary, alternate)
+        self.sound.read(primary, alternate, speech)
     }
 
     /// Leave a delivery in its existing bounded transport reservation while

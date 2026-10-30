@@ -42,3 +42,21 @@ fn host_polls_preserve_short_press_and_latest_analog() {
     queued.accumulate_sample(Ps2PadState::default());
     assert_eq!(queued.pressed, 0);
 }
+#[test]
+fn a_stick_crossing_center_reads_zero_for_one_read() {
+    // ReadPad 2BDEE0..2BDF20: full left, then full right, then right again.
+    let mut pad = Ps2PadState::default();
+    pad.sample(true, 0, [0, 128, 255, 128], [0; 12]);
+    let mut stored = [0; 4];
+    pad.zero_sign_flips(stored);
+    stored = pad.native_analog_words();
+    assert_eq!(stored, [-90, 0, 90, 0]);
+    pad.sample(true, 0, [255, 128, 0, 128], [0; 12]);
+    pad.zero_sign_flips(stored);
+    assert_eq!(pad.sticks, [128, 128, 128, 128]);
+    stored = pad.native_analog_words();
+    assert_eq!(stored, [0; 4]);
+    pad.sample(true, 0, [255, 128, 0, 128], [0; 12]);
+    pad.zero_sign_flips(stored);
+    assert_eq!(pad.native_analog_words(), [90, 0, -90, 0]);
+}

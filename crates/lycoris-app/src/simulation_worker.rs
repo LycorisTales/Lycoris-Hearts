@@ -332,7 +332,9 @@ pub struct SimulationStatus {
     /// Current event-file context and foreground mode-1 script, sampled after Run.
     pub current_event: Option<(u32, u32)>,
     pub phase: PlaybackPhase,
-    /// Strict accuracy refusal at the last completed Run. The session remains inspectable.
+    /// The stop that halted playback at the last completed Run: a restored
+    /// accuracy stop, a stopped audio or BGM service. The session remains
+    /// inspectable.
     pub unsupported_pause: Option<String>,
     pub epoch: u64,
     pub generation: SessionGeneration,
@@ -647,6 +649,8 @@ enum WorkerCommand {
 
     WideDisplay(bool),
     DialogueMode(lycoris_engine::game_state::DialogueMode),
+    PrimaryVoiceSource(Option<std::path::PathBuf>),
+    SpeakerAngles([f32; 4]),
     SoundOutput(u8),
     BattleCamera {
         epoch: u64,
@@ -774,6 +778,17 @@ impl SimulationWorker {
 
     pub fn set_sound_output(&self, mode: u8) -> Result<(), TransportError> {
         self.enqueue(WorkerCommand::SoundOutput(mode & 3))
+    }
+    /// Speaker Settings, recorded at the next Run boundary.
+    pub fn set_speaker_angles(&self, angles: [f32; 4]) -> Result<(), TransportError> {
+        self.enqueue(WorkerCommand::SpeakerAngles(angles))
+    }
+    /// A live Audio Language change, recorded at the next Run boundary.
+    pub fn set_primary_voice_source(
+        &self,
+        path: Option<std::path::PathBuf>,
+    ) -> Result<(), TransportError> {
+        self.enqueue(WorkerCommand::PrimaryVoiceSource(path))
     }
     pub fn set_battle_camera_homing(
         &self,
@@ -917,7 +932,7 @@ impl SimulationWorker {
                         pending_native_save_reply: None,
                         clock: FixedStepClock::new(TickRate::default()),
                         playing: false,
-                        strict_paused: false,
+                        halted: false,
                         run_recoveries: Default::default(),
                         awaiting_preparation: None,
                         first_picture_policy,
@@ -1331,9 +1346,11 @@ struct Worker {
     pending_native_save_reply: Option<SyncSender<Result<Vec<u8>, String>>>,
     clock: FixedStepClock,
     playing: bool,
-    /// An Unsupported Run cannot be retried by Play, Step or Seek.
-    strict_paused: bool,
-    /// Preview Runs that failed and were skipped, counted for the log.
+    /// Playback stopped where no continuation exists (a restored accuracy
+    /// stop, a stopped audio or BGM service, a refused native picture). Play,
+    /// Step and Seek cannot resume it.
+    halted: bool,
+    /// Runs that failed and were skipped, counted for the log.
     run_recoveries: lycoris_engine::accuracy::PreviewLimitations,
     awaiting_preparation: Option<u64>,
     first_picture_policy: FirstPicturePolicy,
@@ -1397,7 +1414,7 @@ impl Worker {
                 .map(|seed| seed.state.config.battle_camera_mode())
         });
         let eligible = self.playing
-            && !self.strict_paused
+            && !self.halted
             && !self.committed_motor_unpaced
             && self.fast_forward_remaining() == 0
             && !self.freeze_for_capture.load(Ordering::Acquire)
@@ -1446,7 +1463,7 @@ impl Worker {
             .as_ref()
             .ok_or_else(|| io::Error::other("no title session owns this sound handoff"))?;
         if session.world().map.displayed != Some(u32::from(lycoris_engine::boot::TITLE_MAP))
-            || self.strict_paused
+            || self.halted
             || self.audio_lifecycle_fault.is_some()
         {
             return Err(io::Error::other(
@@ -1473,9 +1490,9 @@ impl Worker {
     fn update_bgm_host_activity(&self) -> io::Result<()> {
         let running = self.playing
             && self.fast_forward_remaining() == 0
-            && !self.strict_paused
+            && !self.halted
             && !self.bgm_frozen_for_host;
-        let held = !self.strict_paused
+        let held = !self.halted
             && !self.bgm_frozen_for_host
             && (self.settings_pending()
                 || self.awaiting_transition_picture.is_some()
@@ -1555,17 +1572,13 @@ impl Worker {
                     session.tick().0,
                 )
             });
-        if session.world().policy.accuracy == lycoris_engine::accuracy::AccuracyPolicy::Preview {
-            if let Ok(Some(message)) = session.record_preview_limitation(fault.clone(),
-                "native BGM work has no qualified continuation; preserve the last accepted boundary and stop this runtime") {
-                crate::accuracy_log::record(&message);
-            }
-        } else {
-            session.halt_for_accuracy(fault.clone());
+        if let Ok(Some(message)) = session.record_preview_limitation(fault.clone(),
+            "native BGM work has no qualified continuation; preserve the last accepted boundary and stop this runtime") {
+            crate::accuracy_log::record(&message);
         }
         self.playing = false;
         self.step_budget = 0;
-        self.strict_paused = true;
+        self.halted = true;
         self.resync = true;
         if let Some(audio) = &self.audio.seek {
             audio.pause();
@@ -1589,7 +1602,7 @@ impl Worker {
         if self.playing || self.step_budget > 0 {
             return Err("the Camp caller must be paused before retaining its music".into());
         }
-        if self.strict_paused || self.audio_lifecycle_fault.is_some() {
+        if self.halted || self.audio_lifecycle_fault.is_some() {
             return Err("the Camp audio service stopped at an unsupported operation".into());
         }
         if self
@@ -1710,7 +1723,7 @@ impl Worker {
         if epoch != self.epoch.load(Ordering::Acquire) {
             return Err("The settings game changed before the camera option was accepted.".into());
         }
-        if self.strict_paused {
+        if self.halted {
             return Err("The accuracy-paused session cannot accept a camera option.".into());
         }
         self.session
@@ -1732,7 +1745,7 @@ impl Worker {
         if epoch != self.epoch.load(Ordering::Acquire) {
             return Err("settings completion belongs to an expired runtime".into());
         }
-        if self.strict_paused {
+        if self.halted {
             return Err("cannot complete settings while accuracy-paused".into());
         }
         self.session
@@ -1770,7 +1783,7 @@ impl Worker {
                         true
                     }
                     WorkerCommand::MovieSkip => {
-                        if self.strict_paused || self.settings_pending() {
+                        if self.halted || self.settings_pending() {
                             continue;
                         }
                         if let Some(session) = self.session.as_mut() {
@@ -1781,7 +1794,7 @@ impl Worker {
                         true
                     }
                     WorkerCommand::WideDisplay(on) => {
-                        if self.strict_paused {
+                        if self.halted {
                             continue;
                         }
                         if let Some(session) = self.session.as_mut() {
@@ -1790,7 +1803,7 @@ impl Worker {
                         true
                     }
                     WorkerCommand::DialogueMode(mode) => {
-                        if self.strict_paused {
+                        if self.halted {
                             continue;
                         }
                         if let Some(session) = self.session.as_mut() {
@@ -1798,8 +1811,26 @@ impl Worker {
                         }
                         true
                     }
+                    WorkerCommand::SpeakerAngles(angles) => {
+                        if self.halted {
+                            continue;
+                        }
+                        if let Some(session) = self.session.as_mut() {
+                            session.set_speaker_angles(angles);
+                        }
+                        true
+                    }
+                    WorkerCommand::PrimaryVoiceSource(path) => {
+                        if self.halted {
+                            continue;
+                        }
+                        if let Some(session) = self.session.as_mut() {
+                            session.set_primary_voice_source(path);
+                        }
+                        true
+                    }
                     WorkerCommand::SoundOutput(mode) => {
-                        if self.strict_paused {
+                        if self.halted {
                             continue;
                         }
                         if let Some(session) = self.session.as_mut() {
@@ -1862,7 +1893,7 @@ impl Worker {
                             let _ = reply.try_send(Err(
                                 "a normal save request is already pending".to_owned()
                             ));
-                        } else if self.strict_paused {
+                        } else if self.halted {
                             let _ = reply
                                 .try_send(Err("cannot save an accuracy-stopped game".to_owned()));
                         } else {
@@ -1890,7 +1921,7 @@ impl Worker {
                         true
                     }
                     WorkerCommand::SaveLoadEvent { event, reply } => {
-                        let result = if self.strict_paused {
+                        let result = if self.halted {
                             Err("cannot complete menu operation while accuracy-paused".to_owned())
                         } else {
                             self.session
@@ -1938,7 +1969,7 @@ impl Worker {
                             let _ = reply.try_send(Err(
                                 "a native save request is already pending".to_owned()
                             ));
-                        } else if self.strict_paused {
+                        } else if self.halted {
                             let _ = reply
                                 .try_send(Err("cannot save an accuracy-stopped game".to_owned()));
                         } else {
@@ -1997,7 +2028,7 @@ impl Worker {
                 self.apply_bgm_source_fault(error);
             }
             self.rebind_bgm_delivery();
-            if !self.strict_paused
+            if !self.halted
                 && let Some(fault) = self
                     .audio
                     .seek
@@ -2047,7 +2078,7 @@ impl Worker {
                 continue;
             }
             if (self.playing || self.step_budget > 0)
-                && !self.strict_paused
+                && !self.halted
                 && let Err(error) = self.resume_bgm_host()
             {
                 self.apply_bgm_source_fault(error);
@@ -2224,7 +2255,7 @@ impl Worker {
         let native_preparation = self
             .bgm
             .as_ref()
-            .map(|bgm| bgm.preparation_hold(!self.strict_paused && !self.bgm_frozen_for_host));
+            .map(|bgm| bgm.preparation_hold(!self.halted && !self.bgm_frozen_for_host));
         let Some(session) = self.session.as_mut() else {
             return false;
         };
@@ -2270,23 +2301,19 @@ impl Worker {
                 let session_state = session.state();
                 let session_tick = session.tick();
                 let boundary_map = session.world().map.displayed;
-                let session_seed = session.session_seed().cloned().map(Arc::new);
-                let strict = session.world().policy.accuracy
-                    == lycoris_engine::accuracy::AccuracyPolicy::Strict;
                 self.update(|status| {
                     status.parsed_clip_cache = parsed_clip_cache;
                     status.particle_cache = particle_cache;
                 });
-                // Preview keeps playing: the failed Run is logged (once per
-                // doubling, with an on-screen notice) and the next Run starts
-                // on schedule. Waits and cancellations are control flow, and a
-                // session that refuses further Runs still stops.
-                if !strict
-                    && !matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    )
-                    && !matches!(session_state, SessionState::Failed | SessionState::Closed)
+                // Like the console, play continues: the failed Run is logged
+                // (once per doubling; a `--playtest` launch also shows a
+                // notice) and the next Run starts on schedule. Waits and
+                // cancellations are control flow, and a session that refuses
+                // further Runs still stops.
+                if !matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) && !matches!(session_state, SessionState::Failed | SessionState::Closed)
                 {
                     if let Some(reply) = self.pending_normal_save_reply.take() {
                         let _ = reply.try_send(Err(format!("normal save Run failed: {error}")));
@@ -2310,9 +2337,9 @@ impl Worker {
                     self.clock.completed();
                     return true;
                 }
-                let message = if error.kind() == io::ErrorKind::Unsupported && !strict {
+                let message = if error.kind() == io::ErrorKind::Unsupported {
                     format!(
-                        "mode=preview fatal continuation unavailable: {error}; no safe owner fallback is registered for this interrupted Run"
+                        "fatal continuation unavailable: {error}; no safe owner fallback is registered for this interrupted Run"
                     )
                 } else {
                     error.to_string()
@@ -2332,30 +2359,10 @@ impl Worker {
                 if let Some(audio) = self.audio.seek.as_ref() {
                     audio.pause();
                 }
-                if error.kind() == io::ErrorKind::Unsupported && strict {
-                    if let Err(media_error) = self.movie.halt_for_accuracy() {
-                        self.note(format!("accuracy media pause failed: {media_error}"));
-                    }
-                    // The engine rolled this Run back. Keep the last complete
-                    // boundary, its picture, seed and replay transcript alive.
-                    self.strict_paused = true;
-                    self.update(|status| {
-                        status.session_state = Some(session_state);
-                        status.publish_boundary(session_tick, boundary_map);
-                        status.live_state_tick = session_tick;
-                        status.live_state = session_seed.clone();
-                        status.session_result = session_seed;
-                        status.step_target_runs = None;
-                        status.unsupported_pause = Some(message.clone());
-                    });
-                    self.set_phase(PlaybackPhase::Paused);
-                    self.note(format!("accuracy pause: {message}"));
-                } else {
-                    self.set_phase(PlaybackPhase::Failed {
-                        message: message.clone(),
-                    });
-                    self.note(format!("run failed: {message}"));
-                }
+                self.set_phase(PlaybackPhase::Failed {
+                    message: message.clone(),
+                });
+                self.note(format!("run failed: {message}"));
                 return false;
             }
         };
@@ -3041,7 +3048,7 @@ impl Worker {
     /// the top is what keeps that a fact rather than an intention.
     fn apply(&mut self, command: TransportCommand) -> bool {
         self.outside_the_run_window();
-        if self.strict_paused
+        if self.halted
             && !matches!(
                 command,
                 TransportCommand::Stop
@@ -3310,7 +3317,7 @@ impl Worker {
             // Keep the stopped World and transcript inspectable. In
             // particular, do not construct a new engine session which would
             // immediately encounter the old service's sticky fault.
-            self.strict_paused = true;
+            self.halted = true;
             self.update(|status| {
                 status.unsupported_pause.get_or_insert(message);
             });
@@ -3328,7 +3335,7 @@ impl Worker {
             return;
         }
         self.movie.reset_accuracy_stop();
-        self.strict_paused = false;
+        self.halted = false;
         self.live_state_tick = 0;
         self.update(|status| {
             status.playback_policy = None;
@@ -3766,8 +3773,8 @@ impl Worker {
         self.displayed_map = session.world().map.displayed;
         let boundary_map = self.displayed_map;
         self.clock.rebase(target.0);
-        self.strict_paused = accuracy_pause.is_some();
-        if self.strict_paused {
+        self.halted = accuracy_pause.is_some();
+        if self.halted {
             if let Some(audio) = self.audio.seek.as_ref() {
                 audio.pause();
             }
@@ -3914,7 +3921,7 @@ impl Worker {
                 "native save request cancelled: session stopped".to_owned()
             ));
         }
-        self.strict_paused = false;
+        self.halted = false;
         self.awaiting_preparation = None;
         self.first_picture_armed = false;
         self.awaiting_first_picture = None;
@@ -4451,43 +4458,16 @@ impl Worker {
         epoch: u64,
         fault: lycoris_engine::accuracy::UnsupportedBehavior,
     ) {
-        if self.strict_paused || self.epoch.load(Ordering::Acquire) != epoch {
+        if self.halted || self.epoch.load(Ordering::Acquire) != epoch {
             return;
         }
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        if session.world().policy.accuracy == lycoris_engine::accuracy::AccuracyPolicy::Preview {
-            if let Ok(Some(message)) = session.record_preview_limitation(fault,
-                "picture consumer omitted unsupported output; continue simulation and subsequent picture preparation") {
-                crate::accuracy_log::record(&message);
-            }
-            return;
+        if let Ok(Some(message)) = session.record_preview_limitation(fault,
+            "picture consumer omitted unsupported output; continue simulation and subsequent picture preparation") {
+            crate::accuracy_log::record(&message);
         }
-        session.halt_for_accuracy(fault.clone());
-        if session.accuracy_stop().is_none() {
-            return;
-        }
-        if let Err(error) = self.freeze_bgm_host() {
-            self.note(format!("accuracy-stop BGM barrier refused: {error}"));
-        }
-        let message = fault.to_string();
-        self.playing = false;
-        self.step_budget = 0;
-        self.resync = true;
-        if let Some(audio) = self.audio.seek.as_ref() {
-            audio.pause();
-        }
-        if let Err(error) = self.movie.halt_for_accuracy() {
-            self.note(format!("accuracy media pause failed: {error}"));
-        }
-        self.strict_paused = true;
-        self.update(|status| {
-            status.unsupported_pause = Some(message.clone());
-            status.step_target_runs = None;
-        });
-        self.set_phase(PlaybackPhase::Paused);
-        self.note(format!("accuracy pause: {message}"));
     }
 
     fn apply_audio_accuracy_fault(
@@ -4502,54 +4482,15 @@ impl Worker {
             format!("audio block tick {}: {}", fault.tick, fault.detail),
             session.tick().0,
         );
-        if session.world().policy.accuracy == lycoris_engine::accuracy::AccuracyPolicy::Preview {
-            if let Ok(Some(message)) = session.record_preview_limitation(stop,
-                "detach the failed audio service and continue testing without its audio until a new playback runtime; no accurate sound output claimed") {
-                crate::accuracy_log::record(&message);
-            }
-            // UnsupportedAudioEffect is sticky only after the service has
-            // stopped. Do not publish into its dead queue or leave simulation
-            // waiting for its clock. This is an explicit Preview omission.
-            self.audio = AudioAttachment::default();
-            self.resync = true;
-            return;
+        if let Ok(Some(message)) = session.record_preview_limitation(stop,
+            "detach the failed audio service and continue testing without its audio until a new playback runtime; no accurate sound output claimed") {
+            crate::accuracy_log::record(&message);
         }
-        session.halt_for_accuracy(stop.clone());
-        if let Err(error) = self.freeze_bgm_host() {
-            self.note(format!("audio accuracy-stop BGM barrier refused: {error}"));
-        }
-        self.audio_lifecycle_fault = Some(fault);
-        let message = stop.to_string();
-        self.playing = false;
-        self.step_budget = 0;
+        // UnsupportedAudioEffect is sticky only after the service has
+        // stopped. Do not publish into its dead queue or leave simulation
+        // waiting for its clock; play continues without that audio.
+        self.audio = AudioAttachment::default();
         self.resync = true;
-        if let Some(audio) = self.audio.seek.as_ref() {
-            audio.pause();
-        }
-        if let Err(error) = self.movie.halt_for_accuracy() {
-            self.note(format!("accuracy media pause failed: {error}"));
-        }
-        self.strict_paused = true;
-        if let Some(reply) = self.pending_normal_save_reply.take() {
-            let _ = reply.try_send(Err(format!(
-                "normal save cancelled by accuracy pause: {message}"
-            )));
-        }
-        if let Some(reply) = self.pending_native_save_reply.take() {
-            let _ = reply.try_send(Err(format!(
-                "native save cancelled by accuracy pause: {message}"
-            )));
-        }
-        if let Some(session) = self.session.as_mut() {
-            session.cancel_prepare_normal_save();
-            session.cancel_native_save();
-        }
-        self.update(|status| {
-            status.unsupported_pause = Some(message.clone());
-            status.step_target_runs = None;
-        });
-        self.set_phase(PlaybackPhase::Paused);
-        self.note(format!("accuracy pause: {message}"));
     }
 
     fn finish_first_picture(&mut self, epoch: u64, tick: Tick, result: Result<(), String>) {
@@ -4577,7 +4518,7 @@ impl Worker {
             || self.session.as_ref().is_none_or(|session| {
                 !session.world().global_visual.source_qualified_video() || tick > session.tick()
             })
-            || self.strict_paused
+            || self.halted
         {
             return;
         }
@@ -4585,7 +4526,7 @@ impl Worker {
         // S cannot be repaired by Play, Step, Seek or a later prepared list.
         self.playing = false;
         self.step_budget = 0;
-        self.strict_paused = true;
+        self.halted = true;
         self.resync = true;
         if let Some(audio) = self.audio.seek.as_ref() {
             audio.pause();
@@ -5044,6 +4985,25 @@ pub(crate) fn report_field_camera(world: &lycoris_engine::world::World, tick: u6
         }
         if active.next().is_some() {
             eprintln!("FIELD_ACTOR_ANIMATION_CAPTURE tick={tick} truncated=true limit=128");
+        }
+        // `LYCORIS_FIELD_POSE_TRACKS=name,name` also prints those posed rows
+        // of every actor that has them, to compare one node against a dump.
+        if let Some(names) = std::env::var("LYCORIS_FIELD_POSE_TRACKS").ok() {
+            for actor in world.actors.iter() {
+                let pose = &actor.animation.pose;
+                for name in names.split(',') {
+                    if let Some(index) =
+                        (0..pose.len()).find(|&i| pose.name(i) == Some(name.as_bytes()))
+                    {
+                        eprintln!(
+                            "FIELD_POSE_TRACK tick={tick} character={} variant={} track={name} row={:?}",
+                            actor.number,
+                            actor.packed,
+                            pose.row(index)
+                        );
+                    }
+                }
+            }
         }
     }
     if let Some(actor) = hero {

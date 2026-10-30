@@ -138,6 +138,48 @@ fn short_count_reads_the_following_stream_words() -> std::io::Result<()> {
     assert_eq!(full.reading_stream(&payload, 4), full);
     let marker = command(0xf0, 0, &[]);
     assert_eq!(marker.reading_stream(&payload, 4), marker);
-    assert_eq!(flow::stream_words(0x10), 0);
+    assert_eq!(flow::stream_words(0x0e), 0);
+    // USA Command_10 loads word 0 through the cursor (0x2CD018).
+    assert_eq!(flow::stream_words(0x10), 1);
+    // USA Command_28 reads count / 3 points after the bit-0 character word.
+    assert_eq!(
+        flow::command_stream_words(&command(0x28, 0x01, &[0; 3]), &payload),
+        4
+    );
+    // USA Command_62's tail word is its thirteenth (0x2D8754); Command_69
+    // reads only its argument (0x2D79D0).
+    assert_eq!(flow::stream_words(0x62), 13);
+    assert_eq!(flow::stream_words(0x69), 0);
+    // USA Command_8f sub-mode 0 hands the cursor to TextOutforSJIS
+    // (0x2D95C8), which reads to the NUL: five bytes and the NUL span two
+    // words.
+    let mut text = vec![0u8; 0x44];
+    text.extend_from_slice(b"ABCDE\0\0\0XYZ\0");
+    assert_eq!(flow::command_stream_words(&command(0x8f, 0, &[]), &text), 2);
+    Ok(())
+}
+
+/// StepProcess (USA 0x2C59D0) never decodes bytes past a Command_00 that no
+/// jump or marker targets, so the census walk ends there without a failure
+/// (ReMiX map 149/0, 754/102); the same overrun where the slot still runs is
+/// one. An unconditional Command_02 whose target leaves the script (ReMiX
+/// event 807/18) carries no condition and is no read failure.
+#[test]
+fn census_walk_ends_quietly_in_unreached_bytes() -> std::io::Result<()> {
+    use lycoris_engine::condition_census::script_conditions;
+    let script = |body: &[u32]| -> Vec<u8> {
+        let mut bytes = b"EVD\x01".to_vec();
+        bytes.extend_from_slice(&[0; 8]);
+        bytes.extend(body.iter().flat_map(|word| word.to_le_bytes()));
+        bytes
+    };
+    // A Command_45 header whose two words run past the script.
+    let dead = script_conditions(&script(&[0x0000_0000, 0x0000_0245]))?;
+    assert_eq!((dead.commands, dead.stopped), (1, None));
+    let live = script_conditions(&script(&[0x0000_0110, 0, 0x0000_0245]))?;
+    assert!(live.stopped.is_some());
+    let wild = script_conditions(&script(&[0x0000_0102, 0x00FF_FF06, 0]))?;
+    assert_eq!((wild.commands, wild.stopped), (2, None));
+    assert!(wild.sites.is_empty());
     Ok(())
 }

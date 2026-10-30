@@ -655,10 +655,12 @@ fn audio_request_json(record: &lycoris_engine::world::AudioRequestRecord) -> ser
             alias,
             key,
             params,
+            spatial,
         } => serde_json::json!({
             "kind": "voice", "base_word": base_word, "page_voice": page_voice, "alias": alias,
             "key": format!("{key:#010x}"),
             "p5": params.p5, "p6": params.p6, "p7": params.p7, "p8": params.p8,
+            "surround_pan": spatial.map(|volume| [volume.left, volume.right]),
         }),
     };
     if let Some(map) = row.as_object_mut() {

@@ -148,6 +148,10 @@ pub struct NodePose {
     pub visibility: Option<f32>,
 
     pub visibility_gate_enabled: bool,
+    /// The object's sticky `+0x6C` bit 0x40 from CSsfHandler2::SetVisibility
+    /// 312B04/312838, which hides it while the gate is clear (Run 219160
+    /// recomputes the bit only through the gate).
+    pub hidden_6c_40: bool,
 
     pub colour_rate: [f32; 4],
     /// Whether anything wrote the rate at all. A rate of exactly one is not the
@@ -191,6 +195,7 @@ impl Default for NodePose {
         Self {
             visibility: None,
             visibility_gate_enabled: false,
+            hidden_6c_40: false,
             colour_rate: [1.0; 4],
             colour_rate_written: false,
             extra_alpha_applied: false,
@@ -595,6 +600,29 @@ impl ScenePose {
                 .ok_or_else(|| invalid(format!("pose visibility node {node} outside {count}")))?;
             target.visibility = Some(value);
             target.visibility_gate_enabled = true;
+        }
+        Ok(())
+    }
+
+    /// Ungated objects CSsfHandler2::SetVisibility 312B04/312838 wrote: the
+    /// `+0x200` their gated children inherit and the sticky bit 0x40. The gate
+    /// stays as authored.
+    pub fn set_forced_visibilities<I>(&mut self, count: usize, values: I) -> io::Result<()>
+    where
+        I: IntoIterator<Item = (u32, f32, bool)>,
+    {
+        self.nodes
+            .try_reserve(count.saturating_sub(self.nodes.len()))
+            .map_err(io::Error::other)?;
+        self.nodes.resize(count, NodePose::default());
+        for (node, value, hidden) in values {
+            let node = usize::try_from(node).map_err(io::Error::other)?;
+            let target = self
+                .nodes
+                .get_mut(node)
+                .ok_or_else(|| invalid(format!("pose visibility node {node} outside {count}")))?;
+            target.visibility = Some(value);
+            target.hidden_6c_40 = hidden;
         }
         Ok(())
     }
@@ -2775,6 +2803,9 @@ impl ScenePose {
             }
             if node.visibility_gate_enabled {
                 fold(0x20);
+            }
+            if node.hidden_6c_40 {
+                fold(0x40);
             }
             match node.visibility {
                 Some(value) => {

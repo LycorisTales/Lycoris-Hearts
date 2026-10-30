@@ -56,6 +56,7 @@ fn particle_owner(world: &mut World, id: lycoris_engine::actors::ActorId) -> io:
         node_index: 0,
         camera_frame_flags: 0,
         multipass: Default::default(),
+        specified_camera: false,
         light_mask: 0,
         parameters,
         sequence: Vec::new(),

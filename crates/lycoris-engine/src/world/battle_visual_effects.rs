@@ -316,12 +316,42 @@ impl World {
     pub(crate) fn battle_play_character_effect_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+        descriptor: [u32; 4],
+        position: [f32; 3],
+        posture: Posture,
+        scale: Option<[f32; 3]>,
+        repeats: i32,
+    ) -> io::Result<Option<ActorId>> {
+        self.play_character_effect_at_speed(
+            assets,
+            interpreter,
+            descriptor,
+            position,
+            posture,
+            scale,
+            repeats,
+            1.0,
+        )
+    }
+
+    /// PlayCharacterEffect's f12 operand, which 29370C passes to
+    /// SwitchMotionDirect as the play speed. Every caller but the ground
+    /// class's wading wake (295A48) passes 1.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Preserves the native effect operands and explicit script/RNG ownership."
+    )]
+    pub(crate) fn play_character_effect_at_speed(
+        &mut self,
+        assets: &mut dyn EventAssets,
         mut interpreter: Option<&mut crate::interpreter::Interpreter>,
         descriptor: [u32; 4],
         position: [f32; 3],
         posture: Posture,
         scale: Option<[f32; 3]>,
         repeats: i32,
+        play_speed: f32,
     ) -> io::Result<Option<ActorId>> {
         use crate::commands::{
             actor_semantics::{ActorRef, Call, ModellingSelector},
@@ -438,7 +468,7 @@ impl World {
                         index: motion,
                         behaviour: 1,
                         repeats,
-                        play_speed: 1.0,
+                        play_speed,
                         ..Default::default()
                     },
                 );

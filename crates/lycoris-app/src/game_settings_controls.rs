@@ -894,7 +894,7 @@ impl ControlsEditor {
             > 0.0
     }
 }
-fn profile_with_keyboard_preferences(
+pub(super) fn profile_with_keyboard_preferences(
     settings: &GameSettings,
     device: &ControllerDeviceView,
 ) -> ControllerProfile {

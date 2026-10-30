@@ -505,6 +505,7 @@ impl Game {
         presenter.set_texture_filter(self.playback_settings.texture_filter);
         presenter.set_texture_filtering(self.playback_settings.texture_filtering);
         presenter.depth_of_field_enabled = self.playback_settings.depth_of_field.enabled();
+        presenter.black_bars = self.playback_settings.black_bars;
         let mut movies = movie_view::MovieWorkspace::default();
         movies.set_media_output(self.media.client());
         movies.require_picture_paint_ack();

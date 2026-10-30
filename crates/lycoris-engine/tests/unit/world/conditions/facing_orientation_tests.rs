@@ -51,6 +51,45 @@ fn character_selector_supports_position_and_orientation_arms() -> std::io::Resul
     Ok(())
 }
 #[test]
+fn missing_stand_in_orientation_mode_compares_angle_zero_outside_the_field() -> std::io::Result<()>
+{
+    use super::{BaseResult, facing_orientation};
+    use crate::{
+        actors::CreateOutcome,
+        world::{EventAssets, PlaybackPolicy, World},
+    };
+    use lycoris_core::GameBuild;
+
+    struct Assets;
+    impl EventAssets for Assets {}
+
+    // USA 2C93A0: a failed stand lookup gives target angle 0; 2C8E10 has no
+    // field gate, so `field_active` stays false here.
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.map.displayed = Some(1);
+    let CreateOutcome::Created(subject) = world.actors.create(1, 0, None, 0)? else {
+        return Err(std::io::Error::other("subject creation refused"));
+    };
+    // Subject 1, stand 5 (absent), selector 2, orientation, ten-degree tolerance.
+    let (word0, word1) = (0x0500_0001, 0xa0a0_0000);
+    assert_eq!(
+        facing_orientation(&mut world, &mut Assets, word0, word1),
+        Some(BaseResult::returned(true))
+    );
+    world
+        .actors
+        .get_mut(subject)
+        .ok_or_else(|| std::io::Error::other("subject missing"))?
+        .placement
+        .posture
+        .yaw = std::f32::consts::FRAC_PI_2;
+    assert_eq!(
+        facing_orientation(&mut world, &mut Assets, word0, word1),
+        Some(BaseResult::returned(false))
+    );
+    Ok(())
+}
+#[test]
 fn orientation_compare_wraps_and_includes_native_boundary() {
     let tau = f32::from_bits(0x40c9_0fdb);
     assert!(facing_yaws(-0.1, tau - 0.1, 0.0));

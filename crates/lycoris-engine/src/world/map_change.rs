@@ -226,6 +226,27 @@ pub(crate) fn setting_map_with_init_suppressed(
     );
 
     world.camera_system.native_rail_init();
+    // SettingMap 274538..274590: every attach restores transparency and
+    // colour rate indices 0..2 to 1.0 at once (NULL-name PlayTransparentAnim
+    // and PlayColorRateAnim flags 0xE, duration 0), so an event's fade of the
+    // background never outlives the map it ran on.
+    let display_current = world
+        .map
+        .object_display
+        .pack
+        .as_ref()
+        .is_some_and(|pack| Some(pack.map) == map);
+    for index in 0..3 {
+        if display_current {
+            for rates in &mut world.map.object_display.rates {
+                rates.play_transparency(0, index, 0.0, None, 1.0);
+            }
+        }
+        world
+            .map
+            .auto_rate
+            .play_colour_rate(0xe, index, 0.0, None, [1.0; 3]);
+    }
     world.map.animation.setting_map();
 
     let placement_override = world

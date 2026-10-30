@@ -12,11 +12,20 @@ pub struct SplitDecoder {
     remaining: u8,
     finished: bool,
     failed: bool,
+    /// The stream outruns `block`: its tail was never loaded.
+    truncated: bool,
 }
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 impl SplitDecoder {
+    /// `CSplitDecompress::InitDecode` (USA 0x132650) and `Decode` (0x132560,
+    /// which hands `DecodeLZWordSplit` 0x131670, `DecodeLZOnlySplit` 0x1320F0
+    /// or `DecodeLZRunSplit` 0x131B70 the COMPINFO) keep a source pointer and
+    /// no input length. A stream that outruns `block` reads on into memory
+    /// nothing loaded, so what it writes from there is unknowable: the decode
+    /// finishes with the last byte the loaded input decodes to
+    /// (`slz::decode_loaded_prefix`).
     pub fn new(block: &[u8], output_limit: usize) -> io::Result<Self> {
         let h = slz::Header::parse(block)?;
         let raw_size = h.raw_size as usize;
@@ -26,8 +35,9 @@ impl SplitDecoder {
         let end = 16usize
             .checked_add(h.compressed_size as usize)
             .ok_or_else(|| invalid("split input length overflow"))?;
+        let truncated = block.len() < end;
         let mut payload = block
-            .get(16..end)
+            .get(16..end.min(block.len()))
             .ok_or_else(|| invalid("truncated split payload"))?
             .to_vec();
         if h.encrypted {
@@ -47,6 +57,7 @@ impl SplitDecoder {
             remaining: 1,
             finished: false,
             failed: false,
+            truncated,
         })
     }
     pub(crate) fn fold_digest(&self, bytes: &mut dyn FnMut(&[u8])) {
@@ -63,6 +74,7 @@ impl SplitDecoder {
             self.remaining,
             self.finished as u8,
             self.failed as u8,
+            self.truncated as u8,
         ]);
         bytes(&self.flags.to_le_bytes());
         bytes(&self.payload);
@@ -78,17 +90,31 @@ impl SplitDecoder {
         if self.failed {
             return Err(invalid("split decoder previously failed"));
         }
-        let result = self.step_inner(budget);
+        let result = match self.step_inner(budget) {
+            // Only `take` reports the end of the input this way.
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                if self.truncated {
+                    // The rest of the stream was never loaded (see `new`).
+                    self.finished = true;
+                    Ok(true)
+                } else {
+                    Err(invalid("truncated split token"))
+                }
+            }
+            result => result,
+        };
         if result.is_err() {
             self.failed = true;
         }
         result
     }
     fn take(&mut self) -> io::Result<u8> {
-        let value = *self
-            .payload
-            .get(self.input)
-            .ok_or_else(|| invalid("truncated split token"))?;
+        let Some(&value) = self.payload.get(self.input) else {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated split token",
+            ));
+        };
         self.input += 1;
         Ok(value)
     }
@@ -109,14 +135,22 @@ impl SplitDecoder {
         let budget = budget as usize;
         if self.mode == 0 {
             let amount = budget.min(self.raw_size - self.output.len());
-            let end = self.input + amount;
+            let mut end = self.input + amount;
+            if end > self.payload.len() {
+                if !self.truncated {
+                    return Err(invalid("truncated stored split payload"));
+                }
+                // Copy what was loaded; the rest is unknowable (see `new`).
+                end = self.payload.len();
+                self.finished = true;
+            }
             self.output.extend_from_slice(
                 self.payload
                     .get(self.input..end)
                     .ok_or_else(|| invalid("truncated stored split payload"))?,
             );
             self.input = end;
-            self.finished = self.output.len() == self.raw_size;
+            self.finished |= self.output.len() == self.raw_size;
             return Ok(self.finished);
         }
         let start = self.output.len();

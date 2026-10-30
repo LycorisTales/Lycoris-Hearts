@@ -45,6 +45,11 @@ pub(super) struct OrderedAlpha {
     batches: usize,
     triangles: usize,
     max_source_bytes: u64,
+    /// Probe only: triangles sent back to the layered path because their
+    /// flags were not certified, or because their footprint exceeded the
+    /// source arena.
+    fallback_flags: usize,
+    fallback_footprint: usize,
 }
 
 impl OrderedAlpha {
@@ -91,6 +96,8 @@ impl OrderedAlpha {
             batches: 0,
             triangles: 0,
             max_source_bytes: 0,
+            fallback_flags: 0,
+            fallback_footprint: 0,
         }))
     }
 
@@ -123,7 +130,10 @@ impl OrderedAlpha {
         }
         let size = target_size(target);
         let gpu = self.gpu.as_mut().expect("admitted engine");
-        let mut units = plan(scene, state, target, ranges, size)?;
+        let mut fallbacks = [0usize; 2];
+        let mut units = plan(scene, state, target, ranges, size, &mut fallbacks)?;
+        self.fallback_flags += fallbacks[0];
+        self.fallback_footprint += fallbacks[1];
         if !units.iter().any(|unit| matches!(unit, Unit::Alpha(_))) {
             return Ok(false);
         }
@@ -306,7 +316,20 @@ impl OrderedAlpha {
         if scene.feedback_reference_per_triangle {
             return Ok(None);
         }
-        if self.projected_failed || !self.admits(scene, target)? {
+        // On DX12 a projected batch of more than one primitive draws wrong
+        // samples: the ParCame battle (laggy_battle_new, ticks 1416/1500)
+        // showed dotted lines where a chameleon's SHADOW_00 meets the target
+        // cursor. One primitive per batch, the layered projected path, or the
+        // same GPU through Vulkan all match the layered picture exactly; scene
+        // records batch correctly. Projected shadows are a few triangles, so
+        // they stay layered there (the battle's GPU time is unchanged).
+        if self.projected_failed
+            || self
+                .gpu
+                .as_ref()
+                .is_some_and(|gpu| gpu.device().adapter_info().backend == wgpu::Backend::Dx12)
+            || !self.admits(scene, target)?
+        {
             return Ok(None);
         }
         let gpu = self.gpu.as_mut().expect("admitted engine");
@@ -382,9 +405,17 @@ impl OrderedAlpha {
         }
         self.pictures += 1;
         eprintln!(
-            "ORDEREDALPHA picture={} spans={} batches={} triangles={} max_source_bytes={}",
-            self.pictures, self.spans, self.batches, self.triangles, self.max_source_bytes
+            "ORDEREDALPHA picture={} spans={} batches={} triangles={} max_source_bytes={} fallback_flags={} fallback_footprint={}",
+            self.pictures,
+            self.spans,
+            self.batches,
+            self.triangles,
+            self.max_source_bytes,
+            self.fallback_flags,
+            self.fallback_footprint
         );
+        self.fallback_flags = 0;
+        self.fallback_footprint = 0;
         self.spans = 0;
         self.batches = 0;
         self.triangles = 0;
@@ -458,9 +489,13 @@ fn plan(
     target: &SceneColourTarget<'_>,
     ranges: &[ScenePassRange],
     size: [u32; 2],
+    fallbacks: &mut [usize; 2],
 ) -> io::Result<Vec<Unit>> {
     let mut result = Vec::new();
     let mut pending = Vec::new();
+    // Add records admitted after the pending span's last Alpha triangle, with
+    // the triangles each contributed. A flush returns them to legacy.
+    let mut trailing: Vec<(ScenePassRange, usize)> = Vec::new();
     for range in ranges {
         let units = if range.indices.is_some() {
             vec![range.clone()]
@@ -525,14 +560,34 @@ fn plan(
                     return Err(other("ordered Alpha SubCamera receipt is absent"));
                 }
             }
-            let alpha = selected.len() == 1
-                && selected[0].2 != 0
-                && scene
+            // A run of records with no surviving indices (wholly clipped)
+            // records no colour draw on either path, so it must not end the
+            // pending Alpha run. Each such boundary cost a whole span: ReMiX
+            // 500/19's star field had 17 per picture, separated only by empty
+            // records.
+            if unit.indices.is_none() && selected.iter().all(|&(_, _, count)| count == 0) {
+                continue;
+            }
+            let blend = match selected {
+                [(item, _, count)] if *count != 0 => scene
                     .items
-                    .get(selected[0].0)
-                    .is_some_and(|item| !item.shadow && item.key.blend == BlendMode::Alpha);
-            if !alpha {
-                flush_alpha(&mut result, &mut pending, size, scene.sample_count)?;
+                    .get(*item)
+                    .filter(|item| !item.shadow)
+                    .map(|item| item.key.blend),
+                _ => None,
+            };
+            // An Add record joins only a pending span. Otherwise each one
+            // between two Alpha records (a fading model's glow layer) ends the
+            // span, and every span repeats the capture/blend/commit passes.
+            let additive = blend == Some(BlendMode::Add) && !pending.is_empty();
+            if blend != Some(BlendMode::Alpha) && !additive {
+                flush_run(
+                    &mut result,
+                    &mut pending,
+                    &mut trailing,
+                    size,
+                    scene.sample_count,
+                )?;
                 push_legacy(&mut result, unit);
                 continue;
             }
@@ -547,12 +602,25 @@ fn plan(
             let end = start
                 .checked_add(count)
                 .ok_or_else(|| other("ordered Alpha index range overflow"))?;
+            let mut staged = Vec::new();
+            let mut refused = false;
             for index in (start..end).step_by(3) {
                 if scene.alpha_test_discards_triangle(state, item, index) {
                     continue;
                 }
                 let Some(fba) = uniform_fba(scene, state, item, index) else {
-                    flush_alpha(&mut result, &mut pending, size, scene.sample_count)?;
+                    fallbacks[0] += 1;
+                    if additive {
+                        refused = true;
+                        break;
+                    }
+                    flush_run(
+                        &mut result,
+                        &mut pending,
+                        &mut trailing,
+                        size,
+                        scene.sample_count,
+                    )?;
                     push_legacy(
                         &mut result,
                         ScenePassRange {
@@ -585,13 +653,26 @@ fn plan(
                 gpu::validate_rect(rect, size)?;
                 let source_bytes = u64::from(rect[2])
                     .checked_mul(u64::from(rect[3]))
-                    .and_then(|n| n.checked_mul(u64::from(scene.sample_count) * 16))
+                    .and_then(|n| {
+                        n.checked_mul(u64::from(scene.sample_count) * gpu::SOURCE_RECORD_BYTES)
+                    })
                     .ok_or_else(|| other("ordered Alpha primitive footprint size overflow"))?;
                 if source_bytes > gpu::SOURCE_BYTES {
+                    fallbacks[1] += 1;
+                    if additive {
+                        refused = true;
+                        break;
+                    }
                     // A large or uncertain primitive alone cannot fit. Decide
                     // the exact legacy boundary now, before any target write;
                     // other small footprints at this resolution remain eligible.
-                    flush_alpha(&mut result, &mut pending, size, scene.sample_count)?;
+                    flush_run(
+                        &mut result,
+                        &mut pending,
+                        &mut trailing,
+                        size,
+                        scene.sample_count,
+                    )?;
                     push_legacy(
                         &mut result,
                         ScenePassRange {
@@ -601,16 +682,68 @@ fn plan(
                     );
                     continue;
                 }
-                pending.push(Triangle {
+                let triangle = Triangle {
                     item,
                     index,
-                    footprint: gpu::Footprint { rect, fba },
-                });
+                    footprint: gpu::Footprint {
+                        rect,
+                        fba,
+                        additive,
+                    },
+                };
+                if additive {
+                    staged.push(triangle);
+                } else {
+                    pending.push(triangle);
+                    // A later Alpha triangle now follows the admitted Adds.
+                    trailing.clear();
+                }
+            }
+            if additive {
+                if refused {
+                    // Its exact boundary stays the ordinary path's.
+                    flush_run(
+                        &mut result,
+                        &mut pending,
+                        &mut trailing,
+                        size,
+                        scene.sample_count,
+                    )?;
+                    push_legacy(&mut result, unit);
+                } else if !staged.is_empty() {
+                    trailing.push((unit, staged.len()));
+                    pending.extend(staged);
+                }
             }
         }
     }
-    flush_alpha(&mut result, &mut pending, size, scene.sample_count)?;
+    flush_run(
+        &mut result,
+        &mut pending,
+        &mut trailing,
+        size,
+        scene.sample_count,
+    )?;
     Ok(result)
+}
+
+/// Close the pending span. Add records after its last Alpha triangle were
+/// admitted only to bridge to a later Alpha record; none came, so they return
+/// to the ordinary path in their original order.
+fn flush_run(
+    units: &mut Vec<Unit>,
+    pending: &mut Vec<Triangle>,
+    trailing: &mut Vec<(ScenePassRange, usize)>,
+    size: [u32; 2],
+    samples: u32,
+) -> io::Result<()> {
+    let tail: usize = trailing.iter().map(|(_, count)| count).sum();
+    pending.truncate(pending.len() - tail);
+    flush_alpha(units, pending, size, samples)?;
+    for (range, _) in trailing.drain(..) {
+        push_legacy(units, range);
+    }
+    Ok(())
 }
 
 /// FBA is flat per primitive. Certify only identical final retained flag bytes
@@ -666,7 +799,11 @@ fn uniform_fba(
         let vertex = vertices.get(start..start.checked_add(VERTEX_STRIDE_BYTES)?)?;
         let flags = u32::from_le_bytes(vertex[24..28].try_into().ok()?);
         // Unknown flags may acquire geometry semantics. Admit only today's
-        // known non-point flags, exactly like the zero-alpha proof boundary.
+        // known non-point flags. FLAG_SCREEN_CAPTURE changes only the texel
+        // source (the CFilterTexture capture under the fragment, a copy taken
+        // before bucket 8, not the target), so its footprint is the triangle's;
+        // left out, every camouflage triangle (ParCame) fell back to one
+        // destination snapshot per overlap layer.
         let known = FLAG_TEXTURED
             | FLAG_PREMULTIPLY
             | FLAG_ALPHA_TEST
@@ -674,7 +811,8 @@ fn uniform_fba(
             | FLAG_SPHERE_MAP
             | FLAG_GS_ADD_TRUNCATE
             | FLAG_GS_SUBTRACT_CEIL
-            | FLAG_FRAMEBUFFER_ALPHA;
+            | FLAG_FRAMEBUFFER_ALPHA
+            | FLAG_SCREEN_CAPTURE;
         if flags & !known != 0 || (flags & FLAG_TEXTURED != 0) != item.key.textured {
             return None;
         }
@@ -723,9 +861,10 @@ fn record(
             );
             sub = use_sub;
         }
-        let key = (item.key.depth_write, item.key.cull == Cull::Back);
+        let slot = ordinal / gpu::PRIMITIVES_PER_TARGET;
+        let key = (item.key.depth_write, item.key.cull == Cull::Back, slot);
         if pipeline != Some(key) {
-            pass.set_pipeline(gpu.pipeline(key.0, key.1));
+            pass.set_pipeline(gpu.pipeline(key.0, key.1, ordinal));
             pipeline = Some(key);
             stats.pipeline_sets += 1;
         }
@@ -752,6 +891,7 @@ fn record(
                 let next = &triangles[end];
                 let next_item = &scene.items[next.item];
                 if triangles[end - 1].index.checked_add(3) != Some(next.index)
+                    || end / gpu::PRIMITIVES_PER_TARGET != slot
                     || next_item.key != item.key
                     || next_item.material != item.material
                     || scene.list.items[next.item].screen_locked != use_sub

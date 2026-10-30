@@ -127,7 +127,8 @@ impl World {
         self.movement_connect_target(assets, connection.target, &connection.name)
     }
 
-    fn movement_connect_target(
+    /// Capture_sub 291340 for one target; the head-look option capture shares it.
+    pub(super) fn movement_connect_target(
         &mut self,
         assets: &mut dyn EventAssets,
         target: Option<CaptureTarget>,
@@ -138,7 +139,9 @@ impl World {
                 if number == 0 {
                     return Ok(None);
                 }
-                let Some(id) = self.actors.find(u32::from(number), u32::from(variant)) else {
+                // Capture_sub 291340 searches through GetCharacterClass2
+                // (USA 280EF0), which resolves a 99xx number again.
+                let Some(id) = self.find_character(u32::from(number), u32::from(variant)) else {
                     return Ok(None);
                 };
                 let Some(actor) = self.actors.get(id).filter(|actor| actor.data_attached) else {
@@ -408,7 +411,7 @@ impl World {
         };
         let matrix = match target {
             CaptureTarget::Character { number, variant } => {
-                if let Some(target) = self.actors.find(u32::from(number), u32::from(variant)) {
+                if let Some(target) = self.find_character(u32::from(number), u32::from(variant)) {
                     let node = if name[0] == 0 {
                         NodeName::None
                     } else {

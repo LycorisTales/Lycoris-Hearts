@@ -4,9 +4,9 @@ struct Parameters {
     flags: vec4<u32>, // initialize, image, capture, warp
     colours: vec4<u32>, // warp RGBA, image RGBA, capture FIX, layer count
     warp_xy: vec4<i32>,
-    sampling: vec4<u32>, // MMAG linear, MMIN linear
+    sampling: vec4<u32>, // the one TEX1 filter every UV sprite uses
     viewport: vec4<u32>, // host origin and extent for the native576x416 picture
-    layers: array<vec4<u32>, 8>, // RGBA, signed X/Y offsets, reserved
+    layers: array<vec4<u32>, 10>, // RGBA, signed X/Y offsets, reserved; the ninth and tenth alias +D8/+FC/+11C and +DC/+100/+120
 };
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var preceding: texture_2d<f32>;
@@ -44,8 +44,10 @@ fn alpha_blend(source: vec4<u32>, destination: vec4<u32>) -> vec4<u32> {
     let blended = ((vec3<i32>(source.rgb) - vec3<i32>(destination.rgb)) * i32(source.a) >> vec3<u32>(7u)) + vec3<i32>(destination.rgb);
     return vec4(vec3<u32>(clamp(blended, vec3<i32>(0), vec3<i32>(255))), source.a);
 }
-fn linear_filter(minify: bool) -> bool {
-    return select(parameters.sampling.x, parameters.sampling.y, minify) != 0u;
+// The GS takes a UV sprite's LOD from TEX1 alone, so magnified and minified
+// sprites share one filter.
+fn linear_filter() -> bool {
+    return parameters.sampling.x != 0u;
 }
 
 @compute @workgroup_size(8, 8)
@@ -63,8 +65,7 @@ fn history(@builtin(global_invocation_id) position: vec3<u32>) {
                 let extent = end - start;
                 if all(xy >= start) && all(xy < end) && all(extent > vec2(0)) {
                     let uv = (xy - start) * vec2(2048, 4096) / extent;
-                    let minify = extent.x < 2048 || extent.y < 4096;
-                    let sampled = filtered(1u, uv.x, uv.y, linear_filter(minify));
+                    let sampled = filtered(1u, uv.x, uv.y, linear_filter());
                     destination = alpha_blend(modulate(sampled, parameters.colours.x), destination);
                 }
             } else {
@@ -80,7 +81,7 @@ fn history(@builtin(global_invocation_id) position: vec3<u32>) {
         let end = 2048 * (strip + 1) / 18;
         let u = strip * 512 + (xy.x - start) * 512 / (end - start) - 8;
         let v = xy.y * 416 / 256 - 8;
-        let source = modulate(filtered(0u, u, v, linear_filter(true)), parameters.colours.y);
+        let source = modulate(filtered(0u, u, v, linear_filter()), parameters.colours.y);
         // TEST30805: source alpha LESS128, AFAIL KEEP.
         if source.a < 128u {
             let blended = source.rgb + ((destination.rgb * parameters.colours.z) >> vec3<u32>(7u));
@@ -115,7 +116,7 @@ fn history(@builtin(global_invocation_id) position: vec3<u32>) {
         let u1 = 2048 * (strip + 1) / 18;
         let u = u0 + (local.x - strip * 512) * (u1 - u0) / 512 - 8;
         let v = local.y * 256 / 416 - 8;
-        let source = modulate(filtered(1u, u, v, linear_filter(false)), layer.x);
+        let source = modulate(filtered(1u, u, v, linear_filter()), layer.x);
         destination = alpha_blend(source, destination);
     }
     return vec4<f32>(destination) / 255.0;

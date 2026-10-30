@@ -132,6 +132,8 @@ fn snapshot(tick: u64) -> TickSnapshot {
             environment_colour: None,
             ambient: None,
             environment_colour_animation_active: false,
+            camera_fog: Default::default(),
+            hemisphere: [None; 2],
             light_filters: Default::default(),
             colour_rate: [1.0; 4],
             focus: lycoris_engine::depth_of_field::FocusDepthState::off(),
@@ -379,6 +381,8 @@ fn snapshot_on_map(tick: u64, map: u32) -> TickSnapshot {
             environment_colour: None,
             ambient: None,
             environment_colour_animation_active: false,
+            camera_fog: Default::default(),
+            hemisphere: [None; 2],
             light_filters: Default::default(),
             colour_rate: [1.0; 4],
             focus: lycoris_engine::depth_of_field::FocusDepthState::off(),
@@ -432,12 +436,10 @@ fn idle_picture(loading: &Arc<LoadingService>) -> Picture {
         audio: Arc::new(Mutex::new(Box::new(crate::playback::SilentTimeline))),
         published_tick: None,
         published_epoch: None,
-        faulted_epoch: None,
         catchup_retry: false,
         simulation: Arc::new(Mutex::new(
             crate::simulation_worker::SimulationStatus::default(),
         )),
-        accuracy_preview: false,
         accuracy_faults: crate::simulation_worker::AccuracyFaultSender::disconnected_for_test(),
         loading: Arc::clone(loading),
         status: Arc::new(Mutex::new(PictureStatus::default())),
@@ -461,19 +463,23 @@ fn idle_picture(loading: &Arc<LoadingService>) -> Picture {
 }
 
 #[test]
-fn rejected_picture_holds_only_its_epoch() {
+fn a_new_epoch_starts_the_picture_state_afresh() {
     let loading = LoadingService::idle();
     let mut picture = idle_picture(&loading);
-    assert!(!picture.hold_faulted_epoch(7));
+    picture.enter_epoch(7);
+    assert_eq!(picture.published_epoch, Some(7));
     picture.published_tick = Some(3);
-    picture.faulted_epoch = Some(7);
     picture.catchup_retry = true;
     picture.discovered_maps.insert(303);
-    assert!(picture.hold_faulted_epoch(7));
-    assert!(!picture.hold_faulted_epoch(8));
+    picture.enter_epoch(7);
+    assert_eq!(
+        picture.published_tick,
+        Some(3),
+        "the same epoch keeps its state"
+    );
+    picture.enter_epoch(8);
     assert_eq!(picture.published_epoch, Some(8));
     assert_eq!(picture.published_tick, None);
-    assert_eq!(picture.faulted_epoch, None);
     assert!(!picture.catchup_retry);
     assert!(picture.discovered_maps.is_empty());
 }

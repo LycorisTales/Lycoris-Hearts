@@ -5,16 +5,27 @@ use lycoris_engine::world::{
     map_particles::PreparedAnimation,
 };
 use lycoris_formats::{chain, ssf};
-use std::{io, sync::Arc};
+use std::{collections::HashMap, io, sync::Arc};
 
 #[derive(Debug)]
 pub(crate) struct Nodes {
     names: Vec<Vec<u8>>,
+    /// SearchName 239960's first object per NUL-terminated name.
+    index: HashMap<Vec<u8>, usize>,
+    /// The tree entry's +0x0E category and +0x0F type.
+    classes: Vec<(u8, u8)>,
+    /// The authored +0x20/+0x30/+0x40 channels CreateTree's
+    /// SetStandardParameter 2328F8..232948 stores; category 3 keeps the
+    /// identity the animated path starts from.
+    locals: Vec<ssf::TransformChannels>,
     matrices: Vec<Option<transform::NodeMatrices>>,
     animation: Option<Arc<PreparedAnimation>>,
     root: Option<usize>,
     root_is_runtime: bool,
     under_root: Vec<bool>,
+    /// Each node's tree parent, which SetStandardParameter stores at its
+    /// +0x208 (2328B4..2328D0).
+    parents: Vec<Option<usize>>,
 }
 
 #[cfg(test)]
@@ -25,22 +36,102 @@ impl Nodes {
         std::mem::size_of::<Self>()
             + self.names.capacity() * std::mem::size_of::<Vec<u8>>()
             + self.names.iter().map(Vec::capacity).sum::<usize>()
+            + self.index.capacity() * std::mem::size_of::<(Vec<u8>, usize)>()
+            + self.index.keys().map(Vec::capacity).sum::<usize>()
+            + self.classes.capacity() * std::mem::size_of::<(u8, u8)>()
+            + self.locals.capacity() * std::mem::size_of::<ssf::TransformChannels>()
             + self.matrices.capacity() * std::mem::size_of::<Option<transform::NodeMatrices>>()
             + self.animation.as_ref().map_or(0, |a| a.retained_bytes())
             + self.under_root.capacity() * std::mem::size_of::<bool>()
+            + self.parents.capacity() * std::mem::size_of::<Option<usize>>()
     }
     pub(crate) fn contains(&self, name: &[u8; 16]) -> bool {
-        self.names.iter().any(|stored| {
-            for (i, requested) in name.iter().enumerate() {
-                if stored.get(i).copied().unwrap_or(0) != *requested {
-                    return false;
-                }
-                if *requested == 0 {
-                    return true;
-                }
+        self.position(name).is_some()
+    }
+
+    /// SearchName 239960: the first object whose name equals `name` through
+    /// its NUL (16 bytes at most).
+    fn position(&self, name: &[u8; 16]) -> Option<usize> {
+        let end = name.iter().position(|byte| *byte == 0).unwrap_or(16);
+        self.index.get(&name[..end]).copied()
+    }
+
+    /// The found object's +0x208 as CreateTree left it: its tree parent
+    /// (SetStandardParameter 2328B4..2328D0), by that node's name.
+    pub(crate) fn tree_parent(&self, name: &[u8; 16]) -> Option<[u8; 16]> {
+        let parent = (*self.parents.get(self.position(name)?)?)?;
+        let name = self.names.get(parent)?;
+        let end = name
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(name.len());
+        let mut key = [0u8; 16];
+        for (slot, byte) in key.iter_mut().zip(&name[..end]) {
+            *slot = *byte;
+        }
+        Some(key)
+    }
+
+    /// The found object's tree entry category (+0x0E) and type (+0x0F).
+    pub(crate) fn class(&self, name: &[u8; 16]) -> Option<(u8, u8)> {
+        self.classes.get(self.position(name)?).copied()
+    }
+
+    /// The found object's local +0x20 translation, +0x30 rotation and +0x40
+    /// scale after the sampling [`Nodes::sample`] does: a SAF writes them
+    /// through `state.locals`; a static map keeps CreateTree's channels, with
+    /// the background Root's moved translation.
+    pub(crate) fn object_locals(
+        &self,
+        sampler: &mut Option<map_particles::Sampler>,
+        map: u32,
+        name: &[u8; 16],
+        frame: Option<f32>,
+        day: f32,
+        objects: &[Frame],
+        state: &mut BackgroundPoseState,
+    ) -> io::Result<Option<ssf::TransformChannels>> {
+        let Some(index) = self.position(name) else {
+            return Ok(None);
+        };
+        if state.map != Some(map) {
+            *state = BackgroundPoseState {
+                map: Some(map),
+                ..Default::default()
+            };
+        }
+        let position = state.position_before_animation;
+        if let Some(animation) = &self.animation {
+            map_particles::sample_pose_with_position(
+                sampler,
+                animation,
+                frame,
+                day,
+                objects,
+                &mut state.locals,
+                &mut state.euler,
+                position.map(|position| (position.node, position.position)),
+            )?;
+            return state.locals.get(index).copied().map(Some).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "background object outside the sampled local channels",
+                )
+            });
+        }
+        let mut local = self.locals[index];
+        if let Some(position) = position {
+            if self.root_position_target()? != RootPositionTarget::Node(position.node) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "background Root position belongs to another prepared hierarchy",
+                ));
             }
-            true
-        })
+            if position.node == index {
+                local.position = position.position;
+            }
+        }
+        Ok(Some(local))
     }
 
     pub(crate) fn root_position_target(&self) -> io::Result<RootPositionTarget> {
@@ -78,12 +169,44 @@ impl Nodes {
             transform::ScaleFlagMode::Authored,
             super::NODE_LIMIT,
         )?;
+        let names = tree
+            .nodes
+            .iter()
+            .map(|n| n.name.unwrap_or_default().to_vec())
+            .collect::<Vec<_>>();
+        let mut index = HashMap::new();
+        for (position, name) in names.iter().enumerate() {
+            let name = &name[..name.len().min(16)];
+            let end = name
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(name.len());
+            index.entry(name[..end].to_vec()).or_insert(position);
+        }
+        let locals = tree
+            .nodes
+            .iter()
+            .map(|node| {
+                Ok(if node.category() == 3 {
+                    ssf::TransformChannels {
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        position: [0.0; 3],
+                        scale: [1.0; 3],
+                    }
+                } else {
+                    transform::created_transform(node.node_type(), node.local_transform()?)
+                })
+            })
+            .collect::<io::Result<Vec<_>>>()?;
         Ok(Some(Self {
-            names: tree
+            names,
+            index,
+            classes: tree
                 .nodes
                 .iter()
-                .map(|n| n.name.unwrap_or_default().to_vec())
+                .map(|node| (node.category(), node.node_type()))
                 .collect(),
+            locals,
             matrices,
             animation: saf
                 .map(|b| map_particles::prepare_animation_bytes(scene, b.to_vec()))
@@ -92,6 +215,7 @@ impl Nodes {
             root,
             root_is_runtime: root.is_some_and(|root| tree.nodes[root].category() == 3),
             under_root,
+            parents: hierarchy.parents.clone(),
         }))
     }
     pub(crate) fn sample(
@@ -104,17 +228,7 @@ impl Nodes {
         objects: &[Frame],
         state: &mut BackgroundPoseState,
     ) -> io::Result<Option<lycoris_engine::dynamics::Matrix>> {
-        let Some(index) = self.names.iter().position(|n| {
-            for i in 0..16 {
-                if n.get(i).copied().unwrap_or(0) != name[i] {
-                    return false;
-                }
-                if name[i] == 0 {
-                    return true;
-                }
-            }
-            true
-        }) else {
+        let Some(index) = self.position(name) else {
             return Ok(None);
         };
         if state.map != Some(map) {

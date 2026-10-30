@@ -32,8 +32,9 @@ pub mod slot {
 }
 
 pub trait VoiceSink {
-    fn play_voice(&mut self, page_voice: u16) -> bool {
-        let _ = page_voice;
+    /// `speaker` is the page's speaker row, when it has one.
+    fn play_voice(&mut self, page_voice: u16, speaker: Option<usize>) -> bool {
+        let _ = (page_voice, speaker);
         false
     }
 
@@ -399,8 +400,15 @@ pub struct TalkRuntime {
     page_index: Option<usize>,
     page: LaidPage,
     revealed: usize,
+    /// A glyph on this page was consumed without drawing (Voices bits 2/3).
+    /// The window draws a prefix of the page, so nothing after it may be
+    /// revealed, spaces included, or later spaces would expose it.
+    hidden_glyph: bool,
     portraits: Vec<PortraitState>,
     name_window: Option<NameWindow>,
+    /// The plate a Voice Only name command replaced, kept until the caller
+    /// has looked for the speaker's bust-up.
+    name_window_before: Option<NameWindow>,
     events: Vec<MessageEvent>,
     diagnostics: Vec<MessageDiagnostic>,
     pending_selection: Option<(usize, u8)>,
@@ -482,8 +490,10 @@ impl TalkRuntime {
             page_index: None,
             page: LaidPage::default(),
             revealed: 0,
+            hidden_glyph: false,
             portraits: Vec::new(),
             name_window: None,
+            name_window_before: None,
             events: Vec::new(),
             diagnostics: Vec::new(),
             pending_selection: None,
@@ -675,6 +685,7 @@ impl TalkRuntime {
         self.page.lines.clear();
         self.page = LaidPage::default();
         self.name_window = None;
+        self.name_window_before = None;
         self.pending_selection = None;
         self.selection_answer = None;
         self.proper_words.clear();
@@ -686,6 +697,7 @@ impl TalkRuntime {
         self.balloon_options.clear();
         self.page_index = None;
         self.revealed = 0;
+        self.hidden_glyph = false;
         self.signal = 0;
         self.wait_timer = 0.0;
         self.wait_flags = 0;
@@ -822,6 +834,13 @@ impl TalkRuntime {
 
     pub fn clear_name_window(&mut self) {
         self.name_window = None;
+    }
+
+    /// USA _CbNameWindow 2F2920: Voice Only with no bust-up for the speaker
+    /// returns before any window message, so the earlier plate stays.
+    pub fn refuse_flipped_name_window(&mut self) -> Option<NameWindow> {
+        self.name_window = self.name_window_before.take();
+        self.name_window
     }
 
     /// The tick publication.
@@ -1255,9 +1274,12 @@ impl TalkRuntime {
         if let Some(word) = token.glyph() {
             self.character_lip(word);
             if self.character_callback_consumes_without_drawing() {
+                self.hidden_glyph = true;
                 return Ok((0, true));
             }
-            self.revealed += 1;
+            if !self.hidden_glyph {
+                self.revealed += 1;
+            }
             return Ok((0, true));
         }
         let (Some(opcode), Some(subcode), Some(dispatch)) =
@@ -1272,7 +1294,9 @@ impl TalkRuntime {
                 return Ok((result::TERMINATE, false));
             }
             (0x01, _) => {
-                self.revealed += 1;
+                if !self.hidden_glyph {
+                    self.revealed += 1;
+                }
                 return Ok((0, true));
             }
             (0x02, 0x20) => {
@@ -1492,14 +1516,26 @@ impl TalkRuntime {
                         }
                         name
                     });
+                // USA 2F28E8: Voices 3, or 2 once this page's voice started
+                // (+0x2B), moves the plate to y 0xB8 on the bust-up's other
+                // side; without a bust-up nothing is sent.
+                let flipped = mode & 3 != 0
+                    && resolved.is_some()
+                    && self.character_callback_consumes_without_drawing();
                 let name = NameWindow {
                     mode,
                     window,
-                    y: token.signed_half(6).unwrap_or(0),
+                    y: if flipped {
+                        0xB8
+                    } else {
+                        token.signed_half(6).unwrap_or(0)
+                    },
                     message: token.half(8).unwrap_or(0),
                     speaker: resolved.map(|(index, _)| index),
                     name: words,
+                    flipped,
                 };
+                self.name_window_before = flipped.then_some(self.name_window).flatten();
                 self.name_window = (mode & 3 != 0 && name.speaker.is_some()).then_some(name);
                 self.events.push(MessageEvent::NameWindow(name));
                 Ok((0, false))
@@ -1562,7 +1598,9 @@ impl TalkRuntime {
                 let Some((_, index, words)) = self.proper_active.as_mut() else {
                     return Ok((0, false));
                 };
-                if !hide_glyph || words[*index] == 1 {
+                if hide_glyph && words[*index] != 1 {
+                    self.hidden_glyph = true;
+                } else if !self.hidden_glyph {
                     self.revealed += 1;
                 }
                 *index += 1;
@@ -1627,7 +1665,7 @@ impl TalkRuntime {
                     i32::from(channel)
                 };
                 if bank == VOICE_BANK {
-                    if voice.play_voice(id) || self.voice_playing {
+                    if voice.play_voice(id, speaker) || self.voice_playing {
                         self.voice_state = 1;
                     }
                 } else {
@@ -1694,6 +1732,7 @@ impl TalkRuntime {
             .position(|spec| spec.offset == token.offset);
         self.page_index = page.or(self.page_index);
         self.revealed = 0;
+        self.hidden_glyph = false;
 
         self.speed &= TEXT_OUT_SPEED_MASK;
         self.budget = i32::try_from(self.speed).unwrap_or(i32::MAX);

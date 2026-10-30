@@ -1582,6 +1582,7 @@ fn startup_sound_transport_batch(
         pcm,
         alternate_sha256: None,
         alternate_pcm: None,
+        speech_pcm: None,
         sounding_se: 1,
         sounding_voice: 1,
         writes: Arc::from([]),

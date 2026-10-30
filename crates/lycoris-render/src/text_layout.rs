@@ -97,6 +97,10 @@ pub struct GlyphQuad {
     pub word: u16,
     /// `_MES_DATA+0x00`, the sprite's vertex colour on the MODULATE 128 scale.
     pub colour: u32,
+    /// `_MES_DATA+0x04` at this glyph, the shadow sprite's vertex colour.
+    pub shadow: u32,
+    /// `_MES_DATA+0x0C` at this glyph.
+    pub font_page: u8,
     pub texture: TextureRef,
     /// The page's drawn-token index, so a caller can key a cache on the reveal.
     pub draw_index: usize,
@@ -149,12 +153,37 @@ pub fn page_quads_in_bank(
             slot,
             word: placed.word,
             colour: placed.colour,
+            shadow: placed.shadow,
+            font_page: placed.font_page,
             texture: TextureRef { key: atlas.key, uv },
             draw_index: placed.draw_index,
         });
     }
     Ok(out)
 }
+
+impl GlyphQuad {
+    /// `PutText`'s shadow sprite for this glyph, when it draws one.
+    ///
+    /// The pass is gated on `[mes+0x04] != 0`, the shadow helper `[mes+0x3C]`
+    /// that `TextOut` creates beside the text's own (USA 0x002B9B18) and
+    /// `[mes+0x0C] != 0` (0x002B96E0-0x002B96FC). Its sprite is the same tile,
+    /// box and blend at `x + 3`, `y + 3` (0x002B9708/0x002B971C), one priority
+    /// behind (`[mes+0x08] + 1`, 0x002B9724-0x002B9730), in `[mes+0x04]`
+    /// (0x002B9734), created just before the glyph's own (0x002B9740).
+    #[must_use]
+    pub fn shadow_rect(&self) -> Option<PlaneRect> {
+        (self.shadow != 0 && self.font_page != 0).then_some(PlaneRect {
+            x: self.rect.x + SHADOW_OFFSET[0],
+            y: self.rect.y + SHADOW_OFFSET[1],
+            ..self.rect
+        })
+    }
+}
+
+/// `PutText`'s shadow sprite offset, `x + 3` and `y + 3` (USA 0x002B9708,
+/// 0x002B971C).
+pub const SHADOW_OFFSET: [i32; 2] = [3, 3];
 
 /// The glyph quads as overlay items, at `priority::DIALOGUE_TEXT`.
 ///

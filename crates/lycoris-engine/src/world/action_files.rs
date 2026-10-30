@@ -306,6 +306,8 @@ impl World {
         }
         let actor = self.actors.get_mut(id).unwrap();
         actor.detach_move_collision_option_classes()?;
+        // CCharacter+5C survives the handler with its +6C bits.
+        actor.retain_root_draw_flags();
         actor.data_attached = false;
         actor.invalidate_model_facts();
         self.object_registration.retire_actor(id);

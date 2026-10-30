@@ -1967,6 +1967,11 @@ pub struct ActorAnimation {
     pub(crate) loaded_sources: [Option<std::sync::Arc<[u8]>>; 8],
     /// Native mode1 bare rows or mode2 constructed controllers and their lifetime.
     pub(crate) precreated_sources: [Option<crate::animation_precreate::PrecreatedSourceTable>; 8],
+    /// CMotionSwitchData+334[slot]: `None` is the null CMotionAtrb pointer
+    /// (constructor 2BBE3C); `Some` is the +8 bit0 MakeMotionAtrb 2BB960 last
+    /// computed, IsAnimOn(slot, -1, 7) on the set data attached then. Neither
+    /// detach nor a pending load clears it; only a kind 1/3 attach rewrites it.
+    pub(crate) motion_attributes: [Option<bool>; 8],
     /// Shared live renderer colour values written by SAF and AutoRate.
     pub colours: Option<crate::animation_colour::ModelColourState>,
     /// Exact selected-model IDOM modifier fields applied by SAF controllers.

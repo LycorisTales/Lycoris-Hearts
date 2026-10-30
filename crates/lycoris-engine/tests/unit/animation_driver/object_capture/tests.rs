@@ -101,6 +101,7 @@ fn object_fields_follow_exact_node_at_write_and_independent_capture() -> io::Res
             target_roll_214: Some(0.2),
             visibility_200: Some(0.1),
             object_260: Some(0.3),
+            ..ObjectFieldValues::default()
         }
     );
     assert_eq!(
@@ -109,6 +110,7 @@ fn object_fields_follow_exact_node_at_write_and_independent_capture() -> io::Res
             target_roll_214: Some(0.5),
             visibility_200: Some(0.4),
             object_260: Some(0.6),
+            ..ObjectFieldValues::default()
         }
     );
     let mut frozen = PoseSnapshot::default();

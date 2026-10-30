@@ -418,34 +418,36 @@ impl World {
                 )
             })?);
         }
-        let runtime = self.battle.runtime.as_ref().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "battle source preparation has no retained runtime",
-            )
-        })?;
+        // A CGame start outside battle (GameMode 1 with no live field row)
+        // has no retained runtime; it prepares only Step0's LoadAlwaysData
+        // orders (384F94).
+        let runtime = self.battle.runtime.as_ref();
         // TimePassing is the authored consumer of window0F (USA file2).
         // Admit its selected model at the host preparation boundary before
         // the source script can create the facade in the next Message stage.
         if self.battle.presentation.countdown.is_some()
-            || runtime
-                .setup()
-                .settings
-                .finish
-                .iter()
-                .any(|condition| condition.code == 4)
+            || runtime.is_some_and(|runtime| {
+                runtime
+                    .setup()
+                    .settings
+                    .finish
+                    .iter()
+                    .any(|condition| condition.code == 4)
+            })
         {
             assets.prepare_battle_character_models(&[(
                 crate::combat::countdown::CHARACTER as u16,
                 crate::combat::countdown::MODEL,
             )])?;
         }
-        let mut numbers: Vec<u16> = runtime
-            .setup()
-            .orders()
-            .iter()
-            .filter_map(|order| u16::try_from(order.character).ok())
-            .collect();
+        let mut numbers: Vec<u16> = runtime.map_or_else(Vec::new, |runtime| {
+            runtime
+                .setup()
+                .orders()
+                .iter()
+                .filter_map(|order| u16::try_from(order.character).ok())
+                .collect()
+        });
         numbers.extend(
             self.battle
                 .sources

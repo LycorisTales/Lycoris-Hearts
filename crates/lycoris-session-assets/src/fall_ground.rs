@@ -10,10 +10,10 @@ use lycoris_engine::{
     world::{
         MapResource,
         fall_ground::{
-            BackgroundPayload, BackgroundWrite, GroundAdmission, GroundBinding, GroundFrame,
+            self, BackgroundPayload, BackgroundWrite, GroundAdmission, GroundBinding, GroundFrame,
             GroundSourceIdentity, NativeHeight, PreparedGroundSource, VacantGroundSource,
         },
-        field_landscape::Runtime,
+        field_landscape::{Group, Runtime},
     },
 };
 use lycoris_formats::rlf;
@@ -284,27 +284,27 @@ impl PreparedGroundSource for Source {
     fn height(&mut self, point: NativeQuad) -> io::Result<NativeHeight> {
         let targets = self.refresh_targets()?;
         let landscape = rlf::parse(&self.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;
-        let point = point.to_f32();
-        let answer = landscape::query_background(
-            Some(&landscape),
-            &mut self.states,
-            landscape::BackgroundQuery {
-                point: [point[0], point[1], point[2]],
-                top_parent_y: None,
-                enabled: true,
-                max_triangles_per_group: LANDSCAPE_QUERY_TRIANGLES,
-            },
-            |index, state| {
-                *state = targets[index];
-                Ok(())
-            },
-        )?;
-        let selection = answer
-            .cache_update
-            .ok_or_else(|| gap("Fall enabled height omitted native selection"))?;
+        if self.states.len() != landscape.groups.len() || targets.len() != self.states.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "background group state count mismatch",
+            ));
+        }
+        // CBackGround::GetHeight 273000 in EE words, so an exponent-255
+        // coordinate gets the console's answer. Each group's refreshed state
+        // is written at its own query edge (2B3908..2B3974).
+        let states = &mut self.states;
+        let (height, payload) =
+            fall_ground::landscape_height(&landscape, point, LANDSCAPE_QUERY_TRIANGLES, |index| {
+                states[index] = targets[index];
+                Ok(Group {
+                    flags: states[index].flags,
+                    origin: states[index].origin,
+                })
+            })?;
         Ok(NativeHeight {
-            height: answer.height,
-            cache_write: BackgroundWrite::Replace(payload(&selection)),
+            height,
+            cache_write: BackgroundWrite::Replace(payload),
             source: Some(self.identity),
         })
     }
@@ -325,22 +325,17 @@ impl PreparedGroundSource for Source {
             .states
             .get(index)
             .ok_or_else(|| gap("Fall retained group index is unavailable"))?;
-        let from = from.to_f32();
-        let to = to.to_f32();
-        let answer = landscape::search_cross_line(
+        // SearchCrossLine 2B3430 in EE words, like the height query.
+        fall_ground::landscape_cross_line(
             record,
             landscape.vertices,
-            *state,
-            [from[0], from[1], from[2]],
-            [to[0], to[1], to[2]],
+            Group {
+                flags: state.flags,
+                origin: state.origin,
+            },
+            from,
+            to,
             LANDSCAPE_EDGES,
-        )?;
-        Ok(
-            answer.map(|segment| lycoris_engine::movement::CrossSegment {
-                a: segment.a,
-                b: segment.b,
-                cross: segment.cross,
-            }),
         )
     }
     fn runtime(&self) -> io::Result<Option<Runtime>> {

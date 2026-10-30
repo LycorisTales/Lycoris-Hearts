@@ -33,7 +33,7 @@ impl SpecialEffectCollection {
     pub(super) fn execute_status(
         &mut self,
         state: &mut PersistentGameState,
-        character: u32,
+        target: (u32, u32),
         id: u32,
         value: u32,
     ) -> io::Result<()> {
@@ -43,10 +43,9 @@ impl SpecialEffectCollection {
                 "P24 status category requires native battle admission",
             ));
         }
-        if character >= 305 {
-            return Err(io::Error::other("P24 external status target is unowned"));
-        }
+        let (character, variant) = target;
         let low = id & 0xfff;
+        // GetTgetQueer 2DFFB0..2E0040 reads 0 for a number >=305 (no record).
         let current = state.people.get(character).map_or(0, |p| p.prefix()[0x54]);
         // USA2E04A4,2E0538..0568: same status and protected5/10 do not replace.
         if u32::from(current) == low || matches!(current, 5 | 10) {
@@ -54,11 +53,11 @@ impl SpecialEffectCollection {
         }
         if current != 0 {
             for category in [0, 0x9000, 0xb000, 0xe000] {
-                self.abort_field_id(state, character, category | u32::from(current))?;
+                self.abort_field_owner_id(state, target, category | u32::from(current))?;
             }
         }
         // Common install tail has a different category list than replacement.
-        self.replace_field_categories(state, character, id)?;
+        self.replace_owner_categories(state, target, id)?;
         let mut effect = SpecialEffectElement {
             id,
             value,
@@ -73,14 +72,15 @@ impl SpecialEffectCollection {
         }
         // runtime[0] is applied+29; runtime[1] is active+28. Field-created
         // records have active0, so native Run returns0 without field expiry.
+        // Init 2E98F0 writes +54 and the penalty only through a field record.
         let index = self
             .owners
             .iter()
-            .position(|o| o.character == character)
+            .position(|o| o.character == character && (character < 305 || o.variant == variant))
             .unwrap_or_else(|| {
                 self.owners.push(CharacterEffects {
                     character,
-                    variant: 0,
+                    variant,
                     elements: Vec::new(),
                 });
                 self.owners.len() - 1

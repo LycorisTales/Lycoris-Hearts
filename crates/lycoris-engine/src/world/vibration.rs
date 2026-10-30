@@ -87,11 +87,95 @@ impl PreparedVibMember {
         }
     }
 }
+/// USA GetVibrationFileDatas2A9A90 for one Command80 number, answered from
+/// the resident DataIndex (disk 5) without I/O.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalVibLookup {
+    /// DataIndex member 8 is the Kods sentinel 0xFFFFFFFF, which
+    /// Rel2AbsKodsAddr3049C0..304A6C keeps (the USA and ReMiX indices).
+    Sentinel,
+    /// GetKodsDataOffset answered -1/-2, so LoadVibrationData returns -1.
+    Miss,
+    /// File 0xB5 at `sector` (2A9AD8..2A9AEC: offset >> 11), `bytes` long.
+    Span { sector: u32, bytes: u32 },
+}
+
+/// USA GetKodsDataOffset304AA0 on the member-8 table at `base`, then the
+/// sector conversion of GetVibrationFileDatas2A9AD8. Native reads the table
+/// unbounded; a read past `index` is refused, not invented.
+pub fn global_vibration_offset(
+    index: &[u8],
+    base: usize,
+    number: u16,
+) -> io::Result<GlobalVibLookup> {
+    // Little-endian field of `width` bytes at `base + offset`.
+    let read = |offset: usize, width: usize| -> io::Result<u32> {
+        let bytes = base
+            .checked_add(offset)
+            .and_then(|start| index.get(start..start.checked_add(width)?))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "vibration Kods read outside the DataIndex",
+                )
+            })?;
+        Ok(bytes
+            .iter()
+            .rev()
+            .fold(0, |value, &byte| (value << 8) | u32::from(byte)))
+    };
+    let word = |offset: usize| read(offset, 4);
+    let half = |offset: usize| read(offset, 2);
+    // 304ABC..304AF4: magic, then the relative-address control bit.
+    if word(0)? != 0x7364_6f4b {
+        return Ok(GlobalVibLookup::Miss);
+    }
+    let control = word(4)?;
+    if control & 0x8000_0000 != 0 {
+        return Ok(GlobalVibLookup::Miss);
+    }
+    // 304B00..304B0C: an unsigned compare against count-1 (wraps for zero).
+    let number = u32::from(number);
+    if number >= (control & 0xffff).wrapping_sub(1) {
+        return Ok(GlobalVibLookup::Miss);
+    }
+    let shift = (control >> 16) & 0xf;
+    let (start, size) = match (control >> 20) & 3 {
+        0 => {
+            let at = 8 + 4 * number as usize;
+            let start = word(at)?;
+            if start == u32::MAX {
+                return Ok(GlobalVibLookup::Miss);
+            }
+            (start, word(at + 4)?.wrapping_sub(start))
+        }
+        1 => {
+            let at = 8 + 2 * number as usize;
+            let start = half(at)?;
+            if start == 0xffff {
+                return Ok(GlobalVibLookup::Miss);
+            }
+            (start, half(at + 2)?.wrapping_sub(start))
+        }
+        // 304B44: other widths leave both outputs zero.
+        _ => (0, 0),
+    };
+    let bytes = size.wrapping_shl(shift);
+    // 304BD8: a zero size answers -2.
+    if bytes == 0 {
+        return Ok(GlobalVibLookup::Miss);
+    }
+    Ok(GlobalVibLookup::Span {
+        sector: start.wrapping_shl(shift) >> 11,
+        bytes,
+    })
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VibrationSources {
     /// CRadiDataCenter+58 CFileObject::GetLoadStatus (raw ushort+18).
-    /// Its constructor2AD620 initializes zero. A positive global load cannot
-    /// publish this state until Command80 has qualified source metadata.
+    /// Its constructor2AD620 initializes zero; only Command80's LoadFile
+    /// (2AA5D8) changes it, and the USA index faults before that call.
     pub global_file_status: u16,
     pub character: std::collections::BTreeMap<
         (crate::character_files::CharacterFileKey, u64),
@@ -176,11 +260,26 @@ impl World {
         let mut candidate = self.vibration.clone();
         let result = match command.opcode {
             0x80 => {
-                let _number = command.word(0)? as u16;
-                Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "USA DataIndex member8 global vibration metadata is sentinel; admitted Command80 source is unqualified",
-                ))
+                // USA Command80 2D9C30 reads lhu word0 for LoadVibrationData2AA500.
+                let number = command.word(0)? as u16;
+                match assets.global_vibration_lookup(number)? {
+                    None => Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Command80 DataIndex member-8 lookup has no datacenter owner",
+                    )),
+                    // GetKodsDataOffset304AB8 loads a word from 0xFFFFFFFF:
+                    // the console takes an address-error exception here.
+                    Some(GlobalVibLookup::Sentinel) => Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "native Command80 dereferences the DataIndex member-8 sentinel 0xFFFFFFFF",
+                    )),
+                    // 2AA52C..2AA534: a lookup miss returns -1 before any load.
+                    Some(GlobalVibLookup::Miss) => Ok(()),
+                    Some(GlobalVibLookup::Span { .. }) => Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Command80 file 0xB5 load has no global file-object owner",
+                    )),
+                }
             }
             0x81 => {
                 let section = command.word(0)? as u16; // Native reads even on unselected-source return.
@@ -242,54 +341,116 @@ impl World {
         let source = match kind {
             1 => {
                 let (character, variant) = if let Some(values) = values {
-                    let (defaults, locals)=values.character_context();
-                    crate::abstraction::character(u32::from(defaults.character), u32::from(defaults.variant),
-                        defaults, locals, |code| self.resolve_inventory_character(code), |code| {
+                    let (defaults, locals) = values.character_context();
+                    crate::abstraction::character(
+                        u32::from(defaults.character),
+                        u32::from(defaults.variant),
+                        defaults,
+                        locals,
+                        |code| self.resolve_inventory_character(code),
+                        |code| {
                             if matches!(code, 9950..=9952) {
-                                self.equipment_reference(code, (defaults.character, defaults.variant))
-                                    .map(|(a,b)| (u32::from(a),u32::from(b)))
+                                self.equipment_reference(
+                                    code,
+                                    (defaults.character, defaults.variant),
+                                )
+                                .map(|(a, b)| (u32::from(a), u32::from(b)))
                             } else {
                                 self.person_attachment_reference(code, defaults.character)
-                                    .map(|(a,b)| (u32::from(a),u32::from(b)))
-                                    .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported,"vibration caller attachment reference unqualified"))
+                                    .map(|(a, b)| (u32::from(a), u32::from(b)))
+                                    .ok_or_else(|| {
+                                        io::Error::new(
+                                            io::ErrorKind::Unsupported,
+                                            "vibration caller attachment reference unqualified",
+                                        )
+                                    })
                             }
-                        })?
+                        },
+                    )?
                 } else {
-                    let (character, variant)=self.slot_defaults;
+                    let (character, variant) = self.slot_defaults;
                     if variant >= 200 || (9953..=9962).contains(&character) {
-                        return Ok((descriptor, QualifiedVibSource::Unsupported("vibration caller requires actual script-local indirection".into())));
+                        return Ok((
+                            descriptor,
+                            QualifiedVibSource::Unsupported(
+                                "vibration caller requires actual script-local indirection".into(),
+                            ),
+                        ));
                     }
-                    (self.resolve_inventory_character(u32::from(character))?,u32::from(variant))
+                    (
+                        self.resolve_inventory_character(u32::from(character))?,
+                        u32::from(variant),
+                    )
                 };
-                descriptor.identity=character as u16; descriptor.variant=variant as u16;
+                descriptor.identity = character as u16;
+                descriptor.variant = variant as u16;
                 // USA Command81 2D9AFC calls _get_act_data283360 in every
                 // scene. Only its person-phase gate requires task2 ready;
                 // battle actions use the same selected archive member3.
-                if self.application.task_readiness(2) == 4 && variant == 0 && self.persons.get(character as u16).is_some_and(|p|
-                    p.list != 0 && (p.phase < 2 || p.flags[1] & 64 != 0)) {
+                if self.application.task_readiness(2) == 4
+                    && variant == 0
+                    && self
+                        .persons
+                        .get(character as u16)
+                        .is_some_and(|p| p.list != 0 && (p.phase < 2 || p.flags[1] & 64 != 0))
+                {
                     QualifiedVibSource::Absent
-                } else if let Some(id)=self.actors.find(character, variant) {
-                    if let Some(binding)=self.action_bindings.get(&id) {
-                        if let Some(incarnation)=self.character_files.incarnation(binding.key) {
-                            self.vibration_sources.character.get(&(binding.key, incarnation))
-                                .map(|member| member.bind(VibSourceOwner::Character {
-                                    character: binding.key.character, kind: binding.key.kind,
-                                    list: binding.key.list, incarnation },3))
-                                .unwrap_or_else(|| QualifiedVibSource::Unsupported("resident action vibration member3 has not been prepared".into()))
-                        } else { QualifiedVibSource::Absent }
-                    } else { QualifiedVibSource::Absent }
-                } else { QualifiedVibSource::Absent }
+                } else if let Some(id) = self.find_character(character, variant) {
+                    if let Some(binding) = self.action_bindings.get(&id) {
+                        if let Some(incarnation) = self.character_files.incarnation(binding.key) {
+                            self.vibration_sources
+                                .character
+                                .get(&(binding.key, incarnation))
+                                .map(|member| {
+                                    member.bind(
+                                        VibSourceOwner::Character {
+                                            character: binding.key.character,
+                                            kind: binding.key.kind,
+                                            list: binding.key.list,
+                                            incarnation,
+                                        },
+                                        3,
+                                    )
+                                })
+                                .unwrap_or_else(|| {
+                                    QualifiedVibSource::Unsupported(
+                                        "resident action vibration member3 has not been prepared"
+                                            .into(),
+                                    )
+                                })
+                        } else {
+                            QualifiedVibSource::Absent
+                        }
+                    } else {
+                        QualifiedVibSource::Absent
+                    }
+                } else {
+                    QualifiedVibSource::Absent
+                }
             }
             2 => {
-                let primary=&self.map.slots.slots()[0];
-                if primary.status==0x2000 || primary.status & 0x40==0 || primary.resource.is_none() {
+                let primary = &self.map.slots.slots()[0];
+                if primary.status == 0x2000
+                    || primary.status & 0x40 == 0
+                    || primary.resource.is_none()
+                {
                     QualifiedVibSource::Absent
-                } else if let Some(owner)=self.map.data_resource() {
+                } else if let Some(owner) = self.map.data_resource() {
+                    // USA Command81 2D9B10..2D9B38 attaches the primary's decoded
+                    // member7 (AttachData_Main 275C50..275CD0). Primary DetachData
+                    // 2754E0..2754F8 stops a kind-2 sequence before StopScript.
                     match assets.prepared_map_vibration(owner.map)? {
-                        Some(PreparedVibMember::Ready { .. })=>QualifiedVibSource::Unsupported(
-                            "positive background vibration source requires native script-aware primary detach cleanup".into()),
-                        Some(member)=>member.bind(VibSourceOwner::Background {map:owner.map,serial:owner.serial},7),
-                        None=>QualifiedVibSource::Unsupported("background vibration root member7 has no retained preparation answer".into()),
+                        Some(member) => member.bind(
+                            VibSourceOwner::Background {
+                                map: owner.map,
+                                serial: owner.serial,
+                            },
+                            7,
+                        ),
+                        None => QualifiedVibSource::Unsupported(
+                            "background vibration root member7 has no retained preparation answer"
+                                .into(),
+                        ),
                     }
                 } else if self.map.data_map().is_none() {
                     QualifiedVibSource::Absent
@@ -298,12 +459,35 @@ impl World {
                 }
             }
             3 => {
-                descriptor.identity=script as u16;
-                self.vibration_sources.scripts.get(&script).map(|s|
-                    s.member.bind(VibSourceOwner::ScriptArchive { script: script as u16, incarnation:s.incarnation },2))
-                    .unwrap_or_else(|| QualifiedVibSource::Unsupported("Command81 kind3 requires the actual retained per-script Kods archive".into()))
+                descriptor.identity = script as u16;
+                self.vibration_sources
+                    .scripts
+                    .get(&script)
+                    .map(|s| {
+                        s.member.bind(
+                            VibSourceOwner::ScriptArchive {
+                                script: script as u16,
+                                incarnation: s.incarnation,
+                            },
+                            2,
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        QualifiedVibSource::Unsupported(
+                            "Command81 kind3 requires the actual retained per-script Kods archive"
+                                .into(),
+                        )
+                    })
             }
-            4 => QualifiedVibSource::Unsupported("USA DataIndex member8 global vibration metadata is sentinel; kind4 readiness is unqualified".into()),
+            // USA Command81 2D9B78..2D9BA4: GetLoadStatus(DataCenter+58) & 0x54
+            // selects DataCenter+6C; without those bits the source is zero, the
+            // no-call path. Only Command80 loads that file object.
+            4 if self.vibration_sources.global_file_status & 0x54 == 0 => {
+                QualifiedVibSource::Absent
+            }
+            4 => QualifiedVibSource::Unsupported(
+                "Command81 kind4 global file bytes have no retained file-object owner".into(),
+            ),
             _ => QualifiedVibSource::Absent,
         };
         Ok((descriptor, source))

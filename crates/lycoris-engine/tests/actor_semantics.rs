@@ -9,7 +9,9 @@ use lycoris_engine::{
         FieldValue, ModellingSelector, NodeName, NodeQuery, RotateTarget, SubMode, Target,
         Unimplemented, WorldMutation, WorldView, execute,
     },
+    head_look::{HeadLookRequest, LookTarget},
     movement::MoveStartSource,
+    person::PersonManager,
     placement::Vector3,
 };
 use std::io;
@@ -52,7 +54,8 @@ fn view<'a>(actors: &'a [ActorView], abstraction: &'a [AbstractionEntry]) -> Wor
         script_characters: None,
         current_character: 0,
         armour_type: None,
-        person_action_present: false,
+        persons: None,
+        battle: false,
     }
 }
 
@@ -185,6 +188,53 @@ fn command_20_creates_and_loads_every_flagged_slot() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn command_20_stores_the_empty_variant_and_yields_to_schedule_lists() -> io::Result<()> {
+    // Raw variant 200 creates from 10; GetEmptyCharaID (USA2D4188) skips the
+    // live 10, and the slot byte (2D4208) stores the 11 it picked.
+    let live = [actor(3, 11, 10)];
+    let mutation = run(0x20, 0x01, &[0x00C8_000B, 0], &live)?;
+    assert_eq!(
+        first_call(&mutation)?,
+        Call::CreateCharacter {
+            number: 11,
+            variant: 11,
+            mask: 0xFF,
+        }
+    );
+    let writes: Vec<_> = mutation.writes().collect();
+    assert_eq!(writes[0].target, Target::ScriptSlot);
+    assert_eq!(writes[0].offset, 0x5B);
+    assert_eq!(writes[0].value, FieldValue::U8(11));
+
+    // USA2D434C..2D4418: outside battle a scheduled person loads neither its
+    // action nor its animation sets, and no SetError is raised.
+    let mut persons = PersonManager::default();
+    persons.people[11].list = 4;
+    let operands = [0x0000_000B, 0x6, 0x11, 0x1402];
+    let world = WorldView {
+        persons: Some(&persons),
+        ..view(&[], &[])
+    };
+    let mutation = execute(&args(0x20, 0x01, &operands), &world).map_err(io::Error::from)?;
+    assert!(mutation.failure().is_none());
+    assert!(!mutation.calls().any(|call| matches!(
+        call,
+        Call::LoadActionData { .. } | Call::LoadAnimationData { .. }
+    )));
+    let world = WorldView {
+        battle: true,
+        ..world
+    };
+    let mutation = execute(&args(0x20, 0x01, &operands), &world).map_err(io::Error::from)?;
+    assert!(
+        mutation
+            .calls()
+            .any(|call| matches!(call, Call::LoadActionData { .. }))
+    );
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // 0x21 — delete / detach
 // ---------------------------------------------------------------------------
@@ -274,6 +324,10 @@ fn command_23_sub_flags_select_the_animdat_copies() -> io::Result<()> {
         return Err(io::Error::other("expected a switch"));
     };
     assert!(!copies.object_name);
+
+    // USA2D3C0C: selector 0 takes the Ez arm whatever argument bits 6-7 say.
+    let mutation = run(0x23, 0x40, &[0x0000_0001, 0x0000_0005], &live)?;
+    assert!(matches!(first_call(&mutation)?, Call::Animation { .. }));
     Ok(())
 }
 
@@ -316,20 +370,32 @@ fn command_26_attaches_to_a_bone_and_overrides_collision() -> io::Result<()> {
         return Err(io::Error::other("expected an inline name"));
     };
     assert_eq!(&bytes[..4], b"HEAD");
+    // USA2D3708: the override is keyed on the parent the attach leaves, so
+    // it follows every attach of a child with a collision record.
     assert_eq!(
         calls[1],
-        Call::SetCollisionAttribute {
+        Call::ParentCollisionOverride {
             actor: target(3, 7, 0),
-            attribute: 223,
+            attached: true,
         }
     );
-    // The restore runs before the attach and the override after it.
+    // The restore of an earlier override runs before the attach.
     let writes: Vec<_> = mutation.writes().collect();
+    assert_eq!(writes.len(), 2);
     assert_eq!(writes[0].target, Target::Collision(target(3, 7, 0)));
     assert_eq!(writes[0].offset, 0x04);
     assert_eq!(writes[0].value, FieldValue::U32(0));
     assert_eq!(writes[1].value, FieldValue::Bit { bit: 2, set: false });
-    assert_eq!(writes[3].value, FieldValue::Bit { bit: 2, set: true });
+
+    // A first attach (no override yet) still asks for it.
+    live[0].collision_override = false;
+    live[0].parent_node = false;
+    let mutation = run(0x26, argument, &operands, &live)?;
+    assert_eq!(mutation.writes().count(), 0);
+    assert!(matches!(
+        nth_call(&mutation, 1)?,
+        Call::ParentCollisionOverride { attached: true, .. }
+    ));
 
     let same = [0x0000_0007, 0x0000_0007];
     let mutation = run(0x26, 0x03, &same, &live)?;
@@ -337,6 +403,39 @@ fn command_26_attaches_to_a_bone_and_overrides_collision() -> io::Result<()> {
         .failure()
         .ok_or_else(|| io::Error::other("expected a error"))?;
     assert_eq!(failure.line, 582);
+    Ok(())
+}
+
+#[test]
+fn command_27_follows_the_parent_character_pointer() -> io::Result<()> {
+    // USA2D336C: a background parent leaves chr+0x34 null, so even flags 6
+    // take the CBackGround arm; the collision restore follows either arm.
+    let mut live = one();
+    live[0].parent = true;
+    let mutation = run(0x27, 0xC0, &[], &live)?;
+    assert_eq!(
+        first_call(&mutation)?,
+        Call::DetachBackgroundParent {
+            actor: target(3, 7, 0),
+            flags: 0,
+        }
+    );
+    assert_eq!(
+        nth_call(&mutation, 1)?,
+        Call::ParentCollisionOverride {
+            actor: target(3, 7, 0),
+            attached: false,
+        }
+    );
+    live[0].parent_node = true;
+    let mutation = run(0x27, 0xC0, &[], &live)?;
+    assert_eq!(
+        first_call(&mutation)?,
+        Call::DetachParent {
+            actor: target(3, 7, 0),
+            flags: 6,
+        }
+    );
     Ok(())
 }
 
@@ -402,6 +501,52 @@ fn command_2d_rotate_operation_zero_sets_a_vector_target() -> io::Result<()> {
         return Err(io::Error::other("expected a vector target"));
     };
     assert_eq!(value.as_array(), [1.0, 2.0, 3.0]);
+    Ok(())
+}
+
+#[test]
+fn command_2d_option_passes_the_node_and_tests_the_class_first() -> io::Result<()> {
+    let mut live = [actor(3, 7, 0), actor(4, 9, 0)];
+    // frames 10, control bit 11, option arm, mode 1; argument: inline name
+    // (selector 1) and a second character word with a nonzero top byte.
+    let control = 0x000A_0A01;
+    let operands = [control, 0x4441_4548, 0, 0, 0, 0x0100_0009];
+    let mutation = run(0x2d, 0x06, &operands, &live)?;
+    let calls: Vec<Call> = mutation.calls().cloned().collect();
+    assert!(matches!(
+        calls[0],
+        Call::SetCharacterAttribute {
+            index: 3,
+            value: 1,
+            ..
+        }
+    ));
+    let Call::HeadLook { command, .. } = &calls[1] else {
+        return Err(io::Error::other("expected a head look"));
+    };
+    let HeadLookRequest::Capture {
+        target:
+            LookTarget::Character {
+                character,
+                variant,
+                name,
+                offset,
+            },
+        ..
+    } = &command.request
+    else {
+        return Err(io::Error::other("expected a character capture"));
+    };
+    // USA2D20B4 keeps `word >> 16` unmasked; 2D2100 passes the name through;
+    // 2D2114 reads bit 11 of the argument byte, never of the control word.
+    assert_eq!((*character, *variant), (9, 0x100));
+    assert_eq!(*name, Some(*b"HEAD\0\0\0\0\0\0\0\0\0\0\0\0"));
+    assert!(!offset.local);
+
+    // USA2D1F30..2D1F60: no Option class, no attribute-3 write.
+    live[0].option_class = false;
+    let mutation = run(0x2d, 0x06, &operands, &live)?;
+    assert_eq!(mutation.calls().count(), 0);
     Ok(())
 }
 
@@ -516,10 +661,12 @@ fn command_31_streams_the_attribute_block() -> io::Result<()> {
         },
     ];
     assert_eq!(setup.writes, expected);
-    // The record is paired with the `Unimplemented` that names the callee.
-    let open = first_open(&mutation)?;
-    assert_eq!(open.opcode, 0x31);
-    assert_eq!(open.mode, SubMode::Whole);
+    // Every flag form reaches the RCAD owner (USA2D0EC8..2D1244).
+    let Call::AttributeSetup { request } = first_call(&mutation)? else {
+        return Err(io::Error::other("expected an attribute setup call"));
+    };
+    assert_eq!(request, setup);
+    assert!(mutation.unimplemented().next().is_none());
 
     // A zero flags word consumes nothing beyond itself.
     let mutation = run(0x31, 0x00, &[0], &live)?;
@@ -811,6 +958,26 @@ fn command_37_creates_a_tail_object() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn command_37_mosaic_reaches_its_owner_and_a_zero_level_is_one() -> io::Result<()> {
+    // id 0x42, family 2, sub 1; level byte 0 (USA2CF51C takes it as 1).
+    let mutation = run(0x37, 0x00, &[0x0102_0042, 0, 0], &one())?;
+    assert!(mutation.failure().is_none());
+    assert!(mutation.unimplemented().next().is_none());
+    let Call::ChrEffect { actions, .. } = first_call(&mutation)? else {
+        return Err(io::Error::other("mosaic did not reach its World owner"));
+    };
+    assert_eq!(
+        actions[0],
+        ChrEffect::CreateMosaic {
+            id: 0x42,
+            name: NodeName::None,
+            level: 0,
+        }
+    );
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // 0x38 / 0x39 / 0x3b
 // ---------------------------------------------------------------------------
@@ -966,4 +1133,22 @@ fn equipment_reference_failures_propagate_only_at_character_operands() -> io::Re
         })
     ));
     Ok(())
+}
+
+/// GetCharacterClass2 (USA 280EF0) runs 2A88F0 again on a number of 9900 or
+/// more: 9900 is the current character, 9901..9911 their rows, and 9912 stays
+/// literal.
+#[test]
+fn find_resolves_surviving_common_codes_again() {
+    let live = [actor(0, 5, 0), actor(1, 12, 0)];
+    let rows = [AbstractionEntry {
+        code: 9907,
+        number: 12,
+        variant: 0,
+    }];
+    let mut world = view(&live, &rows);
+    world.current_character = 5;
+    assert_eq!(world.find(9900, 0).map(|found| found.index), Some(0));
+    assert_eq!(world.find(9907, 0).map(|found| found.index), Some(1));
+    assert_eq!(world.find(9912, 0), None);
 }

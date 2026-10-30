@@ -129,6 +129,7 @@ fn unselected_lod_members_hide_and_no_camera_hides_every_level() {
         node_index: 1,
         parent: Some(0),
         name: None,
+        class: (0, 1),
         object_flags: 0,
         world: Some(world(
             [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],

@@ -166,6 +166,12 @@ pub struct AudioSettings {
     /// Listener volume applied after conversion, `0.0..=1.0`. Exactly 1.0 is
     /// the unscaled path and is bit-identical to no volume control at all.
     pub volume: f32,
+    /// Bus volumes the timeline applies while it sums the event mix,
+    /// `0.0..=1.0` each: BGM, sound effects and speech. All at 1.0 is the
+    /// unscaled sum. Movies take the master volume only.
+    pub music_volume: f32,
+    pub effects_volume: f32,
+    pub voice_volume: f32,
     pub device: Option<String>,
     /// The dual-language recording mode's **second** voice asset source: the
     /// other release, as an extracted folder or an ISO. Only kind-3 dialogue
@@ -190,6 +196,10 @@ pub struct AudioSettings {
     /// User-supplied other-language source, revalidated when it is opened.
     pub alternate_voice_source: Option<PathBuf>,
     pub output_mode: crate::audio_lane::AudioOutputMode,
+    /// Speaker Settings, the game's cut Dolby setup: degrees as
+    /// Calc3DVolume measures them (atan2(z, x)) for front right, front left,
+    /// rear left and rear right. The defaults are SetDefaultSpeakerAngle's.
+    pub speaker_angles: [u16; 4],
 }
 
 impl Default for AudioSettings {
@@ -198,6 +208,9 @@ impl Default for AudioSettings {
             enabled: true,
             mute: false,
             volume: 1.0,
+            music_volume: 1.0,
+            effects_volume: 1.0,
+            voice_volume: 1.0,
             device: None,
             voice_source_2: None,
             device_2: None,
@@ -205,11 +218,22 @@ impl Default for AudioSettings {
             primary_language: None,
             alternate_voice_source: None,
             output_mode: crate::audio_lane::AudioOutputMode::Stereo,
+            speaker_angles: DEFAULT_SPEAKER_DEGREES,
         }
     }
 }
 
+/// CSoundManager::SetDefaultSpeakerAngle USA12DE10: 45, 135, 220, 320.
+pub const DEFAULT_SPEAKER_DEGREES: [u16; 4] = [45, 135, 220, 320];
+
 impl AudioSettings {
+    /// The config+854 angles. Whole degrees convert to the retail defaults'
+    /// exact bits (0x3F490FDB, ...).
+    pub fn speaker_radians(&self) -> [f32; 4] {
+        self.speaker_angles
+            .map(|degrees| f64::from(degrees).to_radians() as f32)
+    }
+
     /// The label the output-device chooser shows for the current setting.
     ///
     /// The host default's name is resolved once per process: the chooser is
@@ -292,6 +316,145 @@ impl DepthOfFieldSetting {
     }
 }
 
+/// Edge smoothing for the live 3-D picture. The MSAA modes set the offscreen
+/// picture's sample count, capped to what the GPU supports; FXAA filters the
+/// finished picture on the host, never the game's own frame-blend history.
+/// Read once at startup, so a change applies at the next launch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AntiAliasing {
+    Off,
+    Fxaa,
+    Msaa2,
+    #[default]
+    Msaa4,
+    Msaa8,
+}
+
+impl AntiAliasing {
+    /// Every choice the settings UI offers, in menu order.
+    pub const ALL: [Self; 5] = [Self::Off, Self::Fxaa, Self::Msaa2, Self::Msaa4, Self::Msaa8];
+
+    #[must_use]
+    pub const fn samples(self) -> u32 {
+        match self {
+            Self::Off | Self::Fxaa => 1,
+            Self::Msaa2 => 2,
+            Self::Msaa4 => 4,
+            Self::Msaa8 => 8,
+        }
+    }
+
+    #[must_use]
+    pub const fn fxaa(self) -> bool {
+        matches!(self, Self::Fxaa)
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Fxaa => "FXAA",
+            Self::Msaa2 => "MSAA 2x",
+            Self::Msaa4 => "MSAA 4x",
+            Self::Msaa8 => "MSAA 8x",
+        }
+    }
+
+    #[must_use]
+    pub const fn setting(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fxaa => "fxaa",
+            Self::Msaa2 => "2x",
+            Self::Msaa4 => "4x",
+            Self::Msaa8 => "8x",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" | "1" | "none" => Some(Self::Off),
+            "fxaa" => Some(Self::Fxaa),
+            "2x" | "2" => Some(Self::Msaa2),
+            "4x" | "4" => Some(Self::Msaa4),
+            "8x" | "8" => Some(Self::Msaa8),
+            _ => None,
+        }
+    }
+}
+
+/// Size of the live 3-D picture. `Ps2` draws the console's own 576x416
+/// buffer and its native copy to 640x448, as the PS2 does; the others render
+/// the PC picture at that 16:9 size and the window scales it. Read once at
+/// startup, so a change applies at the next launch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Resolution {
+    Ps2,
+    #[default]
+    Hd720,
+    Hd1080,
+    Qhd1440,
+    Uhd2160,
+}
+
+impl Resolution {
+    /// Every choice the settings UI offers, in menu order.
+    pub const ALL: [Self; 5] = [
+        Self::Ps2,
+        Self::Hd720,
+        Self::Hd1080,
+        Self::Qhd1440,
+        Self::Uhd2160,
+    ];
+
+    /// The PC picture's size; `None` is the console's own draw target.
+    #[must_use]
+    pub const fn size(self) -> Option<[u32; 2]> {
+        match self {
+            Self::Ps2 => None,
+            Self::Hd720 => Some([1280, 720]),
+            Self::Hd1080 => Some([1920, 1080]),
+            Self::Qhd1440 => Some([2560, 1440]),
+            Self::Uhd2160 => Some([3840, 2160]),
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ps2 => "PS2 (Native)",
+            Self::Hd720 => "720p",
+            Self::Hd1080 => "1080p",
+            Self::Qhd1440 => "1440p",
+            Self::Uhd2160 => "4K",
+        }
+    }
+
+    #[must_use]
+    pub const fn setting(self) -> &'static str {
+        match self {
+            Self::Ps2 => "ps2",
+            Self::Hd720 => "720p",
+            Self::Hd1080 => "1080p",
+            Self::Qhd1440 => "1440p",
+            Self::Uhd2160 => "4k",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "ps2" | "native" => Some(Self::Ps2),
+            "720p" | "720" => Some(Self::Hd720),
+            "1080p" | "1080" => Some(Self::Hd1080),
+            "1440p" | "1440" => Some(Self::Qhd1440),
+            "4k" | "2160p" | "2160" => Some(Self::Uhd2160),
+            _ => None,
+        }
+    }
+}
+
 /// Settings persisted beside the recent-source list.
 ///
 /// [`Default`] is written out rather than derived because two rows default to
@@ -307,6 +470,13 @@ pub struct AppSettings {
     pub texture_filtering: crate::materials::TextureFiltering,
 
     pub depth_of_field: DepthOfFieldSetting,
+    /// Draw the event letterbox (obi) bands over the picture.
+    pub black_bars: bool,
+    /// MSAA samples for the game window; lower is lighter on older GPUs.
+    /// Applies at the next launch.
+    pub anti_aliasing: AntiAliasing,
+    /// The live picture's size, PS2 native up to 4K; applies at the next launch.
+    pub resolution: Resolution,
     /// Start an event that a map's own trigger launches **on that map**.
     ///
     /// 124 shipped events load no map: a map script launches them, and on the
@@ -316,8 +486,6 @@ pub struct AppSettings {
     /// the console does; off starts the event cold with no map, which is what
     /// the viewer did before.
     pub preload_trigger_map: bool,
-    /// Opt in to continued playback through known unsupported behavior.
-    pub accuracy_preview: bool,
     /// Which raster the RMF message text is drawn from, which cut of the
     /// family, and optionally the file to read it from. `GameGlyphs` — disc
     /// file 26's own tiles — is the default and the console's picture.
@@ -338,8 +506,10 @@ impl PartialEq for AppSettings {
             && self.texture_filter == other.texture_filter
             && self.texture_filtering == other.texture_filtering
             && self.depth_of_field == other.depth_of_field
+            && self.black_bars == other.black_bars
+            && self.anti_aliasing == other.anti_aliasing
+            && self.resolution == other.resolution
             && self.preload_trigger_map == other.preload_trigger_map
-            && self.accuracy_preview == other.accuracy_preview
             && self.message_font.mode == other.message_font.mode
             && self.message_font.cut == other.message_font.cut
             && self.message_font.cell_scale == other.message_font.cell_scale
@@ -355,8 +525,10 @@ impl Default for AppSettings {
             texture_filter: crate::materials::TextureFilter::default(),
             texture_filtering: crate::materials::TextureFiltering::default(),
             depth_of_field: DepthOfFieldSetting::default(),
+            black_bars: true,
+            anti_aliasing: AntiAliasing::default(),
+            resolution: Resolution::default(),
             preload_trigger_map: true,
-            accuracy_preview: false,
             message_font: crate::live_message::MessageFontRequest::default(),
             file: None,
             baseline: None,
@@ -380,8 +552,10 @@ impl AppSettings {
                 texture_filter: crate::materials::TextureFilter::default(),
                 texture_filtering: crate::materials::TextureFiltering::default(),
                 depth_of_field: DepthOfFieldSetting::default(),
+                black_bars: true,
+                anti_aliasing: AntiAliasing::default(),
+                resolution: Resolution::default(),
                 preload_trigger_map: true,
-                accuracy_preview: false,
                 message_font: crate::live_message::MessageFontRequest::default(),
                 file: None,
                 baseline: None,
@@ -396,8 +570,10 @@ impl AppSettings {
             texture_filter: crate::materials::TextureFilter::default(),
             texture_filtering: crate::materials::TextureFiltering::default(),
             depth_of_field: DepthOfFieldSetting::default(),
+            black_bars: true,
+            anti_aliasing: AntiAliasing::default(),
+            resolution: Resolution::default(),
             preload_trigger_map: true,
-            accuracy_preview: false,
             message_font: crate::live_message::MessageFontRequest::default(),
             status: format!("settings: {}", file.display()),
             file: Some(file.clone()),
@@ -415,8 +591,10 @@ impl AppSettings {
                 result.texture_filter = settings.texture_filter;
                 result.texture_filtering = settings.texture_filtering;
                 result.depth_of_field = settings.depth_of_field;
+                result.black_bars = settings.black_bars;
+                result.anti_aliasing = settings.anti_aliasing;
+                result.resolution = settings.resolution;
                 result.preload_trigger_map = settings.preload_trigger_map;
-                result.accuracy_preview = settings.accuracy_preview;
                 result.message_font = settings.message_font;
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -526,6 +704,13 @@ impl AppSettings {
         writeln!(handle, "audio_enabled = {}", self.audio.enabled)?;
         writeln!(handle, "audio_mute = {}", self.audio.mute)?;
         writeln!(handle, "audio_volume = {}", self.audio.volume)?;
+        writeln!(handle, "audio_music_volume = {}", self.audio.music_volume)?;
+        writeln!(
+            handle,
+            "audio_effects_volume = {}",
+            self.audio.effects_volume
+        )?;
+        writeln!(handle, "audio_voice_volume = {}", self.audio.voice_volume)?;
         writeln!(handle, "dialogue_mode = {}", self.dialogue_mode.key())?;
         writeln!(
             handle,
@@ -554,6 +739,14 @@ impl AppSettings {
         )?;
         writeln!(
             handle,
+            "audio_speaker_angles = {}",
+            self.audio
+                .speaker_angles
+                .map(|degrees| degrees.to_string())
+                .join(",")
+        )?;
+        writeln!(
+            handle,
             "audio_primary_language = {}",
             self.audio
                 .primary_language
@@ -571,9 +764,11 @@ impl AppSettings {
         writeln!(handle, "depth_of_field = {}", self.depth_of_field.setting())?;
         writeln!(
             handle,
-            "accuracy_preview = {}",
-            if self.accuracy_preview { "on" } else { "off" }
+            "black_bars = {}",
+            if self.black_bars { "show" } else { "hide" }
         )?;
+        writeln!(handle, "anti_aliasing = {}", self.anti_aliasing.setting())?;
+        writeln!(handle, "resolution = {}", self.resolution.setting())?;
         writeln!(
             handle,
             "preload_trigger_map = {}",
@@ -613,8 +808,10 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
     let mut texture_filter = crate::materials::TextureFilter::default();
     let mut texture_filtering = crate::materials::TextureFiltering::default();
     let mut depth_of_field = DepthOfFieldSetting::default();
+    let mut black_bars = true;
+    let mut anti_aliasing = AntiAliasing::default();
+    let mut resolution = Resolution::default();
     let mut preload_trigger_map = true;
-    let mut accuracy_preview = false;
     let mut message_font = crate::live_message::MessageFontRequest::default();
     for line in text.lines() {
         let line = line.trim();
@@ -665,17 +862,35 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
                     audio.output_mode = mode;
                 }
             }
+            "audio_speaker_angles" => {
+                let parsed: Vec<u16> = value
+                    .split(',')
+                    .filter_map(|part| part.trim().parse().ok())
+                    .filter(|degrees| *degrees < 360)
+                    .collect();
+                if let Ok(angles) = <[u16; 4]>::try_from(parsed) {
+                    audio.speaker_angles = angles;
+                }
+            }
             "audio_primary_language" => {
                 audio.primary_language = crate::audio_language::AudioLanguage::parse(value);
             }
             "audio_alternate_voice_source" => {
                 audio.alternate_voice_source = (!value.is_empty()).then(|| PathBuf::from(value));
             }
-            "audio_volume" => {
+            "audio_volume"
+            | "audio_music_volume"
+            | "audio_effects_volume"
+            | "audio_voice_volume" => {
                 if let Ok(parsed) = value.parse::<f32>()
                     && parsed.is_finite()
                 {
-                    audio.volume = parsed.clamp(0.0, 1.0);
+                    *match key {
+                        "audio_music_volume" => &mut audio.music_volume,
+                        "audio_effects_volume" => &mut audio.effects_volume,
+                        "audio_voice_volume" => &mut audio.voice_volume,
+                        _ => &mut audio.volume,
+                    } = parsed.clamp(0.0, 1.0);
                 }
             }
             "texture_filter" => {
@@ -693,11 +908,21 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
                     depth_of_field = parsed;
                 }
             }
-            "accuracy_preview" => match value {
-                "on" | "true" | "1" => accuracy_preview = true,
-                "off" | "false" | "0" => accuracy_preview = false,
+            "black_bars" => match value.trim().to_ascii_lowercase().as_str() {
+                "show" | "on" => black_bars = true,
+                "hide" | "off" => black_bars = false,
                 _ => {}
             },
+            "resolution" => {
+                if let Some(parsed) = Resolution::parse(value) {
+                    resolution = parsed;
+                }
+            }
+            "anti_aliasing" => {
+                if let Some(parsed) = AntiAliasing::parse(value) {
+                    anti_aliasing = parsed;
+                }
+            }
             "preload_trigger_map" => match value {
                 "on" | "true" | "1" => preload_trigger_map = true,
                 "off" | "false" | "0" => preload_trigger_map = false,
@@ -725,7 +950,9 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
             // (`movie_decoder`, `movie_decoder_path_name`,
             // `movie_decoder_executable`) and the old SAC table overrides
             // (`audio_table_0`, `audio_table_1`, `audio_table_2`; the tables
-            // are now built in), are ignored and not written back.
+            // are now built in) and the old `accuracy_preview` switch (the
+            // game now always keeps playing past unimplemented behavior), are
+            // ignored and not written back.
             _ => {}
         }
     }
@@ -735,8 +962,10 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
         texture_filter,
         texture_filtering,
         depth_of_field,
+        black_bars,
+        anti_aliasing,
+        resolution,
         preload_trigger_map,
-        accuracy_preview,
         message_font,
         file: None,
         baseline: None,

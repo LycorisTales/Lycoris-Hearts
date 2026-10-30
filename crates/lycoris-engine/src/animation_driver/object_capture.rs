@@ -10,6 +10,18 @@ pub struct ObjectFieldValues {
     pub target_roll_214: Option<f32>,
     pub visibility_200: Option<f32>,
     pub object_260: Option<f32>,
+    /// `+0x6C` bit 0x20: SetVisibility 1CE870 keeps bit 0x40 (`< 0.5`).
+    /// CreateTree sets it from SSF attribute 8 (23B218 / 23B690 / 23C064 /
+    /// 23C208); PlayVisibilityAnimOne 26EAF4 / 26EB44 sets it for good.
+    pub visibility_gate_6c: Option<bool>,
+    /// `+0x20C` bit 0x200: SetVisibility multiplies by the parent's
+    /// GetInheritVisibility 1CE910. SetStandardParameter 2328F4 copies it
+    /// from SSF +0x14; PlayVisibilityAnimOne's immediate arm (26EB28) clears it.
+    pub inherit_visibility_20c: Option<bool>,
+    /// `+0x6C` bit 0x40 as CSsfHandler2::SetVisibility 312B04 / 312838 last
+    /// forced it (GetInheritVisibility < 0.5) without the gate. Run 219160
+    /// recomputes it only while bit 0x20 is set; CreateTree leaves it clear.
+    pub hidden_6c_40: Option<bool>,
 }
 
 impl ObjectFieldValues {
@@ -51,7 +63,7 @@ impl ObjectFieldLayout {
         for tree_segment in segments.iter().filter(|segment| segment.magic == *b"FSS\0") {
             let tree = ssf::parse(tree_segment, 65_536, 65_536)?;
             for (index, node) in tree.nodes.iter().enumerate() {
-                let values = match (node.category(), node.node_type()) {
+                let mut values = match (node.category(), node.node_type()) {
                     (3, 0) => ObjectFieldValues {
                         visibility_200: Some(1.0),
                         ..ObjectFieldValues::default()
@@ -72,6 +84,7 @@ impl ObjectFieldLayout {
                             visibility_200: Some(1.0),
                             target_roll_214: Some(0.0),
                             object_260: None,
+                            ..ObjectFieldValues::default()
                         };
                         if let Some(segment_index) = node.referenced_segment(&segments)?
                             && segments[segment_index].magic == *b"RMAC"
@@ -94,8 +107,27 @@ impl ObjectFieldLayout {
                         }
                         fields
                     }
-                    _ => continue,
+                    _ => ObjectFieldValues::default(),
                 };
+                let word = |offset: usize| {
+                    u32::from_le_bytes([
+                        node.data[offset],
+                        node.data[offset + 1],
+                        node.data[offset + 2],
+                        node.data[offset + 3],
+                    ])
+                };
+                // CreateTree's type 1/8/9/6/10 branches OR 0x20 into +0x6C
+                // for SSF+0x1C bit 3 (23B218, 23B690, 23C064, 23C208).
+                values.visibility_gate_6c = Some(
+                    matches!(node.category(), 0 | 2)
+                        && matches!(node.node_type(), 1 | 6 | 8 | 9 | 10)
+                        && word(0x1c) & 8 != 0,
+                );
+                // Category 3 stores +0x20C = 0 (23A95C); the others take SSF
+                // +0x14 through SetStandardParameter (2328EC..2328F4).
+                values.inherit_visibility_20c =
+                    Some(node.category() != 3 && word(0x14) & 0x200 != 0);
                 seeds.try_reserve(1).map_err(io::Error::other)?;
                 seeds.push(ObjectFieldSeed {
                     object: ColourObjectId {
@@ -136,6 +168,12 @@ impl PoseSnapshot {
             }
             if fields.object_260.is_none() {
                 fields.object_260 = seed.values.object_260;
+            }
+            if fields.visibility_gate_6c.is_none() {
+                fields.visibility_gate_6c = seed.values.visibility_gate_6c;
+            }
+            if fields.inherit_visibility_20c.is_none() {
+                fields.inherit_visibility_20c = seed.values.inherit_visibility_20c;
             }
         }
         Ok(())
@@ -192,6 +230,40 @@ impl PoseSnapshot {
             .ok_or_else(|| io::Error::other("visibility node outside object fields"))?;
         fields.visibility_200 = Some(value);
         Ok(())
+    }
+
+    /// CSsfHandler2::SetVisibility 3128E0's per-object store: SetVisibility
+    /// 1CE870 writes `+0x200`, then bit 0x40 is forced from the inherited
+    /// value whatever the gate (312AE4..312B20, 312818..312850).
+    pub fn force_visibility_for_node(
+        &mut self,
+        model: &ModelColourState,
+        node: u32,
+        value: f32,
+        hidden: bool,
+    ) -> io::Result<()> {
+        self.write_visibility_for_node(model, node, value)?;
+        let index = usize::try_from(node)
+            .map_err(|_| io::Error::other("visibility node ordinal outside model"))?;
+        self.object_fields
+            .get_mut(index)
+            .ok_or_else(|| io::Error::other("visibility node outside object fields"))?
+            .hidden_6c_40 = Some(hidden);
+        Ok(())
+    }
+
+    /// CAutoRateManager::PlayVisibilityAnimOne 26E8D0 on an object it
+    /// started: `+6C |= 0x20` (26EAF4 / 26EB44), and the immediate arm also
+    /// clears `+0x20C` bit 0x200 (26EB28..26EB3C).
+    pub fn mark_visibility_animation(&mut self, node: usize, immediate: bool) -> bool {
+        let Some(fields) = self.object_fields.get_mut(node) else {
+            return false;
+        };
+        fields.visibility_gate_6c = Some(true);
+        if immediate {
+            fields.inherit_visibility_20c = Some(false);
+        }
+        true
     }
 
     pub fn apply_object_writes(
@@ -330,6 +402,17 @@ impl PoseSnapshot {
                 if let Some(value) = value {
                     fold(value.to_bits());
                 }
+            }
+            // The +6C/+20C visibility bits only once a writer has run.
+            if fields.visibility_gate_6c.is_some() || fields.inherit_visibility_20c.is_some() {
+                fold(0x6c20_020c);
+                for flag in [fields.visibility_gate_6c, fields.inherit_visibility_20c] {
+                    fold(flag.map_or(2, u32::from));
+                }
+            }
+            // The forced bit 0x40, once CSsfHandler2::SetVisibility wrote it.
+            if let Some(hidden) = fields.hidden_6c_40 {
+                fold(0x6c40_0000 | u32::from(hidden));
             }
         }
     }

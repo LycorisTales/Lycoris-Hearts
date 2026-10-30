@@ -140,6 +140,16 @@ pub struct BackgroundEnvironment {
     manager_owned: bool,
     source: Option<MapResource>,
     animation: Option<AmbientAnimation>,
+    /// This Run's BackGroundProcess rewrote +0x310..+0x318 from +0x1460
+    /// (2726D0..272738: an AmbientColor controller or the +0x1518
+    /// animation), which retail does after the camera SAF stores.
+    day_written: bool,
+    /// gpLightManager +0x370/+0x380, the hemisphere colours, as SetValue
+    /// types 332-335 stored them (228F10, 228FF0) over what CreateTree's
+    /// hemisphere node installed (23E01C/23E02C); CalcHemisphereCoefficient
+    /// 1E4840 derives +0x390..+0x3A8 from both. `None` leaves the tree's.
+    pub hemisphere_370: Option<[u32; 3]>,
+    pub hemisphere_380: Option<[u32; 3]>,
 }
 impl Default for BackgroundEnvironment {
     fn default() -> Self {
@@ -154,6 +164,9 @@ impl Default for BackgroundEnvironment {
             manager_owned: false,
             source: None,
             animation: None,
+            day_written: false,
+            hemisphere_370: None,
+            hemisphere_380: None,
         }
     }
 }
@@ -195,6 +208,9 @@ impl BackgroundEnvironment {
             // Both CreateTree arms copy +310 at275980/275F88. The already
             // attached arm275EE0->276070 performs neither operation.
             self.raw_1460 = self.manager_310;
+            // A new tree's CreateTree installs its hemisphere (23E01C).
+            self.hemisphere_370 = None;
+            self.hemisphere_380 = None;
         }
         // Attach copies a known manager quad before any SAF writer runs.
         // Existing-tree attachment performs no ambient write at all.
@@ -224,7 +240,48 @@ impl BackgroundEnvironment {
         self.manager_owned
             .then(|| self.manager_310.map(f32::from_bits))
     }
+    /// SetValue types 79-81 on gpLightManager +0x310..+0x31C (2219F8,
+    /// 221A84, 221B04), already clamped. The camera SAF stores precede
+    /// BackGroundProcess's +0x1460 copy (CameraProcess 2C4C60, then
+    /// BackGroundProcess 2C4C6C), so once this Run's copy has written the
+    /// colour lanes only +0x31C, which it leaves, still changes.
+    pub fn store_saf_ambient(&mut self, lanes: [Option<f32>; 4]) {
+        let mut rgb = 0;
+        for (lane, value) in lanes.into_iter().enumerate() {
+            let Some(value) = value else { continue };
+            if lane < 3 {
+                if self.day_written {
+                    continue;
+                }
+                rgb += 1;
+            }
+            self.manager_310[lane] = value.to_bits();
+        }
+        if rgb == 3 {
+            self.manager_rgb_qualified = true;
+        }
+        if rgb != 0 && self.manager_rgb_qualified {
+            self.manager_owned = true;
+        }
+    }
+    /// SetValue types 332/333 and 334/335 on gpLightManager's hemisphere
+    /// colours, in store order.
+    pub fn store_saf_hemisphere(&mut self, sky: Option<[f32; 3]>, ground: Option<[f32; 3]>) {
+        if let Some(sky) = sky {
+            self.hemisphere_370 = Some(sky.map(f32::to_bits));
+        }
+        if let Some(ground) = ground {
+            self.hemisphere_380 = Some(ground.map(f32::to_bits));
+        }
+    }
+    /// BackGroundProcess did not reach its +0x1460 copy this Run.
+    pub(super) fn begin_run(&mut self) {
+        self.day_written = false;
+    }
     pub fn run(&mut self, saf_ambient: Option<[u32; 4]>) {
+        // 2726D0: an AmbientColor controller or the +0x1518 animation
+        // rewrites +0x310..+0x318 after this Run's SAF stores.
+        self.day_written = self.animation.is_some() || !self.static_ambient;
         if let Some(animation) = self.animation {
             self.raw_1460[..3].copy_from_slice(&animation.from);
             // AddControlPoint1D3874 overwrites key quad's fourth lane with0.
@@ -305,6 +362,15 @@ impl BackgroundEnvironment {
             word((source.serial >> 32) as u32);
         }
         self.lights.fold_digest(word);
+        for hemisphere in [self.hemisphere_370, self.hemisphere_380]
+            .into_iter()
+            .flatten()
+        {
+            word(0x4845_4d49);
+            for value in hemisphere {
+                word(value);
+            }
+        }
         word(u32::from(self.animation.is_some()));
         if let Some(animation) = self.animation {
             word(animation.flags);
@@ -321,6 +387,7 @@ impl World {
         &mut self,
         assets: &mut dyn super::EventAssets,
     ) -> io::Result<()> {
+        self.map.environment.begin_run();
         if !self.map.animation.settled || self.map.animation.halt != 0 {
             return Ok(());
         }

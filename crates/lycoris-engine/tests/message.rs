@@ -226,6 +226,87 @@ fn saved_message_speed_is_live_and_survives_restore() -> io::Result<()> {
 }
 
 #[test]
+fn voice_only_keeps_a_voiced_line_hidden_across_its_spaces() -> io::Result<()> {
+    // Voices bits 2 consume each glyph without drawing once the voice plays.
+    // The window draws a prefix of the page, so the spaces between words must
+    // not count either, or each one would expose the hidden glyph before it.
+    let raw = packet_bytes(
+        1,
+        &[(280, 0)],
+        &stream(&[
+            &sentence(0, 1),
+            &speaker(1, 1),
+            &speed(0x0100),
+            &play_se(0x1F, 4),
+            &glyph(0x0060),
+            &SPACE,
+            &glyph(0x0061),
+            &SPACE,
+            &glyph(0x0062),
+            &wait(60, 3),
+            &END,
+        ]),
+    );
+    let packet = MessagePacket::parse(0, &raw, PageStyle::default(), TOKEN_LIMIT)?;
+    for (speed, drawn) in [(0, 5), (2, 0)] {
+        let mut talk = TalkRuntime::new(TalkConfig::default());
+        talk.set_accuracy_boundary(true, 8);
+        talk.set_observed_message_speed(speed);
+        assert!(talk.start(&packet));
+        let mut voice = ScriptedSlot::new(vec![]);
+        voice.accepted = true;
+        for _ in 0..16 {
+            talk.step_with(&packet, &FixedPitch, PadInput::none(), &mut voice)?;
+        }
+        assert_eq!(talk.revealed(), drawn, "speed {speed}");
+    }
+    Ok(())
+}
+
+#[test]
+fn voice_only_moves_a_voiced_name_plate_or_keeps_the_old_one() -> io::Result<()> {
+    // USA _CbNameWindow 2F28E8: Voices 2 after the page's voice started sends
+    // the plate at y 0xB8 with the side flag inverted, and only beside a
+    // bust-up; the caller refuses it otherwise and the earlier plate stays.
+    let mut name = vec![0x0e, 0x4e];
+    for half in [1u16, 1, 96, 0] {
+        name.extend_from_slice(&half.to_le_bytes());
+    }
+    let raw = packet_bytes(
+        1,
+        &[(280, 0)],
+        &stream(&[
+            &sentence(0, 1),
+            &speaker(1, 1),
+            &play_se(0x1F, 4),
+            &name,
+            &glyph(0x0060),
+            &wait(60, 3),
+            &END,
+        ]),
+    );
+    let packet = MessagePacket::parse(0, &raw, PageStyle::default(), TOKEN_LIMIT)?;
+    for (speed, flipped, y) in [(0, false, 96), (2, true, 0xB8)] {
+        let mut talk = TalkRuntime::new(TalkConfig::default());
+        talk.set_accuracy_boundary(true, 8);
+        talk.set_observed_message_speed(speed);
+        assert!(talk.start(&packet));
+        let mut voice = ScriptedSlot::new(vec![]);
+        voice.accepted = true;
+        for _ in 0..4 {
+            talk.step_with(&packet, &FixedPitch, PadInput::none(), &mut voice)?;
+        }
+        let window = talk.snapshot(0).name_window.expect("plate");
+        assert_eq!((window.flipped, window.y), (flipped, y), "speed {speed}");
+        if flipped {
+            assert_eq!(talk.refuse_flipped_name_window(), None);
+            assert_eq!(talk.snapshot(0).name_window, None);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn text_only_settings_skip_all_rmf_sound_callbacks_and_keep_authored_text_wait() -> io::Result<()> {
     #[derive(Default)]
     struct SoundProbe {
@@ -234,7 +315,7 @@ fn text_only_settings_skip_all_rmf_sound_callbacks_and_keep_authored_text_wait()
         asked: usize,
     }
     impl VoiceSink for SoundProbe {
-        fn play_voice(&mut self, _: u16) -> bool {
+        fn play_voice(&mut self, _: u16, _: Option<usize>) -> bool {
             self.voices += 1;
             true
         }
@@ -565,7 +646,7 @@ impl ScriptedSlot {
 }
 
 impl VoiceSink for ScriptedSlot {
-    fn play_voice(&mut self, _page_voice: u16) -> bool {
+    fn play_voice(&mut self, _page_voice: u16, _: Option<usize>) -> bool {
         self.accepted
     }
     fn is_playing_se(&mut self) -> u32 {
@@ -605,7 +686,7 @@ struct DualSlot {
 }
 
 impl VoiceSink for DualSlot {
-    fn play_voice(&mut self, _page_voice: u16) -> bool {
+    fn play_voice(&mut self, _page_voice: u16, _: Option<usize>) -> bool {
         true
     }
     fn is_playing_se(&mut self) -> u32 {
@@ -720,6 +801,10 @@ fn talk_request(packet: u16) -> lycoris_engine::message::TalkRmfRequest {
             variant: 0,
         },
         explicit_character: false,
+        speaker_default: lycoris_engine::message::SpeakerEntry {
+            character: 0,
+            variant: 0,
+        },
         packet,
         raise_obi: false,
         argument5: false,
@@ -849,7 +934,14 @@ fn jump_decodes_condition_and_resumes_at_an_rmf_target_in_the_same_run() -> io::
     false_branch.resume_jump(None, 5, &mut NoVoiceSink)?;
     assert_eq!(false_branch.packet_index, 0);
     let mut restored = state.clone();
+    // USA 2F1728 stores any target in MES_DATA+0x34: four bytes into the
+    // sentence record, the reader decodes from its glyph-count halfword.
+    let mut inside = state.clone();
+    inside.resume_jump(Some(request.target + 4), 5, &mut NoVoiceSink)?;
+    assert_eq!(inside.stream_packet_index, 1);
+    assert_eq!(inside.jump_stream, Some(16));
     state.resume_jump(Some(request.target), 5, &mut NoVoiceSink)?;
+    assert_eq!(state.jump_stream, None, "a record boundary keeps the walk");
     restored.resume_jump(Some(request.target), 5, &mut NoVoiceSink)?;
     assert_eq!(
         state.runtime.snapshot(5),

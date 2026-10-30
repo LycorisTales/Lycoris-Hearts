@@ -654,8 +654,6 @@ pub enum MovementDiagnostic {
 
     CharacterCollisionUnported,
 
-    CharacterBoxCollisionUnported,
-
     FallProcUnported,
 
     SlideUnverified,
@@ -676,7 +674,6 @@ impl MovementDiagnostic {
             Self::TrigonometrySubstituted => "movement.trig.substituted",
             Self::LandscapeEnableIgnored(_) => "movement.ground.landscape_enable_ignored",
             Self::CharacterCollisionUnported => "movement.ground.character_collision_unported",
-            Self::CharacterBoxCollisionUnported => "movement.ground.character_box_collision",
             Self::FallProcUnported => "movement.run.fall_proc_unported",
             Self::SlideUnverified => "movement.ground.slide_unverified",
         }
@@ -745,7 +742,7 @@ pub fn length3(vector: [f32; 3]) -> f32 {
 
 /// CVector::LookAtYAxis1EADF0 from the origin with angle 0: the Euler
 /// triple that turns +Y onto `direction`.
-fn look_at_y_axis(direction: [f32; 3]) -> [f32; 3] {
+pub(crate) fn look_at_y_axis(direction: [f32; 3]) -> [f32; 3] {
     let [dx, dy, dz] = direction;
     if dx * dx == 0.0 && dy * dy == 0.0 {
         let pitch = if dz < 0.0 {
@@ -3102,7 +3099,9 @@ pub fn land_attribute_byte(
         0..=2 => Some((land_normal >> (8 * u32::from(index))) & 0xff),
         3..=5 => Some((land_event >> (8 * u32::from(index - 3))) & 0xff),
         6 => Some(land_camera & 0xff),
-        _ => Some(0),
+        // USA 2C89B8/2C8A90 (`sltiu a1,7`): selectors 7..15 never write the
+        // compared value, so CheckCondition_11 reads an uninitialised slot.
+        _ => None,
     }
 }
 
@@ -3328,12 +3327,9 @@ pub fn decode_point_buffer(
     operands: &[u32],
 ) -> io::Result<PointBufferRequest> {
     let count = usize::from(operand_count) / 3;
-    if count == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "opcode 0x28 carries fewer than three operand words",
-        ));
-    }
+    // USA 2D31BC still calls AllocBuffer(0) for fewer than three words; it
+    // returns -1 before Clear (29BA50) and no point is read. An empty request
+    // stands for that call, which `command_28` issues as no world call.
     if operands.len() < count * 3 {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,

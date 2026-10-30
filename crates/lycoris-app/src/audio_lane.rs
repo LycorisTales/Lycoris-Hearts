@@ -23,6 +23,10 @@ pub enum AudioOutputMode {
     #[default]
     Stereo,
     Headphones,
+    /// The cut fourth option ("Speaker Settings ... Dolby Surround", message
+    /// 9 entries 22/23): native mode 2, the Stereo pan law with positional
+    /// sounds' phase-inverted rear channels kept for a surround decoder.
+    Surround,
 }
 
 impl AudioOutputMode {
@@ -30,6 +34,7 @@ impl AudioOutputMode {
         match self {
             Self::Mono => 1,
             Self::Stereo => 0,
+            Self::Surround => 2,
             Self::Headphones => 3,
         }
     }
@@ -39,6 +44,7 @@ impl AudioOutputMode {
             "mono" => Some(Self::Mono),
             "stereo" => Some(Self::Stereo),
             "headphones" => Some(Self::Headphones),
+            "surround" | "dolby" | "dolby surround" => Some(Self::Surround),
             _ => None,
         }
     }
@@ -48,6 +54,7 @@ impl AudioOutputMode {
             Self::Mono => "mono",
             Self::Stereo => "stereo",
             Self::Headphones => "headphones",
+            Self::Surround => "surround",
         }
     }
 
@@ -60,6 +67,7 @@ impl AudioOutputMode {
             Self::Mono => "Mono",
             Self::Stereo => "Stereo",
             Self::Headphones => "Headphones",
+            Self::Surround => "Dolby Surround",
         }
     }
 }
@@ -86,6 +94,8 @@ pub struct AudioOptions {
     /// applied after conversion beside `mute`. Unity is the identity and is
     /// skipped, so a run that does not ask for one is untouched.
     pub volume: u16,
+    /// Music/Effects/Voices gains the timeline applies while it mixes.
+    pub mix: lycoris_audio::device::MixGains,
 
     pub device: Option<String>,
     /// The dual-language recording mode's **second** voice asset source: the
@@ -110,6 +120,7 @@ impl Default for AudioOptions {
             mute: false,
             rate: None,
             volume: lycoris_audio::recovery::UNITY_VOLUME,
+            mix: lycoris_audio::device::MixGains::default(),
             device: None,
             voice_source_2: None,
             device_2: None,
@@ -138,6 +149,7 @@ impl AudioOptions {
             mute: settings.mute,
             rate: None,
             volume: volume_scale(settings.volume),
+            mix: mix_gains(settings),
             device: settings.device.clone(),
             voice_source_2: settings.voice_source_2.clone(),
             device_2: settings.device_2.clone(),
@@ -407,6 +419,16 @@ fn open_secondary_device(
     }
 }
 
+/// The settings' bus volumes as timeline gains.
+#[must_use]
+pub fn mix_gains(settings: &crate::config::AudioSettings) -> lycoris_audio::device::MixGains {
+    lycoris_audio::device::MixGains {
+        music: volume_scale(settings.music_volume),
+        effects: volume_scale(settings.effects_volume),
+        voices: volume_scale(settings.voice_volume),
+    }
+}
+
 /// A `0.0..=1.0` slider on [`lycoris_audio::recovery::UNITY_VOLUME`]'s scale.
 #[must_use]
 pub fn volume_scale(volume: f32) -> u16 {
@@ -670,6 +692,9 @@ pub struct AudioLane {
     assets: AssetFacts,
     /// The thread that reads an asset when the script asks for it.
     loader: Option<AssetLoader>,
+    /// The primary speech source the loader reads: the one captured at
+    /// attach, then each live [`Self::switch_primary_voice_source`].
+    primary_voice_source: Option<PathBuf>,
     notes: Vec<String>,
     samples: Vec<AudioSample>,
     picture_samples: Vec<PictureAudioSample>,
@@ -697,6 +722,7 @@ impl AudioLane {
             probe: ProbeOutcome::default(),
             assets: AssetFacts::default(),
             loader: None,
+            primary_voice_source: None,
             notes: vec![reason],
             samples: Vec::new(),
             picture_samples: Vec::new(),
@@ -726,58 +752,36 @@ impl AudioLane {
         output: MediaOutputClient,
     ) -> Self {
         // This captured source also supplies native page waits. A later host
-        // preference must not make the listening lane use a different clip.
+        // preference must not make the listening lane use a different clip;
+        // a live change reaches both through `switch_primary_voice_source`.
         let mut options = options.clone();
         options.primary_voice_source = request.primary_voice_source.clone();
-        Self::attach_source_to_output(
-            &request.game_path,
-            request.accuracy_preview,
-            &options,
-            generation,
-            output,
-        )
+        Self::attach_source_to_output(&request.game_path, &options, generation, output)
     }
 
     /// Attach an application-owned audio producer without creating an engine session.
     pub fn attach_source_to_output(
         game_path: &std::path::Path,
-        accuracy_preview: bool,
         options: &AudioOptions,
         generation: u64,
         output: MediaOutputClient,
     ) -> Self {
-        Self::attach_source_to_output_inner(
-            game_path,
-            accuracy_preview,
-            options,
-            generation,
-            output,
-            false,
-        )
+        Self::attach_source_to_output_inner(game_path, options, generation, output, false)
     }
 
     /// Source-backed menu sounds while preserving a paused caller's complete
     /// event/movie output queue and route identity.
     pub fn attach_menu_source_to_output(
         game_path: &std::path::Path,
-        accuracy_preview: bool,
         options: &AudioOptions,
         generation: u64,
         output: MediaOutputClient,
     ) -> Self {
-        Self::attach_source_to_output_inner(
-            game_path,
-            accuracy_preview,
-            options,
-            generation,
-            output,
-            true,
-        )
+        Self::attach_source_to_output_inner(game_path, options, generation, output, true)
     }
 
     fn attach_source_to_output_inner(
         game_path: &std::path::Path,
-        accuracy_preview: bool,
         options: &AudioOptions,
         generation: u64,
         output: MediaOutputClient,
@@ -818,7 +822,8 @@ impl AudioLane {
             // Arm the second voice lane before any container has arrived, so
             // the first voiced page is not missed while the loader reads.
             dual_voice_lane: options.voice_source_2.is_some(),
-            accuracy_strict: !accuracy_preview,
+            // The default keeps playing past a sound this port cannot
+            // produce, like the rest of the game.
             ..ServiceConfig::default()
         };
         let output_config = MediaOutputConfig {
@@ -828,6 +833,7 @@ impl AudioLane {
             output_mode: options.output_mode,
             requested_device_rate: options.rate,
             volume: options.volume,
+            mix: options.mix,
             device_name: options.device.as_deref().map(std::sync::Arc::from),
         };
         if let Some(device) = options.device.as_deref() {
@@ -941,6 +947,7 @@ impl AudioLane {
             probe: ProbeOutcome::default(),
             assets: AssetFacts::default(),
             loader,
+            primary_voice_source: options.primary_voice_source.clone(),
             notes,
             samples: Vec::new(),
             picture_samples: Vec::new(),
@@ -1122,6 +1129,28 @@ impl AudioLane {
             control: self.service.as_ref().map(AudioPlaybackService::control)?,
             tick_origin: self.tick_origin,
         })
+    }
+
+    /// Speak every page declared from now on from `path` — `None` is the
+    /// game's own source — without restarting the session.
+    ///
+    /// The loader is switched before the declarations are forgotten, so a page
+    /// made fresh again can only reach a loader that has the new source, and
+    /// the loader holds back a spoken body it read from the old one. The fresh
+    /// declaration's `Pending` retires the old body at the service; a voice
+    /// already started plays out. Music, effects and the second voice lane are
+    /// untouched. A lane without a loader or sender only records the choice.
+    pub fn switch_primary_voice_source(&mut self, path: Option<PathBuf>) {
+        if self.primary_voice_source == path {
+            return;
+        }
+        if let Some(loader) = self.loader.as_ref() {
+            loader.switch_primary_voice_source(path.clone());
+        }
+        if let Some(sender) = self.sender.as_ref() {
+            sender.forget_voice_declarations();
+        }
+        self.primary_voice_source = path;
     }
 
     /// Sample the audio clock against the simulation's executed tick.

@@ -447,3 +447,40 @@ fn castle_warp_base_steps_floors_and_slides_the_number() {
     assert!(se.is_empty());
     assert_eq!(window.warp_base.unwrap().floor, 0);
 }
+
+/// CPartyNowListWindow::Init USA39F318 opens on the second slot, and
+/// CPartyChrParamWindow::Update USA39DB10 fills from any personal record, so
+/// the hero, who is off the friends list, still has an info row.
+#[test]
+fn party_select_opens_on_second_slot_and_shows_the_unlisted_hero() {
+    use super::super::camp_windows::{PartyCharacterInfo, PartyFocus, PartyRosterEntry};
+    let entry = |character: u16, level: u8| PartyRosterEntry {
+        info: PartyCharacterInfo {
+            character,
+            level,
+            ..PartyCharacterInfo::default()
+        },
+        ..PartyRosterEntry::default()
+    };
+    let mut window = CampStyleWindow::for_window(13);
+    window.set_session(&[1, 2, 0, 0, 0], 0);
+    window.set_party_roster_entries(&[entry(2, 5)], &[entry(1, 9)], 1);
+    assert_eq!(
+        window.recruited[..usize::from(window.recruited_len)],
+        [0, 2],
+        "CreatePartyList USA3A1900 lists only the friends"
+    );
+    window.flags = 1;
+    window.send(11);
+    assert_eq!(
+        (window.party_focus, window.party_cursor),
+        (PartyFocus::CurrentParty, 1)
+    );
+    assert_eq!(window.selected_info_character(), 2);
+    window.party_cursor = 0;
+    assert_eq!(window.selected_info_character(), 1);
+    assert_eq!(
+        window.party_character_info(1).map(|info| info.level),
+        Some(9)
+    );
+}

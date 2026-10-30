@@ -42,6 +42,21 @@ fn tec_edit_follows_native_add_sub_decide() {
     assert_eq!(empty.sub(&costs), (false, None));
 }
 
+/// Two gear rows and two Tec slots left: UpdatPersonalData 0x403E80 moves a
+/// vanished focus down, and u2's rebuilt right link is the first Tec point.
+#[test]
+fn personal_cursor_settles_and_relinks_on_fewer_points() {
+    let points = [1, 2, 3, 4, 7, 8];
+    assert_eq!(personal_focus_settle(&points, 11), 8);
+    assert_eq!(personal_focus_settle(&points, 6), 4);
+    assert_eq!(personal_focus_settle(&points, 7), 7);
+    assert_eq!(personal_focus_settle(&[], 11), 2);
+    assert_eq!(
+        personal_focus_step(&points, [None; 2], 2, crate::pad::RIGHT),
+        Some(7)
+    );
+}
+
 use crate::{
     checkpoint::WorldState,
     game_state::{ITEM_PARAMETER_BYTES, SessionSeed},
@@ -268,6 +283,8 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
             .collect::<Vec<_>>()
     };
     let _ = sound_ids(&mut world);
+    // Edit from slot 4; the one-slot Decide below removes it.
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 10;
     world.run_application_mode(&mut interpreter, press(crate::pad::CROSS), 1.)?;
     assert_eq!(
         sound_ids(&mut world),
@@ -355,6 +372,7 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
         child.rebuilt_target,
         Some(crate::world::game_mode::PersonalSection::Tec)
     );
+    assert_eq!(child.focus, 7, "UpdatPersonalData steps down to slot 1");
     // Volty owns open/move/close sounds after its native entry clock settles.
     costs[10] = 1;
     world.camp_technique_costs.insert((2, 17, 1), costs);

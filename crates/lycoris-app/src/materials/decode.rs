@@ -111,6 +111,16 @@ impl PreparedMaterials {
         let owner = self.source.bytes();
         owner.as_ptr() == bytes.as_ptr() && owner.len() == bytes.len()
     }
+    /// Edit decoded pixels in place, by FPS segment and material reference.
+    /// The source bytes and their digest are untouched; the caller owns the
+    /// view these pixels are drawn in (Speaker Settings' localized prompts).
+    pub fn edit_images(&mut self, mut edit: impl FnMut(usize, [u32; 2], &mut fis::RgbaImage)) {
+        for (reference, image) in &mut self.entries {
+            if let PreparedImage::Decoded(image) = image {
+                edit(reference.segment, reference.material, image);
+            }
+        }
+    }
     pub(super) fn get(&self, segment: usize, material: [u32; 2]) -> Option<&PreparedImage> {
         let key = Reference { segment, material };
         self.entries

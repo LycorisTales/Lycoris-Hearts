@@ -376,13 +376,13 @@ fn unrelated_saves_preserve_stored_choices_under_cli_overrides() {
     let profile = Profile::new();
     profile.write(
         br#"{"aspect_ratio":"Standard4x3"}"#,
-        b"accuracy_preview = off\n",
+        b"preload_trigger_map = off\n",
     );
     let mut service = SettingsService::load_from_dir(
         Some(profile.current.clone()),
         SettingsOverrides {
             aspect_ratio: Some(AspectRatio::Wide16x9),
-            accuracy_preview: Some(true),
+            preload_trigger_map: Some(true),
             ..SettingsOverrides::default()
         },
     );
@@ -398,9 +398,9 @@ fn unrelated_saves_preserve_stored_choices_under_cli_overrides() {
     service.save(&mut session, &mut effects).unwrap();
     let stored = profile.stored();
     assert_eq!(stored.game.aspect_ratio, AspectRatio::Standard4x3);
-    assert!(!stored.app.accuracy_preview);
+    assert!(!stored.app.preload_trigger_map);
     assert_eq!(service.effective().game.aspect_ratio, AspectRatio::Wide16x9);
-    assert!(service.effective().app.accuracy_preview);
+    assert!(service.effective().app.preload_trigger_map);
     let mut second = service.begin_session(SettingsCaller::Application);
     second.mark_edited(SettingId::AspectRatio);
     assert!(
@@ -409,6 +409,35 @@ fn unrelated_saves_preserve_stored_choices_under_cli_overrides() {
     );
     service.save(&mut second, &mut effects).unwrap();
     assert_eq!(profile.stored().game.aspect_ratio, AspectRatio::Wide16x9);
+}
+
+#[test]
+fn old_settings_file_with_retired_accuracy_line_still_loads() {
+    let profile = Profile::new();
+    profile.write(
+        br#"{"aspect_ratio":"Standard4x3"}"#,
+        b"audio_volume = 0.35\naccuracy_preview = off\npreload_trigger_map = off\n",
+    );
+    let mut service = profile.service();
+    assert!(service.status.is_empty(), "{}", service.status);
+    assert!(service.persisted_is_known);
+    assert_eq!(
+        service.persisted().game.aspect_ratio,
+        AspectRatio::Standard4x3
+    );
+    assert_eq!(service.persisted().app.audio.volume, 0.35);
+    assert!(!service.persisted().app.preload_trigger_map);
+    let viewer = AppSettings::load_from_dir(Some(profile.current.clone()));
+    assert_eq!(viewer.audio.volume, 0.35);
+    assert!(!viewer.preload_trigger_map);
+    let mut session = service.begin_session(SettingsCaller::Application);
+    session.draft.app.audio.volume = 0.5;
+    session.mark_edited(SettingId::AudioVolume);
+    let mut effects = Effects::new(&service);
+    service.save(&mut session, &mut effects).unwrap();
+    let saved = fs::read_to_string(profile.current.join(APP_FILE)).unwrap();
+    assert!(!saved.contains("accuracy_preview"), "{saved}");
+    assert_eq!(profile.stored().app.audio.volume, 0.5);
 }
 
 #[test]
@@ -486,40 +515,17 @@ fn new_game_end_and_back_outcomes_survive_dirty_confirmation() {
         dirty.request_close(CloseIntent::End),
         CloseRequest::Save(SettingsOutcome::StartNewGame)
     );
+    // Back keeps the edits like End: r_InitialSetting applies each choice
+    // on Confirm and reverts nothing.
     assert_eq!(
         dirty.request_close(CloseIntent::Back),
-        CloseRequest::ConfirmBack
+        CloseRequest::Save(SettingsOutcome::ReturnToTitle)
     );
-    assert!(dirty.needs_close_confirmation());
-    assert!(matches!(
-        dirty.request_close(CloseIntent::End),
-        CloseRequest::Blocked(_)
-    ));
+    assert!(!dirty.needs_close_confirmation());
     assert_eq!(
         dirty.requested_outcome(),
         Some(SettingsOutcome::ReturnToTitle)
     );
-    assert_eq!(
-        dirty.choose_close(CloseChoice::Save),
-        CloseRequest::Save(SettingsOutcome::ReturnToTitle)
-    );
-    assert_eq!(
-        dirty.request_close(CloseIntent::Back),
-        CloseRequest::ConfirmBack
-    );
-    assert_eq!(
-        dirty.choose_close(CloseChoice::Discard),
-        CloseRequest::Discard(SettingsOutcome::ReturnToTitle)
-    );
-    assert_eq!(
-        dirty.request_close(CloseIntent::Back),
-        CloseRequest::ConfirmBack
-    );
-    assert_eq!(
-        dirty.choose_close(CloseChoice::KeepEditing),
-        CloseRequest::Stay
-    );
-    assert_eq!(dirty.requested_outcome(), None);
     dirty.set_blocking_operation(Some("Resolve the binding conflict first.".into()));
     assert!(matches!(
         dirty.request_close(CloseIntent::End),
@@ -845,7 +851,11 @@ fn next_session_promotion_applies_deferred_preferences_and_preserves_cli_choices
     session.mark_edited(SettingId::AudioOutput);
     let mut effects = Effects::new(&service);
     service.save(&mut session, &mut effects).unwrap();
-    assert_eq!(effects.state.app.audio.primary_language, None);
+    // Audio Language applies live; the output device still waits.
+    assert_eq!(
+        effects.state.app.audio.primary_language,
+        Some(crate::audio_language::AudioLanguage::Japanese)
+    );
     assert!(!service.pending_restart().is_empty());
     service.promote_pending_with_effects(&mut effects).unwrap();
     assert_eq!(
@@ -896,12 +906,8 @@ fn native_battle_camera_change_survives_host_save_and_discard_keeps_the_original
     session.mark_edited(SettingId::BattleCamera);
     session.draft.game.vibration = true;
     session.mark_edited(SettingId::Vibration);
-    assert_eq!(
-        session.request_close(CloseIntent::Back),
-        CloseRequest::ConfirmBack
-    );
     assert!(matches!(
-        session.choose_close(CloseChoice::Save),
+        session.request_close(CloseIntent::Back),
         CloseRequest::Save(_)
     ));
     service.save(&mut session, &mut effects).unwrap();

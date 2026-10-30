@@ -28,6 +28,10 @@ pub struct SpecialEffectCollection {
     /// USA overlay-global380BE0, retained by the single owned field manager.
     /// Zeroed with the overlay BSS, not recomputed from elements or flag914.
     pub hunter_count: i32,
+    /// USA CSEElement_ChangeKickSE::m_iCount 380BE8 and
+    /// CSEElement_AvoidSymbol::m_iCount 380BF0, retained like hunter_count.
+    pub kick_count: i32,
+    pub avoid_count: i32,
     pub skill_parameters: Vec<[u32; 6]>,
 }
 
@@ -94,6 +98,8 @@ impl SpecialEffectCollection {
         hasher.update(&[u8::from(self.equipment_owned)]);
         hasher.update(&[self.run_halt]);
         hasher.update(&self.hunter_count.to_le_bytes());
+        hasher.update(&self.kick_count.to_le_bytes());
+        hasher.update(&self.avoid_count.to_le_bytes());
         hasher.update(&(self.skill_parameters.len() as u64).to_le_bytes());
         for row in &self.skill_parameters {
             for v in row {
@@ -116,6 +122,16 @@ impl SpecialEffectCollection {
     pub fn for_character(&self, character: u32, variant: u32) -> Option<&CharacterEffects> {
         self.owners.iter().find(|owner| {
             owner.character == character && (character < 305 || owner.variant == variant)
+        })
+    }
+    /// Abort2E4970's match: a live record of the owner with this low16, or
+    /// any live record for ID0.
+    pub(super) fn has_live_record(&self, owner: (u32, u32), id: u32) -> bool {
+        self.for_character(owner.0, owner.1).is_some_and(|effects| {
+            effects
+                .elements
+                .iter()
+                .any(|e| e.id != 0 && (id == 0 || e.id & 0xffff == id))
         })
     }
     pub fn retained_bytes(&self) -> usize {
@@ -176,6 +192,61 @@ impl World {
 #[path = "../../tests/unit/world/special_effects/tests.rs"]
 mod tests;
 
+/// USA ExecuteSpecialEffect_Main 2E0338..2E03C4 and each type row's own
+/// category test, before any element or immediate writer. Category table
+/// 372F60 returns -1 for 3, 4, 6..8 and A, and for 0, 1, B and D unless
+/// config flag 220 (battle) is set. Type table 372D50 sends types >= 0x83
+/// and its 2E43E0 rows to -1. The grow rows 2E16A0 and tactic row 2E27B0
+/// also need 220 clear; 3D (2E1FC8) and 7A..7C (2E36E8..2E39A0) need it set.
+pub(super) fn execute_admitted(id: u32, battle: bool) -> bool {
+    let category = id >> 12;
+    if matches!(category, 3 | 4 | 6..=8 | 10) || (matches!(category, 0 | 1 | 11 | 13) && !battle) {
+        return false;
+    }
+    match id & 0xfff {
+        1..=9 => matches!(category, 0 | 5 | 9 | 11 | 14),
+        0x0a..=0x12 | 0x16..=0x17 => matches!(category, 0 | 9 | 11),
+        0x13 => true,
+        0x14 => matches!(category, 0 | 5),
+        0x15 | 0x53..=0x54 => category == 1,
+        0x18 => matches!(category, 1 | 12),
+        0x19 | 0x6c | 0x23..=0x24 | 0x26..=0x29 | 0x36..=0x37 | 0x3e..=0x3f | 0x49..=0x4b => {
+            matches!(category, 2 | 12)
+        }
+        0x1d => matches!(category, 0 | 2),
+        0x1b => matches!(category, 0 | 2 | 11 | 13),
+        0x58 => matches!(category, 2 | 11 | 13),
+        0x1c | 0x20 => matches!(category, 0 | 2 | 12),
+        0x1a | 0x1f => matches!(category, 0 | 2 | 11 | 12),
+        0x2c | 0x2e..=0x31 | 0x33..=0x34 | 0x56 => category == 9 && !battle,
+        0x38 | 0x5c => category == 9,
+        0x39 => matches!(category, 2 | 11 | 13),
+        0x3d => category == 11 || (category == 9 && battle),
+        0x4c => matches!(category, 2 | 12..=14),
+        0x4d => matches!(category, 2 | 12 | 13),
+        0x4e => matches!(category, 2 | 12 | 14),
+        0x59 | 0x5f => category == 11,
+        0x5a => matches!(category, 0 | 11),
+        0x5b => category == 0,
+        0x5d..=0x5e | 0x60..=0x61 => category == 14,
+        0x62..=0x70 | 0x81 => category == 12,
+        0x7a..=0x7c => category == 9 && battle,
+        0x80 => matches!(category, 2 | 13 | 14),
+        0x3b..=0x3c | 0x40..=0x45 | 0x71..=0x79 | 0x7d..=0x7e | 0x82 => category == 2,
+        _ => false,
+    }
+}
+
+/// Config flags the field effect owner writes: TuchinokoHunter 0x392,
+/// ChangeKickSE 0x378/0x379 (2E6100), AvoidSymbol 0x1CB (2E5E70) and the
+/// tactic row's 0x3B6..0x3E7 (2E27F0). The live interpreter owns their view,
+/// so every caller of the field owner mirrors them like global 52.
+pub(crate) fn field_effect_flags() -> impl Iterator<Item = u32> {
+    [914, 0x378, 0x379, 0x1cb]
+        .into_iter()
+        .chain(0x3b6..0x3b6 + 0x32)
+}
+
 impl World {
     /// USA CommandD5 2DB3B0: optional executor, optional target, then literal value.
     pub(super) fn special_effect_command(
@@ -194,18 +265,13 @@ impl World {
         }
         let id = command.word(0)?;
         let abort = command.argument & 0x80 != 0;
-        if abort && id != 0 && !super::equipment_effects::supported(id) {
-            return Ok(false);
+        let battle_flag = values.as_ref().is_some_and(|v| v.flags().get(220));
+        // ExecuteSpecialEffect_Main returns -1 before any element exists and
+        // Command_d5 ignores it (USA2DB50C), whatever the characters resolve to.
+        if !abort && !execute_admitted(id, battle_flag) {
+            self.executed();
+            return Ok(true);
         }
-        if !abort && id != 0x9013 && !super::equipment_effects::supported(id) {
-            return Ok(false);
-        }
-        if values.as_ref().is_some_and(|v| v.flags().get(220)) {
-            return Err(std::io::Error::other(
-                "P24 battle effect execution is unowned",
-            ));
-        }
-        self.require_field_effect_context()?;
         let mut locals = crate::event_values::ScriptValues {
             local: [0; 10],
             mode: 0,
@@ -236,11 +302,21 @@ impl World {
                 &defaults,
                 &locals,
                 |n| self.resolve_inventory_character(n),
-                |_| {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::Unsupported,
-                        "special-effect external character owner unavailable",
-                    ))
+                // USA2C7898..2C7970: 9950..9952 name an equipment holder;
+                // 2C79A8..2C7A6C: 9970/9971 the default person's +350 words.
+                |number| {
+                    let pair = match number {
+                        9950..=9952 => self
+                            .equipment_reference(number, (defaults.character, defaults.variant))?,
+                        _ => self
+                            .person_attachment_reference(number, defaults.character)
+                            .ok_or_else(|| {
+                                std::io::Error::other(
+                                    "special-effect attachment reference unavailable",
+                                )
+                            })?,
+                    };
+                    Ok((u32::from(pair.0), u32::from(pair.1)))
                 },
             )
         };
@@ -251,6 +327,30 @@ impl World {
             self.executed();
             return Ok(true);
         }
+        // Abort2E4970 with no live match runs no Finish and reads no battle
+        // or life state, whatever config 220 or the battle task say.
+        if abort
+            && !self
+                .special_effects
+                .as_ref()
+                .is_some_and(|manager| manager.has_live_record(executor, id))
+        {
+            self.executed();
+            return Ok(true);
+        }
+        if battle_flag {
+            // Every admitted row and every Finish under config 220 resolves
+            // its battle character through step1_02 SieveByNumberID 3B6DC0
+            // (GetTgetBtlChr 2E00C8, GetTgetQueer 2DFF80); without a battle
+            // task that overlay is not resident, so the console is undefined.
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "IN01",
+                "D5 with config flag 220 and no battle task reaches non-resident 3B6DC0",
+                self.tick(),
+            )
+            .into_error());
+        }
+        self.require_field_effect_context()?;
         // The guard owns rollback before any staged writer can observe HP;
         // post-write equality cannot establish that a lease was not bypassed.
         self.require_camp_use_write_access(
@@ -266,27 +366,21 @@ impl World {
             seed.state.config.set_world_clock(staged.map.world_clock);
             if let Some(v) = values.as_deref_mut() {
                 seed.state.set_hero_speed_setting(v.get(52)? as i32);
-                seed.state.set_config_event_flag(914, v.flags().get(914));
+                for flag in field_effect_flags() {
+                    seed.state.set_config_event_flag(flag, v.flags().get(flag));
+                }
             }
         }
         if abort {
             staged.abort_field_special_effect(executor, id)?;
         } else {
             let value = command.word(offset)?;
-            if id == 0x2082 && value != 0 {
-                staged.apply_person_form_effect(assets, executor.0, value)?;
-            } else if id == 0x9013 {
-                for low in 1..10 {
-                    for category in [0, 0x9000, 0xb000, 0xe000] {
-                        staged.abort_field_special_effect(target, category | low)?;
-                    }
-                }
+            if id == 0x2082 && matches!(value, 1 | 2) {
+                let random = values.as_deref_mut().map(|v| v.shared_random());
+                staged.apply_person_form_effect(assets, executor.0, value, random)?;
             } else {
-                if target.0 >= 305 {
-                    return Err(std::io::Error::other(
-                        "P24 external effect installation is unowned",
-                    ));
-                }
+                // The whole field ExecuteSpecialEffect_Main, keyed on the
+                // target number and instance (2E44C8..2E4530).
                 let effects = staged
                     .special_effects
                     .as_mut()
@@ -299,12 +393,17 @@ impl World {
                     .as_mut()
                     .ok_or_else(|| std::io::Error::other("P24 effect life data absent"))?
                     .state;
-                effects.execute_equipment_effect(state, target.0, id, value)?;
+                // Only 2082 (above) reaches the person forms from a script.
+                let random = values.as_deref_mut().map(|v| v.shared_random());
+                let mut host = super::equipment_effects::FieldEffectHost::new(random, None);
+                effects.execute_field_effect(state, target, id, value, &mut host)?;
             }
         }
         if let (Some(v), Some(seed)) = (values.as_deref_mut(), staged.session_seed.as_ref()) {
             v.set(52, seed.state.global_values[52]);
-            v.set_flag(914, seed.state.flags.get(914));
+            for flag in field_effect_flags() {
+                v.set_flag(flag, seed.state.flags.get(flag));
+            }
         }
         *self = staged;
         self.executed();
@@ -322,7 +421,7 @@ impl World {
                 .as_mut()
                 .ok_or_else(|| std::io::Error::other("P24 effect Finish life data absent"))?
                 .state;
-            return manager.abort_field_id(state, owner.0, id);
+            return manager.abort_field_owner_id(state, owner, id);
         }
         let owned = manager.equipment_owned;
         let Some(effects) = manager

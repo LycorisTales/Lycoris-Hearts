@@ -45,6 +45,9 @@ struct CpuWire {
     rebuild: (u8, u64, u8),
     provider: [u8; 32],
     persistence: Option<Vec<u32>>,
+    /// MainLoop of the latest SystemParaCode_001 sceGsResetGraph (124174).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reset_graph: Option<u64>,
 }
 impl CpuWire {
     fn from_owner(owner: &GlobalVisualState) -> Result<Self, String> {
@@ -82,7 +85,8 @@ impl CpuWire {
                 .map(Into::into),
             rebuild,
             provider,
-            persistence: owner.persistence.map(|state| state.words().to_vec()),
+            persistence: owner.persistence.map(|state| state.words()),
+            reset_graph: owner.reset_graph,
         })
     }
     fn decode(&self) -> Result<GlobalVisualState, String> {
@@ -110,10 +114,16 @@ impl CpuWire {
         if active.generation != self.build {
             return Err("native CPU active bank does not own build head".into());
         }
+        // InitializeDB(true) in this MainLoop's Run (276D6C) deleted the CDB
+        // its rebuild (2B5374) compiled and built bank 0 afresh (2B5D38).
+        let reset_this_loop = self.reset_graph == Some(self.main_loop_serial);
         let rebuilt = match self.rebuild {
             (0, 0, 0) => RebuildResult::NotRequested,
             (1, 0, 0) => RebuildResult::NoBuffer,
-            (2, generation, bank) if generation == self.build && bank == self.active_bank => {
+            (2, generation, bank)
+                if (generation == self.build && bank == self.active_bank)
+                    || (reset_this_loop && generation < self.build && bank <= 1) =>
+            {
                 RebuildResult::Built { generation, bank }
             }
             _ => return Err("native CPU media has an inconsistent early rebuild".into()),
@@ -149,6 +159,7 @@ impl CpuWire {
                 )
                 .transpose()
                 .map_err(|error| error.to_string())?,
+            reset_graph: self.reset_graph,
         })
     }
 }
@@ -476,6 +487,18 @@ impl NativeVideo {
         }
         self.copy_with(plan, EventKind::SwapCopy)
     }
+    /// The first Copy after SystemParaCode_001's sceGsResetGraph: the new
+    /// CDB's bank 0 (InitializeDB 2B5D38), built with the AA enable its
+    /// constructor zeroes (12A3EC), so it overwrites the new H whole. The
+    /// MainLoop's Swap plan belonged to the deleted CDB.
+    pub fn reset_copy(&mut self) -> Result<CopyOperation, String> {
+        let plan = self.cpu.plans[usize::from(self.cpu.active_bank)]
+            .ok_or("native video reset has no compiled Copy")?;
+        if plan.enabled {
+            return Err("native video reset Copy is not the new CDB's disabled bank 0".into());
+        }
+        self.copy_with(plan, EventKind::SwapCopy)
+    }
     pub fn main_loop(&mut self, cpu: &GlobalVisualState) -> Result<Option<CopyOperation>, String> {
         CpuWire::from_owner(cpu)?.decode()?;
         if self.submitted.is_some() {
@@ -613,14 +636,31 @@ pub(crate) struct PersistenceMediaState {
     /// history is always the native128x256 PSMCT32 image, even when disabled.
     pub history: Option<Vec<u8>>,
     hash: Option<[u8; 32]>,
+    /// The CPersistence restart count this +97 state belongs to; a later
+    /// InitializePersist (USA 2B5A40) makes the next Draw initialise.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub restarts: u32,
+}
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 impl PersistenceMediaState {
     pub fn new(history: Option<Vec<u8>>) -> Result<Self, String> {
         let state = Self {
             hash: history.as_deref().map(image_hash),
             history,
+            restarts: 0,
         };
         state.validate()?;
+        Ok(state)
+    }
+    /// The history as the pass holds it, under its adopted restart count.
+    pub fn from_pass(
+        pass: &crate::persistence_pass::PersistencePass,
+        history: Option<Vec<u8>>,
+    ) -> Result<Self, String> {
+        let mut state = Self::new(history)?;
+        state.restarts = pass.restarts();
         Ok(state)
     }
     pub fn validate(&self) -> Result<(), String> {
@@ -680,6 +720,10 @@ pub(crate) struct NativeMediaState {
     pub persistence: PersistenceMediaState,
 }
 impl NativeMediaState {
+    /// The game's own progressive-scan mode was on when this was saved.
+    pub(crate) fn progressive(&self) -> bool {
+        self.cpu.progressive
+    }
     pub fn validate(&self) -> Result<(), String> {
         let cpu = self.cpu.decode()?;
         let config = cpu

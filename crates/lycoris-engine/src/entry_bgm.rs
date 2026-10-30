@@ -104,15 +104,20 @@ pub fn terminal_init_launch(
             0x00 | 0x01 | 0x0b | 0x0d => return Ok(false),
             0x02 => {
                 let mut cursor = Cursor(Some(command.offset.saturating_add(4)));
-                let result =
-                    crate::control::command_02(&instruction, &mut cursor, |id, operand| {
-                        known_condition(id, operand, &flags, resolve)?.ok_or_else(|| {
-                            io::Error::new(
-                                io::ErrorKind::Unsupported,
-                                "condition depends on state outside config event flags",
-                            )
-                        })
-                    });
+                // USA Command_02 reads its words through the cursor (2CDCAC).
+                let stream = flow::stream_instruction(
+                    &instruction,
+                    script.payload(),
+                    flow::stream_words(0x02),
+                );
+                let result = crate::control::command_02(&stream, &mut cursor, |id, operand| {
+                    known_condition(id, operand, &flags, resolve)?.ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "condition depends on state outside config event flags",
+                        )
+                    })
+                });
                 let Ok(result) = result else {
                     return Ok(false);
                 };
@@ -181,7 +186,8 @@ pub fn terminal_init_launch(
                 let Ok(load) = flow::command_06(&command) else {
                     return Ok(false);
                 };
-                loaded_file = Some(load.id);
+                // USA Run 2C57DC queues nothing for a literal zero id.
+                loaded_file = (load.id != 0).then_some(load.id);
             }
             0x10 => {
                 let Some(word) = command.operands.first().copied() else {
@@ -225,9 +231,14 @@ pub fn terminal_init_launch(
 }
 
 fn decoded_audio(command: &DecodedCommand) -> Option<AudioRequestKind> {
-    let audio::Decoded::Requests(mut requests) =
-        audio::decode(command, audio::ScriptIdentity { mode: 3, script: 0 })
-    else {
+    let audio::Decoded::Requests(mut requests) = audio::decode(
+        command,
+        audio::ScriptIdentity {
+            mode: 3,
+            script: 0,
+            stop_character: None,
+        },
+    ) else {
         return None;
     };
     (requests.len() == 1).then(|| requests.remove(0))
@@ -297,6 +308,8 @@ fn bgm_and_flags_neutral(payload: &[u8]) -> bool {
                 let Ok(command) = DecodedCommand::from_instruction(&instruction) else {
                     return false;
                 };
+                // USA Command_14 loads its control through the cursor (2CC1D4).
+                let command = command.reading_stream(script.payload(), flow::stream_words(0x14));
                 if command
                     .operands
                     .first()
@@ -483,16 +496,21 @@ pub fn scan_map_script(
             }
             0x02 => {
                 let mut cursor = Cursor(Some(command.offset.saturating_add(4)));
-                let result =
-                    crate::control::command_02(&instruction, &mut cursor, |id, operand| {
-                        let Some(result) = known_condition(id, operand, &flags, resolve)? else {
-                            return Err(io::Error::new(
-                                io::ErrorKind::Unsupported,
-                                "condition depends on state outside config event flags",
-                            ));
-                        };
-                        Ok(result)
-                    });
+                // USA Command_02 reads its words through the cursor (2CDCAC).
+                let stream = flow::stream_instruction(
+                    &instruction,
+                    script.payload(),
+                    flow::stream_words(0x02),
+                );
+                let result = crate::control::command_02(&stream, &mut cursor, |id, operand| {
+                    let Some(result) = known_condition(id, operand, &flags, resolve)? else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "condition depends on state outside config event flags",
+                        ));
+                    };
+                    Ok(result)
+                });
                 let result = match result {
                     Ok(result) => result,
                     Err(error) if error.kind() == io::ErrorKind::Unsupported => {

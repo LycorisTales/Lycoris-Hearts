@@ -354,6 +354,34 @@ impl World {
             });
             actor.anim.set_play_speed(intent.rate);
         }
+        // step1_01 388BAC..388BD4: with a collision class, GetCharaLandAtari
+        // 290810 is collision+0x10, so its +9 is the land camera word's
+        // second byte; one other than slot 0's +8 calls ChangeBgZone(0, zone,
+        // 0.0).
+        if let Some(actor) = self.actors.get(id).filter(|actor| actor.collision_present) {
+            let zone = (actor.floor.land_camera >> 8) as u8;
+            if zone != self.map.visibility.zone(0) {
+                self.map.visibility.change_zone(0, zone);
+                // 273D60..273DA4: a shown type-1 "Zone" object also takes
+                // +0x570 = (1,1,1,1) and its +0x8C recompute, the slot-0 store
+                // of SetProgrammableColorRate 307070. Alpha 0.0 sends a hidden
+                // one down 273D00..273D18, which writes no colour.
+                if let Some(map) = self.map.data_map()
+                    && let Some(pack) = assets.map_display_pack(map)?
+                {
+                    self.map.object_display.attach(std::sync::Arc::clone(&pack));
+                    for (node, object) in pack.auto_rate.nodes.iter().enumerate() {
+                        if object.node_type == 1
+                            && crate::background::zone_object(&object.name)
+                                .is_some_and(|digits| crate::background::zone_shows(digits, zone))
+                            && let Some(rate) = self.map.object_display.rates.get_mut(node)
+                        {
+                            rate.store_colour_value(0, [1.0; 4]);
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

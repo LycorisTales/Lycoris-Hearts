@@ -185,7 +185,10 @@ fn party_selector_publishes_and_commits_a_changed_party() {
         .camp_cards
         .iter()
         .find(|card| card.party_panel == Some(PartyPanel::CurrentParty));
-    assert!(current.is_some_and(|card| card.party() == [1, 2, 3]));
+    assert!(
+        current.is_some_and(|card| card.party() == [1, 2, 3] && card.party_cursor == 1),
+        "CPartyNowListWindow::Init USA 0x0039F318 opens on the second slot"
+    );
     let friends = snapshot
         .camp_cards
         .iter()
@@ -200,7 +203,6 @@ fn party_selector_publishes_and_commits_a_changed_party() {
     // Select party slot 1, move from Remove to character 4, replace 2,
     // then open the confirmation child with Circle and accept Yes.
     for input in [
-        WindowInput::Down,
         WindowInput::Confirm,
         WindowInput::Down,
         WindowInput::Down,

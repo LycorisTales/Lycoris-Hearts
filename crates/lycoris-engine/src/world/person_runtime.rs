@@ -36,6 +36,8 @@ impl World {
     /// (38A7BC) call RestartScheduleList, whose CheckMapInOut (38A53C)
     /// creates its actor on the new map; nothing else does at a field start.
     pub(crate) fn rearm_person_schedules(&mut self) {
+        // The same Step0 re-adds submanager 0x11 first (384FAC).
+        self.persons.retired = false;
         for index in 0..self.persons.people.len() {
             let person = &mut self.persons.people[index];
             if person.list == 0 {
@@ -72,6 +74,9 @@ impl World {
             self.delete_person_character_slot(assets, Some(&mut *interpreter), number)?;
             self.sync_person_record(number);
         }
+        // Until the next Step0, Command_c0/c3/f0's GetCharacterSubManager(0x11)
+        // finds nothing (USA2DB088, 2DACF4, 2DD2D0).
+        self.persons.retired = true;
         Ok(())
     }
 
@@ -277,8 +282,15 @@ impl World {
         c: &DecodedCommand,
         mut values: Option<&mut ScriptValueAccess<'_>>,
         preaccepted: bool,
-        interpreter: Option<&mut crate::interpreter::Interpreter>,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
     ) -> io::Result<()> {
+        // USA2DB07C/2DACE8: c0 and c3 do nothing without submanager 0x11
+        // (battle). c1, c4, c6 and c7 test gpCharaManager+0x54 instead, which
+        // Initialize 284160 sets once and nothing clears, so they still run.
+        if matches!(c.opcode, 0xc0 | 0xc3) && self.persons.retired {
+            self.executed();
+            return Ok(());
+        }
         self.initialize_person_records();
         let explicit = c.argument & 1 != 0;
         let raw = if explicit {
@@ -286,12 +298,12 @@ impl World {
         } else {
             self.slot_defaults.0 as u32 | ((self.slot_defaults.1 as u32) << 16)
         };
-        let number = self.resolve_inventory_character(if raw & 0xffff == 0 {
-            self.slot_defaults.0 as u32
-        } else {
-            raw & 0xffff
-        })? as u16;
-        let variant = (raw >> 16) & 255;
+        // GetAbstractionCharacterNumber 2C7840 with the caller's SCR_DATA
+        // (USA 2DB060, 2DAE14, 2DACC0, 2DAB28, 2DA764, GetCharacterID 2CA430);
+        // the person lookup then resolves a surviving 99xx again (2A88F0).
+        let (number, variant) =
+            self.resolve_script_character_in(values.as_deref(), raw & 0xffff, (raw >> 16) & 255)?;
+        let number = self.resolve_inventory_character(number)? as u16;
         let offset = usize::from(explicit);
         if self.persons.get(number).is_none() {
             self.executed();
@@ -307,6 +319,9 @@ impl World {
                 if !preaccepted
                     && (priority < old.priority || (transition && priority == old.priority))
                 {
+                    // USA2DB0A8..2DB10C clears +8 bit 6 whatever
+                    // SetScheduleListNumber returned, a rejection included.
+                    self.persons.get_mut(number).unwrap().attributes &= !64;
                     self.executed();
                     return Ok(());
                 }
@@ -330,7 +345,7 @@ impl World {
                         .assets
                         .as_ref()
                         .is_some_and(|a| a.lists.contains_key(&(number, list)));
-                self.release_person_assets(assets, number, interpreter, true)?;
+                self.release_person_assets(assets, number, interpreter.as_deref_mut(), true)?;
                 let p = self.persons.get_mut(number).unwrap();
                 p.list = 0;
                 p.list_owner = 0;
@@ -347,7 +362,6 @@ impl World {
                     p.flags[2] |= 1;
                 }
                 p.revision = p.revision.wrapping_add(1);
-                p.attributes &= !64;
                 if let Some(record) = self
                     .session_seed
                     .as_mut()
@@ -355,11 +369,36 @@ impl World {
                 {
                     record.prefix_mut()[0x68..0x6e].fill(0);
                 }
-                for p in &mut self.persons.people {
-                    if p.follow == number {
-                        p.follow = 0;
+                // USA389268..38927C: a person already on screen gets the new
+                // list's action data right after its DetachData_Main(2).
+                if available
+                    && list != 0
+                    && let Some(id) = self.actors.find(u32::from(number), 0)
+                {
+                    self.person_actor_calls_with_scripts(
+                        assets,
+                        interpreter,
+                        vec![crate::commands::actor_semantics::Call::LoadActionData {
+                            actor: crate::commands::actor_semantics::ActorRef {
+                                index: id.index,
+                                number: u32::from(number),
+                                variant: 0,
+                            },
+                            action: list,
+                        }],
+                    )?;
+                }
+                // USA38922C: a failed LoadScdListData returns -1 before the
+                // follow-clear loop.
+                if available {
+                    for p in &mut self.persons.people {
+                        if p.follow == number {
+                            p.follow = 0;
+                        }
                     }
                 }
+                // Command_c0 clears +8 bit 6 after SetScheduleListNumber.
+                self.persons.get_mut(number).unwrap().attributes &= !64;
             }
             0xc1 => {
                 let mut map = if c.argument & 2 != 0 {
@@ -444,17 +483,15 @@ impl World {
                     } else {
                         self.slot_defaults.0 as u32
                     };
-                    self.resolve_inventory_character(if raw == 0 {
-                        self.slot_defaults.0 as u32
-                    } else {
-                        raw
-                    })? as u16
+                    // USA 2DA828: 2C7840 with the caller's SCR_DATA and a zero
+                    // variant; the checks below read that result directly.
+                    self.resolve_script_character_in(values.as_deref(), raw, 0)?
+                        .0 as u16
                 };
+                // USA2DA848/2DA85C: an invalid follow target is a silent -1.
                 if c.argument & 4 == 0 && (follow == 0 || follow >= 305 || follow == number) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "native person follow error 10019",
-                    ));
+                    self.executed();
+                    return Ok(());
                 }
                 self.persons.get_mut(number).unwrap().follow = follow;
             }
@@ -462,8 +499,14 @@ impl World {
                 let index = (c.argument >> 6) as usize;
                 if index < 2 {
                     let (include, animation) = if c.argument & 2 != 0 {
-                        let character =
-                            self.resolve_inventory_character(c.word(offset)? & 0xffff)?;
+                        // GetCharacterID (USA 2DA684 → 2CA430): 2C7840 with the
+                        // caller's SCR_DATA; only the number is stored.
+                        let word = c.word(offset)?;
+                        let (character, _) = self.resolve_script_character_in(
+                            values.as_deref(),
+                            word & 0xffff,
+                            (word >> 16) & 255,
+                        )?;
                         let attributes = c.word(offset + 1)?;
                         (
                             (character & 0xffff) | ((attributes & 255) << 24),

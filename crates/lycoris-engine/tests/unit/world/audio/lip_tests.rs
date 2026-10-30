@@ -21,6 +21,7 @@ fn dialogue_stop_is_unconditional_and_keeps_publication_order() {
         assets: &mut assets,
         requests: &mut requests,
         notes: &mut notes,
+        speaker_pans: &[],
     };
     channel.stop_voice();
     assert!(channel.notes.is_empty());
@@ -31,7 +32,7 @@ fn dialogue_stop_is_unconditional_and_keeps_publication_order() {
         ticks: 10,
         ..VoiceChannelState::default()
     };
-    channel.play_voice(2);
+    channel.play_voice(2, None);
     assert!(matches!(
         channel.requests[1].kind,
         AudioRequestKind::Voice {

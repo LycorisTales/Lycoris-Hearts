@@ -50,3 +50,17 @@ fn deletion_nulls_every_alias_and_active_checkpoint_retains_cursor_and_failure()
     );
     Ok(())
 }
+
+#[test]
+fn duplicate_check_reaches_the_high_water_mark_after_a_hole() -> io::Result<()> {
+    // USA 282E40/2827C0: deleting slot 0 leaves +0x10 at 2 while one actor is live.
+    let mut store = ActorStore::new();
+    let hole = create(&mut store, 1);
+    let kept = create(&mut store, 2);
+    store.remove(hole);
+    assert!(matches!(
+        store.create(2, 0, None, 0)?,
+        CreateOutcome::Existing(id) if id == kept
+    ));
+    Ok(())
+}

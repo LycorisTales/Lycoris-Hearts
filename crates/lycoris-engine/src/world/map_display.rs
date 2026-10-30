@@ -128,6 +128,9 @@ pub struct State {
     pub pack: Option<Arc<Pack>>,
     pub config: Option<Config>,
     pub force_visible: bool,
+    /// gpBackGround+0x1502 bit0: camera Command_50/51/52 set it on a cut
+    /// (USA 2D77FC, 2D772C, 2D7470); the next capture fades in 0 frames.
+    pub instant: bool,
     pub rates: Vec<CharaAutoRate>,
     /// Live +0x5C of each `Pack::palette` owner that a background palette
     /// morph has written, in owner order; `None` keeps the authored record.
@@ -186,7 +189,9 @@ impl State {
             }
         }
         self.config = None;
+        // ResetMapObjectDisp 271820 zeroes the whole 0x1502 halfword.
         self.force_visible = false;
+        self.instant = false;
     }
     /// GetPaletteMorphValue 307D10: the first kind-2 animation of the object
     /// with this id, or -1 when it has none.
@@ -324,7 +329,13 @@ impl State {
             .collect()
     }
     pub fn run(&mut self, source: Option<Matrix>, worlds: &[Option<Matrix>], sync: f32) {
-        if let (Some(pack), Some(c), Some(source)) = (&self.pack, self.config, source) {
+        if let (Some(pack), Some(mut c), Some(source)) = (&self.pack, self.config, source) {
+            // MapObjectDispCollisionProc 271314..27133C: a set instant bit
+            // forces this capture's fade duration to 0 and clears itself.
+            if self.instant {
+                self.instant = false;
+                c.duration = 0.0;
+            }
             let centre = transform_point(&source, c.offset);
             let sphere = [centre[0], centre[1], centre[2], c.radius];
             for (i, n) in pack.nodes.iter().enumerate() {

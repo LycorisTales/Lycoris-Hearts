@@ -240,12 +240,14 @@ fn real_decoder_state_and_buffers_restore_mid_model_development() -> io::Result<
     );
     Ok(())
 }
-/// A member whose stream outruns the packet decodes bytes the console never
-/// loaded (ReMiX entity 12's model entry ends 24 bytes into its member-4
-/// stream). That member alone loads nothing, through either decoder; the
-/// model, its other members and its development still complete.
+/// A member whose stream outruns the packet reads on, on the console, into
+/// memory nothing loaded (ReMiX entity 12's model entry ends 24 bytes into its
+/// member-4 stream). The console still decodes and publishes that buffer, so
+/// the member publishes what its loaded bytes decode to, through either
+/// decoder, and its placeholder stops loading (a stuck one held 650/2's map
+/// change for ever). The model and its other members are untouched.
 #[test]
-fn a_member_stream_past_the_packet_loads_nothing_and_alone() -> io::Result<()> {
+fn a_member_stream_past_the_packet_publishes_its_loaded_prefix() -> io::Result<()> {
     for fast in [true, false] {
         // Member 7 (the 0x1801 animation) is last; cut four bytes off its stream.
         let mut bytes = packet(b"model").to_vec();
@@ -268,7 +270,13 @@ fn a_member_stream_past_the_packet_loads_nothing_and_alone() -> io::Result<()> {
         assert_eq!(model.file.data.as_deref(), Some(b"model".as_slice()));
         assert_eq!(model.attributes.as_deref(), Some(b"attributes".as_slice()));
         assert_eq!(model.collision.as_deref(), Some(b"collision".as_slice()));
-        assert_eq!(pool.animation(key(0x1801)).unwrap().file.data, None);
+        let animation = pool.animation(key(0x1801)).unwrap();
+        assert_eq!(
+            animation.file.data.as_deref(),
+            Some(b"anima".as_slice()),
+            "fast {fast}"
+        );
+        assert_eq!(animation.file.status & 3, 0, "fast {fast}");
     }
     Ok(())
 }

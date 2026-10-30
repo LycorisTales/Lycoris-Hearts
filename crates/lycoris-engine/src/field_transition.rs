@@ -163,8 +163,14 @@ pub fn select_exit<E>(
     } else {
         raw_exit
     };
+    // USA 3873A8 seeds a0 = 1; a failed candidate clears it (387410), and the
+    // next row for another exit then ends the scan with no transition (387420).
+    let mut skip_other_exits = true;
     for (record_index, record) in records.iter().enumerate() {
         if record.exit_id != exit_id {
+            if !skip_other_exits {
+                return Ok(None);
+            }
             continue;
         }
         let mut accepted = true;
@@ -175,6 +181,7 @@ pub fn select_exit<E>(
             }
         }
         if !accepted {
+            skip_other_exits = false;
             continue;
         }
         let stage = (record.destination != 0).then_some(StageDestination {

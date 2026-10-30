@@ -41,6 +41,9 @@ pub struct CharacterMosaic {
     pub registration: u64,
     /// Run's last placement (node + eye direction * distance).
     pub position: Option<[f32; 3]>,
+    /// The anchor is [`TailAnchor::LONE_ROOT`]: CCharacter+5C outside the
+    /// model, whose world translation is its own +20.
+    pub lone_root: bool,
 }
 
 impl CharacterMosaic {
@@ -58,6 +61,7 @@ impl CharacterMosaic {
             warmup: 2,
             registration,
             position: None,
+            lone_root: false,
         }
     }
 
@@ -158,6 +162,26 @@ pub struct TailAnchor {
     pub object: ColourObjectId,
     pub node: u32,
     pub name: [u8; 16],
+}
+
+impl TailAnchor {
+    /// CCharacter+5C when no category-3/type-0 node took it into the model:
+    /// CSsfHandler2::CreateObject 312F38 only hands handler+0xB0 to that
+    /// type, so the object stays a lone, unnamed CHierarchicalObject outside
+    /// every hierarchy. Its identity can equal no model object's.
+    pub const LONE_ROOT: Self = Self {
+        object: ColourObjectId {
+            tree_offset: usize::MAX,
+            node: usize::MAX,
+        },
+        node: u32::MAX,
+        name: [0; 16],
+    };
+
+    #[must_use]
+    pub fn is_lone_root(&self) -> bool {
+        *self == Self::LONE_ROOT
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

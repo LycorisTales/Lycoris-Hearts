@@ -5,6 +5,8 @@ fn native_queries_share_owner_but_apply_distinct_effect_masks() {
         equipment_owned: false,
         run_halt: 0,
         hunter_count: 0,
+        kick_count: 0,
+        avoid_count: 0,
         skill_parameters: Vec::new(),
         owners: vec![CharacterEffects {
             character: 1,

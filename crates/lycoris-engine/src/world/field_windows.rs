@@ -294,6 +294,10 @@ impl World {
                     variant: 0,
                 },
                 explicit_character: true,
+                speaker_default: SpeakerEntry {
+                    character: 0,
+                    variant: 0,
+                },
                 packet: field_item_get::FAILURE_PACKET,
                 raise_obi: false,
                 argument5: false,

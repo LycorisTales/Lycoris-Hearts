@@ -83,6 +83,11 @@ fn catch_camera_keeps_screen_bearing_and_releases_one_tick_after_countdown() {
         scale_x: 100.0,
         scale_y: 100.0,
         near_z: 1.0,
+        centre_284: None,
+        centre_288: None,
+        depth_3cc: None,
+        depth_3d0: None,
+        context_3dc: None,
     };
     let mut movement = CharacterMove::new();
     movement.catch_camera_position(super::catch_camera_params([2.0, 1.0, 3.0, 6.0]));

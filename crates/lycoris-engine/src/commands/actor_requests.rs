@@ -27,11 +27,12 @@ pub enum AttributeValue {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WalkCollisionOverride {
+    /// Walk record +0C.
     pub radius: f32,
-
-    pub centre_x: f32,
-
-    pub centre_z: f32,
+    /// Walk record +10.
+    pub half_x: f32,
+    /// Walk record +14.
+    pub half_z: f32,
 
     pub resetup: bool,
 }

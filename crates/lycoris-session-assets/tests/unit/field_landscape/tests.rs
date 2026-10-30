@@ -8,11 +8,13 @@ fn binding() -> Binding {
                 name: b"wall02".to_vec(),
                 parent: None,
                 accepts_visibility: true,
+                class: (0, 1),
             },
             Node {
                 name: b"RLF_Normal02".to_vec(),
                 parent: Some(0),
                 accepts_visibility: true,
+                class: (0, 1),
             },
         ]
         .into(),

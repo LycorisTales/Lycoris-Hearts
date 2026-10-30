@@ -761,6 +761,8 @@ pub(crate) struct GameSettings {
     pub keyboard_base: Option<Ps2Mapping>,
     pub aspect_ratio: AspectRatio,
     pub fullscreen: bool,
+    /// With `fullscreen`: an exclusive display mode instead of borderless.
+    pub exclusive_fullscreen: bool,
     pub selected_device: Option<String>,
     /// A saved explicit selection, including None, must not be replaced by
     /// first-controller initialization or disconnect discovery.
@@ -786,6 +788,7 @@ impl Default for GameSettings {
             keyboard_base: Some(Ps2Mapping::keyboard_default()),
             aspect_ratio: AspectRatio::Wide16x9,
             fullscreen: false,
+            exclusive_fullscreen: false,
             selected_device: None,
             controls_initialized: false,
             profiles: Vec::new(),
@@ -1024,10 +1027,30 @@ impl GameSettings {
         self.binding_revision = self.binding_revision.wrapping_add(1);
         true
     }
+    /// Hot-plug: a newly attached controller, or the first remaining one when
+    /// the selected controller is unplugged, becomes the selection. Each
+    /// controller keeps its own saved profile.
+    pub(crate) fn follow_connected_controller(&mut self, device: &ControllerDeviceView) -> bool {
+        if self.controls_initialized && self.selected_device.as_ref() == Some(&device.id) {
+            return false;
+        }
+        self.selected_device = Some(device.id.clone());
+        self.controls_initialized = true;
+        if !self
+            .profiles
+            .iter()
+            .any(|profile| profile.device_id == device.id)
+        {
+            let profile = controls::profile_with_keyboard_preferences(self, device);
+            self.profiles.push(profile);
+        }
+        self.binding_revision = self.binding_revision.wrapping_add(1);
+        true
+    }
     /// Full Controls defaults return to the standard Simple PS2 map. Existing
     /// Advanced overrides stay saved as the inactive layer. The selected
     /// attached identity is preferred; otherwise an attached controller is
-    /// selected explicitly by this reset, without automatic disconnect failover.
+    /// selected explicitly by this reset.
     pub(crate) fn restore_controls_defaults(
         &mut self,
         attached_devices: &[ControllerDeviceView],

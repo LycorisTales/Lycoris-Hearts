@@ -231,3 +231,85 @@ fn ground_toggle_requires_an_existing_native_record_and_checkpoint_preserves_it(
     assert!(!world.actors.get(actor).unwrap().ground_effect_enabled);
     Ok(())
 }
+
+/// CCharacter+5C exists before AttachData: two NULL names are one object, so
+/// CreateTailObject 2EA6E4 refuses it and Command37 returns 0 (2CF1A0).
+#[test]
+fn unattached_root_tail_is_one_object_at_both_ends() -> io::Result<()> {
+    let (mut world, id, mut assets) = tail_fixture()?;
+    world.actors.get_mut(id).unwrap().data_attached = false;
+    let tail = create_tail([NodeName::None, NodeName::None]);
+    assert!(!world.apply_character_effects(&mut assets, id, &[tail])?);
+    assert!(world.tails.effects.effects().is_empty());
+    Ok(())
+}
+
+/// CreateObject 312F38 binds +5C only into a category3/type0 node. Without
+/// one a NULL name is the lone +5C, whose point is its own +20 (AddNextPoint
+/// 314D10..314D78) and whose clear +6C gate reads visibility 0 (2EA3F8).
+#[test]
+fn unbound_root_tail_end_is_the_lone_character_object() -> io::Result<()> {
+    let (mut world, id, mut assets) = tail_fixture()?;
+    let actor = world.actors.get_mut(id).unwrap();
+    let mut layout = (*actor.animation.colours.as_ref().unwrap().layout).clone();
+    layout.nodes[0].destination = ColourDestination::Mesh(layout.nodes[0].object);
+    actor.animation.colours = Some(ModelColourState::new(Arc::new(layout))?);
+    assert!(world.apply_character_effects(
+        &mut assets,
+        id,
+        &[create_tail([
+            NodeName::None,
+            NodeName::Inline(named(b"TracDummy02")),
+        ])],
+    )?);
+    let anchors = world.tails.effects.effects()[0].anchors;
+    assert!(anchors[0].is_lone_root());
+    let frame = world.tail_frame(&mut assets, id, anchors)?;
+    assert_eq!(frame.points, [frame.root, [14.0, 25.0, 36.0]]);
+    assert_eq!(frame.visibility, 0.0);
+    Ok(())
+}
+
+/// Command37 2CF4D0..2CF508: a NULL name is CCharacter+5C before AttachData
+/// too, so the mosaic is created on that lone object.
+#[test]
+fn unattached_null_name_mosaic_anchors_on_the_lone_character_object() -> io::Result<()> {
+    let (mut world, id, mut assets) = tail_fixture()?;
+    world.actors.get_mut(id).unwrap().data_attached = false;
+    assert!(world.apply_character_effects(
+        &mut assets,
+        id,
+        &[ChrEffect::CreateMosaic {
+            id: 3,
+            name: NodeName::None,
+            level: 0,
+        }],
+    )?);
+    assert!(world.tails.mosaics[0].lone_root);
+    Ok(())
+}
+
+/// Command_36 selector 0 (2CFA58): CCharacter+5C takes SetNoRenderFlag while
+/// bound and keeps its bits after DetachData; a gated object (PlayVisibility
+/// AnimOne 26EB44) is hidden below 0.5 (SetVisibility 1CE8C8).
+#[test]
+fn draw_flags_follow_no_render_and_gated_visibility() -> io::Result<()> {
+    let (mut world, id, mut assets) = tail_fixture()?;
+    world.actors.get_mut(id).unwrap().render.no_render = true;
+    assert_eq!(world.object_draw_flags(&mut assets, id, None)? & 0x41, 1);
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.retain_root_draw_flags();
+    actor.data_attached = false;
+    actor.render.no_render = false;
+    assert_eq!(world.object_draw_flags(&mut assets, id, None)? & 0x41, 1);
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.data_attached = true;
+    let model = actor.animation.colours.clone().unwrap();
+    actor.animation.applied.mark_visibility_animation(1, true);
+    actor
+        .animation
+        .applied
+        .write_visibility_for_node(&model, 1, 0.25)?;
+    assert_eq!(world.object_draw_flags(&mut assets, id, Some(1))?, 0x60);
+    Ok(())
+}

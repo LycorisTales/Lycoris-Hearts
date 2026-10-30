@@ -43,13 +43,13 @@ impl ScriptDefaults {
             };
             let character = value as u16;
             let variant = ((value >> 16) & 255) as u16;
-            if active && (self.character != character || self.variant != variant) {
-                if matches!(self.status & 15, 2 | 4) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "default character change rejected in script mode2/4",
-                    ));
-                }
+            // USA SetDefaultCharacter 2C69A0..2C69B4 skips the store in
+            // script modes 2/4 and Command_15 still sets the object name
+            // (2CC128); the DEBUG build's error 0x1ca (2E4480) is not in USA.
+            if active
+                && (self.character != character || self.variant != variant)
+                && !matches!(self.status & 15, 2 | 4)
+            {
                 self.character = character;
                 self.variant = variant;
             }

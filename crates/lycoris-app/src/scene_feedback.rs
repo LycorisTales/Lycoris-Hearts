@@ -212,9 +212,9 @@ impl GsBlendSnapshot {
 }
 
 fn validate_target(target: [u32; 2], samples: u32, limit: u32) -> io::Result<()> {
-    if !matches!(samples, 1 | 4) {
+    if !matches!(samples, 1 | 2 | 4 | 8) {
         return Err(io::Error::other(
-            "GS destination snapshots require 1 or 4 samples",
+            "GS destination snapshots require 1, 2, 4 or 8 samples",
         ));
     }
     if target

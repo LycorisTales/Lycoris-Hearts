@@ -79,6 +79,7 @@ mod mission_window_draw;
 mod model_view;
 mod movie_service;
 mod movie_view;
+mod msaa_support;
 mod myopia_pass;
 mod native_settings;
 mod native_visual;
@@ -104,7 +105,9 @@ mod scene_pass;
 mod session_profile;
 mod settings_audio;
 mod settings_draw;
+mod settings_screens;
 mod settings_service;
+mod settings_text;
 mod shadow_gpu;
 mod shadow_native;
 mod shadow_pass;
@@ -114,6 +117,7 @@ mod shadow_volume;
 mod shell;
 mod simulation_worker;
 mod source_picker;
+mod speaker_room;
 mod startup_screen;
 mod static_shadow_preview;
 mod title_load_menu;
@@ -452,9 +456,6 @@ struct Args {
     /// Run `--play` without a window or a GPU.
     #[arg(long, requires = "play")]
     play_headless: bool,
-    /// Explicit inspection mode: continue through known unsupported script behavior.
-    #[arg(long, requires = "play")]
-    play_accuracy_preview: bool,
 
     #[arg(long, requires = "play", default_value_t = 1)]
     play_mode: u8,
@@ -1094,7 +1095,6 @@ fn play_request(args: &Args, spec: &str) -> Result<(playback::PlayRequest, Strin
         && fast_forward_requested(args)?)
     .then_some(FAST_FORWARD_LEAD_TICKS);
     let request = playback::PlayRequest {
-        accuracy_preview: args.play_accuracy_preview,
         game_path: args.game_path.clone().ok_or("--play needs --game-path")?,
         file,
         script,
@@ -1105,6 +1105,7 @@ fn play_request(args: &Args, spec: &str) -> Result<(playback::PlayRequest, Strin
         widescreen: matches!(args.play_aspect, OverlayAspect::SixteenNine),
         dialogue_mode: Default::default(),
         sound_output: 0,
+        speaker_angles: None,
         world_clock_start_ticks: args.play_clock_ticks,
         ticks: Some(ticks),
         witness: args.play_seek,
@@ -1435,6 +1436,24 @@ fn requested_present_mode() -> Result<Option<wgpu::PresentMode>, String> {
             "LYCORIS_PRESENT_MODE={value:?} is invalid; use fifo, mailbox, or fifo-relaxed"
         )),
     }
+}
+
+/// The live picture's requested MSAA sample count: the persisted
+/// Anti-Aliasing setting, unless `LYCORIS_MSAA` names 1, 2, 4 or 8.
+/// Diagnostics only; any other value is ignored and the setting stands. The
+/// adapter cap (`msaa_support`) applies once the device exists.
+fn picture_msaa_samples(setting: config::AntiAliasing) -> u32 {
+    std::env::var("LYCORIS_MSAA")
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|samples| matches!(samples, 1 | 2 | 4 | 8))
+        .unwrap_or_else(|| setting.samples())
+}
+
+/// The window surface's own MSAA, which covers only the UI and the picture
+/// quad: 4x whenever the picture is multisampled, as before, else none.
+fn window_msaa_samples(picture: u32) -> u32 {
+    if picture > 1 { 4 } else { 1 }
 }
 
 fn request_redraw_from_event(response_repaint: bool, event: &WindowEvent) -> bool {
@@ -1953,6 +1972,9 @@ impl Application {
             )?,
         );
         let window_captures = window_capture_requests(&self.args)?;
+        let msaa_samples = window_msaa_samples(picture_msaa_samples(
+            self.shell.cutscenes.settings.anti_aliasing,
+        ));
         let (painter, backend_selection) =
             backend_selection::select(self.args.backend, |backend| {
                 let mut setup =
@@ -1985,7 +2007,7 @@ impl Application {
                     config.surface.present_mode = present_mode;
                 }
                 let options = RendererOptions {
-                    msaa_samples: 4,
+                    msaa_samples,
                     dithering: false,
                     ..Default::default()
                 };
@@ -2715,7 +2737,7 @@ impl Application {
             };
             if !abandoned.is_empty() {
                 self.play_notes.push(format!(
-                    "playback.window-captures: exact picture ticks {abandoned:?} were unreachable after the strict accuracy stop at tick {}; a post-egui inspection capture replaces them",
+                    "playback.window-captures: exact picture ticks {abandoned:?} were unreachable after the accuracy stop at tick {}; a post-egui inspection capture replaces them",
                     summary.tick.0,
                 ));
             }
@@ -3847,7 +3869,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         (Some(map), None) => {
                             bindings.ambient =
-                                map.selected(bindings.hemisphere.map(|_| map.manager_310));
+                                map.selected(bindings.hemisphere_390(map.manager_310));
                             bindings.ambient_source = map.source;
                         }
                         (None, None) => {}

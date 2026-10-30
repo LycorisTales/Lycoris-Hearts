@@ -113,3 +113,34 @@ fn distinct_live_fields_are_frozen_and_checkpointed_by_exact_owner() -> io::Resu
     assert!(state.retained_bytes() > 0);
     Ok(())
 }
+
+#[test]
+fn palette_value_reaches_every_record_with_that_index_on_the_mesh() -> io::Result<()> {
+    let palette = |record_offset, variant| {
+        owner(
+            TextureModifierValue::Palette {
+                parameter_bits: 0f32.to_bits(),
+                variant,
+            },
+            3,
+            record_offset,
+        )
+    };
+    let mut other_index = palette(0x60, 0);
+    other_index.id = 1;
+    let mut state = TextureModifierRuntimeState::from_layout(TextureModifierLayout {
+        owners: vec![palette(0x20, 2), other_index, palette(0x40, 3)],
+        unresolved_names: vec![],
+    })?;
+    let mesh = ColourObjectId {
+        tree_offset: 16,
+        node: 3,
+    };
+    assert!(state.set_palette_value(mesh, 17, 1.0).unwrap());
+    let values: Vec<_> = state
+        .palette_values_for_mesh(mesh)
+        .map(|row| (row.id, row.value))
+        .collect();
+    assert_eq!(values, vec![(17, 1.0), (1, 0.0), (17, 1.0)]);
+    Ok(())
+}

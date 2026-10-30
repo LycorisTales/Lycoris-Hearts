@@ -480,9 +480,32 @@ pub struct BustupRuntime {
 
     retired: Vec<crate::actors::ActorId>,
     refusals: Vec<BustupRefusal>,
+    /// Clones a visible SetVisiblity call reached, in call order, for the
+    /// world to apply SetVisibilityWithChild(0.0, "SHADOW") to.
+    shadow_hides: Vec<crate::actors::ActorId>,
 }
 
 impl BustupRuntime {
+    /// CTalkBustup::SetVisiblity 2EF7C0 after its +0x10 bit-0 store: visible
+    /// with erase bits 1-2 clear, the clone takes SetNoRenderFlagWithChild
+    /// (false) and SetVisibilityWithChild(0.0, "SHADOW", false, false)
+    /// (2EF808..2EF82C). Create 2EED7C, SetDefaultCloneParam 2F0318 and
+    /// Process 2EFD1C call it.
+    fn set_visiblity_call(&mut self, index: usize) {
+        if let Some(bustup) = self.slots.get(index).and_then(Option::as_ref)
+            && bustup.visible()
+            && bustup.flags & FLAG_ERASE_MASK == 0
+            && let Some(clone) = bustup.clone
+        {
+            self.shadow_hides.push(clone);
+        }
+    }
+
+    /// Drain the clones whose "SHADOW" objects a SetVisiblity call hid.
+    pub fn take_shadow_hides(&mut self) -> Vec<crate::actors::ActorId> {
+        std::mem::take(&mut self.shadow_hides)
+    }
+
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -628,6 +651,8 @@ impl BustupRuntime {
                     self.retire(slot_index);
                 }
                 self.slots[slot_index] = Some(bustup);
+                // SetDefaultCloneParam 2F0318, then Create 2EED7C.
+                self.set_visiblity_call(slot_index);
                 self.created = self.created.saturating_add(1);
                 true
             }
@@ -652,6 +677,8 @@ impl BustupRuntime {
                         self.retire(slot_index);
                     }
                     self.slots[slot_index] = Some(bustup);
+                    // Create 2EED7C.
+                    self.set_visiblity_call(slot_index);
                     self.reinitialised = self.reinitialised.saturating_add(1);
                 }
                 true
@@ -712,6 +739,14 @@ impl BustupRuntime {
             if erase != 0 {
                 let next = (erase + 0xFF) & 3;
                 bustup.flags = (bustup.flags & !FLAG_ERASE_MASK) | (next << 1);
+                // Process 2EFD10..2EFD1C: the count reaching 0 calls
+                // SetVisiblity(+0x10 bit 0).
+                if next == 0
+                    && bustup.visible()
+                    && let Some(clone) = bustup.clone
+                {
+                    self.shadow_hides.push(clone);
+                }
             }
             let mut delete = false;
             if bustup.erase_delay > 0.0 {

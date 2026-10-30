@@ -77,9 +77,6 @@ fn invalid(message: String) -> io::Error {
 /// dimensions and redraw state remain outside the request.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayRequest {
-    /// Explicitly continue through known unsupported behavior for inspection.
-    /// Ordinary playback uses the engine strict accuracy policy.
-    pub accuracy_preview: bool,
     pub game_path: PathBuf,
     /// The event file in the engine's own form: the high bit selects the
     /// disk-187 table.
@@ -99,6 +96,9 @@ pub struct PlayRequest {
     pub dialogue_mode: lycoris_engine::game_state::DialogueMode,
     /// Native config byte0 bits2..3; part of the portable launch baseline.
     pub sound_output: u8,
+    /// Speaker Settings' config+854 angles (radians); `None` keeps the
+    /// seed's own. Part of the portable launch baseline.
+    pub speaker_angles: Option<[f32; 4]>,
 
     pub world_clock_start_ticks: i32,
     /// Stop after this many Runs. `None` plays until no script slot is live.
@@ -267,11 +267,9 @@ pub fn window_auto_confirm(player_attached: bool) -> Option<u32> {
 
 fn playback_policy(request: &PlayRequest, fast_seed: u32) -> PlaybackPolicy {
     PlaybackPolicy {
-        accuracy: if request.accuracy_preview {
-            lycoris_engine::accuracy::AccuracyPolicy::Preview
-        } else {
-            lycoris_engine::accuracy::AccuracyPolicy::Strict
-        },
+        // Like the console, the game never stops on behavior this port has
+        // not implemented: it is logged and play continues.
+        accuracy: lycoris_engine::accuracy::AccuracyPolicy::Preview,
         current_character: request.current_character,
         widescreen: request.widescreen,
         world_clock_start_ticks: Some(request.world_clock_start_ticks),
@@ -304,8 +302,26 @@ pub(crate) enum VisualRestoreMode {
     #[default]
     Host,
     NativeReference,
+    /// The console path in the game's own progressive-scan mode: whole
+    /// 448-line frames rather than alternating fields.
+    NativeProgressive,
 }
+/// Set from the Resolution setting at game start: PS2 (Native) starts fresh
+/// sessions on the console's own draw target and native copy.
+static FRESH_NATIVE_VISUAL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 impl VisualRestoreMode {
+    /// The mode a fresh (not restored) session starts in.
+    pub(crate) fn fresh() -> Self {
+        if FRESH_NATIVE_VISUAL.load(std::sync::atomic::Ordering::Relaxed) {
+            Self::NativeProgressive
+        } else {
+            Self::Host
+        }
+    }
+    pub(crate) fn set_fresh_native(native: bool) {
+        FRESH_NATIVE_VISUAL.store(native, std::sync::atomic::Ordering::Relaxed);
+    }
     pub(crate) fn from_native_media(
         media: Option<&crate::native_visual::NativeMediaState>,
         target: u64,
@@ -315,7 +331,11 @@ impl VisualRestoreMode {
             if media.target_tick() != target {
                 return Err("native media cut does not name the saved prepared tick".into());
             }
-            Ok(Self::NativeReference)
+            Ok(if media.progressive() {
+                Self::NativeProgressive
+            } else {
+                Self::NativeReference
+            })
         } else {
             Ok(Self::Host)
         }
@@ -324,8 +344,9 @@ impl VisualRestoreMode {
     pub(crate) fn configure(self, session: &mut PlaybackSession) -> io::Result<()> {
         match self {
             Self::Host => Ok(()),
-            Self::NativeReference => session.configure_native_visual(
+            Self::NativeReference | Self::NativeProgressive => session.configure_native_visual(
                 lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS,
+                self == Self::NativeProgressive,
             ),
         }
     }
@@ -680,6 +701,9 @@ pub fn start_session_with_preparation(
         .defer_unread_live_digests(DEFER_LIVE_DIGESTS.load(std::sync::atomic::Ordering::Relaxed));
     session.configure_entry_dialogue_mode(request.dialogue_mode)?;
     session.configure_entry_sound_output(request.sound_output)?;
+    if let Some(angles) = request.speaker_angles {
+        session.configure_entry_speaker_angles(angles)?;
+    }
     if let Some(flags) = request.title_resume_flags {
         session.set_title_resume_flags(flags)?;
     } else if let Some(available) = request.title_save_available {
@@ -1728,8 +1752,6 @@ pub struct OverlayPlan {
 /// The selected-picture output: what the main thread uploads and submits.
 #[derive(Debug, Clone)]
 pub struct FramePacket {
-    /// Explicit runtime policy for documented rendering omissions.
-    pub accuracy_preview: bool,
     /// Host queue policy only; never changes the engine's video state or draw.
     pub ordered_presentation: bool,
     pub global_visual: lycoris_engine::world::global_visual::GlobalVisualState,
@@ -1822,7 +1844,6 @@ impl Drop for RetainedPicture {
 impl Default for FramePacket {
     fn default() -> Self {
         Self {
-            accuracy_preview: false,
             ordered_presentation: false,
             global_visual: Default::default(),
             prepared_identity: [0; 32],
@@ -1868,7 +1889,6 @@ impl FramePacket {
     /// frame-buffer set *reusable*: the `Vec`s keep their capacity across the
     /// whole session, so preparation allocates once rather than per picture.
     pub fn reset(&mut self) {
-        self.accuracy_preview = false;
         // Releasing the map reference here is what lets the loading service
         // evict a map no picture is drawn on any more: the packet held the only
         // other `Arc`.

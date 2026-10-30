@@ -18,6 +18,10 @@ impl EventAssets for Assets {
 }
 
 fn start(assets: Assets) -> io::Result<PlaybackSession> {
+    start_route(assets, true)
+}
+
+fn start_route(assets: Assets, seeded: bool) -> io::Result<PlaybackSession> {
     let prepared = PreparedEvent {
         identity: PreparedIdentity {
             source_revision: "seeded-event-visual-fixture".into(),
@@ -49,7 +53,33 @@ fn start(assets: Assets) -> io::Result<PlaybackSession> {
         SessionOptions::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(7));
     options.policy.preload_trigger_map = false;
     options.policy.hero_loaded_at_entry = false;
-    PlaybackSession::start_seeded(prepared, Box::new(assets), options, &seed)
+    if seeded {
+        PlaybackSession::start_seeded(prepared, Box::new(assets), options, &seed)
+    } else {
+        PlaybackSession::start(prepared, Box::new(assets), options)
+    }
+}
+
+/// MainLoop2B5A40 builds CPersistence and the DB before any script session,
+/// so an unseeded route owns the same display (Command68, BattleIn 2D7FB0).
+#[test]
+fn an_unseeded_event_admits_the_source_qualified_display() -> io::Result<()> {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| -> io::Result<()> {
+            let session = start_route(
+                Assets {
+                    persistence: Some(ORDINARY_USA_PERSISTENCE),
+                    video: Some(ORDINARY_USA_VIRTUAL_GS),
+                },
+                false,
+            )?;
+            assert!(session.world().global_visual.native_dimensions().is_some());
+            assert!(session.world().global_visual.source_qualified_persistence());
+            Ok(())
+        })?
+        .join()
+        .map_err(|_| io::Error::other("unseeded event visual bootstrap test panicked"))?
 }
 
 #[test]

@@ -1186,7 +1186,7 @@ impl FaceWorld {
         false
     }
 
-    pub fn route_blink(&mut self, actor: ActorId, mode: u8) -> bool {
+    pub fn route_blink(&mut self, actor: ActorId, mode: u8, speed: f32) -> bool {
         let Some(index) = self.index_of(actor) else {
             return false;
         };
@@ -1195,7 +1195,9 @@ impl FaceWorld {
             return false;
         };
 
-        control.blink_control(mode, 0.0, random);
+        // USA2D053C: Command_34 passes 0.5*((w1>>16)&0xFF) through; BlinkControll
+        // substitutes 20.0 only for 0 (USA2AF558).
+        control.blink_control(mode, speed, random);
         control.mirror.blink = Some(mode);
         control.routed_blink = true;
         self.stats.requests_applied = self.stats.requests_applied.saturating_add(1);

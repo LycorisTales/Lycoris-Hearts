@@ -60,11 +60,56 @@ impl ListenerSettings {
     }
 }
 
+/// Listener gains for the three buses the event mix is summed from, on
+/// [`crate::recovery::UNITY_VOLUME`]'s scale. The timeline applies them while
+/// it sums the buses, ahead of the master volume; unity everywhere leaves the
+/// mix untouched. They change what the listener hears, never source state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MixGains {
+    pub music: u16,
+    pub effects: u16,
+    pub voices: u16,
+}
+
+impl Default for MixGains {
+    fn default() -> Self {
+        Self {
+            music: crate::recovery::UNITY_VOLUME,
+            effects: crate::recovery::UNITY_VOLUME,
+            voices: crate::recovery::UNITY_VOLUME,
+        }
+    }
+}
+
+impl MixGains {
+    #[must_use]
+    pub fn is_unity(self) -> bool {
+        self == Self::default()
+    }
+
+    fn encode(self) -> u64 {
+        let unity = crate::recovery::UNITY_VOLUME;
+        u64::from(self.music.min(unity))
+            | (u64::from(self.effects.min(unity)) << 16)
+            | (u64::from(self.voices.min(unity)) << 32)
+    }
+
+    fn decode(value: u64) -> Self {
+        Self {
+            music: (value & 0xffff) as u16,
+            effects: ((value >> 16) & 0xffff) as u16,
+            voices: ((value >> 32) & 0xffff) as u16,
+        }
+    }
+}
+
 /// One atomic setting snapshot per output callback; no lock or allocation is
 /// needed to preview mute/volume against samples that are already queued.
 #[derive(Clone, Debug)]
 pub struct ListenerControl {
     settings: Arc<AtomicU64>,
+    /// [`MixGains`], read by the timeline once per rendered block.
+    mix: Arc<AtomicU64>,
     /// Endpoint-local stage. Event PCM already used the IOP SE/BGM mode;
     /// raw movie PCM needs Csd's streamed Mono fold at the endpoint.
     streamed_pcm: Arc<AtomicBool>,
@@ -74,6 +119,7 @@ impl Default for ListenerControl {
     fn default() -> Self {
         Self {
             settings: Arc::new(AtomicU64::new(Self::encode(ListenerSettings::default()))),
+            mix: Arc::new(AtomicU64::new(MixGains::default().encode())),
             streamed_pcm: Arc::new(AtomicBool::new(true)),
         }
     }
@@ -102,11 +148,20 @@ impl ListenerControl {
             .store(Self::encode(settings), Ordering::Release);
     }
 
+    pub fn mix(&self) -> MixGains {
+        MixGains::decode(self.mix.load(Ordering::Acquire))
+    }
+
+    pub fn set_mix(&self, gains: MixGains) {
+        self.mix.store(gains.encode(), Ordering::Release);
+    }
+
     /// Share listener preferences while retaining each physical queue's PCM
     /// provenance (a paused movie and a menu SE lane can coexist).
     pub fn fork_pcm_stage(&self, streamed_pcm: bool) -> Self {
         Self {
             settings: Arc::clone(&self.settings),
+            mix: Arc::clone(&self.mix),
             streamed_pcm: Arc::new(AtomicBool::new(streamed_pcm)),
         }
     }

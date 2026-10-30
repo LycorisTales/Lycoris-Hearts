@@ -109,6 +109,34 @@ pub struct Hemisphere {
     pub colour: [f32; 3],
 }
 
+/// `gpLightManager`'s hemisphere colours: the sky `+0x370` and the ground
+/// `+0x380`, as CreateTree's hemisphere node (23E01C/23E02C) or SetValue
+/// types 332-335 (228F10, 228FF0) left them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HemisphereColours {
+    pub sky_370: [f32; 3],
+    pub ground_380: [f32; 3],
+}
+
+impl HemisphereColours {
+    /// CLightManager::CalcHemisphereCoefficient 1E4840, lane by lane:
+    /// `+0x390` is `mula.s` 0.5 x ground then `madd.s` 0.5 x sky, `+0x3A0`
+    /// is `mula.s` 0.5 x sky then `msub.s` 0.5 x ground. Halving is exact,
+    /// so each lane is one truncated EE add or subtract.
+    #[must_use]
+    pub fn coefficients(&self) -> ([f32; 3], [f32; 3]) {
+        use lycoris_engine::camera_runtime::r5900;
+        let half = |value: f32| r5900::mul(0.5, value);
+        let ambient_390 = std::array::from_fn(|lane| {
+            r5900::add(half(self.ground_380[lane]), half(self.sky_370[lane]))
+        });
+        let colour_3a0 = std::array::from_fn(|lane| {
+            r5900::sub(half(self.sky_370[lane]), half(self.ground_380[lane]))
+        });
+        (ambient_390, colour_3a0)
+    }
+}
+
 /// Manager-owned shading inputs that are not per-light.
 #[derive(Debug, Clone, Copy)]
 pub struct ManagerShading {

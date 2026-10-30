@@ -199,6 +199,7 @@ fn a_finite_capture_spends_its_duration_and_a_continuous_one_does_not() -> io::R
             target: LookTarget::Character {
                 character: 280,
                 variant: 0,
+                name: None,
                 offset: Default::default(),
             },
             postprocess: 1,

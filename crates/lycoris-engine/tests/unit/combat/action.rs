@@ -630,6 +630,43 @@ fn dying_finish_waits_down_ten_ticks_line_and_nonhero_fade() {
 }
 
 #[test]
+fn thrown_item_turns_toward_its_target_until_facing() -> io::Result<()> {
+    let source = catalog();
+    let mut action = idle(true);
+    action.do_use_item(
+        ItemUse {
+            number: 1,
+            target_type: 3,
+            motion_variant: 1,
+            target: Some(id(1)),
+            revive_identity: None,
+        },
+        true,
+    )?;
+    assert_eq!(action.item_state, 1);
+    let mut random = EngineRandom::from_seed(7);
+    let turning = ActionFrameFacts {
+        target: Some(id(1)),
+        direction_difference: 1.0,
+        delta: 1.0,
+        ..ActionFrameFacts::default()
+    };
+    let effects = action.advance(turning, params(), &source, &mut random)?;
+    assert_eq!(action.item_state, 1);
+    assert!(effects.contains(&ActionEffect::RotateTo {
+        target: id(1),
+        frames: f32::MAX,
+    }));
+    let facing = ActionFrameFacts {
+        direction_difference: 0.0,
+        ..turning
+    };
+    action.advance(facing, params(), &source, &mut random)?;
+    assert_eq!(action.item_state, 2);
+    Ok(())
+}
+
+#[test]
 fn physical_arrival_waits_one_process_before_motion_and_replays_that_boundary() -> io::Result<()> {
     let source = catalog();
     let mut action = idle(true);

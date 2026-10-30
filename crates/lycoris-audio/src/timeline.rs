@@ -31,6 +31,7 @@ use crate::bgm_schedule::{
     native_sac_fresh_start_frames,
 };
 use crate::clock::{ClockError, SampleClock, tick_to_sample};
+use crate::device::MixGains;
 use crate::mixer::{DEFAULT_BLOCK_FRAMES, Mixer, RenderStats};
 use crate::se_schedule::{
     AudioRequest, ENGINE_TICK_RATE, LateRequest, ScheduledRequest, SeSchedule,
@@ -276,8 +277,13 @@ pub struct AudioTimeline<'a> {
     secondary: Option<SecondaryVoiceLane>,
     se_block: Vec<i16>,
     voice_block: Vec<i16>,
+    /// The speech share already inside a source-sound `se_block`. Each mix
+    /// consumes it, so a block without source sound mixes none.
+    speech_block: Vec<i16>,
     bgm_block: Vec<StereoFrame>,
     accumulator: Vec<i32>,
+    /// The listener's Music/Effects/Voices gains for lane 1's mix.
+    mix_gains: MixGains,
     diagnostics: AudioDiagnostics,
     reports: Vec<Diagnostic>,
     accuracy_strict: bool,
@@ -340,8 +346,10 @@ impl<'a> AudioTimeline<'a> {
             secondary: None,
             se_block: vec![0; block_frames * 2],
             voice_block: vec![0; block_frames * 2],
+            speech_block: vec![0; block_frames * 2],
             bgm_block: vec![[0; 2]; block_frames],
             accumulator: vec![0; block_frames * 2],
+            mix_gains: MixGains::default(),
             diagnostics: AudioDiagnostics::default(),
             reports: Vec::new(),
             accuracy_strict: false,
@@ -487,6 +495,12 @@ impl<'a> AudioTimeline<'a> {
         if let Some(lane) = self.secondary.as_mut() {
             lane.voices.set_speaker_mode(mode);
         }
+    }
+
+    /// Listener bus gains for the next mixed block. Like the speaker mode they
+    /// change emitted PCM only, never a source, schedule or clock.
+    pub fn set_mix_gains(&mut self, gains: MixGains) {
+        self.mix_gains = gains;
     }
 
     pub fn stop_bank_type_se(&mut self, slot: i32) {
@@ -1214,11 +1228,11 @@ impl<'a> AudioTimeline<'a> {
             .secondary
             .as_mut()
             .map(|lane| &mut lane.block[..samples]);
-        let (sounding, frames) = self
-            .native_bgm
-            .as_mut()
-            .unwrap()
-            .read_sound(&mut self.se_block[..samples], alternate)?;
+        let (sounding, frames) = self.native_bgm.as_mut().unwrap().read_sound(
+            &mut self.se_block[..samples],
+            alternate,
+            Some(&mut self.speech_block[..samples]),
+        )?;
         if frames != samples / 2 {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -1469,14 +1483,31 @@ impl<'a> AudioTimeline<'a> {
     }
 
     fn mix(&mut self, samples: usize, out: &mut [i16]) -> SourceLevels {
-        mix_into_master(
-            &mut self.accumulator[..samples],
-            &self.se_block[..samples],
-            &self.voice_block[..samples],
-            &self.bgm_block[..samples / 2],
-            out,
-            self.in_game_pause.master_volume,
-        )
+        let levels = if self.mix_gains.is_unity() {
+            mix_into_master(
+                &mut self.accumulator[..samples],
+                &self.se_block[..samples],
+                &self.voice_block[..samples],
+                &self.bgm_block[..samples / 2],
+                out,
+                self.in_game_pause.master_volume,
+            )
+        } else {
+            let samples = samples.min(out.len());
+            let accumulator = &mut self.accumulator[..samples];
+            sum_gained(
+                accumulator,
+                &self.se_block[..samples],
+                &self.voice_block[..samples],
+                &self.speech_block[..samples],
+                &self.bgm_block[..samples / 2],
+                self.mix_gains,
+            );
+            let levels = saturate(accumulator, out);
+            apply_master(out, levels, self.in_game_pause.master_volume)
+        };
+        self.speech_block.fill(0);
+        levels
     }
 
     // --- checkpoints -------------------------------------------------------
@@ -1632,6 +1663,42 @@ pub fn mix_into(
         pair[0] += i32::from(frame[0]);
         pair[1] += i32::from(frame[1]);
     }
+    saturate(accumulator, out)
+}
+
+/// [`mix_into`]'s sum with the listener's bus gains. Source sound carries
+/// speech inside `se`; `speech` names that share so it moves from Effects to
+/// Voices. Its reverb return stays with Effects.
+fn sum_gained(
+    accumulator: &mut [i32],
+    se: &[i16],
+    voice: &[i16],
+    speech: &[i16],
+    bgm: &[StereoFrame],
+    gains: MixGains,
+) {
+    let unity = i32::from(crate::recovery::UNITY_VOLUME);
+    let [music, effects, voices] =
+        [gains.music, gains.effects, gains.voices].map(|gain| i32::from(gain).min(unity));
+    for (index, target) in accumulator.iter_mut().enumerate() {
+        let sample = |block: &[i16]| block.get(index).map_or(0, |value| i32::from(*value));
+        let spoken = sample(speech);
+        *target = (effects * (sample(se) - spoken) + voices * (sample(voice) + spoken)) / unity;
+    }
+    for (pair, frame) in accumulator
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(bgm.iter())
+    {
+        pair[0] += music * i32::from(frame[0]) / unity;
+        pair[1] += music * i32::from(frame[1]) / unity;
+    }
+}
+
+/// Clamp the summed block into `out` and measure it.
+fn saturate(accumulator: &[i32], out: &mut [i16]) -> SourceLevels {
+    let samples = accumulator.len().min(out.len());
     let mut levels = SourceLevels {
         frames: samples / 2,
         ..SourceLevels::default()
@@ -1662,7 +1729,11 @@ fn mix_into_master(
     out: &mut [i16],
     master_volume: u16,
 ) -> SourceLevels {
-    let mut levels = mix_into(accumulator, se, voice, bgm, out);
+    let levels = mix_into(accumulator, se, voice, bgm, out);
+    apply_master(out, levels, master_volume)
+}
+
+fn apply_master(out: &mut [i16], mut levels: SourceLevels, master_volume: u16) -> SourceLevels {
     let gain = i32::from(crate::voice::volume_register(master_volume as i16));
     levels.peak = 0;
     levels.energy = 0;

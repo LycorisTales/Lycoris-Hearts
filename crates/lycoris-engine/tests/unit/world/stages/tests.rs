@@ -405,3 +405,19 @@ fn battle_floor_source_radius_blocks_walk_and_attack_displacement() -> io::Resul
     }
     Ok(())
 }
+
+#[test]
+fn collision_reciprocal_clamps_instead_of_overflowing() {
+    use super::ee_float::{div, mul};
+    let one = 1f32.to_bits();
+    // USA2A2A24 div.s: 1/0 and 1/denormal are the signed 0x7FFFFFFF, never Inf.
+    assert_eq!(div(one, 0), 0x7fff_ffff);
+    assert_eq!(div(one, 0x8000_0001), 0xffff_ffff);
+    // 2A2C80 mul.s: products clamp or stay exponent-255 words; zero stays zero.
+    assert_eq!(mul(one, 0x7fff_ffff), 0x7fff_ffff);
+    assert_eq!(mul(0.25f32.to_bits(), 0x7fff_ffff), 0x7eff_ffff);
+    assert_eq!(mul((-0.0f32).to_bits(), 0x7fff_ffff), 0x8000_0000);
+    // In range they are the truncating R5900 operations.
+    let third = crate::camera_runtime::r5900::div(1.0, 3.0);
+    assert_eq!(div(one, 3f32.to_bits()), third.to_bits());
+}

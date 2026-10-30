@@ -331,6 +331,11 @@ fn append_node(
                 .map_err(io::Error::other)?;
             scene.raised_by_pose.push((node_index, name.clone()));
         }
+    } else if posed.hidden_6c_40 {
+        // Ungated: CSsfHandler2::SetVisibility 312B04/312838's bit 0x40 holds
+        // until another such call, whatever +0x200 does meanwhile.
+        scene.hidden_at_spawn.push((node_index, name));
+        return Ok(());
     }
 
     let records = fps::records(segment, options.limits.records)?;

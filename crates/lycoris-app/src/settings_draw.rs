@@ -1,8 +1,19 @@
-//! Original config background and tapered cursor, with live source-glyph text.
+//! Original config background, tapered cursor and windows (r_InitialSetting),
+//! with the windows' text laid by the game's own camp text path.
 //! Archive ids are zero-based: extracted _menu/0006 is PAF archive 5.
 use crate::{
-    live_message::{MAX_PAGE_BYTES, MAX_PAGE_TEXELS},
+    live_message::{MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_TOKENS},
     save_load_surface::SaveLoadSurface,
+    settings_screens::{
+        COMMENT_LINES, COMMENT_PITCH, FrameWindow, MenuLayout, OPTION_ROWS, ScreenText,
+        SettingsFrame, VALUE_OFFSET, WindowKind,
+    },
+    speaker_room::SpeakerRoom,
+};
+use lycoris_core::GameBuild;
+use lycoris_engine::message::{
+    MessageAsset, MessagePacket,
+    layout::{LaidPage, SpacingTable},
 };
 use lycoris_formats::{
     font::{Font, Limits as FontLimits},
@@ -10,7 +21,7 @@ use lycoris_formats::{
     source::{AssetSource, DEFAULT_READ_LIMIT, open_source},
 };
 use lycoris_render::{
-    overlay::{OverlayImage, OverlayItem, Placement, TextureKey},
+    overlay::{OverlayImage, OverlayItem, Placement, TextureKey, TextureRef},
     paf_draw,
     view::DisplayMode,
 };
@@ -19,18 +30,47 @@ use std::{collections::BTreeMap, io, path::Path};
 const CONFIG_ARCHIVE: u32 = 5;
 const BACKGROUND: usize = 0x1B0;
 const CURSOR: usize = 0x1AE;
+/// CConfigTopMenuWindow (title, six rows, End).
+const TOP_MENU: usize = 0x1B2;
+/// CConfigSettingWindowBase (title, five options, comment, markers).
+const OPTION_WINDOW: usize = 0x1B8;
 const CONFIG_TEXTURE_SLOT: u16 = 19;
 const CONFIG_TEXTURE_MEMBER: usize = 42;
+/// CConfigMsg::GetMessageDataNumber 0x41A1D0.
+const CONFIG_MESSAGES: u16 = 9;
+const TEXT_KEY: u64 = 0xC53B_0000_0000_0000;
+/// Object 8's 512-wide comment box at scale 0.7, less the brush margin.
+const COMMENT_WIDTH: i32 = 440;
+/// Retained glyph atlases; text keys are content hashes, so this only bounds memory.
+const MAX_TEXT_IMAGES: usize = 512;
 
 pub(crate) struct SettingsArtwork {
     background: paf::Paf,
     cursor: paf::Paf,
+    top: paf::Paf,
+    option: paf::Paf,
     texture: paf::TexturePageImage,
     images: Vec<OverlayImage>,
+    text_images: Vec<OverlayImage>,
     font: Font,
+    messages: BTreeMap<u16, MessageAsset>,
+    layout: MenuLayout,
     text: Option<BitmapText>,
     surface: Option<SaveLoadSurface>,
+    /// The cut speaker room Speaker Settings stands in; `None` when the
+    /// source lacks it, and then the window draws on the parchment.
+    room: Option<SpeakerRoom>,
 }
+/// Speaker Settings over the room: the title where the floor's own title
+/// sat, as an anchor from its object. The floor's prompts say the rest.
+#[derive(Clone, Copy)]
+struct RoomAnchors {
+    title: [i16; 2],
+}
+/// Half the drawn title's width (before the 16:9 squeeze), to centre it on
+/// the floor's banner, and the distance from the title object's y to the
+/// text's middle; measured from the drawn title.
+const ROOM_TITLE_HALF: [f32; 2] = [138.0, 38.0];
 impl SettingsArtwork {
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
         let source = open_source(path, DEFAULT_READ_LIMIT)?;
@@ -38,10 +78,7 @@ impl SettingsArtwork {
     }
     fn load(source: &dyn AssetSource) -> io::Result<Self> {
         let build = lycoris_formats::build::identify(source)?.build;
-        if !matches!(
-            build,
-            lycoris_core::GameBuild::Usa | lycoris_core::GameBuild::Japan
-        ) {
+        if !matches!(build, GameBuild::Usa | GameBuild::Japan) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Settings artwork requires a supported Radiata Stories source",
@@ -49,33 +86,70 @@ impl SettingsArtwork {
         }
         let archive = paf::read_archive(source, CONFIG_ARCHIVE, MAX_PAGE_BYTES)?
             .ok_or_else(|| io::Error::other("Config PAF archive 5 is absent"))?;
-        let background = archive
-            .member(BACKGROUND, &paf::Limits::default())?
-            .ok_or_else(|| io::Error::other("Config background PAF 0x1B0 is absent"))?;
-        let cursor = archive
-            .member(CURSOR, &paf::Limits::default())?
-            .ok_or_else(|| io::Error::other("Config tapered cursor PAF 0x1AE is absent"))?;
+        let member = |id: usize, what: &str| {
+            archive
+                .member(id, &paf::Limits::default())?
+                .ok_or_else(|| io::Error::other(format!("Config {what} PAF {id:#x} is absent")))
+        };
+        let background = member(BACKGROUND, "background")?;
+        let cursor = member(CURSOR, "tapered cursor")?;
+        let top = member(TOP_MENU, "top menu")?;
+        let option = member(OPTION_WINDOW, "option window")?;
         let texture = lycoris_session_assets::item_window::read_texture_page(
             source,
             0,
             CONFIG_TEXTURE_MEMBER,
         )?;
+        // Retail rows use their own packets; a source without them falls
+        // back to the USA wording through the port's text.
+        let mut messages = BTreeMap::new();
+        if let Ok(rmf) =
+            lycoris_session_assets::item_window::read_message_data(source, CONFIG_MESSAGES)
+        {
+            for packet in 0..=33 {
+                if let Some(asset) =
+                    lycoris_session_assets::message_asset_from_rmf(&rmf, packet, build)?
+                {
+                    messages.insert(packet, asset);
+                }
+            }
+        }
+        let layout = menu_layout(&top, &option);
+        let room = SpeakerRoom::open(source)
+            .map_err(|error| eprintln!("Speaker Settings room unavailable: {error}"))
+            .ok();
         Ok(Self {
             background,
             cursor,
+            top,
+            option,
             texture,
             images: Vec::new(),
+            text_images: Vec::new(),
             font: Font::load(source, build, &FontLimits::default())?,
+            messages,
+            layout,
             text: None,
             surface: None,
+            room,
         })
+    }
+    pub(crate) fn layout(&self) -> &MenuLayout {
+        &self.layout
+    }
+    /// The room's listener and Flau's starting place (x, z), when the room
+    /// is drawn at all.
+    pub(crate) fn room_places(&self) -> Option<([f32; 2], [f32; 2])> {
+        let room = self.room.as_ref()?;
+        Some((room.listener(), room.flau_home()))
     }
     pub(crate) fn render(
         &mut self,
         render: &egui_wgpu::RenderState,
-        _mode: DisplayMode,
+        mode: DisplayMode,
         canvas: [u32; 2],
         cursor_target: Option<[f32; 2]>,
+        frame: &SettingsFrame,
     ) -> io::Result<egui::TextureId> {
         // Native source geometry occupies a 640x448 plane. This adaptation uses
         // that plane for both display aspects; the host fits the requested target.
@@ -90,17 +164,127 @@ impl SettingsArtwork {
             }
             self.surface = Some(SaveLoadSurface::with_placement(render, placement)?);
         }
+        // The room shows while a Speaker Settings window is up, at its alpha.
+        let shown = frame
+            .windows
+            .iter()
+            .filter_map(|window| window.room.map(|room| (room, window.alpha)))
+            .max_by_key(|(_, alpha)| *alpha);
+        let room = match (shown, self.room.as_mut()) {
+            (Some((shown, alpha)), Some(room)) => {
+                let owner = crate::scene_pass::ordered_alpha_admission::for_render(render);
+                match room.picture(&owner, shown.angles, shown.flau, shown.focus) {
+                    Ok(image) => Some((image.clone(), alpha)),
+                    Err(error) => {
+                        eprintln!("Speaker Settings room failed: {error}");
+                        self.room = None;
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        let items = self.compose(
+            cursor_target,
+            frame,
+            mode,
+            room.as_ref().map(|(image, alpha)| (image.key, *alpha)),
+        )?;
+        let images = self
+            .images
+            .iter()
+            .chain(&self.text_images)
+            .chain(room.as_ref().map(|(image, _)| image))
+            .cloned()
+            .collect::<Vec<_>>();
+        self.surface
+            .as_mut()
+            .unwrap()
+            .render(render, &items, &images)?;
+        self.surface
+            .as_ref()
+            .and_then(SaveLoadSurface::texture_id)
+            .ok_or_else(|| io::Error::other("Settings surface retired"))
+    }
+    /// The plane's overlay items in submission order: parchment, windows, cursor.
+    /// In 16:9 the objects carrying the wide-scale bit are squeezed so the
+    /// stretched picture keeps their shape: background prims 1 and 2 by
+    /// their PAF attribute, every option-window object through
+    /// CConfigSettingWindowBase::Renewal 0x419B40, and the top menu's text as
+    /// the retail 16:9 capture shows it.
+    fn compose(
+        &mut self,
+        cursor_target: Option<[f32; 2]>,
+        frame: &SettingsFrame,
+        mode: DisplayMode,
+        room: Option<(TextureKey, u8)>,
+    ) -> io::Result<Vec<OverlayItem>> {
         let mut items = Vec::new();
         let mut sequence = 0;
-        emit(
-            &self.background,
-            &self.texture,
-            &mut self.images,
-            &mut items,
-            [0, 0],
-            &mut sequence,
-        )?;
-        if let Some([x, y]) = cursor_target {
+        let count = self.background.evaluate(0.0, [0, 0]).primitives.len();
+        for index in 0..count {
+            let start = items.len();
+            emit_primitive(
+                &self.background,
+                &self.texture,
+                &mut self.images,
+                &mut items,
+                index,
+                [0, 0],
+                None,
+                &mut sequence,
+            )?;
+            crate::camp_dynamic_draw::widen_native_primitive(
+                &mut items[start..],
+                mode,
+                &self.background,
+                index,
+            );
+        }
+        if let Some((key, alpha)) = room {
+            // Over the whole background (prims at depth 1000..998), under
+            // every window. The picture already has the display's aspect.
+            let mut item = lycoris_render::overlay::plane_quad(
+                lycoris_render::overlay::PlaneRect {
+                    x: -320,
+                    y: -240,
+                    width: 640,
+                    height: 480,
+                },
+                [(u32::from(alpha.min(128)) << 24) | 0x0080_8080; 4],
+                Some(TextureRef {
+                    key,
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                }),
+                998,
+                sequence,
+            );
+            item.kind = lycoris_render::overlay::OverlayKind::ScriptSprite {
+                points: [
+                    [-320.0f64, -240.0],
+                    [320.0, -240.0],
+                    [-320.0, 240.0],
+                    [320.0, 240.0],
+                ]
+                .map(|point| point.map(f64::to_bits)),
+                tfx: 0,
+                tcc: 1,
+                filter: 3,
+                alpha_fix: None,
+            };
+            items.push(item);
+            sequence += 1;
+        }
+        if self.text_images.len() > MAX_TEXT_IMAGES {
+            self.text_images.clear();
+        }
+        let anchors = room.and_then(|_| self.room_anchors(mode));
+        for window in &frame.windows {
+            let start = items.len();
+            self.window(window, anchors, &mut items, &mut sequence)?;
+            crate::camp_dynamic_draw::widen_plane_items(&mut items[start..], mode);
+        }
+        if let Some([x, y]) = cursor_target.filter(|_| room.is_none()) {
             // GetTargetPosition uses the selected text x and bottom minus five.
             // The cursor's source UV, origin, scale and colours stay untouched.
             let reached = self.cursor.evaluate(0.0, [0, 0]);
@@ -123,16 +307,323 @@ impl SettingsArtwork {
             )?;
         }
         lycoris_render::overlay::submission_order(&mut items);
-        self.surface
-            .as_mut()
-            .unwrap()
-            .render(render, &items, &self.images)?;
-        self.surface
-            .as_ref()
-            .and_then(SaveLoadSurface::texture_id)
-            .ok_or_else(|| io::Error::other("Settings surface retired"))
+        Ok(items)
     }
-    pub(crate) fn text(&mut self, ctx: &egui::Context) -> &BitmapText {
+    /// Title and comment anchors for Speaker Settings over the room. The
+    /// window's objects are squeezed in 16:9 afterwards, so each target is
+    /// unsqueezed here; the room picture itself is not squeezed.
+    fn room_anchors(&self, mode: DisplayMode) -> Option<RoomAnchors> {
+        let [title_x, title_y] = self.room.as_ref()?.title_point().ok().flatten()?;
+        let squeeze = if mode == DisplayMode::SixteenNine {
+            mode.overlay_horizontal_scale()
+        } else {
+            1.0
+        };
+        let objects = self.option.evaluate(0.0, [0, 0]).primitives;
+        let at = |index: usize| -> Option<[f32; 2]> {
+            let [x, y] = objects.get(index)?.position?;
+            Some([f32::from(x) + 320.0, f32::from(y) + 224.0])
+        };
+        let anchor = |object: [f32; 2], target: [f32; 2]| -> [i16; 2] {
+            let x = 320.0 + (target[0] - 320.0) / squeeze;
+            [
+                (x - object[0]).round() as i16,
+                (target[1] - object[1]).round() as i16,
+            ]
+        };
+        Some(RoomAnchors {
+            title: anchor(
+                at(0)?,
+                [
+                    title_x - ROOM_TITLE_HALF[0] * squeeze,
+                    title_y - ROOM_TITLE_HALF[1],
+                ],
+            ),
+        })
+    }
+    /// One window: CConfigTopMenuWindow or CConfigSettingWindowBase objects,
+    /// at the alpha their open/exit animations have reached. Speaker
+    /// Settings over the room shows no rows: the cursor points at the
+    /// speaker and the comment names it.
+    fn window(
+        &mut self,
+        window: &FrameWindow,
+        anchors: Option<RoomAnchors>,
+        items: &mut Vec<OverlayItem>,
+        sequence: &mut u32,
+    ) -> io::Result<()> {
+        if window.alpha == 0 {
+            return Ok(());
+        }
+        let fade = |alpha: u32| (alpha * u32::from(window.alpha.min(128)) / 128) as u8;
+        let option = window.kind == WindowKind::Option;
+        let room = anchors.filter(|_| option && window.room.is_some());
+        let plate = if option {
+            self.option.clone()
+        } else {
+            self.top.clone()
+        };
+        if option && room.is_none() {
+            // Object 17: the faint blob behind the comment (alpha 18 open).
+            emit_primitive(
+                &plate,
+                &self.texture,
+                &mut self.images,
+                items,
+                16,
+                [0, 0],
+                Some(fade(18)),
+                sequence,
+            )?;
+        }
+        if option {
+            // Objects 11..15: the stored value's brush underline.
+            for (row, alpha) in window
+                .markers
+                .iter()
+                .enumerate()
+                .take(window.rows.len().min(OPTION_ROWS))
+                .filter(|_| room.is_none())
+            {
+                if *alpha > 0 {
+                    emit_primitive(
+                        &plate,
+                        &self.texture,
+                        &mut self.images,
+                        items,
+                        10 + row,
+                        [0, 0],
+                        Some(fade(u32::from(*alpha))),
+                        sequence,
+                    )?;
+                }
+            }
+        }
+        self.text(
+            &plate,
+            0,
+            &window.title,
+            fade(128),
+            room.map_or([0, 0], |room| room.title),
+            false,
+            items,
+            sequence,
+        )?;
+        let limit = if room.is_some() {
+            0
+        } else if option {
+            OPTION_ROWS
+        } else {
+            self.layout.top_slots()
+        };
+        for (row, entry) in window.rows.iter().take(limit).enumerate() {
+            let alpha = fade(if entry.dim { 56 } else { 128 });
+            self.text(
+                &plate,
+                1 + row,
+                &entry.text,
+                alpha,
+                [0, 0],
+                false,
+                items,
+                sequence,
+            )?;
+            if let Some(value) = &entry.value {
+                self.text(
+                    &plate,
+                    1 + row,
+                    &ScreenText::Plain(value.clone()),
+                    alpha,
+                    [VALUE_OFFSET as i16, 0],
+                    false,
+                    items,
+                    sequence,
+                )?;
+            }
+        }
+        // Rows beyond the visible ones: SJIS triangles by the edge rows.
+        let shown = window.rows.len().min(limit);
+        for (more, row, code) in [
+            (window.more[0], 0, 0xA381u16),
+            (window.more[1], shown.saturating_sub(1), 0xA581),
+        ] {
+            if more && let Some(word) = self.font.glyph_for_shift_jis(code) {
+                self.words(
+                    &plate,
+                    1 + row,
+                    vec![word],
+                    fade(128),
+                    [-26, 0],
+                    items,
+                    sequence,
+                )?;
+            }
+        }
+        if option {
+            if let Some(comment) = window.comment.as_ref().filter(|_| room.is_none()) {
+                self.text(&plate, 7, comment, fade(128), [0, 0], true, items, sequence)?;
+            }
+        } else if window.end {
+            self.text(
+                &plate,
+                self.layout.top_rows.len() + 1,
+                &crate::settings_text::screen("menu.end"),
+                fade(128),
+                [0, 0],
+                false,
+                items,
+                sequence,
+            )?;
+        }
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &mut self,
+        plate: &paf::Paf,
+        index: usize,
+        text: &ScreenText,
+        alpha: u8,
+        anchor: [i16; 2],
+        comment: bool,
+        items: &mut Vec<OverlayItem>,
+        sequence: &mut u32,
+    ) -> io::Result<()> {
+        if alpha == 0 {
+            return Ok(());
+        }
+        if let ScreenText::Packet(packet) = text
+            && let Some(asset) = self.messages.get(packet).cloned()
+        {
+            // SetCampMsg(GetMsgID(0), packet, -1) keeps the PAF colour.
+            let pose = text_pose(plate, index, alpha);
+            let Some(scale) = pose_scale(&pose, index) else {
+                return Ok(());
+            };
+            let style = crate::item_window_draw::camp_text_style(scale);
+            let metrics = SpacingTable::new(&self.font);
+            let mut laid = MessagePacket::parse(0, &asset.packet, style, MAX_TOKENS)?
+                .simple_page_with_style([0; 2], style, &metrics);
+            if comment {
+                lycoris_engine::message::camp_windows::change_lines_pitch(
+                    &mut laid,
+                    COMMENT_PITCH as i32,
+                );
+            }
+            let key = text_key(&(*packet, index, scale.map(f32::to_bits)));
+            return self.draw(
+                &pose,
+                index,
+                laid,
+                asset.local_tiles.as_deref(),
+                key,
+                anchor,
+                items,
+                sequence,
+            );
+        }
+        let words = plain_words(&self.font, text.english());
+        if !comment {
+            return self.words(plate, index, words, alpha, anchor, items, sequence);
+        }
+        let pose = text_pose(plate, index, alpha);
+        let Some(scale) = pose_scale(&pose, index) else {
+            return Ok(());
+        };
+        let style = crate::item_window_draw::camp_text_style(scale);
+        let metrics = SpacingTable::new(&self.font);
+        let width = |words: &[u16]| -> io::Result<i32> {
+            Ok(crate::item_window_draw::lay_words(words, style, &metrics)?.extent[0])
+        };
+        // Comments wrap at word boundaries into SetComment's three lines.
+        let mut lines: Vec<Vec<u16>> = Vec::new();
+        for paragraph in text.english().split('\n') {
+            let mut line: Vec<u16> = Vec::new();
+            for word in paragraph.split(' ').filter(|word| !word.is_empty()) {
+                let word = plain_words(&self.font, word);
+                let mut candidate = line.clone();
+                if !candidate.is_empty() {
+                    candidate.push(1);
+                }
+                candidate.extend_from_slice(&word);
+                if !line.is_empty() && width(&candidate)? > COMMENT_WIDTH {
+                    lines.push(std::mem::replace(&mut line, word));
+                } else {
+                    line = candidate;
+                }
+            }
+            if !line.is_empty() {
+                lines.push(line);
+            }
+        }
+        for (number, line) in lines.into_iter().take(COMMENT_LINES).enumerate() {
+            let at = [
+                anchor[0],
+                anchor[1] + (number as f32 * COMMENT_PITCH) as i16,
+            ];
+            self.words(plate, index, line, alpha, at, items, sequence)?;
+        }
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn words(
+        &mut self,
+        plate: &paf::Paf,
+        index: usize,
+        words: Vec<u16>,
+        alpha: u8,
+        anchor: [i16; 2],
+        items: &mut Vec<OverlayItem>,
+        sequence: &mut u32,
+    ) -> io::Result<()> {
+        if words.is_empty() {
+            return Ok(());
+        }
+        let pose = text_pose(plate, index, alpha);
+        let Some(scale) = pose_scale(&pose, index) else {
+            return Ok(());
+        };
+        let metrics = SpacingTable::new(&self.font);
+        let laid = crate::item_window_draw::lay_words(
+            &words,
+            crate::item_window_draw::camp_text_style(scale),
+            &metrics,
+        )?;
+        let key = text_key(&(&words, scale.map(f32::to_bits)));
+        self.draw(&pose, index, laid, None, key, anchor, items, sequence)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &mut self,
+        pose: &paf::Paf,
+        index: usize,
+        laid: LaidPage,
+        local: Option<&lycoris_formats::font::TilePage>,
+        key: u64,
+        anchor: [i16; 2],
+        items: &mut Vec<OverlayItem>,
+        sequence: &mut u32,
+    ) -> io::Result<()> {
+        let mut diagnostics = Vec::new();
+        crate::camp_dynamic_draw::draw_laid_with_local(
+            items,
+            &mut self.text_images,
+            &self.font,
+            local,
+            None,
+            pose,
+            index,
+            anchor,
+            laid,
+            key,
+            None,
+            crate::item_window_draw::camp_text_bank(),
+            sequence,
+            &mut diagnostics,
+        )?;
+        Ok(())
+    }
+    pub(crate) fn bitmap_text(&mut self, ctx: &egui::Context) -> &BitmapText {
         self.text
             .get_or_insert_with(|| BitmapText::load(ctx, &self.font))
     }
@@ -143,6 +634,83 @@ impl SettingsArtwork {
     }
 }
 
+/// The window's pool at its open pose, with one text object's alpha set.
+/// Row objects as authored: the top menu is title, rows, then End last
+/// (USA 8 primitives, ReMiX 9); option rows are objects 2..6.
+fn menu_layout(top: &paf::Paf, option: &paf::Paf) -> MenuLayout {
+    let at = |plate: &paf::Paf| -> Vec<Option<[f32; 2]>> {
+        plate
+            .evaluate(0.0, [0, 0])
+            .primitives
+            .iter()
+            .map(|primitive| {
+                primitive
+                    .position
+                    .map(|[x, y]| [f32::from(x) + 320.0, f32::from(y) + 224.0])
+            })
+            .collect()
+    };
+    let mut layout = MenuLayout::default();
+    let top = at(top);
+    if top.len() >= 3
+        && let Some(rows) = top[1..top.len() - 1]
+            .iter()
+            .copied()
+            .collect::<Option<Vec<_>>>()
+        && let Some(end) = top[top.len() - 1]
+    {
+        layout.top_rows = rows;
+        layout.end_at = end;
+    }
+    if let Some(rows) = at(option)
+        .get(1..=OPTION_ROWS)
+        .and_then(|rows| rows.iter().copied().collect::<Option<Vec<_>>>())
+    {
+        layout.option_rows = rows;
+    }
+    layout
+}
+fn text_pose(plate: &paf::Paf, index: usize, alpha: u8) -> paf::Paf {
+    let mut pool = plate.evaluate(0.0, [0, 0]);
+    if let Some(colours) = pool
+        .primitives
+        .get_mut(index)
+        .and_then(|primitive| primitive.colours.as_mut())
+    {
+        for colour in colours {
+            *colour = (*colour & 0x00FF_FFFF) | (u32::from(alpha.min(128)) << 24);
+        }
+    }
+    pool.snapshot()
+}
+fn pose_scale(pose: &paf::Paf, index: usize) -> Option<[f32; 2]> {
+    crate::item_window_draw::primitives(pose)
+        .get(index)
+        .map(|primitive| primitive.scale)
+}
+fn text_key(value: &impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    TEXT_KEY | ((hasher.finish() & 0xFFFF_FFFF) << 8)
+}
+/// The port's own text in the source font's Latin glyphs; `01` is a space.
+fn plain_words(font: &Font, text: &str) -> Vec<u16> {
+    text.chars()
+        .filter_map(|ch| match ch {
+            ' ' => Some(1),
+            ch if ch.is_ascii_graphic() => source_word(font, ch as u8),
+            // The pad symbols in the font's own SJIS row (low byte first,
+            // as the scroll triangles are looked up).
+            '\u{25B3}' => font.glyph_for_shift_jis(0xA281),
+            '\u{25CB}' => font.glyph_for_shift_jis(0x9B81),
+            '\u{00D7}' => font.glyph_for_shift_jis(0x7E81),
+            '\u{25A1}' => font.glyph_for_shift_jis(0xA081),
+            _ => None,
+        })
+        .collect()
+}
+
 fn emit(
     plate: &paf::Paf,
     texture: &paf::TexturePageImage,
@@ -151,63 +719,90 @@ fn emit(
     translate: [i16; 2],
     sequence: &mut u32,
 ) -> io::Result<()> {
+    let count = plate.evaluate(0.0, [0, 0]).primitives.len();
+    for index in 0..count {
+        emit_primitive(
+            plate, texture, images, items, index, translate, None, sequence,
+        )?;
+    }
+    Ok(())
+}
+
+/// One textured primitive; `alpha` replaces its authored corner alpha.
+#[allow(clippy::too_many_arguments)]
+fn emit_primitive(
+    plate: &paf::Paf,
+    texture: &paf::TexturePageImage,
+    images: &mut Vec<OverlayImage>,
+    items: &mut Vec<OverlayItem>,
+    index: usize,
+    translate: [i16; 2],
+    alpha: Option<u8>,
+    sequence: &mut u32,
+) -> io::Result<()> {
     let evaluated = plate.evaluate(0.0, [0, 0]);
-    for (index, primitive) in evaluated.primitives.iter().enumerate() {
-        let Some(word) = primitive.page() else {
-            continue;
-        };
-        let slot = word.texture_slot(0, CONFIG_TEXTURE_SLOT);
-        if slot != CONFIG_TEXTURE_SLOT {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("Config PAF uses unowned texture slot {slot}"),
-            ));
-        }
-        let binding = word.binding(paf::PSMT8H);
-        let key = TextureKey {
-            id: 0xC53A_0000_0000_0000
-                | (u64::from(binding.clut_block) << 16)
-                | (u64::from(binding.psm) << 8)
-                | u64::from(binding.csa),
-            revision: 1,
-        };
-        let dimensions = if let Some(image) = images.iter().find(|image| image.key == key) {
-            image.dimensions
-        } else {
-            let rgba = texture.rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
-            let dimensions = rgba.dimensions;
-            images.push(OverlayImage::new(key, &rgba)?);
-            dimensions
-        };
-        let mut overrides = vec![
-            paf_draw::PrimitiveOverride {
-                hide: true,
-                ..Default::default()
-            };
-            evaluated.primitives.len()
-        ];
-        overrides[index] = paf_draw::PrimitiveOverride {
-            show: true,
-            page: Some(paf_draw::PageRef { key, dimensions }),
+    let Some(primitive) = evaluated.primitives.get(index) else {
+        return Ok(());
+    };
+    let Some(word) = primitive.page() else {
+        return Ok(());
+    };
+    let slot = word.texture_slot(0, CONFIG_TEXTURE_SLOT);
+    if slot != CONFIG_TEXTURE_SLOT {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("Config PAF uses unowned texture slot {slot}"),
+        ));
+    }
+    let binding = word.binding(paf::PSMT8H);
+    let key = TextureKey {
+        id: 0xC53A_0000_0000_0000
+            | (u64::from(binding.clut_block) << 16)
+            | (u64::from(binding.psm) << 8)
+            | u64::from(binding.csa),
+        revision: 1,
+    };
+    let dimensions = if let Some(image) = images.iter().find(|image| image.key == key) {
+        image.dimensions
+    } else {
+        let rgba = texture.rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
+        let dimensions = rgba.dimensions;
+        images.push(OverlayImage::new(key, &rgba)?);
+        dimensions
+    };
+    let mut overrides = vec![
+        paf_draw::PrimitiveOverride {
+            hide: true,
             ..Default::default()
         };
-        let draw = paf_draw::SequenceDraw {
-            paf: plate,
-            clock: 0.0,
-            offset: [0, 0],
-            seed: 0,
-            priority: primitive
-                .depth
-                .and_then(|depth| u16::try_from(depth).ok())
-                .unwrap_or(995),
-            colour: None,
-            scale: None,
-            translate,
-        };
-        let composed = paf_draw::sequence_items_with(&draw, None, *sequence, &overrides)?;
-        *sequence = paf_draw::next_sequence(*sequence, &composed);
-        items.extend(composed.items);
-    }
+        evaluated.primitives.len()
+    ];
+    overrides[index] = paf_draw::PrimitiveOverride {
+        show: true,
+        page: Some(paf_draw::PageRef { key, dimensions }),
+        corner_colours: alpha.and_then(|alpha| {
+            primitive.colours.map(|corners| {
+                corners.map(|colour| (colour & 0x00FF_FFFF) | (u32::from(alpha.min(128)) << 24))
+            })
+        }),
+        ..Default::default()
+    };
+    let draw = paf_draw::SequenceDraw {
+        paf: plate,
+        clock: 0.0,
+        offset: [0, 0],
+        seed: 0,
+        priority: primitive
+            .depth
+            .and_then(|depth| u16::try_from(depth).ok())
+            .unwrap_or(995),
+        colour: None,
+        scale: None,
+        translate,
+    };
+    let composed = paf_draw::sequence_items_with(&draw, None, *sequence, &overrides)?;
+    *sequence = paf_draw::next_sequence(*sequence, &composed);
+    items.extend(composed.items);
     Ok(())
 }
 

@@ -197,6 +197,28 @@ impl Node<'_> {
     pub fn is_mesh(&self) -> bool {
         matches!(self.category(), 0 | 2) && matches!(self.node_type(), 1 | 8)
     }
+    /// CreateTree's type-1 and type-8 mesh branches set CPolygonObject+0x797
+    /// bit 5 when the node's `+0x1C` word has bit 9 (USA 23B280..23B2A4,
+    /// 23B6F8..23B71C), and MakeTag then writes `CLAMP_1` CLAMP instead of
+    /// REPEAT for the object (20C37C).
+    pub fn clamps_texture(&self) -> bool {
+        self.is_mesh()
+            && self.data.get(0x1c..0x20).is_some_and(|word| {
+                u32::from_le_bytes([word[0], word[1], word[2], word[3]]) & 0x200 != 0
+            })
+    }
+    /// CSsfHandler2::SetSpecifiedCamera (USA 311CE8..311CF8) hands the actor's
+    /// specified camera to a mesh or particle-engine renderer whose node has
+    /// `+0x8C` bit 0. A header whose name starts before `+0x90` has no word.
+    pub fn uses_specified_camera(&self) -> bool {
+        self.data
+            .get(2..4)
+            .is_some_and(|name| u16::from_le_bytes([name[0], name[1]]) >= 0x90)
+            && self
+                .data
+                .get(0x8c..0x90)
+                .is_some_and(|word| word[0] & 1 != 0)
+    }
     /// Raw authored floats, preserving zero scale, visibility and quaternion bits.
     pub fn floats<const N: usize>(&self, offset: usize) -> io::Result<[f32; N]> {
         let mut values = [0.0; N];

@@ -186,3 +186,23 @@ fn accumulating_startup_and_undrained_cut_fail_closed() {
     video.finish(source).unwrap();
     assert!(video.startup_copy().unwrap_err().contains("retained H"));
 }
+
+#[test]
+fn a_video_mode_store_restarts_the_owner_on_the_new_cdb() {
+    // SystemParaCode_001 276D20 after a rebuilding MainLoop: the deleted
+    // CDB's Swap plan is the old mode, so the first Copy is InitializeDB's
+    // bank 0 (2B5D38), compiled with the zeroed AA enable (12A3EC).
+    let mut cpu = cpu();
+    let mut flags = 0;
+    write_aa(&mut cpu, 0.5f32.to_bits(), &mut flags);
+    cpu.begin_main_loop(&mut flags).unwrap();
+    cpu.initialize_db(true).unwrap();
+    assert_eq!(cpu.reset_graph, Some(1));
+    let mut video = NativeVideo::new(&cpu, picture(1)).unwrap();
+    finish(&mut video, 1);
+    assert!(video.startup_copy().is_err());
+    let copy = video.reset_copy().unwrap();
+    assert!(copy.plan.config.progressive && !copy.plan.enabled);
+    cpu.begin_main_loop(&mut flags).unwrap();
+    assert!(video.main_loop(&cpu).unwrap().is_some());
+}

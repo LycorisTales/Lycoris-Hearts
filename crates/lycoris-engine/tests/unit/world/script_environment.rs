@@ -140,8 +140,12 @@ fn environment_camera_push_parks_active_controllers_and_restores_their_phase() -
     assert!(world.camera_system.system.is_movement_waiting());
     let parked = world.camera_system.clone();
     world.script_environment_command(command(false, 0x80, 0))?;
-    // InitBgCamera27AA20 clears all eight controllers and capture state.
-    assert_eq!(world.camera_system.system, CameraSystem::default());
+    // InitBgCamera27AA20 clears all eight controllers and capture state. It
+    // news a CCamera, whose +0x210 is the constructor's 0 (1B5364), so the
+    // view is the camera's own posture until a SetCameraTarget.
+    let mut fresh = CameraSystem::default();
+    fresh.set_camera_look(crate::camera_runtime::CameraLook::Posture);
+    assert_eq!(world.camera_system.system, fresh);
     assert!(!world.camera_system.system.is_movement_waiting());
     assert!(!world.camera_system.system.is_suspended());
     world.camera_system.system.run(&TickInput::default())?;

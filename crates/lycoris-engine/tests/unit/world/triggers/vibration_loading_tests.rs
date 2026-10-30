@@ -63,3 +63,17 @@ fn checkpoint_preserves_both_native_loading_causes_and_the_ready_cut() -> io::Re
     assert_eq!(complete(&mut world, &mut record), expected);
     Ok(())
 }
+
+/// USA CVariousTrigger::Checking 2F38F0..2F3964: type 5 flags 2/4 hold while
+/// the camera/target position vibration list that opcode 0x57 fills is non-empty.
+#[test]
+fn camera_wait_holds_on_the_vibration_lists_0x57_fills() {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    assert_eq!(camera(&mut world, 6), Some(false));
+    world
+        .camera_system
+        .system
+        .push_vibration(crate::camera_runtime::VibrationVector::default(), true);
+    assert_eq!(camera(&mut world, 2), Some(false));
+    assert_eq!(camera(&mut world, 4), Some(true));
+}

@@ -566,3 +566,24 @@ fn ordinary_subcamera_uses_qualified_startup_draw_window_and_shared_gs_depth() -
     assert!(ordinary_sub_camera([u16::MAX, 416]).is_err());
     Ok(())
 }
+
+/// MakeCameraMatrix 1B5050..1B51A8: a camera's stored +0x284/+0x288 centre
+/// and its +0x3CC/+0x3D0 words (through `cvt.s.w`) place the screen; a frame
+/// with no store keeps the placement the renderer always drew with.
+#[test]
+fn a_camera_frame_places_its_stored_centre_and_depth_words() -> io::Result<()> {
+    use lycoris_engine::camera_runtime::{CameraSystem, TickInput};
+    let basis = CameraProjectionState::background_defaults(576, 416);
+    let mut frame = CameraSystem::new().frame(&TickInput::default())?;
+    let (_, placement, _) = lycoris_render::view::apply_camera_frame(&basis, &frame);
+    assert_eq!(placement, ScreenPlacement::default());
+    frame.centre_284 = Some(2000.0);
+    frame.centre_288 = Some(2100.0);
+    frame.depth_3cc = Some(16);
+    frame.depth_3d0 = Some(0x00ff_ffff);
+    let (_, placement, _) = lycoris_render::view::apply_camera_frame(&basis, &frame);
+    assert_eq!(placement.offsets(), [2000.0, 2100.0]);
+    assert_eq!(placement.depth_3cc, 16.0);
+    assert_eq!(placement.depth_3d0, 16_777_215.0);
+    Ok(())
+}

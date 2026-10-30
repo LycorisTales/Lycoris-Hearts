@@ -1,8 +1,10 @@
 //! USA `CBtlAcquisition` (0x381680, 0x3830B0): collect during battle,
 //! settle only result list 1, then wait for native experience reflection.
 
+use super::character::volty_float;
 use super::effects::{EffectActor, RewardRevisions};
 use super::reward_results::{LevelGrowth, ReflectionRecord};
+use crate::camera_runtime::r5900;
 use crate::{actors::ActorId, flags::EventFlags, inventory::PersonalInventory, rng::EngineRandom};
 use lycoris_formats::item_parameters::ItemParameters;
 use std::{io, mem::size_of};
@@ -453,6 +455,66 @@ mod tests {
         }
         assert_eq!(states[0], states[1]); // both paths consume precisely two rolls
     }
+    #[test]
+    fn native_unsigned_conversion_pays_zero_below_zero_and_caps_all_64_bits() {
+        // USA 10D02C: __fixunssfdi returns 0 for any negative product.
+        for bonus in [-101, -2_000_000_000, i32::MIN] {
+            assert_eq!(adjusted_reward(125, bonus, MAX_EXPERIENCE), 0);
+        }
+        assert_eq!(adjusted_reward(0, -2_000_000_000, MAX_EXPERIENCE), 0);
+        // 2^24 * 256.0 = 2^32: SLTU sees all 64 bits, not the zero low word.
+        assert_eq!(
+            adjusted_reward(16_777_216, 25_500, MAX_EXPERIENCE),
+            MAX_EXPERIENCE
+        );
+        // MUL.S chops 100 * 1.01f just below 101; __pack_f chops 2^24 + 3.
+        assert_eq!(adjusted_reward(100, 1, MAX_EXPERIENCE), 100);
+        assert_eq!(adjusted_reward(16_777_219, 0, MAX_MONEY), 16_777_218);
+    }
+    #[test]
+    fn large_negative_experience_revision_settles_zero_experience() {
+        let bytes = table_bytes();
+        let table = ItemParameters::parse(&bytes, 40).unwrap();
+        let flags = EventFlags::from_words([0; 256]);
+        let inventory = empty_inventory();
+        let participants = [participant(1)];
+        let input = SettlementInput {
+            result_word: 0x100,
+            hero: 1,
+            party_money: 20,
+            weapon_skill_points: [0; 4],
+            party_inventory: &inventory,
+            participants: &participants,
+            declared_personal_luck: &[],
+            flags: &flags,
+            item_table: &table,
+            hero_thresholds: None,
+            force_volty: false,
+        };
+        let mut acquisition = Acquisition {
+            money: 40,
+            experience: 125,
+            revisions: RewardRevisions {
+                experience: -2_000_000_000,
+                ..RewardRevisions::default()
+            },
+            ..Acquisition::default()
+        };
+        let output = acquisition
+            .liquidate(&input, &mut EngineRandom::from_seed(5))
+            .unwrap();
+        assert!(output.updates.contains(&RewardUpdate::Experience {
+            character: 1,
+            delta: 0,
+            no_window: false
+        }));
+        assert!(output.updates.contains(&RewardUpdate::Money {
+            character: 1,
+            value: 60
+        }));
+        assert_eq!((acquisition.money, acquisition.experience), (40, 0));
+        assert_eq!(acquisition.stage, AcquisitionStage::AwaitExperience);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -701,18 +763,31 @@ pub fn remove_droppable_npc_items(
     Ok(())
 }
 
-/// USA 3822B0 / 3823D8 divides the multiplier before multiplying the amount.
-fn adjusted_reward(amount: u32, bonus: i32, cap: u32) -> io::Result<u32> {
-    let multiplier = bonus.wrapping_add(100) as f32 / 100.0;
-    let value = amount as f32 * multiplier;
-    if !value.is_finite() || value < 0.0 || value >= 18_446_744_073_709_551_616.0 {
-        return Err(invalid(
-            "reward cannot be converted by native unsigned-64 helper",
-        ));
+/// USA 1002E0 `_f_ulltof` passes every nonzero LWU word to 10CDF0
+/// `__floatdisf`. Its exact double narrows through 10F180 `dptofp`, whose
+/// 10E480 `__pack_f` shifts the guard bits out without rounding: chopped.
+fn native_ulltof(amount: u32) -> f32 {
+    let nearest = amount as f32;
+    if f64::from(nearest) > f64::from(amount) {
+        f32::from_bits(nearest.to_bits() - 1)
+    } else {
+        nearest
     }
-    // The caller tests the low word returned by __fixunssfdi (v0's low32).
-    let native_word = value as u64 as u32;
-    Ok(native_word.min(cap))
+}
+
+/// USA 382290..382304 (money) / 3823B8..382424 (EXP): ADDIU wraps the bonus,
+/// CVT.S.W and DIV.S by 100 precede the MUL.S at 3822C8 / 3823F0.
+fn adjusted_reward(amount: u32, bonus: i32, cap: u32) -> u32 {
+    let multiplier = volty_float(bonus.wrapping_add(100)) / 100.0;
+    let value = r5900::mul(native_ulltof(amount), multiplier);
+    // 10CFF0 `__fixunssfdi` returns zero at 10D02C when dpcmp finds the
+    // operand negative, so a huge negative MoreExperience total pays 0 EXP.
+    // Otherwise 10D034..10D0F8 builds trunc(value) from two 10F1D8 dptoul
+    // words (0 for NaN, 0xFFFFFFFF from 2^32 up): the host's saturating cast.
+    let native = value as u64;
+    // SLTU at 3822D8 / 382400 tests all 64 bits of v0 against cap + 1; the
+    // following SW stores the low word of the capped result.
+    native.min(u64::from(cap)) as u32
 }
 
 impl Acquisition {
@@ -886,9 +961,9 @@ impl Acquisition {
                 complete: true,
             });
         }
-        let money = adjusted_reward(self.money, self.revisions.money, MAX_MONEY)?;
+        let money = adjusted_reward(self.money, self.revisions.money, MAX_MONEY);
         let experience =
-            adjusted_reward(self.experience, self.revisions.experience, MAX_EXPERIENCE)?;
+            adjusted_reward(self.experience, self.revisions.experience, MAX_EXPERIENCE);
         let mut staged = self.clone();
         let mut staged_random = random.clone();
         let mut output = SettlementOutput::default();

@@ -269,3 +269,27 @@ fn the_interpreter_executes_the_script_slot_store() -> io::Result<()> {
     assert_eq!(counts.gapped, 0);
     Ok(())
 }
+
+/// USA Command_14 2CC468..2CC4A8: a kind-5 read is cvt.w.s of one word of the
+/// vector GetAbstractionStandPosNumber writes; 1011 is the caller's +0x60.
+#[test]
+fn a_stand_read_takes_one_word_of_the_written_vector() -> io::Result<()> {
+    let (interpreter, _) = run_script(&[
+        0,
+        0,
+        // 1011 index 1 <- 7, i.e. SCR_DATA+0x64 = 7.0.
+        header(0x14, 3, 0, true),
+        control(0, 5, 15),
+        0x0100_03f3,
+        7,
+        // Event value 3 <- kind 5 (1011, component 1).
+        header(0x14, 3, 0, true),
+        control(0, 1, 5),
+        3,
+        0x0100_03f3,
+        header(0xff, 0, 0, false),
+    ])?;
+    assert_eq!(interpreter.values.global[3], 7);
+    assert_eq!(interpreter.command_14_counts().gapped, 0);
+    Ok(())
+}

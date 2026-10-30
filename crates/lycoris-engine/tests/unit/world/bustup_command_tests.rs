@@ -60,3 +60,39 @@ fn repeated_script_portrait_create_reuses_actor_and_erase_leaves_no_orphans() ->
     );
     Ok(())
 }
+
+/// USA Command8B 2D976C..2D9778: an absent character returns -1 before
+/// BustupDisp, so the slot's portrait is not retired or replaced.
+#[test]
+fn absent_character_leaves_the_bustup_slot_alone() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let CreateOutcome::Created(hero) = world.actors.create(1, 0, None, 0)? else {
+        panic!("hero")
+    };
+    world.actors.get_mut(hero).unwrap().data_attached = true;
+    let mut assets = Assets;
+    let origin = RequestOrigin {
+        tick: 0,
+        slot: 0,
+        mode: 3,
+        script: 103,
+    };
+    let create = DecodedCommand {
+        offset: 0,
+        header: (0x40 << 16) | 0x8b,
+        opcode: 0x8b,
+        argument: 0x40,
+        operand_count: 0,
+        keep_going: false,
+        operands: vec![],
+    };
+    world.message_command(&mut assets, origin, &create, Some((1, 0)), None)?;
+    world.message_command(&mut assets, origin, &create, Some((5, 0)), None)?;
+    let speaker = crate::message::SpeakerEntry {
+        character: 1,
+        variant: 0,
+    };
+    assert!(world.messages.bustup.search(speaker).is_some());
+    assert_eq!(world.messages.bustup.live(), 1);
+    Ok(())
+}

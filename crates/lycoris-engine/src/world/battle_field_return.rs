@@ -1,4 +1,5 @@
-//! Live CGame restart after combat. USA step1_01 TaskStart385580,
+//! Live CGame start, after combat or a field reload outside it (GameMode 1
+//! with no live field row). USA step1_01 TaskStart385580,
 //! Step0 384ED0 and Step1 384B90; source preparation precedes Run.
 use super::*;
 use crate::message::window::Overlay;
@@ -129,6 +130,8 @@ impl World {
                         dimensions.display[0] as i16,
                         dimensions.display[1] as i16,
                     );
+                // 384F24 clears Radi+0x580, 384F4C Radi+0x177 bit1.
+                self.application.battle_tactics_pause_byte = 0;
                 self.system_parameters =
                     system_parameters::SystemParameterState::from_app_flags_177(
                         self.system_parameters.app_flags_177() & !2,
@@ -151,46 +154,131 @@ impl World {
                         action: row[3],
                     }));
                 self.initialize_field_effect_resources(assets)?;
-                // Step0 3851A8 re-arms every scheduled person on each field start.
+                // 384FAC EnablePersonManager(true) only re-adds submanager
+                // 0x11. Schedules re-arm on the load route alone (3851A8);
+                // a battle return keeps each person's clock, and the map
+                // initializer's Command_41 (AllCheckMapInOut(1), 2D5AB0)
+                // recreates it at the stand saved on entry (2C3990..3B88).
                 self.initialize_person_records();
-                self.rearm_person_schedules();
+                self.persons.retired = false;
                 self.field_active = true;
                 boot.stage = 1;
             }
             1 => {
                 // CharaPutGroupData is prepared separately from the outstanding
                 // hero/always-data files, which Step1 waits on below.
-                // USA384FE8 registers field class2 after its source load gate.
+                // USA384FE8 registers field class2 after its source load gate,
+                // on every state1 Run. A repeat re-links the listed manager
+                // after the last priority-0x80000000 member (2830B0, Insert
+                // 30FD60): the submanager list turns cyclic and the console
+                // never leaves its next walk.
+                if self.chara_put_manager.registered() {
+                    return Err(crate::accuracy::UnsupportedBehavior::new(
+                        "FL02",
+                        "CGame Step0 state1 repeats AddCharacterSubManager on its listed CCharaPutManager; the console hangs in the cyclic submanager list",
+                        self.tick,
+                    )
+                    .into_error());
+                }
                 self.chara_put_manager.register();
-                let seed = self.session_seed.as_mut().ok_or_else(|| {
-                    io::Error::other("field restart has no persistent configuration")
-                })?;
-                boot.event_route = seed.state.config.bytes()[2] & 1 != 0;
-                seed.state.config.update_application_flag_byte(2, 1, 0)?;
-                let (map, stand) = seed.state.config.field_map_and_stand();
-                let position = seed.state.config.hero_position().map(f32::from_bits);
-                let posture = seed.state.config.hero_posture().map(f32::from_bits);
-                self.entry_context.set_map(map);
-                self.entry_context.set_stand(u32::from(stand));
-                self.entry_context.set_saved(Some(position), Some(posture));
+                // 384FF0..38502C reads and clears Radi+164 byte2 bit0;
+                // 385030..385044 sets DataCenter byte0 bit0.
+                if let Some(seed) = self.session_seed.as_mut() {
+                    boot.event_route = seed.state.config.bytes()[2] & 1 != 0;
+                    seed.state.config.update_application_flag_byte(2, 1, 0)?;
+                }
                 self.model_resources.set_fast(true);
-                if !boot.event_route {
-                    self.background_load_with_entry(
-                        assets,
-                        self.field_origin(),
-                        BackgroundLoad {
-                            slot: 1,
-                            map: u32::from(map),
-                            option: false,
-                        },
-                        0,
-                    )?;
-                    self.application.flags_174 |= 1;
+                // 385048 routes on Radi+182: 1 new game, 2 load, 4 battle
+                // return. Every arm stores 3 (385348..385350); any other tag
+                // keeps Step0 at state1 (385068).
+                let tag = self.application.game_mode_tag;
+                self.application.game_mode_tag = 3;
+                if !matches!(tag, 1 | 2 | 4) {
+                    self.battle.field_boot = Some(boot);
+                    return Ok(());
                 }
                 self.policy.hero_loaded_at_entry = true;
-                self.hero_loading(assets)?;
-                // The scene's ReturnFieldStart observes this point next Run
-                // and performs the native placement flag/game-mode tail.
+                if tag == 1 {
+                    // 385070..3850A8: cfg+848/849 = 0/1, the 500/1 startup
+                    // event (+84C/+84E), then InitializeDefaultLiveFlags
+                    // 3813D0. HeroLoading waits for Step1 state0.
+                    let config = &mut self
+                        .session_seed
+                        .as_mut()
+                        .ok_or_else(|| {
+                            io::Error::other("field start has no persistent configuration")
+                        })?
+                        .state
+                        .config;
+                    let [_, _, packed] = config.target_time();
+                    config.set_target_time(0, 1, packed);
+                    config.set_startup_script(500, 1);
+                    self.initialize_default_chara_put_live_flags(assets, interpreter)?;
+                } else {
+                    let config = &self
+                        .session_seed
+                        .as_ref()
+                        .ok_or_else(|| {
+                            io::Error::other("field restart has no persistent configuration")
+                        })?
+                        .state
+                        .config;
+                    let (map, stand) = config.field_map_and_stand();
+                    let position = config.hero_position().map(f32::from_bits);
+                    let posture = config.hero_posture().map(f32::from_bits);
+                    self.entry_context.set_map(map);
+                    self.entry_context.set_stand(u32::from(stand));
+                    self.entry_context.set_saved(Some(position), Some(posture));
+                    if !boot.event_route {
+                        self.background_load_with_entry(
+                            assets,
+                            self.field_origin(),
+                            BackgroundLoad {
+                                slot: 1,
+                                map: u32::from(map),
+                                option: false,
+                            },
+                            0,
+                        )?;
+                        self.application.flags_174 |= 1;
+                    }
+                    if tag == 2 {
+                        // 385118/385158 SetConfigEventFlag(0, byte2 bit0).
+                        interpreter.flags.set(0, boot.event_route);
+                        if let Some(seed) = self.session_seed.as_mut() {
+                            seed.state.set_config_event_flag(0, boot.event_route);
+                        }
+                    }
+                    self.hero_loading(assets)?;
+                    if tag == 2 {
+                        // 3851A8..385264 re-arms every scheduled person;
+                        // CTalk::LoadPrimitive 2EC6E0 is LoadPafFile(3, 2).
+                        self.rearm_person_schedules();
+                        self.application.request_talk_primitive();
+                    } else {
+                        // 3852DC..385334, in this same Run: Radi+32C (the
+                        // initiating placement's life flag) goes through
+                        // SetLifeFlagState 381A10 after a list-1 result
+                        // (Radi+31C), and resets unless Radi+30B bit7 locks
+                        // the settings. A retained runtime holds the same word.
+                        let setup = &mut self.battle_transition.preparation.decoded;
+                        let flag = setup.settings.field_life_flag;
+                        if flag != -1 {
+                            if (self.battle.result_word >> 8) & 0x7f == 1 && flag >= 0 {
+                                interpreter.flags.set(flag as u32, false);
+                                if let Some(seed) = self.session_seed.as_mut() {
+                                    seed.state.set_config_event_flag(flag as u32, false);
+                                }
+                            }
+                            if !setup.locked() {
+                                setup.settings.field_life_flag = -1;
+                                if let Some(runtime) = self.battle.runtime.as_mut() {
+                                    runtime.reset_field_life_flag();
+                                }
+                            }
+                        }
+                    }
+                }
                 boot.stage = 2;
             }
             2 => {

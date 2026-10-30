@@ -210,9 +210,16 @@ impl<'a> ScriptRuntime<'a> {
                         Ok(0)
                     }
                     0x67 => {
-                        self.pending_fade = command_67(command, || {
-                            Ok(self.fades.get(0).map_or(0, ColorFade::target_color))
-                        })?;
+                        self.pending_fade = command_67(
+                            command,
+                            || {
+                                Err(io::Error::new(
+                                    io::ErrorKind::Unsupported,
+                                    "probe runtime has no StepProcess slot index",
+                                ))
+                            },
+                            || Ok(self.fades.get(0).map_or(0, ColorFade::target_color)),
+                        )?;
                         match self.pending_fade {
                             Some(FadeRequest::Color {
                                 start,

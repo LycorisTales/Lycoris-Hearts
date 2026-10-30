@@ -14,9 +14,9 @@ use lycoris_session_assets::voice_source::SecondaryVoiceSource;
 use std::{
     collections::HashSet,
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
     },
@@ -152,11 +152,100 @@ fn prepare_music(
     )?))
 }
 
+/// A primary speech source the loader has been asked to read from instead,
+/// waiting for the loader thread to take it. `Some(None)` is a switch back to
+/// the game's own source.
+type PrimarySwitch = Mutex<Option<Option<PathBuf>>>;
+
+fn lock_switch(switch: &PrimarySwitch) -> MutexGuard<'_, Option<Option<PathBuf>>> {
+    switch.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// The selected primary speech source as the loader thread holds it. It is not
+/// `Send`, so it is opened there, at start and again on every live switch.
+struct PrimarySpeech {
+    /// `None` leaves speech on the game's own source.
+    selected: Option<PathBuf>,
+    source: Option<Box<dyn AssetSource>>,
+    index: Option<SoundIndex>,
+}
+
+impl PrimarySpeech {
+    fn open(selected: Option<PathBuf>, report: &Mutex<LoaderReport>) -> Self {
+        let source =
+            selected
+                .as_deref()
+                .and_then(|path| match open_source(path, DEFAULT_READ_LIMIT) {
+                    Ok(source) => Some(source),
+                    Err(error) => {
+                        amend(report, |held| {
+                            held.facts.notes.push(format!(
+                                "the selected primary speech source {} could not open: {error}; \
+                                 primary speech is unavailable, with no per-cue language fallback",
+                                path.display()
+                            ))
+                        });
+                        None
+                    }
+                });
+        let index = source.as_deref().and_then(|source| {
+            match SoundIndex::load(source, SOUND_INDEX_LIMIT) {
+                Ok(index) => Some(index),
+                Err(error) => {
+                    amend(report, |held| {
+                        held.facts
+                            .notes
+                            .push(format!("the primary speech index could not load: {error}"))
+                    });
+                    None
+                }
+            }
+        });
+        Self {
+            selected,
+            source,
+            index,
+        }
+    }
+
+    /// Take a live switch: open the new source and forget every dialogue
+    /// voice read so far, so a page the producer declares fresh again is read
+    /// from it instead of being skipped as done.
+    fn switch(
+        &mut self,
+        selected: Option<PathBuf>,
+        done: &mut HashSet<(AssetKey, u32)>,
+        report: &Mutex<LoaderReport>,
+    ) {
+        let note = match selected.as_deref() {
+            Some(path) => format!(
+                "primary speech switched to {}; voices declared from now on are read from it",
+                path.display()
+            ),
+            None => "primary speech switched to the game's own source; voices declared from now \
+                     on are read from it"
+                .to_owned(),
+        };
+        amend(report, |held| held.facts.notes.push(note));
+        *self = Self::open(selected, report);
+        done.retain(|(key, _)| !matches!(key, AssetKey::Voice(_)));
+    }
+
+    /// What [`load_one_with_primary`] routes speech through. A selected source
+    /// that did not open is unavailable speech, never the game's own.
+    fn routing(&self) -> Option<(Option<&dyn AssetSource>, Option<&SoundIndex>)> {
+        self.selected
+            .as_ref()
+            .map(|_| (self.source.as_deref(), self.index.as_ref()))
+    }
+}
+
 /// The loader thread and the handle that stops it.
 pub struct AssetLoader {
     demand: Sender<AssetDemand>,
     report: Arc<Mutex<LoaderReport>>,
     cancel: Arc<AtomicBool>,
+    switch: Arc<PrimarySwitch>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -190,18 +279,21 @@ impl AssetLoader {
         let (demand, demands) = mpsc::channel::<AssetDemand>();
         let report = Arc::new(Mutex::new(LoaderReport::default()));
         let cancel = Arc::new(AtomicBool::new(false));
+        let switch = Arc::new(PrimarySwitch::new(None));
         let thread_report = Arc::clone(&report);
         let thread_cancel = Arc::clone(&cancel);
+        let thread_switch = Arc::clone(&switch);
         let handle = thread::Builder::new()
             .name("lycoris-audio-assets".to_owned())
             .spawn(move || {
                 run_loader(
                     &game_path,
-                    primary_voice_source.as_deref(),
+                    primary_voice_source,
                     voice_source_2.as_deref(),
                     &delivery,
                     &demands,
                     &thread_cancel,
+                    &thread_switch,
                     &thread_report,
                 );
             })?;
@@ -209,8 +301,22 @@ impl AssetLoader {
             demand,
             report,
             cancel,
+            switch,
             handle: Some(handle),
         })
+    }
+
+    /// Read speech from `path` from now on — `None` is the game's own source —
+    /// and forget every dialogue voice already read, so a page the producer
+    /// declares fresh again is read from the new source rather than skipped.
+    ///
+    /// Returns at once: the source is opened on the loader's own thread, which
+    /// takes the switch before it looks up the next demand. A spoken body it
+    /// read from the old source is never delivered once this has been called;
+    /// it is read again from the new one. Music and ordinary effects, and the
+    /// second voice lane, are untouched.
+    pub fn switch_primary_voice_source(&self, path: Option<PathBuf>) {
+        *lock_switch(&self.switch) = Some(path);
     }
 
     /// The sending half the publication adapter declares into.
@@ -259,13 +365,15 @@ fn amend(report: &Mutex<LoaderReport>, edit: impl FnOnce(&mut LoaderReport)) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_loader(
-    game_path: &std::path::Path,
-    primary_voice_source: Option<&std::path::Path>,
-    voice_source_2: Option<&std::path::Path>,
+    game_path: &Path,
+    primary_voice_source: Option<PathBuf>,
+    voice_source_2: Option<&Path>,
     delivery: &AssetDelivery,
     demands: &mpsc::Receiver<AssetDemand>,
     cancel: &AtomicBool,
+    switch: &PrimarySwitch,
     report: &Mutex<LoaderReport>,
 ) {
     let source = match open_source(game_path, DEFAULT_READ_LIMIT) {
@@ -294,29 +402,7 @@ fn run_loader(
         },
         None => None,
     };
-    let primary = primary_voice_source.and_then(|path| match open_source(path, DEFAULT_READ_LIMIT) {
-        Ok(source) => Some(source),
-        Err(error) => {
-            amend(report, |held| held.facts.notes.push(format!(
-                "the selected primary speech source {} could not open: {error}; primary speech is unavailable, with no per-cue language fallback", path.display()
-            )));
-            None
-        }
-    });
-    let primary_index =
-        primary
-            .as_deref()
-            .and_then(|source| match SoundIndex::load(source, SOUND_INDEX_LIMIT) {
-                Ok(index) => Some(index),
-                Err(error) => {
-                    amend(report, |held| {
-                        held.facts
-                            .notes
-                            .push(format!("the primary speech index could not load: {error}"))
-                    });
-                    None
-                }
-            });
+    let mut primary = PrimarySpeech::open(primary_voice_source, report);
     // The tables are built in; preparation is cached and shared with movie
     // audio, so callbacks never do this work.
     let tables = match lycoris_audio::sac_tables::tables() {
@@ -353,7 +439,15 @@ fn run_loader(
     };
     let mut done: HashSet<(AssetKey, u32)> = HashSet::new();
     loop {
-        let demand = match demands.recv_timeout(LOADER_POLL) {
+        let received = demands.recv_timeout(LOADER_POLL);
+        // A live switch is taken before the demand is looked up in `done`. A
+        // page the switch made fresh again was sent after the switch was
+        // stored, so it is always seen here, never skipped as already read.
+        let switched = lock_switch(switch).take();
+        if let Some(selected) = switched {
+            primary.switch(selected, &mut done, report);
+        }
+        let demand = match received {
             Ok(demand) => demand,
             Err(RecvTimeoutError::Timeout) => {
                 if cancel.load(Ordering::Acquire) {
@@ -399,47 +493,68 @@ fn run_loader(
                 }
             }
         }
-        let started = Instant::now();
-        let outcome = load_one_with_primary(
-            source.as_deref(),
-            index.as_ref(),
-            tables.as_ref(),
-            &demand,
-            primary_voice_source.map(|_| (primary.as_deref(), primary_index.as_ref())),
-        );
-        let seconds = started.elapsed().as_secs_f64();
-        match outcome {
-            Ok(event) => {
-                record_loaded(report, &event, seconds);
-                if delivery.send(event).is_err() {
-                    return;
+        loop {
+            let started = Instant::now();
+            let outcome = load_one_with_primary(
+                source.as_deref(),
+                index.as_ref(),
+                tables.as_ref(),
+                &demand,
+                primary.routing(),
+            );
+            let seconds = started.elapsed().as_secs_f64();
+            // The switch lock is held across the delivery. A switch stored
+            // while this was read is taken here and a spoken demand is read
+            // again from the new source; one stored later finds this result
+            // already in the inbox, ahead of any page it makes fresh again.
+            let mut waiting = lock_switch(switch);
+            let switched = if follows_primary(&demand) {
+                waiting.take()
+            } else {
+                None
+            };
+            if let Some(selected) = switched {
+                drop(waiting);
+                primary.switch(selected, &mut done, report);
+                if demand.bank.is_none() {
+                    done.insert((demand.key, demand.alias));
                 }
+                continue;
             }
-            Err(reason) => {
-                amend(report, |held| {
-                    held.outcome.seconds += seconds;
-                    held.facts
-                        .notes
-                        .push(format!("{} was not prepared: {reason}", demand.key.label()));
-                    if matches!(demand.key, AssetKey::Bgm(_)) {
-                        held.facts.music_refused += 1;
+            match outcome {
+                Ok(event) => {
+                    record_loaded(report, &event, seconds);
+                    if delivery.send(event).is_err() {
+                        return;
                     }
-                });
-                let refusal = match demand.bank {
-                    Some(bank) => AssetEvent::BankReady {
-                        stamp: bank.stamp,
-                        bank: None,
-                        reason: Some(reason),
-                    },
-                    None => AssetEvent::Unavailable {
-                        key: demand.key,
-                        reason,
-                    },
-                };
-                if delivery.send(refusal).is_err() {
-                    return;
+                }
+                Err(reason) => {
+                    amend(report, |held| {
+                        held.outcome.seconds += seconds;
+                        held.facts
+                            .notes
+                            .push(format!("{} was not prepared: {reason}", demand.key.label()));
+                        if matches!(demand.key, AssetKey::Bgm(_)) {
+                            held.facts.music_refused += 1;
+                        }
+                    });
+                    let refusal = match demand.bank {
+                        Some(bank) => AssetEvent::BankReady {
+                            stamp: bank.stamp,
+                            bank: None,
+                            reason: Some(reason),
+                        },
+                        None => AssetEvent::Unavailable {
+                            key: demand.key,
+                            reason,
+                        },
+                    };
+                    if delivery.send(refusal).is_err() {
+                        return;
+                    }
                 }
             }
+            break;
         }
         if cancel.load(Ordering::Acquire) {
             return;
@@ -520,6 +635,31 @@ fn load_one(
     load_one_with_primary(source, index, tables, demand, None)
 }
 
+/// Whether `demand` is read whole from the primary speech source.
+///
+/// Native LIP/VSC census confirms every kind1/2 entry is a character vocal
+/// clip (one live sample/one-note sequence), not an ordinary SE bank.
+fn spoken(demand: &AssetDemand) -> bool {
+    matches!(
+        demand.key,
+        AssetKey::Voice(_) | AssetKey::FileSe { bank: -2 | -3, .. }
+    ) || demand
+        .bank
+        .is_some_and(|bank| matches!(bank.source, BankSource::Battle { .. }))
+}
+
+/// Whether the primary speech source decides any of what `demand` reads: the
+/// spoken assets, and an event vocal bank's replaced voice programs.
+fn follows_primary(demand: &AssetDemand) -> bool {
+    spoken(demand)
+        || (matches!(demand.key, AssetKey::Bank(_))
+            && matches!(
+                demand.bank.map_or(BankSource::Event(demand.alias), |bank| bank.source),
+                BankSource::Event(alias)
+                    if crate::audio_language::EVENT_VOCAL_BANKS.contains(&alias)
+            ))
+}
+
 fn load_one_with_primary(
     source: Option<&dyn AssetSource>,
     index: Option<&SoundIndex>,
@@ -527,15 +667,7 @@ fn load_one_with_primary(
     demand: &AssetDemand,
     primary: Option<(Option<&dyn AssetSource>, Option<&SoundIndex>)>,
 ) -> Result<AssetEvent, String> {
-    // Native LIP/VSC census confirms every kind1/2 entry is a character
-    // vocal clip (one live sample/one-note sequence), not an ordinary SE bank.
-    let spoken = matches!(
-        demand.key,
-        AssetKey::Voice(_) | AssetKey::FileSe { bank: -2 | -3, .. }
-    ) || demand
-        .bank
-        .is_some_and(|bank| matches!(bank.source, BankSource::Battle { .. }));
-    let (source, index) = if spoken {
+    let (source, index) = if spoken(demand) {
         primary.unwrap_or((source, index))
     } else {
         (source, index)

@@ -489,6 +489,10 @@ pub struct NativeSoundPcm {
     pub sha256: [u8; 32],
     pub alternate_pcm: Option<Arc<[[i16; 2]]>>,
     pub alternate_sha256: Option<[u8; 32]>,
+    /// The dry share of `pcm` that speech voices contributed, for the
+    /// listener's Voices gain; `None` when no speech sounded. Derived from the
+    /// same voices as `pcm`, so it is outside the digest and identity.
+    pub speech_pcm: Option<Arc<[[i16; 2]]>>,
     pub sounding_se: u8,
     pub sounding_voice: u8,
     pub writes: Arc<[StampedNativeReverbWrite]>,
@@ -501,6 +505,7 @@ impl NativeSoundPcm {
             || self.pcm.len() != 800
             || self.sounding_se.saturating_add(self.sounding_voice) > 48
             || self.writes.len() > 512
+            || self.speech_pcm.as_ref().is_some_and(|pcm| pcm.len() != 800)
             || self.sha256 != lycoris_formats::sac::work::pcm_hash(&self.pcm)
         {
             return Err(invalid(
@@ -540,6 +545,7 @@ impl NativeSoundPcm {
     pub fn retained_bytes(&self) -> usize {
         self.pcm.len() * 4
             + self.alternate_pcm.as_ref().map_or(0, |pcm| pcm.len() * 4)
+            + self.speech_pcm.as_ref().map_or(0, |pcm| pcm.len() * 4)
             + self.writes.len() * std::mem::size_of::<StampedNativeReverbWrite>()
     }
     pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {

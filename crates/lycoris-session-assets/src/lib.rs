@@ -678,6 +678,8 @@ struct SceneCameraEntry {
     target_name: Option<[u8; CAMERA_NAME_BYTES]>,
     target_position: Option<[f32; 3]>,
     target_local_object: Option<lycoris_engine::camera_runtime::SceneObject>,
+    /// The record's +4 target node is nonzero (CreateTree 23BD08..23BD10).
+    has_target: bool,
 }
 
 #[derive(Debug)]
@@ -687,6 +689,25 @@ struct SceneCameraTable {
     entries: Arc<Vec<SceneCameraEntry>>,
     scene: Arc<[u8]>,
     animation: Option<Arc<[u8]>>,
+}
+
+/// SettingMap's HaltAnimation calls set +3 bit 0x10, which SetValues skips
+/// (2201BC), on every entry of a node whose name starts with one of the
+/// eight prefixes at 329300 (274600..274624) or is one of the four names at
+/// 329330 (274828).
+fn halted_by_setting_map(name: &[u8]) -> bool {
+    const PREFIXES: [&[u8]; 8] = [
+        b"WLD_",
+        b"EVA_",
+        b"RailCam",
+        b"AnimCam",
+        b"BttlCam",
+        b"FocusDepth",
+        b"LFlareStr",
+        b"LGlareStr",
+    ];
+    const NAMES: [&[u8]; 4] = [b"AmbientColor", b"FogColor", b"FogNear", b"FogFar"];
+    PREFIXES.iter().any(|prefix| name.starts_with(prefix)) || NAMES.contains(&name)
 }
 
 const RAIL_CAMERA_PREFIX: &[u8] = b"RailCam";
@@ -2197,6 +2218,19 @@ impl SourceAssets {
         poses: bool,
         frame: f32,
     ) -> io::Result<Vec<SceneCameraEntry>> {
+        Self::decode_scene_cameras_with(bytes, animation_bytes, poses, frame, false)
+    }
+
+    /// `skip_once_only` leaves out the once-only entries (channel +0x0C,
+    /// CONTROLLIST +3 bit 0x20), as SetOneValue 220350..220364 does once
+    /// the controller's +0x6A is set.
+    fn decode_scene_cameras_with(
+        bytes: &[u8],
+        animation_bytes: Option<&[u8]>,
+        poses: bool,
+        frame: f32,
+        skip_once_only: bool,
+    ) -> io::Result<Vec<SceneCameraEntry>> {
         let segments = chain::segments(bytes, SCENE_NODE_LIMIT)?;
         let animation = animation_bytes
             .filter(|_| poses)
@@ -2209,12 +2243,15 @@ impl SourceAssets {
                 let mut pose = lycoris_assets::animation::Pose::prepare(animation)?;
                 let mut scratch = Scratch::new();
                 scratch.prepare(animation)?;
-                lycoris_assets::animation::sample_into(
+                lycoris_assets::animation::sample_into_with_entry_frames(
                     animation,
-                    frame,
                     true,
                     &mut pose,
                     &mut scratch,
+                    |track, channel| {
+                        let once = animation.tracks[track].channels[channel].per_object_flag != 0;
+                        (!(skip_once_only && once)).then_some(frame)
+                    },
                 )?;
                 Ok(pose)
             })
@@ -2241,6 +2278,7 @@ impl SourceAssets {
                         target_name: None,
                         target_position: None,
                         target_local_object: None,
+                        has_target: camera.target_node.is_some(),
                         lens: lycoris_engine::camera_runtime::AuthoredLens {
                             angle_260: camera.record.angle_260,
                             field_274: camera.record.field_274,
@@ -2351,6 +2389,8 @@ impl SourceAssets {
                         std::array::from_fn(|column| matrices.base[row][column])
                     })),
                     pivot: [pivot.position[0], pivot.position[1], pivot.position[2], 1.0],
+                    // +0x30 as CreateTree left it (camera remap 23BD74 applied).
+                    posture: Some(local.rotation),
                 })
             };
             let position = |index: usize| -> Option<[f32; 3]> {
@@ -2375,6 +2415,7 @@ impl SourceAssets {
                 }
                 entries.push(SceneCameraEntry {
                     name,
+                    has_target: camera.target_node.is_some(),
                     position: position(camera.node_index),
                     local_object: local_object(camera.node_index, true),
                     target_name: camera
@@ -2403,6 +2444,354 @@ impl SourceAssets {
             }
         }
         Ok(entries)
+    }
+
+    /// The background SAF's stores on one scene camera or target object at
+    /// `frame`: SetOneValue 220290's when `include_script_only`, else
+    /// BackGroundProcess's SetValues 2721F8; once-only entries only right
+    /// after +0x6A is cleared (`include_once_only`, 27A348/27A148). The
+    /// controller's own fields start as `controller`.
+    #[allow(clippy::too_many_arguments)]
+    fn camera_saf_values(
+        &mut self,
+        map: u32,
+        name: lycoris_engine::world::camera::SceneCameraName,
+        frame: f32,
+        include_script_only: bool,
+        include_once_only: bool,
+        controller: lycoris_engine::camera_runtime::SafControllerFields,
+        parent_208: Option<lycoris_engine::camera_runtime::ObjectParent>,
+    ) -> io::Result<Option<lycoris_engine::camera_runtime::AnimationValues>> {
+        let wanted =
+            lycoris_assets::camera::requested_camera_name(u32::from(name.selector), name.cut).map(
+                |base| {
+                    let mut wanted = base.to_vec();
+                    if name.target {
+                        wanted.extend_from_slice(b"Target");
+                    }
+                    wanted
+                },
+            );
+        if wanted.is_none() && include_script_only {
+            // Cut 0 names the system's own object, which binds no entry, so
+            // SetOneValue runs none.
+            return Ok(self
+                .scene_cameras
+                .get(&map)
+                .and_then(|table| table.animation.as_ref())
+                .map(|_| lycoris_engine::camera_runtime::AnimationValues {
+                    controller,
+                    ..Default::default()
+                }));
+        }
+        self.camera_saf_values_named(
+            map,
+            wanted.as_deref(),
+            name.target,
+            frame,
+            include_script_only,
+            include_once_only,
+            controller,
+            parent_208,
+        )
+    }
+
+    /// [`Self::camera_saf_values`] for the node the SAF track `wanted` binds
+    /// (CreateControllers' SearchNameCached 22AD94); `target` is any object
+    /// other than the active camera. SetOneValue runs only that node's
+    /// entries (220334); a SetValues pass runs every entry in list order, so
+    /// another object's entries still reach the controller's own fields and
+    /// the other live objects (types 12/13, 19-21, 79-88, 332-335), even with no
+    /// node `wanted`.
+    #[allow(clippy::too_many_arguments)]
+    fn camera_saf_values_named(
+        &mut self,
+        map: u32,
+        wanted: Option<&[u8]>,
+        target: bool,
+        frame: f32,
+        include_script_only: bool,
+        include_once_only: bool,
+        controller: lycoris_engine::camera_runtime::SafControllerFields,
+        parent_208: Option<lycoris_engine::camera_runtime::ObjectParent>,
+    ) -> io::Result<Option<lycoris_engine::camera_runtime::AnimationValues>> {
+        use lycoris_assets::animation::{
+            Sample, loop_count, max_euler_quaternion, try_sample_channel,
+        };
+        use lycoris_engine::camera_runtime::{
+            ObjectParent, SetValueSample as Stored, SetValueStore, SetValuesMark, r5900,
+        };
+        let refuse = |message: String| io::Error::new(io::ErrorKind::Unsupported, message);
+        let mut values = lycoris_engine::camera_runtime::AnimationValues {
+            controller,
+            ..Default::default()
+        };
+        let Some(table) = self.scene_cameras.get(&map).cloned() else {
+            return Ok(None); // no prepared FAS answer
+        };
+        // No background SAF: CameraProcess_Animation returns at 278B40.
+        let Some(bytes) = table.animation.as_deref() else {
+            return Ok(None);
+        };
+        let Some(animation) = fas::parse(bytes, SEGMENT_LIMIT, Limits::default())? else {
+            return Ok(None);
+        };
+        let mut scratch = Scratch::new();
+        scratch.prepare(&animation)?;
+        let pass = !include_script_only;
+        // SetValues' controller +0x60 and the +0x208 type 25/26 entries of
+        // this pass have stored so far, by object (type 26 compares it).
+        let mut mark = SetValuesMark::default();
+        let mut parents: Vec<([u8; 16], ObjectParent)> = Vec::new();
+        let wanted_key = wanted.map(|name| {
+            let mut key = [0u8; 16];
+            for (slot, byte) in key.iter_mut().zip(name) {
+                *slot = *byte;
+            }
+            key
+        });
+        // A selected scene node as the node of its name (27A7B8..27A824).
+        let scene_parent = |name: lycoris_engine::world::camera::SceneCameraName| {
+            let Some(base) =
+                lycoris_assets::camera::requested_camera_name(u32::from(name.selector), name.cut)
+            else {
+                return ObjectParent::Object;
+            };
+            let mut node = base.to_vec();
+            if name.target {
+                node.extend_from_slice(b"Target");
+            }
+            let mut key = [0u8; 16];
+            for (slot, byte) in key.iter_mut().zip(&node) {
+                *slot = *byte;
+            }
+            match table.background_nodes.as_ref() {
+                Some(nodes) if nodes.contains(&key) => ObjectParent::Node(key),
+                _ => ObjectParent::Object,
+            }
+        };
+        // An object's +0x208 before this entry: what the pass stored, else
+        // the caller's for the bound object, else the tree parent
+        // SetStandardParameter installed (2328B4..2328D0).
+        let parent_of = |key: &[u8; 16], parents: &[([u8; 16], ObjectParent)]| {
+            if let Some((_, parent)) = parents.iter().rev().find(|(object, _)| object == key) {
+                return *parent;
+            }
+            match parent_208 {
+                Some(ObjectParent::Scene(name)) if wanted_key.as_ref() == Some(key) => {
+                    scene_parent(name)
+                }
+                Some(parent) if wanted_key.as_ref() == Some(key) => parent,
+                _ => table
+                    .background_nodes
+                    .as_ref()
+                    .and_then(|nodes| nodes.tree_parent(key))
+                    .map_or(ObjectParent::None, ObjectParent::Node),
+            }
+        };
+        // A name controller's object: the node of that name, or 0; `None`
+        // when the provider keeps no node table.
+        let node_key = |node: &[u8]| -> Option<Option<[u8; 16]>> {
+            let mut key = [0u8; 16];
+            let end = node
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(node.len());
+            for (slot, byte) in key.iter_mut().zip(&node[..end]) {
+                *slot = *byte;
+            }
+            let nodes = table.background_nodes.as_ref()?;
+            Some(nodes.contains(&key).then_some(key))
+        };
+        for track in &animation.tracks {
+            let name = track.name_bytes();
+            let bound = wanted == Some(name);
+            if !bound && !pass {
+                continue;
+            }
+            // SetValues skips an entry with +3 bit 0x10 (2201BC), which
+            // CreateControllers sets from the track's script-only flag
+            // (22B144..22B160) and SettingMap's HaltAnimation sets by node
+            // name (274624/274828); SetOneValue applies it (220350).
+            if pass && (track.script_only() || halted_by_setting_map(name)) {
+                continue;
+            }
+            let mut key = [0u8; 16];
+            for (slot, byte) in key.iter_mut().zip(name) {
+                *slot = *byte;
+            }
+            let has_object = bound
+                || table
+                    .background_nodes
+                    .as_ref()
+                    .is_some_and(|nodes| nodes.contains(&key));
+            // One entry per channel with a controller (CreateControllers
+            // 22B108..22B1BC); a nonzero +0x0C is +3 bit 0x20 (22B148..22B174).
+            for channel in track
+                .channels
+                .iter()
+                .filter(|channel| channel.class.is_some() && !channel.keys.is_empty())
+                .filter(|channel| include_once_only || channel.per_object_flag == 0)
+            {
+                // SetValues runs an entry without an object only for the
+                // 0xE0..0xEF kinds (220194..2201B0).
+                if !has_object && !(0xe0..0xf0).contains(&channel.slot) {
+                    continue;
+                }
+                // 2201D8..2201F4: the entry of the marked object (an
+                // objectless one while the mark is 0) takes the truncated
+                // frame; any other clears the mark.
+                let object = has_object.then_some(key);
+                let frame = if pass {
+                    mark.entry_frame(object, frame)
+                } else {
+                    frame
+                };
+                // Types 25/26 of the pass change an object's +0x208 and the
+                // mark (220D88, 220E0C), which later entries' frames follow.
+                if pass && matches!(channel.type_id, 25 | 26) {
+                    let Some(object) = object else {
+                        return Err(refuse(format!(
+                            "camera animation SAF type {} on an objectless entry: SetValue 2203F0 reads and writes +0x208 of a null object (220E00, 220D88)",
+                            channel.type_id
+                        )));
+                    };
+                    let mut name_at = |frame: f32| -> io::Result<Option<Option<[u8; 16]>>> {
+                        match try_sample_channel(channel, frame, &mut scratch) {
+                            Ok(Sample::Name(node)) => Ok(node_key(node)),
+                            Ok(_) => Err(refuse(format!(
+                                "camera animation SAF type {} has no name controller, whose GetValue returns the object its case stores",
+                                channel.type_id
+                            ))),
+                            Err(_) => Ok(None),
+                        }
+                    };
+                    let Some(now) = name_at(frame)? else {
+                        return Ok(None);
+                    };
+                    if channel.type_id == 26 {
+                        let Some(next) = name_at(r5900::add(1.0, frame))? else {
+                            return Ok(None);
+                        };
+                        mark.store_type_26(object, parent_of(&object, &parents), next);
+                    }
+                    if let Some(node) = now {
+                        parents.push((object, ObjectParent::Node(node)));
+                    }
+                }
+                // Another object's entry matters here only where its case
+                // stores outside that object.
+                if !bound && !matches!(channel.type_id, 12 | 13 | 19..=21 | 79..=88 | 332..=335) {
+                    continue;
+                }
+                // SetValue 2203F0 by the entry's type: the first case of each
+                // family stores without GetLoopCount, the others keep the
+                // largest count (2204C0..2204D4). Each case stores the
+                // controller's own sample, so posture is the raw +0x30
+                // quaternion SetPosture 1AD910 keeps, not the load-time
+                // camera remap (23BD74).
+                let (store, counted) = lycoris_engine::camera_runtime::set_value_store(
+                    channel.type_id,
+                    target,
+                    channel.parameter_kind,
+                )
+                .and_then(|stored| {
+                    lycoris_engine::camera_runtime::set_value_lane(channel.type_id, channel.axis)
+                        .map(|()| stored)
+                })
+                .map_err(|reason| {
+                    refuse(format!(
+                        "camera animation SAF type {} on the camera {}: SetValue 2203F0 {reason}",
+                        channel.type_id,
+                        if !bound {
+                            "pass's other object"
+                        } else if target {
+                            "target"
+                        } else {
+                            "object"
+                        },
+                    ))
+                })?;
+                // Types 28/29 exit before GetValue (table 370CE0 -> 2290C8),
+                // as the +0x0C tests of 36/68/72/73 do.
+                let sample = if matches!(channel.type_id, 28 | 29)
+                    || store == SetValueStore::NothingUnsampled
+                {
+                    Stored::None
+                } else {
+                    match try_sample_channel(channel, frame, &mut scratch) {
+                        Ok(Sample::Scalar(value)) => Stored::Scalar(value),
+                        Ok(Sample::Vector(value)) => Stored::Vector(value),
+                        Ok(Sample::Quaternion(value)) => Stored::Quaternion(value),
+                        // A name controller holds the object CreateControllers
+                        // found by that name (SearchName), 0 when none.
+                        Ok(Sample::Name(node)) if store == SetValueStore::Parent208 => {
+                            let Some(node) = node_key(node) else {
+                                return Ok(None);
+                            };
+                            Stored::Node(node)
+                        }
+                        // Type 26 also asks one frame later (220DBC).
+                        Ok(Sample::Name(node)) if store == SetValueStore::Parent208Marked => {
+                            let Some(now) = node_key(node) else {
+                                return Ok(None);
+                            };
+                            let next = match try_sample_channel(
+                                channel,
+                                r5900::add(1.0, frame),
+                                &mut scratch,
+                            ) {
+                                Ok(Sample::Name(node)) => node_key(node),
+                                _ => None,
+                            };
+                            let Some(next) = next else {
+                                return Ok(None);
+                            };
+                            Stored::NodeFrames { now, next }
+                        }
+                        Ok(Sample::Name(_) | Sample::LookAt(_)) => {
+                            return Err(refuse(format!(
+                                "camera animation SAF type {} has a name or look-at controller, whose GetValue writes no value this case reads",
+                                channel.type_id
+                            )));
+                        }
+                        Err(_) => return Ok(None),
+                    }
+                };
+                lycoris_engine::camera_runtime::set_value_sample_refusal(channel.type_id, sample)
+                    .map_err(|reason| {
+                    refuse(format!(
+                        "camera animation SAF type {}: SetValue 2203F0 {reason}",
+                        channel.type_id
+                    ))
+                })?;
+                if !values.store(store, sample, channel.axis) {
+                    return Err(refuse(format!(
+                        "camera animation SAF type {} sampled {sample:?}, a shape its SetValue 2203F0 case does not read; the rest is stack GetValue never wrote",
+                        channel.type_id
+                    )));
+                }
+                // Storing Euler lane 2 converts the whole +0x20 scratch with
+                // MaxEuler 1EA670 and sets the entry's object's posture
+                // through vtable +0x34 (22092C..220940).
+                if bound && store == SetValueStore::EulerLane && channel.axis & 0xf == 2 {
+                    let euler = values.controller.euler_input().map_err(|reason| {
+                        refuse(format!(
+                            "camera animation SAF type {}: SetValue 2203F0 {reason}",
+                            channel.type_id
+                        ))
+                    })?;
+                    let posture = max_euler_quaternion(euler)?;
+                    if !values.store(SetValueStore::Posture, Stored::Quaternion(posture), 0) {
+                        return Err(refuse("MaxEuler posture store refused".to_owned()));
+                    }
+                }
+                if bound && counted {
+                    values.loop_count = values.loop_count.max(loop_count(channel, frame));
+                }
+            }
+        }
+        Ok(Some(values))
     }
 
     fn load_map_rails(&mut self, map: u32) -> io::Result<Option<MapRailCache>> {
@@ -3131,6 +3520,22 @@ impl EventAssets for SourceAssets {
     ) -> io::Result<Option<lycoris_engine::world::vibration::PreparedVibMember>> {
         Ok(self.map_vibration.get(&map).cloned())
     }
+    fn global_vibration_lookup(
+        &mut self,
+        number: u16,
+    ) -> io::Result<Option<lycoris_engine::world::vibration::GlobalVibLookup>> {
+        use lycoris_engine::world::vibration::{GlobalVibLookup, global_vibration_offset};
+        // GetVibrationFileDatas2A9AB8 reads the relocated DataIndex+0x28,
+        // member 8; Rel2AbsKodsAddr leaves its 0xFFFFFFFF sentinel in place.
+        let root = Kods::parse(&self.files.index, 0)?;
+        if root.raw(8, false)? == u32::MAX {
+            return Ok(Some(GlobalVibLookup::Sentinel));
+        }
+        let base = root
+            .internal_address(8)?
+            .ok_or_else(|| invalid("datacenter index member 8 is unaddressable".to_owned()))?;
+        global_vibration_offset(&self.files.index, base, number).map(Some)
+    }
     fn prepared_map_sound_bank(
         &mut self,
         map: u32,
@@ -3837,54 +4242,175 @@ impl EventAssets for SourceAssets {
         }
     }
 
-    fn camera_animation_track_exists(
+    fn camera_animation_spans(
         &mut self,
         map: u32,
-        camera: Option<lycoris_engine::world::camera::SceneCameraName>,
-        target: Option<lycoris_engine::world::camera::SceneCameraName>,
-        mode: u8,
-    ) -> io::Result<Option<bool>> {
+        name: lycoris_engine::world::camera::SceneCameraName,
+    ) -> io::Result<Option<Vec<f32>>> {
         let Some(table) = self.scene_cameras.get(&map) else {
             return Ok(None); // no prepared FAS answer
         };
         let Some(bytes) = table.animation.as_deref() else {
-            return Ok(Some(false));
+            return Ok(Some(Vec::new()));
         };
         let Some(animation) = fas::parse(bytes, SEGMENT_LIMIT, Limits::default())? else {
-            return Ok(Some(false));
+            return Ok(Some(Vec::new()));
         };
-        let selected = [
-            (mode & 0x40 != 0, camera, false),
-            (mode & 0x80 != 0, target, true),
-        ];
-        for (enabled, selected, is_target) in selected {
-            if !enabled {
-                continue;
-            }
-            let Some(selected) = selected else {
-                return Ok(None); // native current camera object is not identified
-            };
-            let Some(name) = lycoris_assets::camera::requested_camera_name(
-                u32::from(selected.selector),
-                selected.cut,
-            ) else {
-                continue;
-            };
-            let mut name = name.to_vec();
-            if is_target {
-                name.extend_from_slice(b"Target");
-            }
-            if animation.tracks.iter().any(|track| {
-                track.name_bytes() == name
-                    && track
-                        .channels
-                        .iter()
-                        .any(|channel| channel.slot == 0 && !channel.keys.is_empty())
-            }) {
-                return Ok(Some(true));
+        let Some(base) =
+            lycoris_assets::camera::requested_camera_name(u32::from(name.selector), name.cut)
+        else {
+            return Ok(Some(Vec::new()));
+        };
+        let mut wanted = base.to_vec();
+        if name.target {
+            wanted.extend_from_slice(b"Target");
+        }
+        // Each attached channel of the object's track is one CSafController
+        // entry; GetAllFrameNumber (1D4160) is last key time - first, 0 below
+        // two keys.
+        Ok(Some(
+            animation
+                .tracks
+                .iter()
+                .filter(|track| track.name_bytes() == wanted.as_slice())
+                .flat_map(|track| track.channels.iter())
+                .filter(|channel| channel.class.is_some() && !channel.keys.is_empty())
+                .map(|channel| {
+                    let times = channel.keys.times();
+                    match (times.first(), times.last()) {
+                        (Some(&first), Some(&last)) if times.len() >= 2 => {
+                            lycoris_engine::camera_runtime::r5900::sub(last, first)
+                        }
+                        _ => 0.0,
+                    }
+                })
+                .collect(),
+        ))
+    }
+
+    /// SetOneValue 220290 for CameraProcess_Animation. The background SAF's
+    /// interleave byte +0x6B stays 0 (only Clone 21FA94 writes it), and its
+    /// +0x6A is set: SelectCamera 27A348 and SetCameraTarget 27A148 clear it
+    /// only right before their own SetOneValue at frame 0 or the rail frame,
+    /// which sets it again (2203BC), and no scene object is bound before one
+    /// of them. So once-only entries skip and the rest store in list order.
+    fn camera_animation_values(
+        &mut self,
+        map: u32,
+        name: lycoris_engine::world::camera::SceneCameraName,
+        frame: f32,
+        controller: lycoris_engine::camera_runtime::SafControllerFields,
+    ) -> io::Result<Option<lycoris_engine::camera_runtime::AnimationValues>> {
+        self.camera_saf_values(map, name, frame, true, false, controller, None)
+    }
+
+    fn camera_selection_values(
+        &mut self,
+        map: u32,
+        name: lycoris_engine::world::camera::SceneCameraName,
+        frame: f32,
+        controller: lycoris_engine::camera_runtime::SafControllerFields,
+    ) -> io::Result<Option<lycoris_engine::camera_runtime::AnimationValues>> {
+        self.camera_saf_values(map, name, frame, true, true, controller, None)
+    }
+
+    fn camera_background_values(
+        &mut self,
+        map: u32,
+        name: lycoris_engine::world::camera::SceneCameraName,
+        frame: f32,
+        controller: lycoris_engine::camera_runtime::SafControllerFields,
+        parent_208: Option<lycoris_engine::camera_runtime::ObjectParent>,
+    ) -> io::Result<Option<lycoris_engine::camera_runtime::AnimationValues>> {
+        self.camera_saf_values(map, name, frame, false, false, controller, parent_208)
+    }
+
+    /// The record's target node (CreateTree 23BD08..23BD10 stores record +4
+    /// at +0x210): its authored local with the non-script-only channels
+    /// BackGroundProcess stores at the map `frame`, and the name
+    /// GetCameraTargetObject 27A7B8..27A820 would build for it, if any.
+    fn camera_scene_authored_look(
+        &mut self,
+        map: Option<u32>,
+        selector: u8,
+        cut: u32,
+        frame: f32,
+    ) -> io::Result<Option<lycoris_engine::world::camera::AuthoredLook>> {
+        use lycoris_engine::world::camera::{AuthoredLook, SceneCameraName};
+        let Some(map) = map else { return Ok(None) };
+        let Some(name) = lycoris_assets::camera::requested_camera_name(u32::from(selector), cut)
+        else {
+            return Ok(None);
+        };
+        let Some(table) = self.scene_cameras.get(&map) else {
+            return Ok(None);
+        };
+        let authored = Self::decode_scene_cameras(&table.scene, None, true, frame)?;
+        let Some(entry) = authored
+            .iter()
+            .find(|entry| scene_camera_name_equals(&entry.name, &name))
+        else {
+            return Ok(None);
+        };
+        if !entry.has_target {
+            return Ok(Some(AuthoredLook::Zero));
+        }
+        let Some(mut object) = entry.target_local_object.or_else(|| {
+            entry
+                .target_position
+                .map(|position| lycoris_engine::camera_runtime::SceneObject {
+                    position,
+                    basis: None,
+                    posture: None,
+                    ..Default::default()
+                })
+        }) else {
+            return Ok(None);
+        };
+        let target_name = entry.target_name.unwrap_or([0; CAMERA_NAME_BYTES]);
+        let end = target_name
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(target_name.len());
+        let track = &target_name[..end];
+        if !track.is_empty() {
+            if let Some(values) =
+                // No pass state reaches this look: the controller's fields
+                // count as unwritten.
+                self.camera_saf_values_named(
+                    map,
+                    Some(track),
+                    true,
+                    frame,
+                    false,
+                    false,
+                    Default::default(),
+                    None,
+                )?
+            {
+                values.apply(&mut object, None);
             }
         }
-        Ok(Some(false))
+        // GetCameraTargetObject reaches only a "<template>NNTarget" name: it
+        // patches bytes 7 and 8 with cut / 10 + '0' and cut % 10 + '0'
+        // (27A7EC..27A824), and cut 0 answers +0x104 instead (27A7DC).
+        let reached = (0..4u8).find_map(|selector| {
+            if track.len() != 15 || &track[9..] != b"Target" {
+                return None;
+            }
+            let ones = track[8].checked_sub(b'0').filter(|ones| *ones <= 9)?;
+            let cut = u32::from(track[7].wrapping_sub(b'0')) * 10 + u32::from(ones);
+            let base = lycoris_assets::camera::requested_camera_name(u32::from(selector), cut)?;
+            (base.as_slice() == &track[..9]).then_some(SceneCameraName {
+                selector,
+                cut,
+                target: true,
+            })
+        });
+        Ok(Some(AuthoredLook::Node {
+            name: reached,
+            object,
+        }))
     }
 
     fn background_node_matrix(
@@ -3903,6 +4429,40 @@ impl EventAssets for SourceAssets {
             return Ok(None);
         };
         nodes.sample(
+            &mut self.background_node_sampler,
+            map,
+            name,
+            frame,
+            day,
+            objects,
+            state,
+        )
+    }
+
+    fn background_node_class(&mut self, map: u32, name: &[u8; 16]) -> io::Result<Option<(u8, u8)>> {
+        Ok(self
+            .scene_cameras
+            .get(&map)
+            .and_then(|table| table.background_nodes.as_ref())
+            .and_then(|nodes| nodes.class(name)))
+    }
+
+    fn background_node_locals(
+        &mut self,
+        map: u32,
+        name: &[u8; 16],
+        frame: Option<f32>,
+        day: f32,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+        state: &mut lycoris_engine::world::BackgroundPoseState,
+    ) -> io::Result<Option<lycoris_formats::ssf::TransformChannels>> {
+        let Some(table) = self.scene_cameras.get(&map) else {
+            return Ok(None);
+        };
+        let Some(nodes) = &table.background_nodes else {
+            return Ok(None);
+        };
+        nodes.object_locals(
             &mut self.background_node_sampler,
             map,
             name,
@@ -4593,6 +5153,16 @@ impl EventAssets for SourceAssets {
             self.packet_misses += 1;
         }
         Ok(answer)
+    }
+
+    fn message_resource(
+        &mut self,
+        mode: lycoris_engine::message::AttachMode,
+        file: i32,
+        script: u32,
+        map: Option<u32>,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        self.message_container(mode, file, script, map)
     }
 
     fn message_asset(
@@ -6354,6 +6924,28 @@ impl EventAssets for SourceAssets {
         }
         let Self { source, voices, .. } = self;
         voices.length(source.as_ref(), alias)
+    }
+
+    fn primary_voice_source(&self) -> Option<std::path::PathBuf> {
+        self.voices_primary
+            .as_ref()
+            .map(|source| source.path().to_path_buf())
+    }
+
+    fn set_primary_voice_source(&mut self, path: Option<&Path>) -> io::Result<()> {
+        if self
+            .voices_primary
+            .as_ref()
+            .map(voice_source::SecondaryVoiceSource::path)
+            == path
+        {
+            return Ok(());
+        }
+        self.voices_primary = match path {
+            Some(path) => Some(voice_source::SecondaryVoiceSource::open(path)?),
+            None => None,
+        };
+        Ok(())
     }
 
     /// The same alias's body length in the dual-language mode's **second**

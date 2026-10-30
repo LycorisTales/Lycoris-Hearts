@@ -86,6 +86,7 @@ mod debug_actions;
 mod debug_editors;
 #[cfg(feature = "step2-debug")]
 mod debug_native_actions;
+mod draw_flags;
 mod equipment_effects;
 pub(crate) mod equipment_fade;
 mod equipment_lookup;
@@ -101,10 +102,12 @@ pub mod field_entry;
 pub mod field_landscape;
 pub mod field_transition_runtime;
 mod field_windows;
+pub mod fix_object;
 pub mod game_mode;
 pub mod global_visual;
 pub mod ground;
 mod ground_effect_audio;
+mod ground_type_effects;
 mod ground_water_effects;
 pub mod item_parameters;
 mod kick_runtime;
@@ -657,6 +660,14 @@ pub trait EventAssets {
         &mut self,
         _map: u32,
     ) -> io::Result<Option<vibration::PreparedVibMember>> {
+        Ok(None)
+    }
+    /// Command80's GetVibrationFileDatas2A9A90 answer from the resident
+    /// DataIndex member 8; None means provider has no datacenter owner.
+    fn global_vibration_lookup(
+        &mut self,
+        _number: u16,
+    ) -> io::Result<Option<vibration::GlobalVibLookup>> {
         Ok(None)
     }
     /// Pure member9 metadata, prepared with the actual map archive. Absent
@@ -1376,24 +1387,78 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    fn camera_animation_pose(
+    /// The background SAF controllers bound to one scene camera or target
+    /// object, as each one's GetAllFrameNumber (last key time less the first,
+    /// 0 below two keys; USA 1D4160). Empty is no bound controller; `None`
+    /// means the provider cannot answer.
+    fn camera_animation_spans(
         &mut self,
-        map: Option<u32>,
-        frame: f32,
-    ) -> io::Result<Option<PosePair>> {
-        let _ = (map, frame);
+        _map: u32,
+        _name: camera::SceneCameraName,
+    ) -> io::Result<Option<Vec<f32>>> {
         Ok(None)
     }
 
-    /// A prepared map's usable camera/target position controller. `None` means
-    /// the provider cannot answer, not that the native lookup missed.
-    fn camera_animation_track_exists(
+    /// CSafController::SetOneValue (USA 220290) on one scene camera or
+    /// target object at `frame`: what the background SAF entries bound to it
+    /// store, without the once-only entries (CreateControllers 22B154..
+    /// 22B174 +3 bit 0x20), which +0x6A skips by then. Cut 0 names the
+    /// system's own object, which binds no entry. `None` means the provider
+    /// cannot answer, or the background has no SAF (278B40 returns).
+    /// `controller` is the SAF controller's own fields before the call;
+    /// the answer carries them after it.
+    fn camera_animation_values(
         &mut self,
         _map: u32,
-        _camera: Option<camera::SceneCameraName>,
-        _target: Option<camera::SceneCameraName>,
-        _mode: u8,
-    ) -> io::Result<Option<bool>> {
+        _name: camera::SceneCameraName,
+        _frame: f32,
+        _controller: crate::camera_runtime::SafControllerFields,
+    ) -> io::Result<Option<crate::camera_runtime::AnimationValues>> {
+        Ok(None)
+    }
+
+    /// SelectCamera's or SetCameraTarget's SetOneValue (27A354/27A154) on one
+    /// scene camera or target object at `frame`, right after both clear the
+    /// SAF's +0x6A (27A348/27A148): every bound entry, once-only ones too.
+    fn camera_selection_values(
+        &mut self,
+        _map: u32,
+        _name: camera::SceneCameraName,
+        _frame: f32,
+        _controller: crate::camera_runtime::SafControllerFields,
+    ) -> io::Result<Option<crate::camera_runtime::AnimationValues>> {
+        Ok(None)
+    }
+
+    /// BackGroundProcess's SetValues (2721F8) on one scene camera or target
+    /// object at the map frame: as [`Self::camera_animation_values`], but a
+    /// track with the script-only flag or halted by SettingMap stores
+    /// nothing (SetValues 2201BC), and every other entry of the pass still
+    /// reaches the controller's own fields and the other live objects. Cut
+    /// 0 answers the pass alone.
+    /// `parent_208` is the object's +0x208 before the pass, which type 26
+    /// compares (220E00); `None` is the tree parent CreateTree left.
+    fn camera_background_values(
+        &mut self,
+        _map: u32,
+        _name: camera::SceneCameraName,
+        _frame: f32,
+        _controller: crate::camera_runtime::SafControllerFields,
+        _parent_208: Option<crate::camera_runtime::ObjectParent>,
+    ) -> io::Result<Option<crate::camera_runtime::AnimationValues>> {
+        Ok(None)
+    }
+
+    /// One scene camera's authored CTargetObject +0x210 (its record's target
+    /// node, CreateTree 23BD08..23BD10), with that node's object at the map
+    /// `frame`. `None` means the provider cannot answer.
+    fn camera_scene_authored_look(
+        &mut self,
+        _map: Option<u32>,
+        _selector: u8,
+        _cut: u32,
+        _frame: f32,
+    ) -> io::Result<Option<camera::AuthoredLook>> {
         Ok(None)
     }
 
@@ -1528,6 +1593,22 @@ pub trait EventAssets {
         Ok(self
             .message_packet(mode, file, script, map, character, packet)?
             .map(crate::message::MessageAsset::packet_only))
+    }
+
+    /// The whole RMF `AttachMessageData` 2C7B80 hands CTalk::AttachData for
+    /// modes 2/3, independent of any packet: the script's KODS member 1
+    /// (2C7C48) or the background's map messages (2C7C7C). The same `Arc`
+    /// answers repeated requests, which is the pointer identity AttachData
+    /// compares. `None` is the native NULL data.
+    fn message_resource(
+        &mut self,
+        mode: crate::message::AttachMode,
+        file: i32,
+        script: u32,
+        map: Option<u32>,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        let _ = (mode, file, script, map);
+        Ok(None)
     }
 
     fn character_action_message_asset(
@@ -1802,6 +1883,31 @@ pub trait EventAssets {
         Ok(None)
     }
 
+    /// SearchName 239960's first background object of this name: its tree
+    /// entry's +0x0E category and +0x0F type. None is no prepared answer.
+    fn background_node_class(
+        &mut self,
+        _map: u32,
+        _name: &[u8; 16],
+    ) -> io::Result<Option<(u8, u8)>> {
+        Ok(None)
+    }
+
+    /// The same object's local +0x20 translation, +0x30 rotation and +0x40
+    /// scale after the sampling `background_node_matrix` does. None is no
+    /// prepared answer.
+    fn background_node_locals(
+        &mut self,
+        _map: u32,
+        _name: &[u8; 16],
+        _frame: Option<f32>,
+        _day: f32,
+        _objects: &[map_object_animation::Frame],
+        _state: &mut BackgroundPoseState,
+    ) -> io::Result<Option<lycoris_formats::ssf::TransformChannels>> {
+        Ok(None)
+    }
+
     fn map_animation_section(
         &mut self,
         _map: u32,
@@ -1960,6 +2066,23 @@ pub trait EventAssets {
     fn voice_length_secondary(&mut self, alias: u32) -> io::Result<Option<VoiceLength>> {
         let _ = alias;
         Ok(None)
+    }
+
+    /// The selected primary spoken-audio source; `None` is the game's own.
+    fn primary_voice_source(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// A live Audio Language change, applied at a recorded Run boundary.
+    /// `None` returns speech to the game's own source.
+    fn set_primary_voice_source(&mut self, path: Option<&std::path::Path>) -> io::Result<()> {
+        if path.is_none() {
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this provider cannot switch its spoken-audio source",
+        ))
     }
 
     fn voice_lip(&mut self, alias: u32) -> io::Result<Option<VoiceLipEnvelope>> {
@@ -2407,7 +2530,11 @@ impl EventAssets for NoAssets {}
 struct AssetCameraScene<'a> {
     assets: &'a mut dyn EventAssets,
     map: Option<u32>,
+    /// The frame the request hands SetOneValue: 0.0 for Command_50's
+    /// SelectCamera and SetCameraTarget (2D7794/2D77C0).
     frame: f32,
+    /// The map frame BackGroundProcess's SetValues stores at (2721EC).
+    map_frame: f32,
 }
 
 impl camera::CameraSceneSource for AssetCameraScene<'_> {
@@ -2432,6 +2559,47 @@ impl camera::CameraSceneSource for AssetCameraScene<'_> {
     ) -> Option<crate::camera_runtime::SceneObject> {
         self.assets
             .camera_scene_local_object(self.map, name.selector, name.cut, name.target, self.frame)
+            .ok()
+            .flatten()
+    }
+    fn animation_spans(&mut self, name: SceneCameraName) -> Option<Vec<f32>> {
+        self.assets
+            .camera_animation_spans(self.map?, name)
+            .ok()
+            .flatten()
+    }
+    fn animation_values(
+        &mut self,
+        name: SceneCameraName,
+        controller: crate::camera_runtime::SafControllerFields,
+    ) -> io::Result<Option<crate::camera_runtime::AnimationValues>> {
+        let Some(map) = self.map else {
+            return Ok(None);
+        };
+        self.assets
+            .camera_selection_values(map, name, self.frame, controller)
+    }
+    fn background_values(
+        &mut self,
+        name: SceneCameraName,
+        controller: crate::camera_runtime::SafControllerFields,
+    ) -> io::Result<Option<crate::camera_runtime::AnimationValues>> {
+        let Some(map) = self.map else {
+            return Ok(None);
+        };
+        // A kept node lost its +0x208 when it was last selected (SelectCamera
+        // 27A1E8/27A200, SetCameraTarget 27A0EC).
+        self.assets.camera_background_values(
+            map,
+            name,
+            self.map_frame,
+            controller,
+            Some(crate::camera_runtime::ObjectParent::None),
+        )
+    }
+    fn authored_look(&mut self, name: SceneCameraName) -> Option<camera::AuthoredLook> {
+        self.assets
+            .camera_scene_authored_look(self.map, name.selector, name.cut, self.map_frame)
             .ok()
             .flatten()
     }
@@ -3010,6 +3178,9 @@ pub struct World {
     pub pad: pad::PadState,
     /// Calibrated left-stick words retained for the native warp free cursor.
     pub warp_axis: [i16; 2],
+    /// The right-stick words CRadiPad::ReadPad stores beside them (USA
+    /// 2BE214/2BE220, Radi+0x534/+0x538), for system codes 9 and 10.
+    pub right_stick_axis: [i16; 2],
 
     pub run_input: Option<crate::message::WindowInput>,
 
@@ -3427,15 +3598,15 @@ impl World {
                 ..CameraState::default()
             },
             system_parameters: system_parameters::SystemParameterState::default(),
-            camera_system: SessionCamera {
-                display_option: crate::world::camera::DisplayOption::from_policy(widescreen),
-                ..SessionCamera::default()
-            },
+            camera_system: SessionCamera::entered(
+                crate::world::camera::DisplayOption::from_policy(widescreen),
+            ),
             camera_display_instant: [0; 4],
             messages: MessageState::default(),
             debug_text: crate::debug_text::DebugTextState::default(),
             pad: pad::PadState::default(),
             warp_axis: [0; 2],
+            right_stick_axis: [0; 2],
             run_input: None,
             talk: {
                 let mut talk = TalkState::default();
@@ -3622,6 +3793,23 @@ impl World {
             ownership.update(&(actor.script_character_array.len() as u32).to_le_bytes());
             for value in &actor.script_character_array {
                 ownership.update(&value.to_le_bytes());
+            }
+            // Command_3a's CFixObjects, once the first command allocates them.
+            if let Some(objects) = &actor.fix_objects {
+                ownership.update(b"native-fix-objects-v1\0");
+                for object in objects.iter() {
+                    object.fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+                }
+            }
+            // CCharacter+5C's retained +6C bits, once any was set.
+            if actor.root_draw_flags_6c != 0 {
+                ownership.update(b"native-root-draw-flags-v1\0");
+                ownership.update(&[actor.root_draw_flags_6c]);
+            }
+            // Its retained +0x200, once it left the constructor's 1.0.
+            if actor.root_visibility_200.to_bits() != 1.0f32.to_bits() {
+                ownership.update(b"native-root-visibility-v1\0");
+                ownership.update(&actor.root_visibility_200.to_bits().to_le_bytes());
             }
         }
         self.particles
@@ -5112,8 +5300,8 @@ impl World {
         // interpreter's "no world effect applied" arm.
         actor_semantics::owns(opcode)
             || crate::script_sprites::State::handles(opcode)
-            // The raw global CDB writer has an owner. Strict still guards
-            // its unqualified native display admission and CPersistence.
+            // The raw global CDB and CPersistence writers have an owner;
+            // an absent owner, rows past nine or out-of-field XY refuse.
             || opcode == 0x68
             // the world-clock family: 0x11 push/pop, 0x12 set/get, 0x13
             // enable/select and 0xC5's day write (`world::clock`)
@@ -5237,15 +5425,13 @@ impl World {
     fn note_movement(&mut self, diagnostic: MovementDiagnostic, opcode: u8) {
         // Typed, reached omissions only. Numerical risks, absent volumes and
         // unqualified landscape selectors remain diagnostics, not blockers.
-        match diagnostic {
-            MovementDiagnostic::UnmodelledRunState(state) => self.refuse_accuracy(
+        // The box/cylinder pair solver (collision_check_of_chara,
+        // character_box_push) is ported, so no box form is refused here.
+        if let MovementDiagnostic::UnmodelledRunState(state) = diagnostic {
+            self.refuse_accuracy(
                 "AM01",
                 format!("movement Run state {state} has no consumer"),
-            ),
-            MovementDiagnostic::CharacterBoxCollisionUnported => {
-                self.refuse_accuracy("AM02", "reached box collision solver has no consumer")
-            }
-            _ => {}
+            );
         }
         let code = diagnostic.code();
         self.note_once_dynamic(
@@ -6019,6 +6205,8 @@ impl World {
                             None,
                         )?;
                         self.animation.reflect_differ(&mut self.actors);
+                        // CharacterRun 284A40, priority 0x9400.
+                        self.fix_object_stage(assets, sync)?;
                     }
 
                     self.attached_placement_stage(assets)?;
@@ -6111,6 +6299,9 @@ impl World {
                     {
                         self.battle_actor_run(assets, interpreter.as_deref_mut(), id, sync)?;
                     }
+                    // CCharaFixObjectManager (priority 0x9400) has a zero
+                    // high byte, so CharacterRun 284A40 needs no admission.
+                    self.fix_object_run(assets, id, sync)?;
                     continue;
                 }
                 if self.character_life_run_timed(
@@ -6195,6 +6386,8 @@ impl World {
                     }
                 }
                 self.animation.reflect_actor_differ(&mut self.actors, id);
+                // Fix object 0x9400 follows Reflect 0x9000 (CharacterRun 284A40).
+                self.fix_object_run(assets, id, sync)?;
             }
             Ok(())
         })();
@@ -6547,32 +6740,6 @@ impl World {
                         }
                     }
                 }
-                if crate::accuracy_guards::command_gap(command).is_some_and(|gap| gap.0 == "CB04") {
-                    if let Some(map) = self.map.data_map() {
-                        let default = script_values.as_ref().and_then(|values| {
-                            let defaults = values.character_context().0;
-                            (defaults.status & 0x80 != 0).then_some(defaults.object_name)
-                        });
-
-                        let lookup = match default {
-                            Some(name) => assets.background_node_exists(map, &name)?,
-                            None => Some(true),
-                        };
-                        if lookup != Some(false) {
-                            let (finding, form) = if lookup == Some(true) {
-                                ("CB04", "default-object or global background effect")
-                            } else {
-                                ("IN01", "default-object scene-node lookup unavailable")
-                            };
-                            let mut fault =
-                                crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
-                            fault.opcode = Some(command.opcode);
-                            fault.offset = Some(command.offset);
-                            return Err(fault.into_error());
-                        }
-                    }
-                    owner_native_noop = true;
-                }
             }
         }
         self.record_request_seen(&request);
@@ -6613,21 +6780,32 @@ impl World {
             }
             EngineRequest::SetSchedulePercent {
                 character,
-                variant,
                 percent_hundredths,
                 ..
             } => {
-                if variant == 0 {
-                    if let Some(person) = self.persons.get_mut(character) {
+                // USA2DD2C0..2DD338: mode 2 does nothing without submanager
+                // 0x11 (battle). Otherwise only the slot's +0x10 character,
+                // through 2A88F0 (which rewrites 9900..9911 only), selects
+                // the record below 0x131; the slot variant takes no part.
+                if !self.persons.retired {
+                    let number = u32::from(character);
+                    let number = if number < 9912 {
+                        self.resolve_inventory_character(number)?
+                    } else {
+                        number
+                    };
+                    if let Ok(number) = u16::try_from(number)
+                        && let Some(person) = self.persons.get_mut(number)
+                    {
                         person.set_percent(percent_hundredths);
+                        crate::person_progress::update_percent_bounds(
+                            self,
+                            assets,
+                            number,
+                            percent_hundredths,
+                        )?;
+                        self.sync_person_record(number);
                     }
-                    crate::person_progress::update_percent_bounds(
-                        self,
-                        assets,
-                        character,
-                        percent_hundredths,
-                    )?;
-                    self.sync_person_record(character);
                 }
                 self.executed();
             }
@@ -6664,15 +6842,19 @@ impl World {
                     (script_values.as_deref_mut(), self.session_seed.as_mut())
                 {
                     seed.state.set_hero_speed_setting(values.get(52)? as i32);
-                    seed.state
-                        .set_config_event_flag(914, values.flags().get(914));
+                    for flag in special_effects::field_effect_flags() {
+                        seed.state
+                            .set_config_event_flag(flag, values.flags().get(flag));
+                    }
                 }
                 self.apply_equipment(assets, request)?;
                 if let (Some(values), Some(seed)) =
                     (script_values.as_deref_mut(), self.session_seed.as_ref())
                 {
                     values.set(52, seed.state.global_values[52]);
-                    values.set_flag(914, seed.state.flags.get(914));
+                    for flag in special_effects::field_effect_flags() {
+                        values.set_flag(flag, seed.state.flags.get(flag));
+                    }
                 }
                 self.executed();
             }
@@ -6739,7 +6921,7 @@ impl World {
                     assets,
                     command.origin,
                     &command.command,
-                    script_values.as_deref(),
+                    script_values,
                 )?;
             }
             EngineRequest::Message(command) => {
@@ -6761,16 +6943,31 @@ impl World {
             }
             EngineRequest::Effect(command) => {
                 let opcode = command.command.opcode;
-                if opcode == 0x68
-                    && (command.command.argument & 2 == 0
-                        || global_visual::command_persistence_is_noop(&command.command)
-                        || self
-                            .global_visual
-                            .persistence_command_is_qualified(&command.command))
-                {
-                    let changed = self
+                if opcode == 0x68 {
+                    // USA2D7A00..2D7A54 makes the AA store before reading the
+                    // CPersistence control, so a refused remainder keeps it.
+                    let changed = match self
                         .global_visual
-                        .command(&command.command, &mut self.application.flags_174)?;
+                        .command(&command.command, &mut self.application.flags_174)
+                    {
+                        Ok(changed) => changed,
+                        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                            self.diagnosed();
+                            let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                                "CB10d",
+                                format!("Command68 CPersistence: {error}"),
+                                self.tick,
+                            );
+                            fault.opcode = Some(opcode);
+                            fault.offset = Some(command.command.offset);
+                            self.accuracy_limitation(
+                                fault,
+                                "keep the AA store and omit the CPersistence stores",
+                            )?;
+                            false
+                        }
+                        Err(error) => return Err(error),
+                    };
                     if changed {
                         let message = if command.command.argument & 1 == 0 {
                             "Command68 retained its selected CPersistence stores for the source-qualified ordinary USA MainLoop owner"
@@ -6792,16 +6989,6 @@ impl World {
                         && self.script_sprites.move_native_noop(&command.command)
                     {
                         return Ok(());
-                    }
-                    if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
-                        && let Some((finding, form)) =
-                            self.script_sprites.move_gap(&command.command)
-                    {
-                        let mut fault =
-                            crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
-                        fault.opcode = Some(opcode);
-                        fault.offset = Some(command.command.offset);
-                        return Err(fault.into_error());
                     }
                     let result = self
                         .script_sprites
@@ -6836,7 +7023,7 @@ impl World {
             }
             EngineRequest::Battle(command) => {
                 if command.command.opcode == 0x18 {
-                    self.party_command(&command.command, script_values.as_deref_mut())?;
+                    self.party_command(assets, &command.command, script_values.as_deref_mut())?;
                 } else if matches!(command.command.opcode, 0x16 | 0x17) {
                     self.prepare_battle_transition(&command.command, script_values.as_deref_mut())?;
                 } else if self.battle_script_command(
@@ -6866,32 +7053,36 @@ impl World {
             EngineRequest::Inventory(command) => {
                 self.apply_inventory(&command.command, script_values)?;
             }
-            EngineRequest::ScriptSystem(command) => {
-                match command.command.opcode {
-                    0x1e => {
-                        self.packing_command(assets, &command.command)?;
-                    }
-                    0x1f => {
-                        let gate = self.native_pause_gate();
-                        if self.script_pause.command_1f(command.command.word(0)?, gate)
-                            == script_pause::PauseAdmission::Unknown
-                        {
-                            self.refuse_accuracy("SC21", "pause admission requires application and background lifecycle owners".to_owned());
-                        } else {
-                            self.executed();
-                        }
-                    }
-                    0x0a if self.apply_battle_transition(command.origin, &command.command) => {}
-                    0x0a if self.apply_camp_mode_request(&command.command) => {}
-                    0x0a if self.apply_title_mode_request(&command.command) => {}
-
-                    0x1c => {
-                        self.apply_entry_context(&command.command);
+            EngineRequest::ScriptSystem(command) => match command.command.opcode {
+                0x1e => {
+                    self.packing_command(assets, &command.command)?;
+                }
+                0x1f => {
+                    let gate = self.native_pause_gate();
+                    if self.script_pause.command_1f(command.command.word(0)?, gate)
+                        == script_pause::PauseAdmission::Unknown
+                    {
+                        self.refuse_accuracy(
+                            "SC21",
+                            "pause admission requires application and background lifecycle owners"
+                                .to_owned(),
+                        );
+                    } else {
                         self.executed();
                     }
-                    _ => self.unowned_family("script", &command.command),
                 }
-            }
+                0x0a if self.apply_zero_mode_request(&command.command) => {}
+                0x0a if self.apply_battle_transition(command.origin, &command.command) => {}
+                0x0a if self.apply_camp_mode_request(&command.command) => {}
+                0x0a if self.apply_title_mode_request(&command.command) => {}
+                0x0a if self.apply_unhandled_mode_request(&command.command) => {}
+
+                0x1c => {
+                    self.apply_entry_context(assets, &command.command, script_values.as_deref());
+                    self.executed();
+                }
+                _ => self.unowned_family("script", &command.command),
+            },
         }
         Ok(())
     }
@@ -6962,6 +7153,7 @@ impl World {
             assets,
             requests: &mut self.audio_requests,
             notes: &mut self.audio_notes,
+            speaker_pans: &[],
         };
         self.talk.release_resource(self.tick, &mut channel);
         self.drain_message_events();
@@ -7205,11 +7397,10 @@ impl World {
         let result = self.map.slots.load_ordinary(
             request,
             |map| {
-                Ok(Some(if map < lycoris_formats::catalog::MAP_ID_LIMIT {
-                    Some(DiskIndex(lycoris_formats::catalog::MAP_BASE + map))
-                } else {
-                    None
-                }))
+                // LoadData 276298..2762B4: GetMapFileNumber answers 0 for an
+                // id >= 1000 and the load returns -1 before DeleteData.
+                Ok((map < lycoris_formats::catalog::MAP_ID_LIMIT)
+                    .then(|| Some(DiskIndex(lycoris_formats::catalog::MAP_BASE + map))))
             },
             |index, slot| {
                 replaced = true;
@@ -7324,6 +7515,7 @@ impl World {
                 assets,
                 map: Some(map),
                 frame: 0.0,
+                map_frame: self.map.animation.frame,
             };
             let mut scene = camera::CameraScene {
                 source: &mut source,
@@ -7521,29 +7713,114 @@ impl World {
         Ok(())
     }
 
-    fn apply_entry_context(&mut self, command: &DecodedCommand) {
+    fn apply_entry_context(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        command: &DecodedCommand,
+        script_values: Option<&crate::interpreter::ScriptValueAccess<'_>>,
+    ) {
         let decoded = crate::trigger_entry::command_1c(command.argument, &command.operands);
         if let Some(map) = decoded.map {
             self.entry_context.set_map(map);
         }
+        // The quads a row that keeps its number at 1000 or more leaves in
+        // [sp+0x70]/[sp+0x60] (USA2CA5D8..2CA5E0).
+        let mut saved = (None, None);
         if let Some(stand) = decoded.stand {
             if decoded.abstraction {
-                self.note_once_dynamic(
-                    format!("session.entry.stand_abstraction:{stand}"),
-                    "session.entry.stand_abstraction",
-                    format!(
-                        "opcode 0x1c named stand-position number {stand}, which is 1000 or more and therefore an abstraction row get abstraction stand pos number resolves (debug, the jump table); those rows read the person manager and live character nodes this session does not own, so [cfg+0x84A] keeps its value"
+                // GetAbstractionStandPosNumber 2C7550 (table 372980), called at
+                // 2CA5BC: `Some(None)` when the row resolves below 1000,
+                // `Some(Some(quads))` when it keeps the number and copies the
+                // caller's vectors.
+                let row = match stand {
+                    1000..=1009 => script_values
+                        .filter(|values| {
+                            values.character_context().1.local[(stand - 1000) as usize] < 1000
+                        })
+                        .map(|_| None),
+                    // 2C75E8..2C7670: the default character's collision byte
+                    // replaces the number only when that class exists.
+                    1010 => {
+                        let (raw, variant) = self.slot_defaults;
+                        let character = match raw {
+                            1..=9899 => Some(u32::from(raw)),
+                            9900 => Some(u32::from(self.policy.current_character)),
+                            other => self.resolve_inventory_character(u32::from(other)).ok(),
+                        };
+                        character
+                            .and_then(|character| self.actors.find(character, u32::from(variant)))
+                            .and_then(|id| self.actors.get(id))
+                            .is_some_and(|actor| actor.collision_present)
+                            .then_some(None)
+                    }
+                    // 2C76B8 / 2C7760: SCR_DATA+0x60/+0x70, swapped for 1013.
+                    1011 | 1013 => script_values.map(|values| {
+                        let (float_slot, angle_slot) = values.stand_vectors();
+                        Some(if stand == 1011 {
+                            (float_slot, angle_slot)
+                        } else {
+                            (angle_slot, float_slot)
+                        })
+                    }),
+                    // 2C76D0..2C7750: with config flag 220 set, the caller's
+                    // battle character (step1 3B6DC0) names the stand whose
+                    // GetStandPosition 2735B0 writes both quads, except the
+                    // rotation's w (Command_1c sp+0x6C). Only an inline
+                    // rotation (2CA65C) leaves nothing unwritten.
+                    1012 if decoded.rotation.is_some() => script_values
+                        .filter(|values| values.flags().get(220))
+                        .and_then(|values| {
+                            let (defaults, _) = values.character_context();
+                            self.battle_formation_stand(defaults.character, defaults.variant)?
+                        })
+                        .and_then(|stand| {
+                            let map = self.map.data_map()?;
+                            assets
+                                .map_stand_position(map, stand)
+                                .ok()?
+                                .filter(|pose| !pose.empty)
+                        })
+                        .map(|pose| {
+                            let [x, y, z] = pose.authored;
+                            let [rx, ry, rz] = pose.rotation;
+                            Some(([x, y, z, 1.0], [rx, ry, rz, 0.0]))
+                        }),
+                    _ => None,
+                };
+                match row {
+                    // 2CA5F0..2CA614 stores the original code's low six bits,
+                    // not the resolved stand.
+                    Some(None) => self.entry_context.set_stand(stand),
+                    Some(Some((position, rotation))) => {
+                        self.entry_context.set_stand(0);
+                        saved = (Some(position), Some(rotation));
+                    }
+                    // 2CA5D8..2CA5E0 keeps stand 0 and points both saved quads
+                    // at stack the row left unwritten; inline position and
+                    // rotation (2CA624/2CA65C) replace both, which defines it.
+                    None if decoded.position.is_some() && decoded.rotation.is_some() => {
+                        self.entry_context.set_stand(0);
+                    }
+                    None => self.note_once_dynamic(
+                        format!("session.entry.stand_abstraction:{stand}"),
+                        "session.entry.stand_abstraction",
+                        format!(
+                            "opcode 0x1c named stand-position number {stand}, an abstraction row that keeps a number of 1000 or more without copying known vectors (1012 with no inline rotation, flag 220 clear or no battle match, codes above 1013, a 1000-1009 local of 1000 or more, a 1010 character with no collision class, or no calling script slot); retail then stores stand 0 and uninitialised stack quads, so [cfg+0x84A] keeps its value"
+                        ),
+                        Some(0x1c),
                     ),
-                    Some(0x1c),
-                );
+                }
             } else {
                 self.entry_context.set_stand(stand);
             }
         }
 
-        if decoded.position.is_some() || decoded.rotation.is_some() {
-            self.entry_context
-                .set_saved(decoded.position, decoded.rotation);
+        // 2CA618..2CA6E4: inline quads replace the row's, and either one
+        // present writes both saved quads (a missing one is zeroed).
+        let position = decoded.position.or(saved.0);
+        let rotation = decoded.rotation.or(saved.1);
+        if position.is_some() || rotation.is_some() {
+            self.entry_context.set_saved(position, rotation);
         }
     }
 
@@ -7777,7 +8054,7 @@ impl World {
                 self.executed();
             }
             0x47 => {
-                self.background_visibility(command)?;
+                self.background_visibility(command, default_name)?;
             }
             0x4a => {
                 self.map.background_vibration.command(command)?;
@@ -7918,95 +8195,248 @@ impl World {
             return Err(io::Error::other("Command4e missing operand"));
         };
         let selector = (word >> 16) & 0xff;
-        if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
-            && (command.argument != 8 || !matches!(selector, 13 | 14))
-        {
-            // Native's 15-way property dispatch does nothing out of table.
-            if selector > 14 {
-                return Ok(());
-            }
-            let name = if command.argument & 8 != 0 {
-                let mut name = [0u8; 16];
-                if let Some(words) = command.operands.get(1..5) {
-                    for (index, word) in words.iter().enumerate() {
-                        name[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
-                    }
-                    Some(name)
-                } else {
-                    None
-                }
-            } else {
-                values.as_ref().and_then(|values| {
-                    let defaults = values.character_context().0;
-                    (defaults.status & 0x80 != 0).then_some(defaults.object_name)
-                })
-            };
-            let lookup = match (self.map.data_map(), name) {
-                (None, _) => Some(false),
-                (Some(map), Some(name)) => assets.background_node_exists(map, &name)?,
-                _ => None,
-            };
-            if lookup == Some(false) {
-                return Ok(()); // native object search miss
-            }
-            let (finding, form) = if lookup == Some(true) {
-                ("CB09", "resolved background property query")
-            } else {
-                ("IN01", "background query owner or name unavailable")
-            };
-            let mut fault = crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
-            fault.opcode = Some(command.opcode);
-            fault.offset = Some(command.offset);
-            return Err(fault.into_error());
-        }
-        if command.argument != 8 || !matches!(selector, 13 | 14) {
-            self.note_once("session.background.animation_query_unowned", "Command4e owns only inline-name assignment of native frame/section selectors13/14; other modes remain unimplemented".into(), Some(0x4e));
-            self.diagnosed();
-            return Ok(());
-        }
+        // 2D4960..2D49C4: name mode (arg >> 3) & 3 is 1 inline, 2 SCR_DATA+0x14
+        // under status bit 7; a null name searches "Root".
+        let default_name = values.as_ref().and_then(|values| {
+            let defaults = values.character_context().0;
+            (defaults.status & 0x80 != 0).then_some(defaults.object_name)
+        });
         let mut name = [0u8; 16];
-        for (index, chunk) in name.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            *chunk = command
-                .operands
-                .get(index + 1)
-                .ok_or_else(|| io::Error::other("Command4e inline name truncated"))?
-                .to_le_bytes();
+        match ((command.argument >> 3) & 3, default_name) {
+            (1, _) => {
+                for (index, chunk) in name.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    *chunk = command
+                        .operands
+                        .get(index + 1)
+                        .ok_or_else(|| io::Error::other("Command4e inline name truncated"))?
+                        .to_le_bytes();
+                }
+            }
+            (2, Some(default)) => name = default,
+            _ => name[..4].copy_from_slice(b"Root"),
         }
+        // 2D49C8..2D4A3C: no background handler, or no such object, returns
+        // -1 before any write.
         let Some(map) = self.map.data_map() else {
             return Ok(());
         };
-        let Some(pack) = assets.map_object_animation_pack(map)? else {
+        let found = assets.background_node_exists(map, &name)?;
+        if found == Some(false) {
             return Ok(());
-        };
-        self.map.object_animation.attach(pack.clone());
+        }
         let name_end = name.iter().position(|byte| *byte == 0).unwrap_or(16);
-        let Some(node) = pack.objects.iter().position(|object| {
-            let end = object.name.iter().position(|byte| *byte == 0).unwrap_or(16);
-            object.name[..end] == name[..name_end]
-        }) else {
+        // Table 372C40: 0 visible bit, 1..3 world position, 4..6 local
+        // position, 7..9 world Euler, 10..12 local Euler, 13 frame,
+        // 14 section; anything else reads 0.
+        let unported = match selector {
+            _ if found.is_none() => Some(("IN01", "background query owner or name unavailable")),
+            _ => None,
+        };
+        if let Some((finding, form)) = unported {
+            if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+                let mut fault = crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
+                fault.opcode = Some(command.opcode);
+                fault.offset = Some(command.offset);
+                return Err(fault.into_error());
+            }
+            self.note_once_dynamic(
+                format!("session.background.animation_query_unowned:{selector}"),
+                "session.background.animation_query_unowned",
+                format!(
+                    "Command4e selector {selector} ({form}) is not owned; no event value is written"
+                ),
+                Some(0x4e),
+            );
+            self.diagnosed();
             return Ok(());
-        };
-        let frame = self
-            .map
-            .object_animation
-            .entries
-            .iter()
-            .flatten()
-            .find(|entry| entry.node == node)
-            .map_or(self.map.animation.frame, |entry| entry.frame);
-        let result = if selector == 13 {
-            frame
-        } else {
-            assets
-                .map_animation_section(map, &name[..name_end], frame)?
-                .unwrap_or(0.0)
-        };
+        }
         let Some(values) = values else {
             return Err(io::Error::other(
                 "Command4e requires exact calling script values",
             ));
         };
-        values.set((word & 0xffff) as i32, (result as i32) as u32);
+        let property = match selector {
+            0 => {
+                // 2D4A68..2D4A84: the object's +0x6C bit 0, which the slot's
+                // SetNoRenderFlag 239020 and ChangeBgZone 273D0C/273D68 write.
+                let Some((category, node_type)) = assets.background_node_class(map, &name)? else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Command4e found object has no tree class",
+                    ));
+                };
+                i32::from(self.map.visibility.object_no_render(
+                    0,
+                    &name[..name_end],
+                    category,
+                    node_type,
+                ))
+            }
+            4..=6 | 10..=12 => {
+                let Some(local) = assets.background_node_locals(
+                    map,
+                    &name,
+                    self.map.animation.evaluated_frame(),
+                    self.map.background_phase()?,
+                    &self.map.object_animation.frames,
+                    &mut self.map.background_pose,
+                )?
+                else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Command4e found object has no local channels",
+                    ));
+                };
+                if selector <= 6 {
+                    // 2D4AD8..2D4AF8: the +0x20 quad (w 1.0 from SetPosition
+                    // 1AD8CC) into SCR_DATA+0x60; the lane is cvt.w.s.
+                    let position = [local.position[0], local.position[1], local.position[2], 1.0];
+                    values.write_slot_field(
+                        0x60,
+                        crate::commands::actor_semantics::FieldValue::Vec4(position),
+                    );
+                    crate::camera_runtime::r5900::cvt_w_s(position[selector as usize - 4])
+                } else {
+                    // 2D4B70..2D4BC8: CQuaternion::ToEuler 1EA360 of +0x30 (the
+                    // matrix MakeMatrixUnit 1EA9E0 builds from the unnormalised
+                    // quaternion, then GetEuler's angles) into SCR_DATA+0x70;
+                    // the lane in degrees, cvt.w.s, plus 180. ToEuler's result
+                    // w is a stack word it never writes (1EA488); it stays
+                    // untouched here, as Command36's 2CFB94 keeps it.
+                    let euler = crate::node_billboard::matrix_to_euler(
+                        &crate::dynamics::quaternion_rows(local.rotation, [0.0; 3]),
+                    );
+                    let w = values.stand_vectors().1[3];
+                    values.write_slot_field(
+                        0x70,
+                        crate::commands::actor_semantics::FieldValue::Vec4([
+                            euler[0], euler[1], euler[2], w,
+                        ]),
+                    );
+                    let degrees = crate::camera_runtime::r5900::div(
+                        crate::camera_runtime::r5900::mul(180.0, euler[selector as usize - 10]),
+                        std::f32::consts::PI,
+                    );
+                    crate::camera_runtime::r5900::cvt_w_s(degrees).wrapping_add(180)
+                }
+            }
+            1..=3 => {
+                // 2D4A88..2D4AD0: MakeMatrix, then the +0x90 translation into
+                // SCR_DATA+0x60 with w 1.0; the selected lane is cvt.w.s.
+                let Some(matrix) = assets.background_node_matrix(
+                    map,
+                    &name,
+                    self.map.animation.evaluated_frame(),
+                    self.map.background_phase()?,
+                    &self.map.object_animation.frames,
+                    &mut self.map.background_pose,
+                )?
+                else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Command4e found object has no sampled world matrix",
+                    ));
+                };
+                let position = [matrix[0][3], matrix[1][3], matrix[2][3], 1.0];
+                values.write_slot_field(
+                    0x60,
+                    crate::commands::actor_semantics::FieldValue::Vec4(position),
+                );
+                position[selector as usize - 1] as i32
+            }
+            7..=9 => {
+                // 2D4B00..2D4B68: MakeMatrix, CVector::GetEuler 1EAC50 of
+                // +0x90 into SCR_DATA+0x70 (w untouched), the lane in degrees
+                // (cvt.w.s) plus 180, as Command36's 2CFAF0 without the 180.
+                let Some(matrix) = assets.background_node_matrix(
+                    map,
+                    &name,
+                    self.map.animation.evaluated_frame(),
+                    self.map.background_phase()?,
+                    &self.map.object_animation.frames,
+                    &mut self.map.background_pose,
+                )?
+                else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Command4e found object has no sampled world matrix",
+                    ));
+                };
+                let euler = crate::node_billboard::camera_euler(&matrix);
+                let w = values.stand_vectors().1[3];
+                values.write_slot_field(
+                    0x70,
+                    crate::commands::actor_semantics::FieldValue::Vec4([
+                        euler[0], euler[1], euler[2], w,
+                    ]),
+                );
+                (((180.0 * euler[selector as usize - 7]) / std::f32::consts::PI) as i32)
+                    .wrapping_add(180)
+            }
+            13 | 14 => {
+                // GetPlayingAnimationFrame 277C90: a playing slot's frame, else
+                // the global +0x718; the section is slot 10's value there.
+                let pack = assets.map_object_animation_pack(map)?;
+                if let Some(pack) = &pack {
+                    self.map.object_animation.attach(pack.clone());
+                }
+                let node = pack.as_ref().and_then(|pack| {
+                    pack.objects.iter().position(|object| {
+                        let end = object.name.iter().position(|byte| *byte == 0).unwrap_or(16);
+                        object.name[..end] == name[..name_end]
+                    })
+                });
+                let frame = self
+                    .map
+                    .object_animation
+                    .entries
+                    .iter()
+                    .flatten()
+                    .find(|entry| Some(entry.node) == node)
+                    .map_or(self.map.animation.frame, |entry| entry.frame);
+                let value = if selector == 13 {
+                    frame
+                } else {
+                    assets
+                        .map_animation_section(map, &name[..name_end], frame)?
+                        .unwrap_or(0.0)
+                };
+                value as i32
+            }
+            _ => 0,
+        };
+        // 2D4C28..2D4CCC (table 372C20): op = arg & 7 against the event value;
+        // division and remainder are skipped when that value is 0.
+        // R5900 div does not trap: a zero divisor leaves LO -1 or 1 by the
+        // dividend's sign and HI the dividend.
+        let ee_divide = |dividend: i32, divisor: i32| -> (i32, i32) {
+            if divisor == 0 {
+                (if dividend < 0 { 1 } else { -1 }, dividend)
+            } else {
+                (
+                    dividend.wrapping_div(divisor),
+                    dividend.wrapping_rem(divisor),
+                )
+            }
+        };
+        let id = (word & 0xffff) as i32;
+        let result = match command.argument & 7 {
+            0 => property,
+            op => {
+                let value = values.get(id)? as i32;
+                match op {
+                    1 => property.wrapping_add(value),
+                    2 => value.wrapping_sub(property),
+                    3 => property.wrapping_mul(value),
+                    4 | 5 if value == 0 => property,
+                    4 => ee_divide(value, property).0,
+                    5 => ee_divide(value, property).1,
+                    6 => property & value,
+                    _ => property | value,
+                }
+            }
+        };
+        values.set(id, result as u32);
         self.executed();
         Ok(())
     }
@@ -8237,42 +8667,38 @@ impl World {
         self.executed();
     }
 
-    fn background_visibility(&mut self, command: &DecodedCommand) -> io::Result<()> {
-        let request = background::command_47(command, None)?;
-        match request.target {
-            background::VisibilityTarget::Named => {
-                self.map
-                    .visibility
-                    .push(request, self.limits.background_visibility)?;
-            }
-            background::VisibilityTarget::Background => {
-                self.map
-                    .visibility
-                    .set_display(usize::from(request.slot), request.value >= 0.5);
-                self.note_once(
-                    "session.background.visibility_whole",
-                    "opcode 0x47 mode 0 took the unnamed arm: set bg disp(0, arg & 1) writes set no render flag and BGDATINFO+0x06 bit 0 for the whole displayed map. The flag is executed; the scene tree it suppresses is the presentation's"
-                        .to_owned(),
-                    Some(0x47),
-                );
-            }
-            background::VisibilityTarget::DefaultObject => {
-                self.note_once(
-                    "session.background.visibility_default_object",
-                    "opcode 0x47 mode 2 names the interpreter's current default object (script state+0x14, gated on bit 7 of script state+0x00); this world does not carry that buffer, so the call is recorded and no visibility is written"
-                        .to_owned(),
-                    Some(0x47),
-                );
-                self.diagnosed();
-                return Ok(());
-            }
+    fn background_visibility(
+        &mut self,
+        command: &DecodedCommand,
+        default_name: Option<[u8; 16]>,
+    ) -> io::Result<()> {
+        let request = background::command_47(command, default_name.as_ref().map(|n| &n[..]))?;
+        // 2D5648..2D5660: mode 2 names SCR_DATA+0x14 while status bit 7 is
+        // set; otherwise its null name takes the unnamed SetBgDisp arm.
+        let named = match request.target {
+            background::VisibilityTarget::Named => true,
+            background::VisibilityTarget::DefaultObject => default_name.is_some(),
+            background::VisibilityTarget::Background => false,
+        };
+        if named {
+            self.map
+                .visibility
+                .push(request, self.limits.background_visibility)?;
+        } else {
+            self.map
+                .visibility
+                .set_display(usize::from(request.slot), request.value >= 0.5);
+            self.note_once(
+                "session.background.visibility_whole",
+                "opcode 0x47 mode 0 took the unnamed arm: set bg disp(0, arg & 1) writes set no render flag and BGDATINFO+0x06 bit 0 for the whole displayed map. The flag is executed; the scene tree it suppresses is the presentation's"
+                    .to_owned(),
+                Some(0x47),
+            );
         }
         if let Some(value) = request.light_shadow_mode {
-            // The unnamed arm passes a null name: every light changes.
-            let name_len = match request.target {
-                background::VisibilityTarget::Named => request.name_len,
-                _ => 0,
-            };
+            // The unnamed arm passes a null name: every light changes. Mode 2
+            // passes the same name as its visibility half (2D56D4).
+            let name_len = if named { request.name_len } else { 0 };
             self.map.visibility.push_light_shadow(
                 background::LightShadowRequest {
                     value,
@@ -8568,7 +8994,9 @@ impl World {
             )?;
         }
         let variant = u32::from(request.variant);
-        let actor = self.actors.find(character, variant);
+        // Command_1a's GetCharacterClass2 (USA 2CB664/2CB6A4) resolves a 99xx
+        // number a local still holds after 2C7840.
+        let actor = self.find_character(character, variant);
 
         if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
             && request.update_inventory_equipment
@@ -8662,6 +9090,18 @@ impl World {
                     },
                     || Ok(false),
                 )?;
+                // SetItemEquipmentSpecialEffect 2DFA70 shares the global
+                // Random and the 2082 person forms with every Execute caller.
+                let mut host = equipment_effects::FieldEffectHost::new(
+                    interpreter
+                        .as_deref_mut()
+                        .map(|interpreter| &mut interpreter.random),
+                    Some(person_form::PersonForms::new(
+                        self.build,
+                        &mut *assets,
+                        seed.resources.item_parameters.clone(),
+                    )),
+                );
                 if let Some(effects) = effects.as_mut() {
                     for call in calls {
                         use crate::equipment::EquipmentEffect;
@@ -8685,12 +9125,20 @@ impl World {
                                 character,
                                 u32::from(id),
                                 parameter,
+                                &mut host,
                             )?,
                         }
                     }
                 }
+                let written = host.written_form();
                 seed.state = state;
                 self.special_effects = effects;
+                // The person record is the same native +77 byte.
+                if let Some(model) = written
+                    && let Some(person) = self.persons.get_mut(45)
+                {
+                    person.model = model;
+                }
             }
             if let Some(person) = self
                 .persons
@@ -8803,18 +9251,20 @@ impl World {
             count = resolve(count)?;
         }
 
+        // GetAbstractionItemNumber (USA 2CB880 → 2C74E0): a number above 9909
+        // stays the item (2C7538); Command_19 ignores the -1 return.
         if (9900..9910).contains(&item) {
             item = match values.as_deref_mut() {
                 Some(values) => values.get((item - 9900 + 1000) as i32)?,
                 None => 0,
             };
-        } else if item >= 9910 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("opcode 0x19 item abstraction {item} is not a recovered form"),
-            ));
         }
-        let character = self.resolve_inventory_character(fields.character_word)?;
+        // USA 2CB774 abstracts the word through the caller's SCR_DATA
+        // (2C7840); the personal lookup resolves a surviving 99xx number
+        // again (2CB7A0 → 2A88F0) before its 305 bound.
+        let (character, _) =
+            self.resolve_script_character_in(values.as_deref(), fields.character_word, 0)?;
+        let character = self.resolve_inventory_character(character)?;
         let outcome = if character >= crate::personal::PERSONAL_COUNT as u32 {
             crate::inventory::Command19Outcome {
                 result: crate::inventory::COMMAND_19_NO_PERSON,
@@ -8856,23 +9306,104 @@ impl World {
         Ok(())
     }
 
+    /// Global GetAbstractionCharacterNumber (USA 2A88F0): 9900..9911 from the
+    /// config party and the talk speaker; every other number is unchanged.
+    /// GetCharacterClass2 (280EF0) and the personal lookups run it on any
+    /// number >= 9900 before they search.
     fn resolve_inventory_character(&self, number: u32) -> io::Result<u32> {
         if number < 9900 {
             return Ok(number);
         }
+        // 2A89A8: gpTalk+0x190[+0x1B9]'s character, or 9906 itself.
+        let talk = || -> io::Result<Option<u32>> {
+            Ok(self
+                .talk
+                .snapshot
+                .speaker
+                .map(|(_, speaker)| u32::from(speaker.character)))
+        };
         let Some(seed) = &self.session_seed else {
-            return Ok(number);
+            return match number {
+                9900 => Ok(u32::from(self.policy.current_character)),
+                9906 => Ok(talk()?.unwrap_or(number)),
+                _ => Ok(number),
+            };
         };
         let common = crate::abstraction::CommonCharacters {
             current: seed.state.config.current_character(),
             party: seed.state.config.party(),
         };
         let people = &seed.state.people;
-        common.resolve(
+        common.resolve(number, talk, |character| {
+            Ok(people.get(u32::from(character)).map(|p| p.ranking_key()))
+        })
+    }
+
+    /// CRadiScript::GetAbstractionCharacterNumber (USA 2C7840) against the
+    /// caller's SCR_DATA: 0 is the default character, 9900..9949 go through
+    /// 2A88F0, 9950..9952 and 9970..9971 are external references, 9953..9962
+    /// are packed locals, anything else is (0, 0). A local that still names
+    /// a 99xx code is resolved by the caller's lookup, as 280EF0 does.
+    pub(crate) fn resolve_script_character(
+        &self,
+        number: u32,
+        variant: u32,
+        defaults: &crate::defaults::ScriptDefaults,
+        locals: &crate::event_values::ScriptValues,
+    ) -> io::Result<(u32, u32)> {
+        crate::abstraction::character(
             number,
-            || Ok(None),
-            |character| Ok(people.get(u32::from(character)).map(|p| p.ranking_key())),
+            variant,
+            defaults,
+            locals,
+            |code| self.resolve_inventory_character(code),
+            |code| {
+                let pair = match code {
+                    9950..=9952 => {
+                        self.equipment_reference(code, (defaults.character, defaults.variant))?
+                    }
+                    _ => self
+                        .person_attachment_reference(code, defaults.character)
+                        .ok_or_else(|| {
+                            io::Error::other("person attachment reference unavailable")
+                        })?,
+                };
+                Ok((u32::from(pair.0), u32::from(pair.1)))
+            },
         )
+    }
+
+    /// [`Self::resolve_script_character`] with a request's script view, or
+    /// the published slot defaults and zero locals when it has none.
+    pub(crate) fn resolve_script_character_in(
+        &self,
+        values: Option<&crate::interpreter::ScriptValueAccess<'_>>,
+        number: u32,
+        variant: u32,
+    ) -> io::Result<(u32, u32)> {
+        let fallback_defaults = crate::defaults::ScriptDefaults {
+            status: 0,
+            character: self.slot_defaults.0,
+            variant: self.slot_defaults.1,
+            object_name: [0; 16],
+        };
+        let fallback_locals = crate::event_values::ScriptValues {
+            local: [0; 10],
+            mode: 0,
+        };
+        let (defaults, locals) = values.map_or((&fallback_defaults, &fallback_locals), |values| {
+            values.character_context()
+        });
+        self.resolve_script_character(number, variant, defaults, locals)
+    }
+
+    /// GetCharacterClass2 (USA 280EB0): zero finds nothing, and a number >=
+    /// 9900 is resolved through 2A88F0 (280EF0..280EFC) before the slot
+    /// search. Every lookup of a script's character number goes through here.
+    pub(crate) fn find_character(&self, number: u32, variant: u32) -> Option<ActorId> {
+        self.actors.find_resolving(number, variant, |code| {
+            self.resolve_inventory_character(code)
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -8907,7 +9438,7 @@ impl World {
         assets: &mut dyn EventAssets,
         origin: RequestOrigin,
         command: &DecodedCommand,
-        script_values: Option<&crate::interpreter::ScriptValueAccess<'_>>,
+        mut script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<()> {
         let _ = origin;
         if command.opcode == 0x59 && command.argument >> 4 == 15 {
@@ -8936,33 +9467,14 @@ impl World {
         if opcode == 0x57 && command.argument & 3 == 0 {
             return Ok(()); // no camera or target manager selected
         }
-        if opcode == 0x53 && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
-            if let Some(map) = self.map.displayed {
-                let track = assets.camera_animation_track_exists(
-                    map,
-                    self.camera_system.selected_camera,
-                    self.camera_system.selected_target,
-                    command.argument & 0xe0,
-                )?;
-                if track != Some(false) {
-                    let (finding, form) = if track == Some(true) {
-                        ("CB03", "resolved camera FAS animation request")
-                    } else {
-                        ("IN01", "camera FAS track lookup unavailable")
-                    };
-                    let mut fault =
-                        crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
-                    fault.opcode = Some(opcode);
-                    fault.offset = Some(command.offset);
-                    return Err(fault.into_error());
-                }
-            }
-        }
         let set_display_instant = requests
             .iter()
             .any(|r| matches!(r, crate::camera_runtime::CameraRequest::HardCut));
         if set_display_instant {
             self.camera_display_instant = crate::character_display::set_instant_mode();
+            // gpBackGround+0x1502 |= 1 beside SetInstantMode (USA 2D77FC,
+            // 2D772C, 2D7470): occluding map objects snap on the cut.
+            self.map.object_display.instant = true;
         }
         for diagnostic in decoded {
             self.note_camera(diagnostic, opcode);
@@ -8974,18 +9486,38 @@ impl World {
 
         let mut requests = requests;
         for request in &mut requests {
+            self.resolve_camera_move_source(assets, request, script_values.as_deref_mut())?;
             self.resolve_camera_node(assets, request)?;
             if let crate::camera_runtime::CameraRequest::CaptureTarget {
                 coefficient,
                 character,
                 variant,
+                node,
             } = request
                 && *coefficient != 0.0
             {
                 (*character, *variant) = self.resolve_script_capture_target(
                     (*character, *variant),
-                    script_values.map(|values| values.character_context()),
+                    script_values
+                        .as_deref()
+                        .map(|values| values.character_context()),
                 )?;
+                // 2D64D0: name mode 2 reads SCR_DATA+0x14 while status bit 7
+                // is set, else passes null (the character root).
+                if *node == crate::camera_runtime::MoveSourceNodeName::ScriptObjectName {
+                    *node = script_values
+                        .as_deref()
+                        .map(|values| values.character_context().0)
+                        .filter(|defaults| defaults.status & 0x80 != 0)
+                        .map_or(
+                            crate::camera_runtime::MoveSourceNodeName::CharacterRoot,
+                            |defaults| {
+                                crate::camera_runtime::MoveSourceNodeName::Operand(
+                                    defaults.object_name,
+                                )
+                            },
+                        );
+                }
             }
             if let crate::camera_runtime::CameraRequest::OrbitTransform {
                 relative: true,
@@ -8997,7 +9529,7 @@ impl World {
                     .camera_system
                     .capture_character
                     .and_then(|(number, variant)| {
-                        self.actors.find(u32::from(number), u32::from(variant))
+                        self.find_character(u32::from(number), u32::from(variant))
                     })
                     .and_then(|id| self.actors.get(id))
                 {
@@ -9018,16 +9550,25 @@ impl World {
         let mut outcomes = Vec::new();
         let bound_before = self.camera_system.stats.lens_bound;
         {
-            let mut source = AssetCameraScene {
-                assets,
-                map,
-                frame: self.map.animation.frame,
-            };
-            let mut scene = camera::CameraScene {
-                source: &mut source,
-                screen: camera::DEFAULT_SCREEN,
-            };
+            let map_frame = self.map.animation.frame;
             for request in requests {
+                // Command_50 hands SelectCamera and SetCameraTarget frame 0.0
+                // (2D7794/2D77C0) for their SetOneValue.
+                let selection = matches!(
+                    request,
+                    crate::camera_runtime::CameraRequest::SelectCamera { .. }
+                        | crate::camera_runtime::CameraRequest::SetCameraTarget { .. }
+                );
+                let mut source = AssetCameraScene {
+                    assets: &mut *assets,
+                    map,
+                    frame: if selection { 0.0 } else { map_frame },
+                    map_frame,
+                };
+                let mut scene = camera::CameraScene {
+                    source: &mut source,
+                    screen: camera::DEFAULT_SCREEN,
+                };
                 outcomes.push(
                     self.camera_system
                         .apply(request, &mut scene, rail_available),
@@ -9095,6 +9636,265 @@ impl World {
             self.diagnosed();
         }
         Ok(())
+    }
+
+    /// CameraProcess_Animation's SetOneValue calls (278B50..278B8C): what
+    /// each live slot's object takes from the background SAF at that slot's
+    /// frame. Slot 0 is the selected target, slot 1 the selected camera. The
+    /// system's own object (+0x100/+0x104) binds no entry, so SetOneValue
+    /// returns 0 and stores nothing. `None` when the provider cannot answer.
+    fn camera_animation_objects(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        map: Option<u32>,
+    ) -> io::Result<Option<crate::camera_runtime::AnimationObjects>> {
+        let Some(map) = map else {
+            return Ok(None);
+        };
+        let selected = [
+            self.camera_system.selected_target,
+            self.camera_system.selected_camera,
+        ];
+        let frames = self.camera_system.system.animation_frames();
+        let mut objects = [crate::camera_runtime::AnimationValues::default(); 2];
+        // The target's SetOneValue, then the camera's, each from the SAF
+        // controller's fields as the one before left them (278B5C..278B88).
+        let mut controller = self.camera_system.saf_controller;
+        for (index, frame) in frames.into_iter().enumerate() {
+            let Some(frame) = frame else {
+                continue;
+            };
+            let name = selected[index].unwrap_or(camera::SceneCameraName {
+                selector: 0,
+                cut: 0,
+                target: index == 0,
+            });
+            let Some(values) = assets.camera_animation_values(map, name, frame, controller)? else {
+                return Ok(None);
+            };
+            controller = values.controller;
+            objects[index] = values;
+        }
+        self.camera_system.saf_controller = controller;
+        Ok(Some(objects))
+    }
+
+    /// SetValue type 25/26's background nodes as the camera's and the
+    /// target's +0x208 parents: MakeMatrix 1CEAF0 multiplies each by its
+    /// node's +0xD0 as it is this Run.
+    fn refresh_camera_node_parent(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        let Some(map) = self.map.displayed else {
+            return Ok(());
+        };
+        if let Some(name) = self.camera_system.parent_node {
+            match self.background_node_object(assets, map, &name)? {
+                Some(parent) => self.camera_system.system.set_node_parent(parent),
+                None => self.note_once(
+                    "session.camera.node_parent_unresolved",
+                    "SetValue type 25 or 26 made a background node the camera's +0x208 parent, and the provider resolves no +0xD0 for it; the camera keeps its previous parent".to_owned(),
+                    None,
+                ),
+            }
+        }
+        match self.camera_system.target_parent_node {
+            None => self.camera_system.system.set_target_node_parent(None),
+            Some(name) => match self.background_node_object(assets, map, &name)? {
+                Some(parent) => self.camera_system.system.set_target_node_parent(Some(parent)),
+                None => self.note_once(
+                    "session.camera.target_node_parent_unresolved",
+                    "SetValue type 25 or 26 made a background node the camera target's +0x208 parent, and the provider resolves no +0xD0 for it; the target keeps its previous parent".to_owned(),
+                    None,
+                ),
+            },
+        }
+        Ok(())
+    }
+
+    /// A background node's +0xD0 as it is this Run, as a hierarchy parent.
+    fn background_node_object(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        map: u32,
+        name: &[u8; 16],
+    ) -> io::Result<Option<crate::camera_runtime::SceneObject>> {
+        let frame = self.map.animation.evaluated_frame();
+        let day = self.map.background_phase()?;
+        let matrix = assets.background_node_matrix(
+            map,
+            name,
+            frame,
+            day,
+            &self.map.object_animation.frames,
+            &mut self.map.background_pose,
+        )?;
+        Ok(matrix.map(|matrix| crate::camera_runtime::SceneObject {
+            position: [matrix[0][3], matrix[1][3], matrix[2][3]],
+            basis: Some(std::array::from_fn(|row| {
+                std::array::from_fn(|column| matrix[row][column])
+            })),
+            posture: None,
+            ..Default::default()
+        }))
+    }
+
+    /// BackGroundProcess's SetValues (2721F8) on +0x14 and +0x10 when they
+    /// are scene nodes and the map clock ran this Run (bg+6 bit 0x1000 and
+    /// bg+9 clear, 272140..272154), at the frame it ran at (2721EC). A
+    /// refused entry is reported and leaves CameraProcess's objects.
+    fn camera_background_objects(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        map: Option<u32>,
+    ) -> Option<crate::camera_runtime::AnimationObjects> {
+        let clock = &self.map.animation;
+        if !clock.settled || clock.halt != 0 {
+            return None;
+        }
+        let frame = clock.evaluated_frame()?;
+        let map = map?;
+        let camera = if self.camera_system.scene_camera_active {
+            self.camera_system.selected_camera
+        } else {
+            None
+        };
+        let selected = [self.camera_system.selected_target, camera];
+        let mut objects = [crate::camera_runtime::AnimationValues::default(); 2];
+        // One SetValues pass: each answer folds the whole pass from the
+        // controller's fields before it, so either carries them after it.
+        // With no scene node there, cut 0 answers the pass alone.
+        let before = self.camera_system.saf_controller;
+        let mut after = None;
+        let pass_only = camera::SceneCameraName {
+            selector: 0,
+            cut: 0,
+            target: false,
+        };
+        let queries = if selected.iter().all(Option::is_none) {
+            [None, Some(pass_only)]
+        } else {
+            selected
+        };
+        // Each object's +0x208 as this pass's type 26 compares it (220E00).
+        use crate::camera_runtime::ObjectParent;
+        let camera_parent = match (
+            self.camera_system.parent_node,
+            self.camera_system.parent_target,
+        ) {
+            (Some(node), _) => ObjectParent::Node(node),
+            (None, Some(target)) if self.camera_system.system.camera_has_parent() => {
+                ObjectParent::Scene(target)
+            }
+            (None, _) if self.camera_system.system.camera_has_parent() => ObjectParent::Object,
+            (None, _) => ObjectParent::None,
+        };
+        let target_parent = self
+            .camera_system
+            .target_parent_node
+            .map_or(ObjectParent::None, ObjectParent::Node);
+        let parents = [target_parent, camera_parent];
+        for (index, name) in queries.into_iter().enumerate() {
+            let Some(name) = name else {
+                continue;
+            };
+            match assets.camera_background_values(map, name, frame, before, Some(parents[index])) {
+                Ok(Some(values)) => {
+                    after = Some(values.controller);
+                    if selected[index].is_some() {
+                        objects[index] = values;
+                    } else {
+                        // The pass's stores outside the objects only.
+                        objects[index].controller = values.controller;
+                        objects[index].ambient_310 = values.ambient_310;
+                        objects[index].fog = values.fog;
+                        objects[index].hemisphere_370 = values.hemisphere_370;
+                        objects[index].hemisphere_380 = values.hemisphere_380;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.note_once(
+                        "session.camera.background_set_values_refused",
+                        error.to_string(),
+                        None,
+                    );
+                    return None;
+                }
+            }
+        }
+        if let Some(after) = after {
+            self.camera_system.saf_controller_before_pass = before;
+            self.camera_system.saf_controller = after;
+        }
+        Some(objects)
+    }
+
+    /// The active camera's +0x210 object when it is a scene node other than
+    /// +0x14: what BackGroundProcess's SetValues (2721F8) stored into it this
+    /// Run, which the next CameraProcess's MakeMatrix looks at.
+    fn refresh_camera_look(&mut self, assets: &mut dyn EventAssets) {
+        use camera::{AuthoredLook, LookRef};
+        let clock = &self.map.animation;
+        if !clock.settled || clock.halt != 0 {
+            return;
+        }
+        let (Some(map), Some(frame)) = (self.camera_system.scene_map, clock.evaluated_frame())
+        else {
+            return;
+        };
+        let look = self.camera_system.camera_look;
+        let owner = match look {
+            Some(LookRef::CameraTarget(owner)) => Some(owner),
+            _ => self.camera_system.selected_camera,
+        };
+        let authored = match (look, owner) {
+            (Some(LookRef::Node(name)), _) if self.camera_system.scene_node(name).is_some() => None,
+            (Some(LookRef::Node(_) | LookRef::CameraTarget(_)), Some(owner)) => assets
+                .camera_scene_authored_look(Some(map), owner.selector, owner.cut, frame)
+                .ok()
+                .flatten(),
+            _ => None,
+        };
+        let object = match look {
+            Some(LookRef::Node(name)) => match self.camera_system.scene_node(name) {
+                Some(state) => {
+                    let mut object = state.object;
+                    match assets.camera_background_values(
+                        map,
+                        name,
+                        frame,
+                        self.camera_system.saf_controller_before_pass,
+                        Some(crate::camera_runtime::ObjectParent::None),
+                    ) {
+                        Ok(Some(values)) => values.apply(&mut object, None),
+                        Ok(None) => {}
+                        Err(error) => {
+                            self.note_once(
+                                "session.camera.background_set_values_refused",
+                                error.to_string(),
+                                None,
+                            );
+                            return;
+                        }
+                    }
+                    object
+                }
+                None => match authored {
+                    Some(AuthoredLook::Node {
+                        name: Some(found),
+                        object,
+                    }) if found == name => object,
+                    _ => return,
+                },
+            },
+            Some(LookRef::CameraTarget(_)) => match authored {
+                Some(AuthoredLook::Node { object, .. }) => object,
+                _ => return,
+            },
+            _ => return,
+        };
+        self.camera_system
+            .system
+            .set_camera_look(crate::camera_runtime::CameraLook::Object(object));
     }
 
     pub(crate) fn rail_armable(&mut self, assets: &mut dyn EventAssets) -> io::Result<bool> {
@@ -9225,10 +10025,12 @@ impl World {
                 cut: u32::from(facts.index),
                 target: false,
             };
+            // Process hands SelectCamera the rail frame (2BFF60..2BFF94).
             let mut source = AssetCameraScene {
                 assets,
                 map,
-                frame: self.map.animation.frame,
+                frame: solve.frame,
+                map_frame: self.map.animation.frame,
             };
             let mut scene = camera::CameraScene {
                 source: &mut source,
@@ -9242,6 +10044,18 @@ impl World {
                 &mut scene,
                 true,
             );
+            // 2BFFE8..2C000C: rail byte+5 bit 1 (MoveCameraRail's bool,
+            // StartRailCam 2C0224..2C0250) adds the pair's SetCameraTarget.
+            if self.camera_system.rail_target {
+                let _ = self.camera_system.apply(
+                    crate::camera_runtime::CameraRequest::SetCameraTarget {
+                        selector: 1,
+                        cut: u32::from(facts.index),
+                    },
+                    &mut scene,
+                    true,
+                );
+            }
             if let CameraOutcome::SceneUnresolved(_) = outcome {
                 self.note_once_dynamic(
                     format!("session.camera.rail_scene_unresolved:{}", name.cut),
@@ -9274,7 +10088,17 @@ impl World {
         Ok(Some(sample.pose))
     }
 
+    /// Speaker Settings (CRadiApp::SetConfigSpeakerAngle USA276E30): the
+    /// config angles Calc3DVolume pans between from the next positional SE on.
+    pub fn set_speaker_angles(&mut self, angles: [f32; 4]) {
+        if let Some(seed) = self.session_seed.as_mut() {
+            seed.state.config.set_speaker_angles(angles);
+        }
+    }
+
     pub fn run_camera(&mut self, assets: &mut dyn EventAssets, sync: f32) -> io::Result<()> {
+        // Only this Run's camera completes a talk start's camera side.
+        let pending_camera_side = self.talk.pending_camera_side.take();
         // A subsequent SetCameraTarget changes +14/+210, not the object
         // retained at camera+208. Its original background task may still
         // animate it; resolve that named object's prepared local channels.
@@ -9282,20 +10106,51 @@ impl World {
             && self.camera_system.system.camera_has_parent()
             && let Some(name) = self.camera_system.parent_target
         {
-            let parent = assets
-                .camera_scene_local_object(
-                    self.camera_system.scene_map,
-                    name.selector,
-                    name.cut,
-                    true,
-                    self.map.animation.frame,
-                )?
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "retained camera hierarchy parent has no prepared SSF local channels",
-                    )
-                })?;
+            // That node is the object SetCameraTarget 27A0B4..27A0C8 left,
+            // with what BackGroundProcess's SetValues (2721F8) last stored.
+            let frame = self.map.animation.frame;
+            let kept = match (
+                self.camera_system.scene_node(name),
+                self.camera_system.scene_map,
+            ) {
+                (Some(state), Some(map)) => {
+                    let stored = match self.map.animation.evaluated_frame() {
+                        Some(stored) => assets.camera_background_values(
+                            map,
+                            name,
+                            stored,
+                            self.camera_system.saf_controller_before_pass,
+                            Some(crate::camera_runtime::ObjectParent::None),
+                        ),
+                        None => Ok(None),
+                    };
+                    stored.ok().map(|values| {
+                        let mut object = state.object;
+                        if let Some(values) = values {
+                            values.apply(&mut object, None);
+                        }
+                        object
+                    })
+                }
+                _ => None,
+            };
+            let parent = match kept {
+                Some(object) => object,
+                None => assets
+                    .camera_scene_local_object(
+                        self.camera_system.scene_map,
+                        name.selector,
+                        name.cut,
+                        true,
+                        frame,
+                    )?
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "retained camera hierarchy parent has no prepared SSF local channels",
+                        )
+                    })?,
+            };
             self.camera_system
                 .system
                 .update_retained_camera_parent(parent);
@@ -9308,6 +10163,8 @@ impl World {
             let armable = self.rail_armable(assets)?;
             self.camera_system.system.move_camera_rail(armable, 0.0)?;
             if armable {
+                // SettingMap's MoveCameraRail(true, 0.0) (274C18/274C1C).
+                self.camera_system.rail_target = true;
                 self.camera_system.rail_current = None;
                 self.camera_system.rail_solve = None;
                 self.camera_system.rail_frame = 0.0;
@@ -9340,8 +10197,15 @@ impl World {
         } else {
             None
         };
+        // A new Run: every fog store so far precedes this Run's SetWldFog,
+        // the selections' ones of this Run last.
+        // The fog stores are the active camera's own fields.
+        let selected_fog = std::mem::take(&mut self.camera_system.pending_fog);
+        let fog = &mut self.camera_system.system.lens_mut().fog;
+        fog.begin_run();
+        fog.before_wld_fog.merge(selected_fog);
         let animation = if matches!(mode, CameraMode::Animation) && !suspended {
-            assets.camera_animation_pose(map, frame_at)?
+            self.camera_animation_objects(assets, map)?
         } else {
             None
         };
@@ -9353,25 +10217,68 @@ impl World {
             self.camera_system.stats.animation_poses =
                 self.camera_system.stats.animation_poses.saturating_add(1);
         }
+        // SetValue type 25's +0x208 (220D88): a selection's SetOneValue
+        // follows SelectCamera's parent clear (27A1E8 before 27A354), and
+        // CameraProcess_Animation's precedes this Run's MakeMatrix (27910C).
+        // The node's +0xD0 is resolved again every Run.
+        if let Some(name) = self.camera_system.pending_parent_node.take() {
+            self.camera_system.parent_target = None;
+            self.camera_system.parent_node = Some(name);
+        }
+        if let Some([_, camera]) = animation
+            && let Some(name) = camera.parent_208
+        {
+            self.camera_system.parent_target = None;
+            self.camera_system.parent_node = Some(name);
+        }
+        // The same on the target: SetCameraTarget's SetOneValue (27A154)
+        // follows its +0x208 clear (27A0EC), CameraProcess_Animation's
+        // precedes its MakeMatrix (279120).
+        if let Some(name) = self.camera_system.pending_target_parent_node.take() {
+            self.camera_system.target_parent_node = Some(name);
+        }
+        if let Some([target, _]) = animation
+            && let Some(name) = target.parent_208
+        {
+            self.camera_system.target_parent_node = Some(name);
+        }
+        self.refresh_camera_node_parent(assets)?;
 
         let capture = if self.camera_system.wants_capture_source() {
             let character =
                 self.camera_system
                     .capture_character
                     .and_then(|(character, variant)| {
-                        self.actors.find(u32::from(character), u32::from(variant))
+                        // GetCharacterClass2 resolves a 99xx capture again.
+                        self.find_character(u32::from(character), u32::from(variant))
                     });
             if let Some(character) = character {
                 // Capture_sub291578..2915B0 rejects a missing model, then
                 // MakeMatrixEx copies +90 including the current parent hierarchy.
                 // Reuse the position-query owner rather than a display snapshot
                 // or a decomposed, possibly stale attachment placement.
-                self.position_character_matrix(
-                    assets,
-                    character,
-                    crate::commands::actor_semantics::NodeName::None,
-                    &mut Vec::new(),
-                )?
+                // 2913E8..29144C: a named node is searched first; Command_55
+                // sets +5 bit5, so a miss falls back to the root (+0x5C).
+                let node = self.camera_system.capture_node;
+                let named = if node[0] != 0 {
+                    self.position_character_matrix(
+                        assets,
+                        character,
+                        crate::commands::actor_semantics::NodeName::Inline(node),
+                        &mut Vec::new(),
+                    )?
+                } else {
+                    None
+                };
+                match named {
+                    Some(world) => Some(world),
+                    None => self.position_character_matrix(
+                        assets,
+                        character,
+                        crate::commands::actor_semantics::NodeName::None,
+                        &mut Vec::new(),
+                    )?,
+                }
                 .map(|world| crate::camera_runtime::CapturedObject {
                     world,
                     ground_height: None,
@@ -9392,9 +10299,51 @@ impl World {
 
         let option = self.camera_system.display_option;
         let widescreen = option.widescreen();
-        let input = self
+        let background = self.camera_background_objects(assets, map);
+        let mut input = self
             .camera_system
             .tick_input_for_option(sync, option, capture, rail, animation);
+        input.background = background;
+        // The stores into the other live objects, in retail order: the
+        // selections' SetOneValue, CameraProcess_Animation's (278B6C,
+        // 278B84), then BackGroundProcess's SetValues (2721F8). The active
+        // camera's fog splits around CameraProcess's SetWldFog (279128);
+        // gpLightManager's ambient all precedes BackGroundProcess's +0x1460
+        // copy (2726D0), which the light manager owner keeps.
+        let selected_ambient =
+            std::mem::replace(&mut self.camera_system.pending_ambient_310, [None; 4]);
+        self.map.environment.store_saf_ambient(selected_ambient);
+        let [sky, ground] =
+            std::mem::replace(&mut self.camera_system.pending_hemisphere, [None; 2]);
+        self.map.environment.store_saf_hemisphere(sky, ground);
+        for values in animation.iter().flatten() {
+            self.map.environment.store_saf_ambient(values.ambient_310);
+            self.map
+                .environment
+                .store_saf_hemisphere(values.hemisphere_370, values.hemisphere_380);
+            self.camera_system
+                .system
+                .lens_mut()
+                .fog
+                .before_wld_fog
+                .merge(values.fog);
+        }
+        // BackGroundProcess's type 25/26 on the camera or the target takes
+        // effect from the next MakeMatrix; this Run's view is already made.
+        let background_parent = background.and_then(|[_, camera]| camera.parent_208);
+        let background_target_parent = background.and_then(|[target, _]| target.parent_208);
+        for values in background.iter().flatten() {
+            self.map.environment.store_saf_ambient(values.ambient_310);
+            self.map
+                .environment
+                .store_saf_hemisphere(values.hemisphere_370, values.hemisphere_380);
+            self.camera_system
+                .system
+                .lens_mut()
+                .fog
+                .after_wld_fog
+                .merge(values.fog);
+        }
         let map_state = &mut self.map;
         match self
             .camera_system
@@ -9451,6 +10400,19 @@ impl World {
                     Vector3::new(frame.target[0], frame.target[1], frame.target[2]);
                 self.camera.fov = frame.angle_260;
                 self.camera.widescreen = widescreen;
+                if let Some(pending) = pending_camera_side {
+                    let look = [
+                        frame.target[0] - frame.eye[0],
+                        frame.target[1] - frame.eye[1],
+                        frame.target[2] - frame.eye[2],
+                    ];
+                    let table = crate::message::bustup::camera_side_table(
+                        pending.eye,
+                        look,
+                        &pending.speakers,
+                    );
+                    self.talk.runtime.set_camera_side(table);
+                }
             }
             Err(error) => {
                 self.note_once(
@@ -9461,6 +10423,29 @@ impl World {
                     None,
                 );
             }
+        }
+
+        self.refresh_camera_look(assets);
+        // CCameraManager::Run enables CAutoFocus while +0x3E0 and +0x3DF are
+        // set (1B5B48..1B5B90, 1B6040..1B6080); its Run reads the GS Z buffer
+        // back (SetDefStoreImage, 1B33B0) to rewrite +0x244 and +0x3DE.
+        let lens = self.camera_system.system.lens();
+        if lens.manager_3e0 && lens.stored_3d8[7].is_some_and(|byte| byte != 0) {
+            self.note_once(
+                "session.camera.autofocus_unported",
+                "a SetValue store set the active camera's +0x3DF while its depth of field is on, so CAutoFocus::Run (1B3270) would refocus +0x244 from a GS Z-buffer readback; the port reads no rendered depth back and keeps the stored focus distance".to_owned(),
+                None,
+            );
+        }
+        if let Some(name) = background_target_parent {
+            self.camera_system.target_parent_node = Some(name);
+        }
+        if let Some(name) = background_parent {
+            self.camera_system.parent_target = None;
+            self.camera_system.parent_node = Some(name);
+        }
+        if background_parent.is_some() || background_target_parent.is_some() {
+            self.refresh_camera_node_parent(assets)?;
         }
 
         let day_colour = match self.map.data_map() {
@@ -9875,6 +10860,18 @@ impl World {
                 if let Some((character, variant)) = resolved_character {
                     request.character = crate::message::SpeakerEntry { character, variant };
                 }
+                // USA2D9764..2D9778: an absent character returns -1 before
+                // BustupDisp, so no bustup slot changes.
+                if self
+                    .find_character(
+                        u32::from(request.character.character),
+                        u32::from(request.character.variant),
+                    )
+                    .is_none()
+                {
+                    self.executed();
+                    return Ok(());
+                }
 
                 let tick = self.tick;
                 let clone = (request.bustup_mode() == 1)
@@ -10056,6 +11053,34 @@ impl World {
                 fault.offset = Some(command.offset);
                 return Err(fault.into_error());
             }
+        }
+        // USA Command_1b 2CA938 (windows 5/6, mode = control bits 4..6) and
+        // 2CAB84 (window 9, the whole halfword mode with character 0) attach
+        // their message data before any SendMessage. A failed
+        // AttachMessageData returns -1 and the window gets no START, SET or
+        // OPEN (2CA940/2CAB8C).
+        let attach = match &dispatch.param {
+            WindowParam::Name {
+                character,
+                variant,
+                attach_mode,
+                ..
+            } => Some((u32::from(*attach_mode), (*character, *variant))),
+            WindowParam::MessageBox(box_param) => Some((
+                box_param.message_data,
+                (defaults.character, defaults.variant),
+            )),
+            _ => None,
+        };
+        if let Some((mode, character)) = attach
+            && self
+                .attach_message_data(assets, origin, mode, character)?
+                .is_none()
+        {
+            if self.accuracy_fault.is_none() {
+                self.executed();
+            }
+            return Ok(());
         }
         if let WindowParam::Plain {
             attach: Some(attach),
@@ -10330,6 +11355,94 @@ impl World {
         Ok(())
     }
 
+    /// USA CRadiScript::AttachMessageData 2C7B80 for Command_1b: the CTalk
+    /// kind it attached, or `None` for its -1. Modes 4.. fail (2C7C88). Mode 0
+    /// needs the loaded fixed file in kind 1 (CTalk::AttachData 2EC7D0..2EC818);
+    /// modes 1/2/3 attach the act data, the script's RMF or the map messages
+    /// to kinds 0/2/3, where NULL data returns the kind without attaching
+    /// (2C7C9C) and new data fails on the kind the open talk window holds
+    /// (2EC878).
+    fn attach_message_data(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: RequestOrigin,
+        mode: u32,
+        character: (u16, u16),
+    ) -> io::Result<Option<u8>> {
+        use crate::message::AttachMode;
+        let attach = match mode {
+            0 => AttachMode::None,
+            1 => AttachMode::CharacterActData,
+            2 => AttachMode::ScriptMessages,
+            3 => AttachMode::MapMessages,
+            _ => return Ok(None),
+        };
+        let kind = attach.file_slot() as u8;
+        if attach == AttachMode::None {
+            return Ok(self.talk_resources.mode_zero_bytes().map(|_| kind));
+        }
+        let (bytes, identity) = match attach {
+            AttachMode::CharacterActData => {
+                // CCharacterManager::_get_act_data 283360 (2C7C14).
+                let actor = self
+                    .actors
+                    .find(u32::from(character.0), u32::from(character.1));
+                let bytes = if assets.character_file_source_owned() {
+                    match actor {
+                        Some(id) => self.resident_action_member(id, 1)?,
+                        None => None,
+                    }
+                } else {
+                    let action = actor
+                        .and_then(|id| self.actors.get(id))
+                        .and_then(|actor| actor.action);
+                    match action {
+                        Some(action) => assets.character_action_message_bytes(character, action)?,
+                        None => None,
+                    }
+                };
+                (bytes, u32::from(character.0))
+            }
+            AttachMode::ScriptMessages => (
+                assets.message_resource(
+                    attach,
+                    self.event_file.unwrap_or(-1),
+                    origin.script,
+                    None,
+                )?,
+                origin.script,
+            ),
+            _ => (
+                assets.message_resource(attach, -1, 0, self.map.data_map())?,
+                0,
+            ),
+        };
+        let Some(bytes) = bytes else {
+            return Ok(Some(kind));
+        };
+        self.sync_talk_window_owner();
+        if self
+            .talk_resources
+            .attach_ready(kind, identity, bytes)
+            .is_some()
+        {
+            return Ok(Some(kind));
+        }
+        if attach == AttachMode::CharacterActData
+            && !assets.character_file_source_owned()
+            && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+        {
+            // As Command_89: without the resident action owner the act-data
+            // pointer AttachData compares is not this port's identity.
+            self.refuse_accuracy(
+                "WG13",
+                "active character-action RMF pointer identity after packing selection is unowned"
+                    .to_owned(),
+            );
+        }
+        Ok(None)
+    }
+
     fn attach_message_box_text(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -10348,7 +11461,9 @@ impl World {
                 Some(0x1b),
             );
         }
-        let mode = AttachMode::from_bits((param.message_data & 3) as u8);
+        // Command_1b's AttachMessageData gate (2CAB8C) admits modes 0..3 only,
+        // so the halfword maps to its CTalk kind without masking.
+        let mode = AttachMode::from_bits(param.message_data as u8);
         let packet = (param.field_08 & 0xFFFF) as u16;
         let defaults = talk::slot_speaker(self.slot_defaults);
         let character = (defaults.character, defaults.variant);
@@ -10626,6 +11741,18 @@ impl World {
             .collect();
         let table = crate::message::bustup::camera_side_table(camera_position, look, &worlds);
         self.talk.runtime.set_camera_side(table);
+        // USA `CTalk::CalcuCamSide` 0x2EB8B0 reads the eye once from the
+        // camera world matrix as it stands (0x2EB91C..0x2EB930), the previous
+        // picture's, but takes the look from `MakeCameraMatrix` 0x2EBA08 /
+        // `GetCameraLookAt` 0x2EBA14: the camera the script has just set.
+        // That camera exists here only after this Run's camera phase, which
+        // recomputes the table from the eye and positions kept now (ReMiX
+        // 500/19 packet 2 opens on a cut: left on console, right with the
+        // previous look). Until then, this table stands.
+        self.talk.pending_camera_side = Some(crate::world::talk::PendingCameraSide {
+            eye: camera_position,
+            speakers: worlds,
+        });
 
         let settled: Vec<bool> = speakers
             .iter()
@@ -10857,6 +11984,15 @@ impl World {
         self.talk.snapshot.bustup = self.messages.bustup.publish();
     }
 
+    /// CTalkBustup::SetVisiblity 2EF814..2EF82C: each clone a visible call
+    /// reached takes SetVisibilityWithChild(0.0, "SHADOW", false, false).
+    fn apply_bustup_shadow_hides(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        for clone in self.messages.bustup.take_shadow_hides() {
+            self.character_set_visibility(assets, clone, 0.0, Some(b"SHADOW".as_slice()), false)?;
+        }
+        Ok(())
+    }
+
     fn arm_balloon(&mut self) {
         let mirror = self
             .messages
@@ -11065,6 +12201,7 @@ impl World {
             let words = seed.state.config.party_words();
             std::array::from_fn(|slot| ((words[slot] >> 16) & 2) != 0)
         });
+        let mut members = Vec::new();
         let (party, money, recruited, roster, current_character) = match &self.session_seed {
             Some(seed) => {
                 let character = seed.state.config.current_character();
@@ -11080,8 +12217,23 @@ impl World {
                         item_records,
                     )?;
                     roster.reserve(recruited.len());
-                    for recruited_character in &recruited {
-                        let Some(person) = seed.state.people.get(u32::from(*recruited_character))
+                    // CPartyChrParamWindow::Update 39DB10 fills from whatever
+                    // personal record +0xEC names (39DC38..39DCB8), and
+                    // CPartyNowListWindow::SwitchChrParam 39E700 names the
+                    // hovered slot's +0x1138 member. A member CreatePartyList
+                    // 3A1900 leaves off the friends list (no personal bit 4,
+                    // e.g. the hero) still shows its stats, so it gets a row
+                    // outside the list.
+                    let unlisted = configured_party[..crate::message::camp_windows::PARTY_SLOTS]
+                        .iter()
+                        .copied()
+                        .filter(|member| *member != 0 && !recruited.contains(member));
+                    let rows = recruited
+                        .iter()
+                        .map(|character| (*character, true))
+                        .chain(unlisted.map(|character| (character, false)));
+                    for (recruited_character, listed) in rows {
+                        let Some(person) = seed.state.people.get(u32::from(recruited_character))
                         else {
                             continue;
                         };
@@ -11099,22 +12251,33 @@ impl World {
                         } else {
                             assets.party_experience_threshold(group, level)?
                         };
-                        let name_sort = assets.party_name_sort(*recruited_character)?;
+                        // The name order only keys the friends list's By Name
+                        // sort (SortPartySelectData 3A1230).
+                        let name_sort = if listed {
+                            assets.party_name_sort(recruited_character)?
+                        } else {
+                            None
+                        };
                         let skill = u32::from(bytes[0x58]);
                         let skill_known = (1..=39).contains(&skill)
                             && (0..3)
                                 .any(|flag| seed.state.flags.get(1800 + 3 * (skill - 1) + flag));
                         missing_experience_table |= level != 99 && experience_threshold.is_none();
-                        missing_name_sort |= name_sort.is_none();
-                        roster.push(party_roster_entry(
-                            *recruited_character,
+                        missing_name_sort |= listed && name_sort.is_none();
+                        let entry = party_roster_entry(
+                            recruited_character,
                             person,
                             &items,
                             experience_threshold,
                             name_sort,
-                            configured_party.contains(recruited_character),
+                            configured_party.contains(&recruited_character),
                             skill_known,
-                        )?);
+                        )?;
+                        if listed {
+                            roster.push(entry);
+                        } else {
+                            members.push(entry);
+                        }
                     }
                 }
                 (
@@ -11239,7 +12402,7 @@ impl World {
         if selector_live {
             self.messages
                 .windows
-                .set_party_roster_entries(&roster, current_character);
+                .set_party_roster_entries(&roster, &members, current_character);
         } else {
             self.messages
                 .windows
@@ -11398,7 +12561,7 @@ impl World {
                 _ => None,
             });
         if let Some(action) = party_action {
-            self.apply_event_party(action)?;
+            self.apply_event_party(action, assets, Some(&mut *random))?;
             self.messages.windows.resolve_event_party();
         }
 
@@ -11414,7 +12577,11 @@ impl World {
             }
         }
         if let Some(party) = self.messages.windows.take_party_change() {
-            self.apply_party_mutation(party::PartyMutation::Selection(party))?;
+            self.apply_party_mutation(
+                party::PartyMutation::Selection(party),
+                assets,
+                Some(&mut *random),
+            )?;
         }
         let dictionary_reflections = self.messages.windows.take_friend_dictionary_reflections();
         #[cfg(feature = "step2-debug")]
@@ -11744,7 +12911,7 @@ impl World {
     ) -> io::Result<()> {
         self.audio.requests_seen = self.audio.requests_seen.saturating_add(1);
         self.audio.last_request_tick = Some(self.tick);
-        if self.spatial_listener_command(command) {
+        if self.spatial_listener_command(command, values.as_deref())? {
             self.executed();
             return Ok(());
         }
@@ -11776,9 +12943,27 @@ impl World {
             self.diagnosed();
             return Ok(());
         }
+        // USA2D8DE8/2D8E18: a class-3 0x76 stop resolves its character with
+        // GetAbstractionCharacterNumber against the caller's SCR_DATA.
+        let defaults = values.as_deref().map_or(self.slot_defaults, |values| {
+            let defaults = values.character_context().0;
+            (defaults.character, defaults.variant)
+        });
+        let stop_character = match audio::stop_se_character_word(
+            command.argument,
+            command.operands.first().copied().unwrap_or(0),
+            command.operands.get(1).copied().unwrap_or(0),
+            defaults,
+        ) {
+            Some((number, variant)) if opcode == 0x76 => {
+                Some(self.resolve_script_character_in(values.as_deref(), number, variant)?)
+            }
+            _ => None,
+        };
         let identity = audio::ScriptIdentity {
             mode: origin.mode,
             script: origin.script,
+            stop_character,
         };
         match audio::decode(command, identity) {
             audio::Decoded::Requests(requests) => {
@@ -12143,11 +13328,13 @@ impl World {
     ) -> io::Result<()> {
         self.talk.runtime.clear_proper_words();
         if let Some(bytes) = self.talk.packet_bytes.as_ref() {
-            let packet = crate::message::MessagePacket::parse(
+            // A Jump into a record walks from its target (USA 2F1728).
+            let packet = crate::message::MessagePacket::parse_stream(
                 usize::from(self.talk.stream_packet_index),
                 bytes,
                 self.talk.runtime.config.initial_style,
                 talk::MAX_PACKET_TOKENS,
+                self.talk.jump_stream,
             )?;
 
             let mut speaker_characters = std::collections::BTreeSet::new();
@@ -12265,6 +13452,7 @@ impl World {
                 resume_target = Some(None);
             }
             {
+                let speaker_pans = self.voice_speaker_pans();
                 let Self {
                     talk,
                     audio,
@@ -12284,6 +13472,7 @@ impl World {
                     assets,
                     requests: audio_requests,
                     notes: audio_notes,
+                    speaker_pans: &speaker_pans,
                 };
                 talk.runtime.set_accuracy_boundary(
                     policy.accuracy == crate::accuracy::AccuracyPolicy::Strict,
@@ -12345,6 +13534,7 @@ impl World {
         }
         self.sync_talk_window_owner();
         self.drain_balloon_sounds();
+        self.bind_voice_pans();
 
         self.audio.voice_state = self.talk.runtime.voice_state();
         let notes = std::mem::take(&mut self.audio_notes);
@@ -12356,6 +13546,7 @@ impl World {
         self.run_bustup_anchors(assets)?;
         self.fold_bustup_children(assets)?;
         self.run_bustup(sync);
+        self.apply_bustup_shadow_hides(assets)?;
         // Every other window process runs in the same place and for the same
         // reason as the obi: the console runs each as its own task, this port
         // has no task scheduler, and the message phase is where the window
@@ -12367,15 +13558,19 @@ impl World {
         {
             seed.state
                 .set_hero_speed_setting(interpreter.values.global[52] as i32);
-            seed.state
-                .set_config_event_flag(914, interpreter.flags.get(914));
+            for flag in special_effects::field_effect_flags() {
+                seed.state
+                    .set_config_event_flag(flag, interpreter.flags.get(flag));
+            }
         }
         self.run_windows(assets, interpreter.as_deref_mut(), sync, random)?;
         if let (Some(interpreter), Some(seed)) =
             (interpreter.as_deref_mut(), self.session_seed.as_ref())
         {
             interpreter.values.global[52] = seed.state.global_values[52];
-            interpreter.flags.set(914, seed.state.flags.get(914));
+            for flag in special_effects::field_effect_flags() {
+                interpreter.flags.set(flag, seed.state.flags.get(flag));
+            }
         }
 
         self.particles
@@ -12500,11 +13695,24 @@ impl World {
         };
         match event {
             Event::RmfSpeakerInitialised { entry } => {
-                let target = self
-                    .actors
-                    .find(u32::from(entry.character), u32::from(entry.variant));
+                // RmfStart 2EC354 finds each speaker through GetCharacterClass2,
+                // whose 2A88F0 pass also resolves 9901..9911; the events below
+                // reach the same CCharacter.
+                let target =
+                    self.find_character(u32::from(entry.character), u32::from(entry.variant));
                 if let Some(target) = target {
                     self.faces.rmf_start_speaking_cycle(target);
+                }
+            }
+            // USA _CbNameWindow 2F2920: SearchBustup runs when the command
+            // does, after the page's earlier bust-up commands.
+            Event::NameWindow(window) if window.flipped => {
+                let present = window
+                    .speaker
+                    .and_then(|index| self.talk.speakers.get(index).copied())
+                    .is_some_and(|entry| self.messages.bustup.search(entry).is_some());
+                if !present {
+                    self.talk.snapshot.name_window = self.talk.runtime.refuse_flipped_name_window();
                 }
             }
             Event::WindowClosed => {
@@ -12537,7 +13745,7 @@ impl World {
                 if *channel == crate::message::talk::VOICE_CHANNEL {
                     let handle = self.audio.voice.alias.unwrap_or(0);
                     let target = speaker(*index, &self.talk).and_then(|(character, variant)| {
-                        self.actors.find(u32::from(character), u32::from(variant))
+                        self.find_character(u32::from(character), u32::from(variant))
                     });
                     if target.is_some() {
                         self.faces.stats.voices_attached =
@@ -12553,7 +13761,7 @@ impl World {
             } => {
                 let target = speaker(*index, &self.talk);
                 if let Some(id) = target.and_then(|(character, variant)| {
-                    self.actors.find(u32::from(character), u32::from(variant))
+                    self.find_character(u32::from(character), u32::from(variant))
                 }) && let Some(actor) = self.actors.get_mut(id)
                 {
                     match kind {
@@ -12565,7 +13773,7 @@ impl World {
                 }
 
                 let target = target.and_then(|(character, variant)| {
-                    self.actors.find(u32::from(character), u32::from(variant))
+                    self.find_character(u32::from(character), u32::from(variant))
                 });
                 match kind {
                     0 => {
@@ -12587,14 +13795,14 @@ impl World {
                 mouth_mode,
             } => {
                 if let Some(id) = speaker(*index, &self.talk).and_then(|(character, variant)| {
-                    self.actors.find(u32::from(character), u32::from(variant))
+                    self.find_character(u32::from(character), u32::from(variant))
                 }) && let Some(actor) = self.actors.get_mut(id)
                 {
                     actor.face.mouth = Some((*mouth_mode, 255, 255));
                 }
 
                 let target = speaker(*index, &self.talk).and_then(|(character, variant)| {
-                    self.actors.find(u32::from(character), u32::from(variant))
+                    self.find_character(u32::from(character), u32::from(variant))
                 });
                 let mode = *mouth_mode;
                 self.faces
@@ -12602,7 +13810,7 @@ impl World {
             }
             Event::SpeakerLip { speaker: index } => {
                 let target = speaker(Some(*index), &self.talk).and_then(|(character, variant)| {
-                    self.actors.find(u32::from(character), u32::from(variant))
+                    self.find_character(u32::from(character), u32::from(variant))
                 });
                 self.faces
                     .with(target, crate::face::FaceControl::set_lip_active);
@@ -12613,7 +13821,7 @@ impl World {
                 high,
             } => {
                 let target = speaker(*index, &self.talk).and_then(|(character, variant)| {
-                    self.actors.find(u32::from(character), u32::from(variant))
+                    self.find_character(u32::from(character), u32::from(variant))
                 });
                 let (low, high) = (*low, *high);
                 self.faces
@@ -12624,7 +13832,7 @@ impl World {
                 eye,
             } => {
                 if let Some(id) = speaker(*index, &self.talk).and_then(|(character, variant)| {
-                    self.actors.find(u32::from(character), u32::from(variant))
+                    self.find_character(u32::from(character), u32::from(variant))
                 }) && let Some(actor) = self.actors.get_mut(id)
                 {
                     actor.face.eyeball = Some(*eye);
@@ -12636,7 +13844,7 @@ impl World {
                 raw,
             } => {
                 if let Some(id) = speaker(*index, &self.talk).and_then(|(character, variant)| {
-                    self.actors.find(u32::from(character), u32::from(variant))
+                    self.find_character(u32::from(character), u32::from(variant))
                 }) && let Some(actor) = self.actors.get_mut(id)
                 {
                     actor.face.emotion = Some(*raw);
@@ -12647,7 +13855,7 @@ impl World {
                 raw,
             } => {
                 if let Some(id) = speaker(*index, &self.talk).and_then(|(character, variant)| {
-                    self.actors.find(u32::from(character), u32::from(variant))
+                    self.find_character(u32::from(character), u32::from(variant))
                 }) && let Some(actor) = self.actors.get_mut(id)
                 {
                     actor.face.eye_move_raw = Some(*raw);
@@ -13664,6 +14872,123 @@ impl World {
         Ok(answer.map_or(AttachNode::NotSearchable, AttachNode::Resolved))
     }
 
+    /// Command_54's script-dependent sources: the source-3 identity
+    /// (GetAbstractionCharacterNumber 2D6AA0) and default node name (2D6AF8),
+    /// the source-4 background object (2D6BF0..2D6D44) and the source-5
+    /// stand (2D6D48..2D6DF4). A source-4 miss leaves `destination` unset, the
+    /// handler's -1 before MoveCameraEtc.
+    fn resolve_camera_move_source(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        request: &mut crate::camera_runtime::CameraRequest,
+        mut script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
+    ) -> io::Result<()> {
+        use crate::camera_runtime::{CameraRequest, MoveSourceNodeName, MoveSourceObject};
+        let CameraRequest::MoveCamera {
+            offset_mode,
+            offset,
+            destination,
+            node,
+            object,
+            ..
+        } = request
+        else {
+            return Ok(());
+        };
+        // Name mode 2 reads SCR_DATA+0x14 while status bit 7 is set, else null.
+        let default_name = script_values.as_deref().and_then(|values| {
+            let defaults = values.character_context().0;
+            (defaults.status & 0x80 != 0).then_some(defaults.object_name)
+        });
+        let resolve_name = |name: &mut MoveSourceNodeName| {
+            if *name == MoveSourceNodeName::ScriptObjectName {
+                *name = default_name.map_or(
+                    MoveSourceNodeName::CharacterRoot,
+                    MoveSourceNodeName::Operand,
+                );
+            }
+        };
+        // 2D69A0..2D69F8 and the two copies below: offset mode 2 rotates the
+        // offset by the source's matrix rows.
+        let rotate = |offset: &mut Option<[f32; 3]>, matrix: &crate::dynamics::Matrix| {
+            if let Some(values) = offset.as_mut() {
+                *values = crate::dynamics::transform_direction(matrix, *values);
+            }
+        };
+        if let Some(node) = node.as_mut() {
+            resolve_name(&mut node.name);
+            let packed = node
+                .character
+                .map_or((0, 0), |(number, variant)| (number as u16, variant as u16));
+            let (number, variant) = self.resolve_script_capture_target(
+                packed,
+                script_values
+                    .as_deref()
+                    .map(|values| values.character_context()),
+            )?;
+            node.character = Some((u32::from(number), u32::from(variant)));
+            return Ok(());
+        }
+        match object {
+            Some(MoveSourceObject::MapObject(name)) => {
+                resolve_name(name);
+                let mut search = [0u8; 16];
+                match *name {
+                    MoveSourceNodeName::Operand(bytes) => search = bytes,
+                    _ => search[..4].copy_from_slice(b"Root"),
+                }
+                // No attached background handler answers null (2D6C48..2D6C6C).
+                let Some(map) = self.map.data_map() else {
+                    return Ok(());
+                };
+                let matrix = assets.background_node_matrix(
+                    map,
+                    &search,
+                    self.map.animation.evaluated_frame(),
+                    self.map.background_phase()?,
+                    &self.map.object_animation.frames,
+                    &mut self.map.background_pose,
+                )?;
+                let Some(matrix) = matrix else {
+                    let end = search.iter().position(|byte| *byte == 0).unwrap_or(16);
+                    let label = String::from_utf8_lossy(&search[..end]).into_owned();
+                    self.note_once_dynamic(
+                        format!("session.camera.move_source_object:{map}:{label}"),
+                        "session.camera.move_source_object",
+                        format!(
+                            "opcode 0x54 source selector 4 poses from background object {label:?} of map {map}; SearchName found no such node, so the handler returns -1 without a move"
+                        ),
+                        Some(0x54),
+                    );
+                    return Ok(());
+                };
+                if *offset_mode == 2 {
+                    rotate(offset, &matrix);
+                }
+                *destination = Some([matrix[0][3], matrix[1][3], matrix[2][3]]);
+            }
+            Some(MoveSourceObject::Stand(code)) => {
+                let code = *code;
+                let pose = self.stand_pose(assets, code, 0x54, script_values.as_deref_mut())?;
+                // 2D6D64: a refused lookup zeroes both the position and the
+                // rotation, and the move still runs.
+                let (position, rotation) =
+                    pose.map_or(([0.0; 3], [0.0; 3]), |pose| (pose.authored, pose.rotation));
+                if *offset_mode == 2 {
+                    // CQuaternion::Euler 1EA830, then micro 0xE4's rows.
+                    let quaternion = crate::particles::frame::euler_quaternion(rotation)?;
+                    rotate(
+                        offset,
+                        &crate::dynamics::quaternion_rows(quaternion, [0.0; 3]),
+                    );
+                }
+                *destination = Some(position);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub fn resolve_camera_node(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -14444,22 +15769,9 @@ impl WorldHost<'_> {
     /// GetCharacterClass2 resolves the native common-number range once more,
     /// including defaults/locals which script abstraction leaves untouched.
     fn native_character_number(&self, number: u32) -> Option<u32> {
-        match number {
-            9900 if self.world.session_seed.is_none() => {
-                Some(u32::from(self.world.policy.current_character))
-            }
-            9906 => Some(
-                self.world
-                    .talk
-                    .snapshot
-                    .speaker
-                    .map_or(number, |(_, speaker)| u32::from(speaker.character)),
-            ),
-            9900..=9911 => self.world.resolve_inventory_character(number).ok(),
-            // USA 2A8924..2A8928 leaves other numbers literal. An absent
-            // character then follows the normal null-pointer return.
-            _ => Some(number),
-        }
+        // USA 2A8924..2A8928 leaves other numbers literal. An absent
+        // character then follows the normal null-pointer return.
+        self.world.resolve_inventory_character(number).ok()
     }
 
     fn character_state_trigger(&mut self, record: TriggerRecord) -> Option<bool> {
@@ -14709,19 +16021,17 @@ impl ScriptHost for WorldHost<'_> {
                 .world
                 .person_attachment_reference(code, self.world.slot_defaults.0);
         }
-        if let Some(seed) = &self.world.session_seed {
-            let config = &seed.state.config;
-            let character = match code {
-                0x26ac => Some(config.current_character()),
-                0x26ad..=0x26b1 => config.party().get((code - 0x26ad) as usize).copied(),
-                _ => None,
-            };
-            return character.map(|character| (character, 0));
+        // Without a seeded config the party is unknown; the interpreter keeps
+        // the code and reports it.
+        if self.world.session_seed.is_none() && matches!(code, 9901..=9905 | 9907..=9911) {
+            return None;
         }
-        match code {
-            0x26AC => Some((self.world.policy.current_character, 0)),
-            _ => None,
-        }
+        // 2C7840 hands 9900..9949 to the global 2A88F0: current character,
+        // party slots, talk speaker and party ranking; others stay literal.
+        self.world
+            .resolve_inventory_character(code)
+            .ok()
+            .map(|character| (character as u16, 0))
     }
 
     fn script_address(
@@ -14918,6 +16228,11 @@ impl ScriptHost for WorldHost<'_> {
         self.world.map.world_clock.current()
     }
 
+    /// USA2D7E28..2D7E44: gpFade->[0] +18 (SetParam2B1260), zero when absent.
+    fn fade_end_color(&self) -> Option<u32> {
+        Some(self.world.fade.get(0).map_or(0, ColorFade::target_color))
+    }
+
     fn command_gap(
         &self,
         command: &DecodedCommand,
@@ -15093,8 +16408,10 @@ impl ScriptHost for WorldHost<'_> {
             interpreter.with_script_value_access(origin.slot, |values| -> io::Result<()> {
                 if let (Some(values), Some(seed)) = (values, self.world.session_seed.as_mut()) {
                     seed.state.set_hero_speed_setting(values.get(52)? as i32);
-                    seed.state
-                        .set_config_event_flag(914, values.flags().get(914));
+                    for flag in special_effects::field_effect_flags() {
+                        seed.state
+                            .set_config_event_flag(flag, values.flags().get(flag));
+                    }
                 }
                 Ok(())
             })?;
@@ -15110,7 +16427,9 @@ impl ScriptHost for WorldHost<'_> {
             interpreter.with_script_value_access(origin.slot, |values| {
                 if let (Some(values), Some(seed)) = (values, self.world.session_seed.as_ref()) {
                     values.set(52, seed.state.global_values[52]);
-                    values.set_flag(914, seed.state.flags.get(914));
+                    for flag in special_effects::field_effect_flags() {
+                        values.set_flag(flag, seed.state.flags.get(flag));
+                    }
                 }
             });
             self.world.executed();
@@ -15120,7 +16439,8 @@ impl ScriptHost for WorldHost<'_> {
             return Ok(false);
         };
         let c = &request.command;
-        if c.opcode != 0xc0 {
+        // Without submanager 0x11 (USA2DB088) the ordinary path's no-op runs.
+        if c.opcode != 0xc0 || self.world.persons.retired {
             return Ok(false);
         }
         self.world.initialize_person_records();
@@ -15570,6 +16890,65 @@ impl ScriptHost for WorldHost<'_> {
                 0
             });
         }
+        if matches!(code, 4 | 5 | 73) {
+            // pfnParamTbl rows 4, 5 and 73 bind USA 28A140 (`return 0`):
+            // getter and store both answer zero.
+            return Some(0);
+        }
+        if code == 42 {
+            // USA CharaParaCode_042 287AF0: GetCharacterClass2(mask FF), then
+            // the getter reads the whole collision word +18 (codes 36..41
+            // read the +10/+14 bytes). Stores and absent links return zero.
+            return Some(if store.is_none() {
+                let character = self.native_character_number(character)?;
+                self.world
+                    .actors
+                    .find(character, variant)
+                    .and_then(|id| self.world.actors.get(id))
+                    .filter(|actor| actor.collision_present)
+                    .map_or(0, |actor| actor.floor.land_camera)
+            } else {
+                0
+            });
+        }
+        if code == 44 {
+            // USA CharaParaCode_044 287950: a number <305 at variant 0 selects
+            // the person record, whose +332 bit 7 the getter reads (code 35
+            // owns bit 6). Stores return zero.
+            return Some(if store.is_none() && character < 305 && variant == 0 {
+                self.world
+                    .persons
+                    .get(character as u16)
+                    .map_or(0, |person| u32::from(person.flags[2] >> 7))
+            } else {
+                0
+            });
+        }
+        if code == 65 {
+            // USA CharaParaCode_065 286AD0: the getter asks the field's
+            // event-leave sub-manager (0x13, step1_01) CheckLeave 382780.
+            // Stores and an absent manager return zero.
+            return Some(if store.is_none() && self.world.field_active {
+                u32::from(self.world.event_leave.check_leave(character, variant))
+            } else {
+                0
+            });
+        }
+        if code == 69 {
+            // USA 286770 (pfnParamTbl row 69): GetCharacterClass2(mask FF),
+            // then the getter truncates the main motion's frame +98 with
+            // cvt.w.s. Stores and absent links return zero.
+            return Some(if store.is_none() {
+                let character = self.native_character_number(character)?;
+                self.world
+                    .actors
+                    .find(character, variant)
+                    .and_then(|id| self.world.actors.get(id))
+                    .map_or(0, |actor| actor.anim.counter() as i32 as u32)
+            } else {
+                0
+            });
+        }
         if code == 60 {
             // USA 286E80: getter reads collision+68 bit 1; stores and an
             // absent character/collision object return zero.
@@ -15802,11 +17181,11 @@ impl ScriptHost for WorldHost<'_> {
                 Some(crate::profile::read_personal_field(record, spec) as u32)
             }
             Some(value) => {
-                // A code whose engine arm has no store body writes nothing;
-                // returning `None` keeps the gap honest rather than inventing
-                // a write the console never performs.
+                // A code whose engine arm has no store body writes nothing
+                // and returns zero: code 67's USA 286930 skips to its zero
+                // return at 2869CC when the mode word is a store.
                 if spec.read_only {
-                    return None;
+                    return Some(0);
                 }
                 let record = seed.state.people.get_mut(character)?;
                 let stored =
@@ -15836,15 +17215,42 @@ impl ScriptHost for WorldHost<'_> {
                     self.world.set_wide_display(value != 0);
                     Some(0)
                 }
+                // SystemParaCode_001 276D3C..276D94: SetProgressiveMode and
+                // InitializeDB(true), then SetConfigWideDisplay re-applies
+                // config byte 0 bit1 to the new CDB. The host consumes the
+                // rebuilt packet from the published state.
+                1 => {
+                    self.world.global_visual.initialize_db(value != 0).ok()?;
+                    let wide = self.world.display_option().widescreen();
+                    self.world.set_wide_display(wide);
+                    Some(0)
+                }
                 11 => Some(self.world.system_parameters.store_11(value)),
                 2..=10 | 12..=u32::MAX => Some(0),
-                _ => None,
             };
         }
         match code {
             0 => return Some(u32::from(self.world.display_option().widescreen())),
+            // USA SystemParaCode_001 276DA0..276DB0: the getter reads the
+            // CBios progressive byte SetProgressive124150 writes.
+            1 => {
+                return self
+                    .world
+                    .global_visual
+                    .native_dimensions()
+                    .map(|dimensions| u32::from(dimensions.progressive));
+            }
             2 => return Some(305),
             4 => return self.world.playtime.map(|clock| clock.seconds()),
+            // pfnParamTbl 3293F0..329430: codes 7..10 (276BE0/276BB0/276B80/
+            // 276B50) read CRadiPad pad0's words Radi+0x52C..0x538 while its
+            // analog byte Radi+0x582 is set, else zero. ReadPad 2BDEC8/2BDED0
+            // writes both every frame from GetAnalogPosition, which zeroes the
+            // axes it answers false for, so the stored words carry the gate.
+            7 => return Some(self.world.warp_axis[0] as i32 as u32),
+            8 => return Some(self.world.warp_axis[1] as i32 as u32),
+            9 => return Some(self.world.right_stick_axis[0] as i32 as u32),
+            10 => return Some(self.world.right_stick_axis[1] as i32 as u32),
             5 => {
                 return self
                     .world
@@ -15890,6 +17296,48 @@ impl ScriptHost for WorldHost<'_> {
         };
         let table = lycoris_formats::item_parameters::ItemParameters::parse(&bytes, 1024).ok()?;
         item_parameters::read(&table, item, code, config_flag_dc).ok()
+    }
+
+    fn chara_put_life_flag(&mut self, character: u32, variant: u32) -> Option<Option<u32>> {
+        // Command_14 2CC36C abstracts the number once more; the field
+        // CharaPut manager (sub-manager 2) answers -1 without a record.
+        let character = self.native_character_number(character)?;
+        let flag = self.world.chara_put_life_flag(character, variant);
+        Some((flag != -1).then_some(u32::from(flag as u16)))
+    }
+
+    fn stand_position(&mut self, stand: u32, exit_of: Option<(u16, u16)>) -> Option<[f32; 3]> {
+        // GetStandPosition 2735B0 reads the attached background's stand
+        // table; without map data it answers -1.
+        let map = self.world.map.data_map()?;
+        let stand = match exit_of {
+            Some((character, variant)) => {
+                // 2C761C..2C76A0: GetCharacterClass2 and its collision class,
+                // whose +10 byte 2 is the land exit; stand exit+250 first.
+                let character = self.native_character_number(u32::from(character))?;
+                let exit = self
+                    .world
+                    .actors
+                    .find(character, u32::from(variant))
+                    .and_then(|id| self.world.actors.get(id))
+                    .filter(|actor| actor.collision_present)
+                    .map(|actor| (actor.floor.land_normal >> 16) & 0xff)?;
+                match self.assets.map_stand_position(map, exit + 250).ok()? {
+                    Some(pose) if !pose.empty => return Some(pose.authored),
+                    _ => exit,
+                }
+            }
+            None => stand,
+        };
+        self.assets
+            .map_stand_position(map, stand)
+            .ok()?
+            .filter(|pose| !pose.empty)
+            .map(|pose| pose.authored)
+    }
+
+    fn battle_formation_stand(&mut self, character: u16, variant: u16) -> Option<Option<u32>> {
+        self.world.battle_formation_stand(character, variant)
     }
 
     fn map_command_wait(&mut self) -> Option<TriggerRecord> {

@@ -365,6 +365,9 @@ pub struct EngineDraw {
     pub render_pass: u8,
     /// Runtime clone requests, where bit `(pass - 1)` names that pass.
     pub clone_passes: u32,
+    /// The engine's node takes its owner's specified camera (FSS `+0x8C`
+    /// bit 0). Only an actor owner has one; the caller clears it otherwise.
+    pub screen_locked: bool,
 
     pub bucket: u8,
     pub blend: BlendMode,
@@ -998,6 +1001,7 @@ pub fn map_draws_of(
             node_index: entry.node_index,
             render_pass: node.map_or(0, |node| node.multipass.direct_pass),
             clone_passes: node.map_or(0, |node| node.multipass.clone_passes),
+            screen_locked: node.is_some_and(|node| node.specified_camera),
             bucket: entry.bucket,
             blend: entry.blend,
             textured: entry.textured,

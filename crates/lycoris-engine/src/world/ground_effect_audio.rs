@@ -1,3 +1,4 @@
+use super::ground_type_effects::{GroundContext, GroundType};
 use super::{EventAssets, World, audio};
 use crate::actors::ActorId;
 use std::io;
@@ -43,18 +44,21 @@ fn jumping_or_falling(actor: &crate::actors::Actor) -> bool {
 #[derive(Clone, Copy)]
 pub(super) struct GroundEffectOrigin {
     pub position: crate::placement::Vector3,
-    pub yaw: f32,
+    pub posture: crate::placement::Posture,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
     actor: ActorId,
     previous: u8,
+    /// Attribute byte +0x0B bit 6 clear: the landing plays its sound.
+    sound: bool,
     surface: u8,
     gait: u8,
     speed: f32,
     height_window: f32,
     feet: [Option<[f32; 3]>; 4],
+    context: GroundContext,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,15 +134,26 @@ impl World {
                 continue;
             }
             let origin = self.ground_effect_origin(assets, id)?;
-            // Native foot audio294F80 precedes persistent water295520 and
-            // the navigator pulse295C60. All share the pre-Reflect differ.
-            self.ground_effect_audio_stage_selected(assets, sync, Some(id))?;
+            // Native foot audio294F80, the landing and entry splash
+            // (294FD8..295518) precede persistent water295520, the wake
+            // 295878 and the navigator pulse295C60. All share the
+            // pre-Reflect differ.
+            let contexts = self.ground_effect_audio_stage_selected(
+                assets,
+                interpreter.as_deref_mut(),
+                sync,
+                Some(id),
+                Some(origin),
+            )?;
             self.ground_water_effects_stage_selected(
                 assets,
                 interpreter.as_deref_mut(),
                 Some(id),
                 Some(origin),
             )?;
+            for (owner, context) in contexts {
+                self.ground_wake(assets, interpreter.as_deref_mut(), owner, &context)?;
+            }
             self.battle_ground_pulses_selected(
                 assets,
                 interpreter.as_deref_mut(),
@@ -166,10 +181,10 @@ impl World {
             position: root.map_or(crate::placement::Vector3::ZERO, |root| {
                 crate::placement::Vector3::new(root[0][3], root[1][3], root[2][3])
             }),
-            yaw: self
+            posture: self
                 .actors
                 .get(id)
-                .map_or(0.0, |actor| actor.local_posture().yaw),
+                .map_or_else(Default::default, |actor| actor.local_posture()),
         })
     }
 
@@ -178,21 +193,24 @@ impl World {
         &mut self,
         assets: &mut dyn EventAssets,
     ) -> io::Result<()> {
-        self.ground_effect_audio_stage_selected(assets, 1.0, None)
+        self.ground_effect_audio_stage_selected(assets, None, 1.0, None, None)
+            .map(drop)
     }
 
     pub(super) fn ground_effect_audio_stage_selected(
         &mut self,
         assets: &mut dyn EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
         sync: f32,
         only: Option<ActorId>,
-    ) -> io::Result<()> {
+        origin: Option<GroundEffectOrigin>,
+    ) -> io::Result<Vec<(ActorId, GroundContext)>> {
         if (!self.field_active && !self.battle.active())
             || self.map.slots.slots()[0].status == 0x2000
             || self.map.data_map().is_none()
             || matches!(self.background_mode_low6(), Some(3..=8))
         {
-            return Ok(());
+            return Ok(Vec::new());
         }
 
         self.collect_stage_actors(only);
@@ -215,7 +233,7 @@ impl World {
                 actor.ground_effect_warmup -= 1;
                 continue;
             }
-            let Some((eligible, previous, surface, gait, speed, height_window)) =
+            let Some((eligible, previous, sound, surface, gait, speed, height_window)) =
                 self.actors.get(actor).map(|actor| {
                     let flags = actor
                         .clone_of
@@ -234,9 +252,11 @@ impl World {
                             && (only.is_some() || actor.render.drawn(actor.data_attached))
                             && actor.floor.attribute & 2 != 0
                             && actor.floor_hit
-                            && flags & 0x40 == 0
                             && !jumping_or_falling(actor),
                         actor.ground_airborne_mask,
+                        // USA294ED8..294EE4 tests this bit for the sound only,
+                        // after the landing's effects.
+                        flags & 0x40 == 0,
                         (actor.floor.land_normal & 0x0f) as u8,
                         (flags >> 3) & 7,
                         // USA2947A4 normalizes the pending differ by sync;
@@ -250,39 +270,40 @@ impl World {
             else {
                 continue;
             };
-            if !eligible {
-                // USA294910 tests ch+08 bit19. Losing ground contact, or a
-                // jump/fall section (2948C8), clears foot history (294FD0),
-                // so a new scene or a landing cannot emit old steps.
-                if let Some(actor) = self.actors.get_mut(actor) {
-                    actor.ground_airborne_mask = 0;
-                }
-                continue;
-            }
+            let context =
+                self.ground_context(assets, actor, sync, surface, speed, sound, origin)?;
             let mut feet = [None; 4];
-            for (lane, name) in FOOT_NODES.iter().enumerate() {
-                feet[lane] = self
-                    .position_character_matrix(
-                        assets,
-                        actor,
-                        crate::commands::actor_semantics::NodeName::Inline(*name),
-                        &mut Vec::new(),
-                    )?
-                    .map(|matrix| [matrix[0][3], matrix[1][3], matrix[2][3]]);
+            if eligible {
+                for (lane, name) in FOOT_NODES.iter().enumerate() {
+                    feet[lane] = self
+                        .position_character_matrix(
+                            assets,
+                            actor,
+                            crate::commands::actor_semantics::NodeName::Inline(*name),
+                            &mut Vec::new(),
+                        )?
+                        .map(|matrix| [matrix[0][3], matrix[1][3], matrix[2][3]]);
+                }
             }
             candidates.push(Candidate {
                 actor,
-                previous,
+                // USA294910 tests ch+08 bit19. Losing ground contact, or a
+                // jump/fall section (2948C8), clears foot history (294FD0),
+                // so a new scene or a landing cannot emit old steps. The
+                // landing and splash after the foot loop still run.
+                previous: if eligible { previous } else { 0 },
+                sound,
                 surface,
                 gait,
                 speed,
-
                 height_window,
                 feet,
+                context,
             });
         }
 
         let mut updates = Vec::with_capacity(candidates.len());
+        let mut contexts = Vec::with_capacity(candidates.len());
         for candidate in candidates {
             let mut heights = [None; 4];
             for lane in 0..4 {
@@ -298,19 +319,47 @@ impl World {
             }
             let contacts = contact_transitions(candidate.previous, candidate.feet, heights);
             updates.push((candidate.actor, contacts.airborne));
-            let Some(id) = footstep_id(candidate.surface, candidate.gait, candidate.speed) else {
-                continue;
-            };
+            let id = footstep_id(candidate.surface, candidate.gait, candidate.speed);
+            let context = candidate.context;
+            let mut lanes = None;
             for (lane, name) in FOOT_NODES.iter().enumerate() {
                 if contacts.landed & (1 << lane) == 0 {
                     continue;
                 }
+                if let (Some(foot), Some(height)) = (candidate.feet[lane], heights[lane]) {
+                    // Effects stand at GetHeight2 - 1 under the foot
+                    // (294984..2949D0), or above a water surface.
+                    let position = context.standing([foot[0], height - 1.0, foot[2]]);
+                    if context.row.foot_effects() {
+                        let lanes = match lanes {
+                            Some(lanes) => lanes,
+                            None => *lanes.insert(self.ground_foot_lanes(
+                                assets,
+                                candidate.actor,
+                                &FOOT_NODES,
+                            )?),
+                        };
+                        if let Some(lane) = lanes[lane] {
+                            self.ground_step_effects(
+                                assets,
+                                interpreter.as_deref_mut(),
+                                &context,
+                                lane,
+                                position,
+                            )?;
+                        }
+                    }
+                    self.ground_ripple(assets, interpreter.as_deref_mut(), &context, position)?;
+                }
+                let Some(id) = id.filter(|_| candidate.sound) else {
+                    continue;
+                };
                 // USA294F70 binds the actual foot hierarchy node, so offscreen
                 // walking loops cannot become full-volume, centred SE.
                 let spatial = self.bind_footstep_sound(
                     assets,
                     candidate.actor,
-                    *name,
+                    Some(*name),
                     lane as u8,
                     0x4000_0000,
                 )?;
@@ -328,13 +377,99 @@ impl World {
                     },
                 });
             }
+            self.ground_landing_effects(
+                assets,
+                interpreter.as_deref_mut(),
+                candidate.actor,
+                &context,
+            )?;
+            contexts.push((candidate.actor, context));
         }
         for (actor, airborne) in updates {
             if let Some(actor) = self.actors.get_mut(actor) {
                 actor.ground_airborne_mask = airborne;
             }
         }
-        Ok(())
+        Ok(contexts)
+    }
+
+    /// 2946C8..2948C4: the root, differ and water height this Run reads, and
+    /// the wake and wet countdowns, which run before the fall and contact
+    /// gates.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Carries the values the native Run has already read."
+    )]
+    #[inline(never)]
+    fn ground_context(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        sync: f32,
+        surface: u8,
+        speed: f32,
+        sound: bool,
+        origin: Option<GroundEffectOrigin>,
+    ) -> io::Result<GroundContext> {
+        let row = GroundType::of(surface);
+        let origin = match origin {
+            Some(origin) => origin,
+            None => self.ground_effect_origin(assets, id)?,
+        };
+        let group = self.actors.get(id).map_or(0, |actor| actor.floor.group);
+        let water = if row.water() {
+            self.ground_water_height(assets, id, group)?
+        } else {
+            None
+        };
+        let actor = self
+            .actors
+            .get_mut(id)
+            .ok_or_else(|| io::Error::other("ground effect actor disappeared"))?;
+        let turning = actor.status_bit1;
+        let mut wet = false;
+        let mut body = [1.0; 4];
+        if let Some(state) = actor.ground_water.as_mut() {
+            if row.wake() {
+                if state.wake > 0.0 {
+                    state.wake -= sync;
+                    state.wake -= speed;
+                    if turning {
+                        state.wake -= 2.0 * sync;
+                    }
+                }
+            } else {
+                state.wake = 0.0;
+            }
+            if row.water() {
+                state.wet = 180.0;
+            } else if state.wet > 0.0 {
+                state.wet -= sync;
+            }
+            wet = state.wet > 0.0;
+            body = state.scale;
+        }
+        let words = actor.floor.battle.payload;
+        Ok(GroundContext {
+            row,
+            root: [origin.position.x, origin.position.y, origin.position.z],
+            posture: origin.posture,
+            delta_y: actor.animation.root_delta[1],
+            speed,
+            water,
+            normal: [8, 9, 10].map(|word| f32::from_bits(words[word])),
+            floor_height: actor.floor.last_height,
+            body,
+            walk: actor
+                .collision_present
+                .then_some(actor.camera_walk)
+                .flatten()
+                .map(crate::character_display::CharacterWalk::volume),
+            sound,
+            turning,
+            landed: actor.fall.as_ref().is_some_and(|fall| fall.flags & 1 != 0),
+            wet,
+        })
     }
 }
 

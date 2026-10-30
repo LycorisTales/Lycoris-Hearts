@@ -76,6 +76,7 @@ fn tree_entry(
         node_index,
         camera_frame_flags: 0,
         multipass: Default::default(),
+        specified_camera: false,
         light_mask: 0,
         parameters: parameters(together, layer, renderer)?,
         sequence: vec![record(); 4],

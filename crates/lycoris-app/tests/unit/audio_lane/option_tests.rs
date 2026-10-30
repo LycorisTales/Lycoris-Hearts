@@ -71,6 +71,7 @@ fn both_producers_carry_the_same_chosen_endpoint() {
         output_mode: options.output_mode,
         requested_device_rate: options.rate,
         volume: options.volume,
+        mix: options.mix,
         device_name: options.device.as_deref().map(std::sync::Arc::from),
     };
     let movie = MediaOutputConfig::from_settings(&settings);

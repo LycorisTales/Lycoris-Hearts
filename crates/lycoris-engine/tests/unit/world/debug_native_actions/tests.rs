@@ -1,10 +1,7 @@
 use super::*;
 use crate::{
-    flags::EventFlags,
-    game_state::SessionSeed,
-    interpreter::Interpreter,
-    rng::EngineRandom,
-    world::{EventAssets, PlaybackPolicy},
+    flags::EventFlags, game_state::SessionSeed, interpreter::Interpreter, rng::EngineRandom,
+    world::PlaybackPolicy,
 };
 use lycoris_core::GameBuild;
 

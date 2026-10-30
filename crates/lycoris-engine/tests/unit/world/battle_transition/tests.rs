@@ -96,6 +96,37 @@ fn authored_field_return_preserves_native_rejection_order_and_unknown_boundary()
 }
 
 #[test]
+fn mode_zero_clears_flag_zero_and_skips_flag_99() -> io::Result<()> {
+    // ChangeGameMode 2C2E64..2C2EB4 rejects mode 0 before reading any owner.
+    let mut world = World::new(
+        lycoris_core::GameBuild::Usa,
+        super::super::PlaybackPolicy::default(),
+    );
+    world.execute(&mut super::super::NoAssets, mode_request(0))?;
+    assert_eq!(world.field_transition_flags, [(0, false)]);
+    assert!(world.accuracy_fault.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_mode_past_six_is_admitted_then_left_pending_by_the_scene() -> io::Result<()> {
+    // ChangeGameMode 2C2F68 admits it; GameModeChangeProc 2C467C has no arm.
+    let mut world = return_owner_world()?;
+    world.battle.runtime = None;
+    world.execute(&mut super::super::NoAssets, mode_request(9))?;
+    assert_eq!(world.field_transition_flags, [(0, true), (99, true)]);
+    assert_eq!((world.game_mode.pending, world.game_mode.stage), (9, 0));
+    world.run_title_mode()?;
+    world.run_title_mode()?;
+    assert_eq!((world.game_mode.pending, world.game_mode.stage), (9, 1));
+    assert!(world.clock_environment.scripts_halted);
+    world.execute(&mut super::super::NoAssets, mode_request(9))?;
+    assert_eq!(world.field_transition_flags[2..], [(0, false)]);
+    assert!(world.accuracy_fault.is_none());
+    Ok(())
+}
+
+#[test]
 fn preparation_starts_native_combat_only_after_an_accepted_request() {
     let mut world = World::new(
         lycoris_core::GameBuild::Usa,
@@ -121,7 +152,8 @@ fn preparation_starts_native_combat_only_after_an_accepted_request() {
     world.capture_reaction_battle_flags(22, 0, &flags);
     flags.set(0, true); // Authored fight prelude, before Command0A.
     assert!(world.apply_battle_transition(origin, &command(0x0a, 0x82)));
-    assert_eq!(world.field_transition_flags, vec![(0, true)]);
+    // ChangeGameMode sets flag 0; Command_0a 2CD4F8 then sets flag 99.
+    assert_eq!(world.field_transition_flags, vec![(0, true), (99, true)]);
     let request = world.battle_transition.last_request.as_ref().unwrap();
     assert_eq!(request.character, 22);
     assert_eq!(request.result, BattleTransitionResult::Running);

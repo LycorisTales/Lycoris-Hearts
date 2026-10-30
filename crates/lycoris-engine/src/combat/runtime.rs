@@ -661,6 +661,11 @@ impl BattleRuntime {
     pub fn configure(&mut self, settings: BattleSettings) {
         self.setup.configure(settings);
     }
+    /// Radi+32C is one word: CGame Step0's battle-return tail (USA385330)
+    /// resets the World settings and this retained copy together.
+    pub fn reset_field_life_flag(&mut self) {
+        self.setup.settings.field_life_flag = -1;
+    }
     pub fn add_order(&mut self, order: BattleOrder) -> AddOrderResult {
         self.setup.add(order)
     }
@@ -1172,20 +1177,8 @@ impl BattleRuntime {
                 if !end.field_initialized {
                     return Ok(());
                 }
-                if self.setup.settings.field_life_flag != -1 {
-                    if self.result_list() == 1 {
-                        emit(
-                            host,
-                            out,
-                            E::ClearFieldPlacementLifeFlag(self.setup.settings.field_life_flag),
-                        )?;
-                    }
-                    if !end.battle_settings_locked {
-                        self.setup.settings.field_life_flag = -1;
-                        emit(host, out, E::ClearInitiatingPlacementLifeFlag)?;
-                    }
-                }
-                emit(host, out, E::SetGameModeTag(3))?;
+                // CGame Step0 route4 already ran the Radi+32C life-flag tail
+                // and stored tag 3 in its own Run (USA3852DC..385350).
                 emit(
                     host,
                     out,

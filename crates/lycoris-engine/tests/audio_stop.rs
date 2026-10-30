@@ -1,29 +1,49 @@
 use lycoris_engine::message::talk::slot;
 use lycoris_engine::world::audio::{
     AudioRequestKind, MAP_CHANGE_FADE_FRAMES, ScriptIdentity, VoiceChannelState,
-    map_change_stop_type_se, map_swap_stop_type_se, play_se_packed, stop_se_key, stop_type_se,
+    map_change_stop_type_se, map_swap_stop_type_se, play_se_packed, stop_se_character_word,
+    stop_se_key, stop_type_se,
 };
 use std::io;
 
+/// USA Command76 2D8D98..2D8E58: class-3 modes 1 and 2 always narrow to the
+/// resolved character; modes 0 and 3 keep the class mask.
 #[test]
-fn class_three_matches_a_concrete_character_and_widens_to_the_class_otherwise() -> io::Result<()> {
-    let (key, mask) = stop_se_key(0x30, 0x0100_0000, 0x0002_0101, ScriptIdentity::default());
-    assert_eq!(mask, 0x7fff_ff00);
-    assert_eq!(key & 0x7000_0000, 0x3000_0000);
-    assert_eq!((key >> 8) & 0xf_ffff, (2 << 13) | 0x0101);
-
-    let (key, mask) = stop_se_key(0x30, 0x0100_0000, 0x26ac, ScriptIdentity::default());
-    assert_eq!(mask, 0x7000_0000);
-    assert_eq!(key, 0x3000_0000);
-
+fn class_three_modes_one_and_two_always_narrow_to_one_character() -> io::Result<()> {
     assert_eq!(
-        stop_se_key(0x30, 0x0100_0000, 0, ScriptIdentity::default()).1,
-        0x7000_0000
+        stop_se_character_word(0x30, 0x0100_0000, 0x0002_0101, (5, 0)),
+        Some((0x0101, 2))
     );
-    // Mode 2 reads two `SCR_DATA` halfwords this decode is not handed.
     assert_eq!(
-        stop_se_key(0x30, 0x0200_0000, 0, ScriptIdentity::default()).1,
-        0x7000_0000
+        stop_se_character_word(0x30, 0x0200_0000, 0x0002_0101, (5, 1)),
+        Some((5, 1))
+    );
+    assert_eq!(stop_se_character_word(0x30, 0, 0x0002_0101, (5, 1)), None);
+    let resolved = ScriptIdentity {
+        stop_character: Some((0x0101, 2)),
+        ..ScriptIdentity::default()
+    };
+    let (key, mask) = stop_se_key(0x30, 0x0100_0000, 0x0002_0101, resolved);
+    assert_eq!(mask, 0x7fff_ff00);
+    assert_eq!(key, 0x3000_0000 | (((2 << 13) | 0x0101) << 8));
+
+    // A resolved number 0 still narrows, to character (0, 0).
+    let zero = ScriptIdentity {
+        stop_character: Some((0, 0)),
+        ..ScriptIdentity::default()
+    };
+    assert_eq!(
+        stop_se_key(0x30, 0x0200_0000, 0, zero),
+        (0x3000_0000, 0x7fff_ff00)
+    );
+    assert_eq!(
+        stop_se_key(0x30, 0, 0, ScriptIdentity::default()),
+        (0x3000_0000, 0x7000_0000)
+    );
+    // Class 1 mode 1 reloads its key from word1 (2D8D40): word0's byte goes.
+    assert_eq!(
+        stop_se_key(0x11, 0x0142_0000, 0x0003_0004, ScriptIdentity::default()),
+        (0x1000_0000 | (0x0003_0004 << 8), 0x7fff_ffff)
     );
     Ok(())
 }

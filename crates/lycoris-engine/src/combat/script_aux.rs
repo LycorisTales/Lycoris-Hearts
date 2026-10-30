@@ -33,11 +33,12 @@ pub enum ObjectName {
 pub struct ScaleCommand {
     pub subject: CharacterReference,
     pub name: ObjectName,
-    pub source: Option<CharacterReference>,
+    pub source: CharacterReference,
 }
 impl ScaleCommand {
     /// D1's inline name points into the current operand cursor. It does not
     /// advance that cursor: a present scale source reads the same first word.
+    /// Without bit 3 the source is the slot default pair (USA2DC7FC..2DC808).
     pub fn decode(command: &DecodedCommand, defaults: (u16, u16)) -> io::Result<Self> {
         let mut cursor = 0;
         let subject = reference(command, &mut cursor, 1, defaults)?;
@@ -57,9 +58,9 @@ impl ScaleCommand {
             _ => ObjectName::Root,
         };
         let source = if command.argument & 8 != 0 {
-            Some(CharacterReference::from_word(command.word(cursor)?))
+            CharacterReference::from_word(command.word(cursor)?)
         } else {
-            None
+            CharacterReference::from_defaults(defaults)
         };
         Ok(Self {
             subject,
@@ -330,10 +331,15 @@ mod tests {
         assert_eq!(parsed.name, ObjectName::Inline(b"Bip".to_vec()));
         assert_eq!(
             parsed.source,
-            Some(CharacterReference {
+            CharacterReference {
                 character: 0x6942,
                 instance: 0x70
-            })
+            }
+        );
+        // Bit 3 clear: the slot default is the scale source, not 1.0.
+        assert_eq!(
+            ScaleCommand::decode(&command(0xd1, 0, &[]), (5, 2))?.source,
+            CharacterReference::from_defaults((5, 2))
         );
         assert!(
             ScaleCommand::decode(&command(0xd1, 2, &[u32::from_le_bytes(*b"BipX")]), (1, 0))

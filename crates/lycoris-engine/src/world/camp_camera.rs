@@ -56,6 +56,8 @@ impl CampCameraSnapshot {
     pub fn retained_bytes(&self) -> usize {
         self.saved.system.retained_bytes()
             + self.saved.cuts.capacity() * std::mem::size_of::<CameraCut>()
+            + self.saved.scene_nodes.capacity()
+                * std::mem::size_of::<super::camera::SceneNodeState>()
     }
 }
 

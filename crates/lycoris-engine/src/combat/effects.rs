@@ -167,7 +167,7 @@ mod tests {
                     runtime: [0; 2],
                 },
                 crate::world::special_effects::SpecialEffectElement {
-                    id: 0x4018,
+                    id: 0x5014,
                     value: 10,
                     runtime: [0; 2],
                 },
@@ -182,7 +182,7 @@ mod tests {
         );
         assert_eq!(
             manager.attack_effects(s.identity, 16).unwrap(),
-            [(6, 1.0f32.to_bits()), (0x1018, 10)]
+            [(6, 1.0f32.to_bits()), (0x14, 10)]
         );
         assert!(manager.attack_effects(s.identity, 1).is_err());
     }
@@ -413,7 +413,7 @@ mod tests {
         let mut manager = EffectManager::default();
         let mut random = EngineRandom::from_seed(31);
         manager
-            .execute_equipment(request(0x4018, 11, &first), &first, frame(0.0), &mut random)
+            .execute_equipment(request(0x5001, 11, &first), &first, frame(0.0), &mut random)
             .unwrap();
         let applied = manager
             .execute(
@@ -431,7 +431,7 @@ mod tests {
         );
         assert_eq!(
             manager.attack_effects(second.identity, 16).unwrap(),
-            [(0x1018, 11)]
+            [(0x0001, 11)]
         );
         assert!(applied.commands.iter().any(|command| matches!(command,
             EffectCommand::BonusDelta { actor, stat: BonusStat::Attack, amount: 39 }
@@ -458,11 +458,11 @@ mod tests {
         let mut manager = EffectManager::default();
         let mut random = EngineRandom::from_seed(32);
         manager
-            .execute_equipment(request(0x4018, 11, &first), &first, frame(0.0), &mut random)
+            .execute_equipment(request(0x5001, 11, &first), &first, frame(0.0), &mut random)
             .unwrap();
         manager
             .execute_equipment(
-                request(0x4018, 22, &second),
+                request(0x5001, 22, &second),
                 &second,
                 frame(0.0),
                 &mut random,
@@ -471,17 +471,17 @@ mod tests {
         assert_eq!(manager.owners.len(), 2);
         assert_eq!(
             manager.attack_effects(first.identity, 16).unwrap(),
-            [(0x1018, 11)]
+            [(0x0001, 11)]
         );
         assert_eq!(
             manager.attack_effects(second.identity, 16).unwrap(),
-            [(0x1018, 22)]
+            [(0x0001, 22)]
         );
         let mut replacement = first;
         replacement.identity.actor.generation += 1;
         manager
             .execute_equipment(
-                request(0x5018, 33, &replacement),
+                request(0x5002, 33, &replacement),
                 &replacement,
                 frame(0.0),
                 &mut random,
@@ -500,8 +500,8 @@ mod tests {
                 .instance,
             7
         );
-        assert!(manager.contains(replacement.identity, 0x5018, 0xffff));
-        assert!(!manager.contains(second.identity, 0x5018, 0xffff));
+        assert!(manager.contains(replacement.identity, 0x5002, 0xffff));
+        assert!(!manager.contains(second.identity, 0x5002, 0xffff));
     }
 
     #[test]
@@ -557,7 +557,7 @@ mod tests {
         let mut manager = EffectManager::default();
         let mut random = EngineRandom::from_seed(33);
         manager
-            .execute_equipment(request(0x4018, 11, &first), &first, frame(0.0), &mut random)
+            .execute_equipment(request(0x5001, 11, &first), &first, frame(0.0), &mut random)
             .unwrap();
         let output = manager
             .execute_forced_ailment(&second, 6, -2.0, frame(0.0))
@@ -958,6 +958,11 @@ pub enum EffectCommand {
         flag: u32,
         delta: i32,
     },
+    /// MoveSpeedUp Init2E84B0..2E8508 / Finish2E8600..2E8654: literal
+    /// character1 adds `delta` to cfg+4E0, reading a stored 0 as 0x78.
+    HeroSpeedSetting {
+        delta: i32,
+    },
     PersonForm {
         target: EffectActor,
         form: u32,
@@ -1037,8 +1042,20 @@ pub enum EffectRuntime {
         end: f32,
         hooked: bool,
     },
+    /// USA2E2720 builds MoveSpeedDown on LifeSpanForBattle (vt 156710 keeps
+    /// Run2E50D0); its ctor zeroes +18, so InitEffect2E51F0 takes the plain
+    /// value. BtlStart2E7330/Finish2E7380 add/subtract one at rev +28.
+    MoveSpeedDown {
+        end: f32,
+        hooked: bool,
+    },
     LifeSpan {
         end: f32,
+    },
+    /// USA2E2830 Defence0 (vt 1566F0, Base Run never expires). +18 records
+    /// that Init2E71A0 found LifeData and subtracted 9990 from Def bonus +1A.
+    Defence0 {
+        applied: bool,
     },
     Ailment {
         ailment: u8,
@@ -1191,6 +1208,41 @@ pub fn lifespan_end(value: u32, packed: bool, frame: EffectFrame) -> f32 {
     }
 }
 
+/// A retained LifeSpan +18 keeps its absolute battle-clock value: field
+/// ownership never reruns InitEffect2E5170 and BtlStart does not touch it.
+/// A finite end is at least 0.1 past a nonnegative clock, so 0 encodes FLT_MAX.
+fn retained_end_word(end: f32) -> u32 {
+    if end == PERMANENT { 0 } else { end.to_bits() }
+}
+
+fn retained_end(word: u32) -> f32 {
+    if word == 0 {
+        PERMANENT
+    } else {
+        f32::from_bits(word)
+    }
+}
+
+/// QueerState BtlStart2E9A50 duration table 372FA0, indexed by q.
+fn ailment_duration(ailment: u8) -> f32 {
+    match ailment {
+        1 | 4 | 9 => 900.0,
+        2 | 7 => 1200.0,
+        3 | 5 | 8 => 1800.0,
+        _ => PERMANENT,
+    }
+}
+
+/// QueerState BtlStart2E9B48..2E9B8C: +24 is 90 (q3), 60 (q7), else -1.0;
+/// Run2E9E00 struggles only when it is positive.
+fn ailment_threshold(ailment: u8) -> f32 {
+    match ailment {
+        3 => 90.0,
+        7 => 60.0,
+        _ => PERMANENT,
+    }
+}
+
 fn daylight(clock: i32) -> bool {
     (0x13c680..0x3b5380).contains(&((clock as u32) % 0x4f1a00))
 }
@@ -1250,7 +1302,9 @@ fn admitted(id: u32, frame: EffectFrame) -> bool {
         0x58 => matches!(group, 2 | 11 | 13),
         0x20 | 0x1c => matches!(group, 0 | 2 | 12),
         0x1f | 0x1a => matches!(group, 0 | 2 | 11 | 12),
-        0x38 => group == 9 && frame.in_battle,
+        // Case2E1D30 tests only group9. Outside battle Init2E5170 stores
+        // FLT_MAX and Run2E86F0 finishes it on the first Run.
+        0x38 => group == 9,
         0x39 => matches!(group, 2 | 11 | 13),
         0x3d => group == 11 || (group == 9 && frame.in_battle),
         0x4c => matches!(group, 2 | 12 | 13 | 14),
@@ -1429,12 +1483,7 @@ fn runtime_for(
             if !rate.is_finite() {
                 return Err(invalid("ailment source rate is not finite"));
             }
-            let duration = match effect {
-                1 | 4 | 9 => 900.0,
-                2 | 7 => 1200.0,
-                3 | 5 | 8 => 1800.0,
-                _ => PERMANENT,
-            };
+            let duration = ailment_duration(effect as u8);
             let end = if (-2.5 < rate && rate < -1.5) || duration == PERMANENT {
                 PERMANENT
             } else {
@@ -1444,11 +1493,7 @@ fn runtime_for(
                 ailment: effect as u8,
                 end,
                 struggle: 0.0,
-                threshold: match effect {
-                    3 => 90.0,
-                    7 => 60.0,
-                    _ => PERMANENT,
-                },
+                threshold: ailment_threshold(effect as u8),
                 active: frame.in_battle,
                 myopia_penalty: effect == 8,
             }
@@ -1484,6 +1529,13 @@ fn runtime_for(
         0x3d => EffectRuntime::LifeSpan {
             end: lifespan_end(value, id >> 12 == 11, frame),
         },
+        // InitEffect2E72D0 calls LifeSpanForBattle::InitEffect2E5170 first.
+        0x54 => EffectRuntime::MoveSpeedDown {
+            end: lifespan_end(value, false, frame),
+            hooked: false,
+        },
+        // Ctor2E28D0 zeroes the +18 applied byte; Init decides it.
+        0x59 => EffectRuntime::Defence0 { applied: false },
         0x78 => EffectRuntime::WalkingHp {
             // Inline native constructor2E3668..366C zeroes both counters.
             previous: 0.0,
@@ -1497,7 +1549,6 @@ fn runtime_for(
         | 0x3b..=0x3c
         | 0x3e..=0x45
         | 0x49..=0x4e
-        | 0x54
         | 0x5e
         | 0x62..=0x6b
         | 0x6d..=0x70
@@ -1673,9 +1724,13 @@ impl EffectManager {
         self.set_revision_reference(identity, reference, revisions);
         revisions
     }
-    /// Equipment categories3..7 are retained attack markers. The gameplay
-    /// dispatcher rejects creating them, while the equipment owner installs
-    /// them directly before BtlStart (USA2DFCA0 consumes groups4/5).
+    /// An equipped item's effect. SetItemEquipmentSpecialEffect (USA2DFA70),
+    /// SetEquipedItemByIndex (296C54) and DisplaySpEffect (31A2EC) pass the
+    /// item's raw +6 id to ExecuteSpecialEffect_Main like any other request:
+    /// its category gate (372F60) returns -1 for groups 3/4/6/7, and only the
+    /// type cases that admit group 5 create the CSingleElement attack markers
+    /// GetSpecialEffectNumForAttack (2DFCA0) reads. No other code creates an
+    /// element.
     pub fn execute_equipment(
         &mut self,
         request: EffectRequest,
@@ -1683,24 +1738,7 @@ impl EffectManager {
         frame: EffectFrame,
         random: &mut EngineRandom,
     ) -> io::Result<EffectOutput> {
-        if matches!(request.id >> 12, 3..=7) {
-            self.set_revision_reference(target.identity, target.revision_owner, target.revisions);
-            if request.id & 0xfff > 0x82 {
-                return Err(invalid("equipment SE type is outside the retail switch"));
-            }
-            let mut output = EffectOutput::new(request.result_flags);
-            self.install(
-                target,
-                request.id,
-                request.value,
-                EffectRuntime::Marker,
-                frame,
-                &mut output,
-            );
-            Ok(output)
-        } else {
-            self.execute(request, target, None, frame, random)
-        }
+        self.execute(request, target, None, frame, random)
     }
     /// Param.SetQueerState's forced, negative-rate path makes no RNG call.
     /// This entry permits direct parameter users to preserve that fact.
@@ -1868,17 +1906,24 @@ impl EffectManager {
                 amount,
                 end,
                 hooked,
-            } if frame.in_battle => {
-                let revisions = self.hook_revision(index, effect, *amount as u16 as u32, true);
-                *hooked = true;
-                output.push_owner(
-                    identity,
-                    EffectCommand::Revisions {
-                        actor: identity.actor,
-                        revisions,
-                    },
-                );
+            } => {
+                // Init2E84B0..2E8508 runs in every frame: the LHU amount is
+                // added for GetCharaNumberAndID(param) number 1 only.
+                if *amount != 0 && subject.identity.character == 1 {
+                    output.push(EffectCommand::HeroSpeedSetting {
+                        delta: i32::from(*amount as u16),
+                    });
+                }
                 if frame.in_battle {
+                    let revisions = self.hook_revision(index, effect, *amount as u16 as u32, true);
+                    *hooked = true;
+                    output.push_owner(
+                        identity,
+                        EffectCommand::Revisions {
+                            actor: identity.actor,
+                            revisions,
+                        },
+                    );
                     output.push_owner(
                         identity,
                         EffectCommand::BuffStarted {
@@ -1889,6 +1934,19 @@ impl EffectManager {
                     );
                 }
             }
+            // 2E45D8 calls BtlStart only under config220. LifeSpanForBattle
+            // has no up-window, so no buff icon starts.
+            EffectRuntime::MoveSpeedDown { hooked, .. } if frame.in_battle => {
+                let revisions = self.hook_revision(index, effect, value, true);
+                *hooked = true;
+                output.push_owner(
+                    identity,
+                    EffectCommand::Revisions {
+                        actor: identity.actor,
+                        revisions,
+                    },
+                );
+            }
             EffectRuntime::LifeSpan { end } if frame.in_battle => output.push_owner(
                 identity,
                 EffectCommand::BuffStarted {
@@ -1897,10 +1955,24 @@ impl EffectManager {
                     end_time: *end,
                 },
             ),
+            EffectRuntime::Defence0 { applied } => {
+                // Init2E71A0: GetLifeData(param) non-NULL subtracts 0x2706
+                // from Def bonus +1A, Recalcs that request and sets +18 = 1.
+                if subject.life_data_available {
+                    add_bonus(output, actor, BonusStat::Defence, -9990);
+                    *applied = true;
+                }
+                // Tail2E45D8: BtlStart2E7180 only Recalcs the retained owner.
+                if frame.in_battle {
+                    output.push_owner(
+                        identity,
+                        EffectCommand::Recalculate {
+                            actor: identity.actor,
+                        },
+                    );
+                }
+            }
             _ => {}
-        }
-        if effect == 0x59 {
-            output.push(EffectCommand::Recalculate { actor });
         }
         self.owners[index].elements.push(EffectElement {
             serial: self.next_serial,
@@ -1960,16 +2032,36 @@ impl EffectManager {
                     )));
                 }
             }
-            EffectRuntime::MoveSpeedUp {
-                amount,
-                hooked: true,
-                ..
-            } => {
-                let revisions = self.hook_revision(owner, effect, amount as u16 as u32, false);
+            EffectRuntime::MoveSpeedUp { amount, hooked, .. } => {
+                if hooked {
+                    let revisions = self.hook_revision(owner, effect, amount as u16 as u32, false);
+                    callback.push(EffectCommand::Revisions { actor, revisions });
+                }
+                // Finish2E8600..2E8654 is unconditional: GetCharaNumberAndID
+                // (NULL) is the retained owner, and -(LHU amount) is added.
+                if amount != 0 && identity.character == 1 {
+                    callback.push(EffectCommand::HeroSpeedSetting {
+                        delta: -i32::from(amount as u16),
+                    });
+                }
+            }
+            // FinishEffect2E7380: rev +28 -= 1.
+            EffectRuntime::MoveSpeedDown { hooked: true, .. } => {
+                let revisions = self.hook_revision(owner, effect, element.value, false);
                 callback.push(EffectCommand::Revisions { actor, revisions });
+            }
+            // Finish2E7200: the +18 byte gates GetLifeData(NULL) +1A += 0x2706.
+            EffectRuntime::Defence0 { applied: true } => {
+                callback.push(EffectCommand::BonusDelta {
+                    actor,
+                    stat: BonusStat::Defence,
+                    amount: 9990,
+                });
             }
             _ => {}
         }
+        // Defence0 Finish2E7244 zeroes +C before Recalc, so the recalculation
+        // no longer sees this already-removed element.
         if effect == 0x59 {
             callback.push(EffectCommand::Recalculate { actor });
         }
@@ -2098,8 +2190,10 @@ impl EffectManager {
                 .iter()
                 .map(|element| {
                     let runtime = match &element.runtime {
-                        EffectRuntime::ParamUp { amount, .. }
-                        | EffectRuntime::AllParamUp { amount } => [*amount as u32, 0],
+                        EffectRuntime::ParamUp { amount, end, .. } => {
+                            [*amount as u32, retained_end_word(*end)]
+                        }
+                        EffectRuntime::AllParamUp { amount } => [*amount as u32, 0],
                         EffectRuntime::TimeWindow { amount, active } => {
                             [*amount as u32, u32::from(*active)]
                         }
@@ -2132,7 +2226,10 @@ impl EffectManager {
                             0x6b => [*amount, 0xff],
                             _ => [*amount, 0],
                         },
-                        EffectRuntime::MoveSpeedUp { amount, .. } => [*amount as u16 as u32, 0],
+                        EffectRuntime::MoveSpeedUp { amount, end, .. } => {
+                            [*amount as u16 as u32, retained_end_word(*end)]
+                        }
+                        EffectRuntime::Defence0 { applied } => [u32::from(*applied), 0],
                         _ => [0, 0],
                     };
                     crate::world::special_effects::SpecialEffectElement {
@@ -2177,7 +2274,9 @@ impl EffectManager {
     }
 
     /// Execute one retail parameter. `owner` is the first creator with native
-    /// id <2000, resolved by the character/action owner before this call.
+    /// id <2000, resolved by the character/action owner before this call,
+    /// except for ailments and 0x5A, whose cases read GetExecBtlChr2E0100 and
+    /// therefore receive the actual executor.
     pub fn execute(
         &mut self,
         request: EffectRequest,
@@ -2277,15 +2376,36 @@ impl EffectManager {
                 }
                 return Ok(output);
             }
-            0x16 | 0x17 | 0x5a | 0x5c => {
+            0x5a => {
+                // 2E2900..2E2938: GetExecBtlChr (SieveByNumberID, no +A8
+                // owner climb; callers pass the executor) and GetTgetBtlChr;
+                // either NULL returns -1 before any heal.
+                let Some(executor) = owner else {
+                    output.disposition = EffectDisposition::RejectedNative;
+                    return Ok(output);
+                };
+                // 2E2940..2E2958: exec Param vt+124 below zero skips SetCure
+                // and reaches the tail; there is no 0x10 heal bit.
+                let amount = executor.last_attack_damage;
+                if amount < 0 {
+                    return Ok(output);
+                }
+                output.push(EffectCommand::CureHp {
+                    actor: target.identity.actor,
+                    amount,
+                });
+                // 2E2978..2E29A4: a nonzero SetCure result sets byte0 bit1.
+                if target.hp > 0 && target.hp < target.hp_max && amount != 0 {
+                    output.result_flags[0] |= 1;
+                }
+                return Ok(output);
+            }
+            0x16 | 0x17 | 0x5c => {
                 let amount = match effect {
                     0x17 | 0x5c => request.value.wrapping_mul(target.hp_max as u32) / 100,
-                    0x5a => owner.map_or(0, |owner| owner.last_attack_damage as u32),
                     _ => request.value,
                 } as i32;
-                if matches!(effect, 0x16 | 0x17 | 0x5c) {
-                    output.result_flags[0] |= 0x10;
-                }
+                output.result_flags[0] |= 0x10;
                 output.push(EffectCommand::CureHp {
                     actor: target.identity.actor,
                     amount,
@@ -2312,9 +2432,14 @@ impl EffectManager {
                 return Ok(output);
             }
             0x53 => {
-                if random.draw_modulo(100) < request.value
-                    && let Some(executor) = request.executor
-                {
+                // 2E26A8..2E26E0: a NULL GetExecBtlChr or GetTgetBtlChr
+                // returns -1 before Random(100) at 2E26E8. The target here is
+                // already a resolved battle subject.
+                let Some(executor) = request.executor else {
+                    output.disposition = EffectDisposition::RejectedNative;
+                    return Ok(output);
+                };
+                if random.draw_modulo(100) < request.value {
                     output.push(EffectCommand::SuckStart {
                         executor: executor.actor,
                         target: target.identity.actor,
@@ -2360,11 +2485,19 @@ impl EffectManager {
             }
             _ => {}
         }
+        // Cases2E14B8/2E1DF4/2E2028/2E2848 test action vt+9C IsFormationMember2
+        // and jump to tail2E43E8 with s1 still zero (2E03AC). These groups are
+        // 0/9/B, so the tail still replace-aborts the type in 0/1/9/B before
+        // returning 0 (2E45F0) without a new element or result bit 2.
         if target.formation_member2
             && ((param_stat(effect).is_some() && matches!(group, 0 | 11))
                 || (effect == 0x39 && group == 11)
-                || (effect == 0x3d && matches!(group, 9 | 11)))
+                || (effect == 0x3d && matches!(group, 9 | 11))
+                || (effect == 0x59 && group == 11))
         {
+            for category in [0, 0x1000, 0x9000, 0xb000] {
+                self.append_abort(target, category | effect, &mut output);
+            }
             return Ok(output);
         }
         // Construct/validate the runtime before aborting an existing effect.
@@ -2388,10 +2521,16 @@ impl EffectManager {
             });
         }
         if effect == 0x82 && request.value != 0 {
-            output.push(EffectCommand::PersonForm {
-                target: target.identity,
-                form: request.value,
-            });
+            // 2E3FA0..2E3FC0: value2 transforms to Rachel (2E4200), value1 to
+            // Cornelia (2E4020); only value0 news ForConeria. Every other
+            // value reaches the group2 tail with s1 zero and returns 0.
+            if matches!(request.value, 1 | 2) {
+                output.push(EffectCommand::PersonForm {
+                    target: target.identity,
+                    form: request.value,
+                });
+            }
+            return Ok(output);
         }
         if let Some(flag) = match effect {
             0x77 => Some(0x392),
@@ -2490,7 +2629,7 @@ impl EffectManager {
     ) -> io::Result<Vec<EffectElement>> {
         let mut imported = Vec::new();
         for element in field.elements.iter().filter(|element| element.id != 0) {
-            if !admitted(element.id, frame) && !matches!(element.id >> 12, 3..=7) {
+            if !admitted(element.id, frame) {
                 return Err(invalid(
                     "field effect has no owned retail battle representation",
                 ));
@@ -2500,9 +2639,10 @@ impl EffectManager {
             match &mut runtime {
                 EffectRuntime::ParamUp { amount, end, .. } => {
                     *amount = element.runtime[0] as i32;
-                    *end = PERMANENT;
+                    *end = retained_end(element.runtime[1]);
                 }
-                EffectRuntime::MoveSpeedUp { end, .. } => *end = PERMANENT,
+                EffectRuntime::MoveSpeedUp { end, .. } => *end = retained_end(element.runtime[1]),
+                EffectRuntime::Defence0 { applied } => *applied = element.runtime[0] != 0,
                 EffectRuntime::TimeWindow { amount, active } => {
                     *amount = element.runtime[0] as i32;
                     *active = element.runtime[1] != 0;
@@ -2600,7 +2740,11 @@ impl EffectManager {
         let identity = self.owners[index].identity;
         let mut elements = std::mem::take(&mut self.owners[index].elements);
         for element in &mut elements {
-            let effect = element.id & 0xfff;
+            let id = element.id;
+            let effect = id & 0xfff;
+            // WithBtlUpWindow::BtlStart2E50B0 calls CheckMakeUpWindow(1), which
+            // acts only for groups B/D (2E4E8C..2E4EA0) and a live GetBtlChr.
+            let window = frame.in_battle && matches!(id >> 12, 11 | 13);
             match &mut element.runtime {
                 EffectRuntime::Revision { amount, hooked } => {
                     self.hook_revision(index, effect, *amount, true);
@@ -2612,8 +2756,48 @@ impl EffectManager {
                         );
                     }
                 }
-                EffectRuntime::MoveSpeedUp { amount, hooked, .. } => {
+                // ParamUp's vt+14 is 2E50B0 itself; 0x3D is a bare WithBtlUpWindow.
+                EffectRuntime::ParamUp { end, .. } | EffectRuntime::LifeSpan { end } => {
+                    if window {
+                        output.push_owner(
+                            identity,
+                            EffectCommand::BuffStarted {
+                                actor: identity.actor,
+                                id,
+                                end_time: *end,
+                            },
+                        );
+                    }
+                }
+                // BtlStart2E8530 calls 2E50B0 before its additive revision.
+                EffectRuntime::MoveSpeedUp {
+                    amount,
+                    end,
+                    hooked,
+                } => {
+                    if window {
+                        output.push_owner(
+                            identity,
+                            EffectCommand::BuffStarted {
+                                actor: identity.actor,
+                                id,
+                                end_time: *end,
+                            },
+                        );
+                    }
                     self.hook_revision(index, effect, *amount as u16 as u32, true);
+                    *hooked = true;
+                }
+                // BtlStart2E7180 only Recalcs the retained owner.
+                EffectRuntime::Defence0 { .. } => output.push_owner(
+                    identity,
+                    EffectCommand::Recalculate {
+                        actor: identity.actor,
+                    },
+                ),
+                // BtlStart2E7330 likewise adds without an already-hooked guard.
+                EffectRuntime::MoveSpeedDown { hooked, .. } => {
+                    self.hook_revision(index, effect, element.value, true);
                     *hooked = true;
                 }
                 // These are genuine BtlStart callbacks, distinct from raw
@@ -2622,8 +2806,24 @@ impl EffectManager {
                 EffectRuntime::AutoCureHp { next, .. }
                 | EffectRuntime::AutoCureHp2 { next, .. } => *next = -1.0,
                 EffectRuntime::Ailment {
-                    ailment, active, ..
+                    ailment,
+                    end,
+                    threshold,
+                    active,
+                    ..
                 } => {
+                    // BtlStart2E9A6C..2E9B44 re-arms +1C = table372FA0[q] +
+                    // clock on every attachment unless it is FLT_MAX, then
+                    // rewrites threshold +24. Struggle +20 is not touched.
+                    if *end != PERMANENT {
+                        let duration = ailment_duration(*ailment);
+                        *end = if duration == PERMANENT {
+                            PERMANENT
+                        } else {
+                            frame.battle_clock + duration
+                        };
+                    }
+                    *threshold = ailment_threshold(*ailment);
                     *active = frame.in_battle;
                     output.push_owner(
                         identity,
@@ -2756,8 +2956,10 @@ impl EffectManager {
         let mut finished = false;
         let mut cure_all = false;
         match &mut element.runtime {
+            // MoveSpeedDown's vt+1C is LifeSpanForBattle::Run2E50D0 itself.
             EffectRuntime::ParamUp { end, .. }
             | EffectRuntime::MoveSpeedUp { end, .. }
+            | EffectRuntime::MoveSpeedDown { end, .. }
             | EffectRuntime::LifeSpan { end } => {
                 finished = frame.in_battle && *end != PERMANENT && *end <= frame.battle_clock;
                 // WithBtlUpWindow calls LifeSpan first and returns immediately
@@ -3144,6 +3346,15 @@ impl EffectManager {
                         fold(11);
                         fold(previous.to_bits());
                         fold(accumulated.to_bits());
+                    }
+                    EffectRuntime::MoveSpeedDown { end, hooked } => {
+                        fold(12);
+                        fold(end.to_bits());
+                        fold(u32::from(*hooked));
+                    }
+                    EffectRuntime::Defence0 { applied } => {
+                        fold(13);
+                        fold(u32::from(*applied));
                     }
                 }
             }

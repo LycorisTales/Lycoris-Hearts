@@ -8,6 +8,10 @@ fn request() -> TalkRmfRequest {
             variant: 0,
         },
         explicit_character: false,
+        speaker_default: SpeakerEntry {
+            character: 1,
+            variant: 0,
+        },
         packet: 1,
         raise_obi: false,
         argument5: false,
@@ -31,6 +35,29 @@ fn speakers_initialised(state: &TalkState) -> usize {
         .iter()
         .filter(|event| matches!(event, MessageEvent::RmfSpeakerInitialised { .. }))
         .count()
+}
+
+/// USA Command89 hands RmfStart the script's own SCR_DATA+0x10/+0x12
+/// (`0x002D997C`, `0x002D9984`); an explicit word0 character only selects
+/// the attachment. Character-0 speakers take that default (`0x002EC330`).
+#[test]
+fn character_zero_speakers_take_the_script_default() -> io::Result<()> {
+    let mut raw: Vec<u8> = [1u32, 1, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    raw.extend([0x0f, 0x25, 0, 0, 1, 0, 0x30, 0, 0, 0]);
+    let mut explicit = request();
+    explicit.explicit_character = true;
+    explicit.character = SpeakerEntry {
+        character: 7,
+        variant: 0,
+    };
+    let mut state = TalkState::default();
+    state.start_asset(&explicit, MessageAsset::packet_only(Arc::from(raw)), 1, 1)?;
+    assert_eq!(state.speakers, [explicit.speaker_default]);
+    assert_eq!(state.runtime.config.default_character.character, 1);
+    Ok(())
 }
 
 /// `RmfStart` refuses a speaker byte of 11 or more before its speaker loop

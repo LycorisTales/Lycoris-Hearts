@@ -221,6 +221,20 @@ pub fn personal_focus_points(facts: &CampPersonalPresentation) -> io::Result<Opt
     Ok(Some(points))
 }
 
+/// `UpdatPersonalData` 0x403E50..0x403F4C after SetCursorPoints: a focus
+/// (+0x10C) still among the points stays; otherwise the search steps down
+/// from focus - 1 to 0 and takes the first point userdata present, else 2.
+#[must_use]
+pub fn personal_focus_settle(points: &[u8], focus: u8) -> u8 {
+    if points.contains(&focus) {
+        return focus;
+    }
+    (0..focus)
+        .rev()
+        .find(|point| points.contains(point))
+        .unwrap_or(2)
+}
+
 #[must_use]
 pub fn personal_focus_step(
     points: &[u8],
@@ -242,7 +256,15 @@ pub fn personal_focus_step(
         },
         RIGHT => match current {
             1 => remembered_right[0].or_else(|| points.get(2).copied()),
-            2 => remembered_right[1].or_else(|| points.get(6).copied()),
+            // SetCursorPoints 0x404A18..0x404A54: u2's right link is the
+            // first point added after the equipment rows, else the third.
+            2 => remembered_right[1].or_else(|| {
+                points
+                    .iter()
+                    .copied()
+                    .find(|point| *point >= 7)
+                    .or_else(|| points.get(2).copied())
+            }),
             12 => points.contains(&13).then_some(13),
             _ => None,
         },

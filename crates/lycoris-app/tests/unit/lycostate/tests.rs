@@ -104,6 +104,12 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
             save_load_events: Vec::new(),
             title_after_reset: Some(false),
             title_sound_observation: Some([true, false, true].into()),
+            primary_voice_source: Some(lycoris_engine::session::VoiceSourceSwitch {
+                path: Some("jp.iso".into()),
+            }),
+            speaker_angles: Some(
+                lycoris_engine::game_state::DEFAULT_SPEAKER_ANGLES.map(f32::to_bits),
+            ),
             prepare_normal_save: true,
             native_save: Some(lycoris_engine::normal_save_native::NativeSaveRequest {
                 slot: 99,
@@ -142,12 +148,12 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
         launch: LaunchDto {
             dialogue_mode: 2,
             sound_output: 3,
+            speaker_angles: None,
             file: 650,
             script: 1,
             mode: 1,
             seed: 2,
             fast_seed: Some(3),
-            accuracy_preview: false,
             current_character: 1,
             widescreen: true,
             world_clock_start_ticks: 4,

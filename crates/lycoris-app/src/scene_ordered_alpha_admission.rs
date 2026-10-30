@@ -16,8 +16,14 @@ use std::{
 mod mask_check;
 
 const BUDGET: Duration = Duration::from_secs(5);
+// One bit per stored-sample count; each bit equals its count.
 const MODE_1: u8 = 1;
-const MODE_4: u8 = 2;
+const MODE_2: u8 = 2;
+const MODE_4: u8 = 4;
+const MODE_8: u8 = 8;
+const SAMPLE_COUNTS: [u32; 4] = [1, 2, 4, 8];
+/// Startup self-test order: the shipped counts before the optional ones.
+const QUALIFICATION_ORDER: [u32; 4] = [1, 4, 2, 8];
 const ARENA_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The handles and qualification travel together. An owned scene constructor
@@ -55,7 +61,9 @@ impl Owner {
 fn mode(samples: u32) -> u8 {
     match samples {
         1 => MODE_1,
+        2 => MODE_2,
         4 => MODE_4,
+        8 => MODE_8,
         _ => 0,
     }
 }
@@ -133,44 +141,64 @@ pub(crate) fn qualify(
             .modes()
             .and_then(|modes| {
                 let deadline = started + BUDGET;
-                let (send, receive) = mpsc::sync_channel(1);
+                let (send, receive) = mpsc::sync_channel(QUALIFICATION_ORDER.len());
                 let device = device.clone();
                 let queue = queue.clone();
                 std::thread::Builder::new()
                     .name("lycoris-alpha-qualification".into())
                     .spawn(move || {
-                        let result = scoped_attempt(&device, || {
-                            for samples in [1, 4] {
-                                if modes & mode(samples) != 0 {
-                                    mask_check::run(&device, &queue, samples, deadline)?;
-                                }
+                        // Each count qualifies on its own, the shipped 1x and
+                        // 4x first, so a failing or slow 2x/8x check cannot
+                        // take the default picture off ordered Alpha.
+                        for samples in QUALIFICATION_ORDER {
+                            if modes & mode(samples) == 0 {
+                                continue;
                             }
-                            Ok(modes)
-                        });
-                        // Only the caller constructs a receipt. A late worker cannot
-                        // mutate it or enable a path after the startup deadline.
-                        let _ = send.send(result);
+                            let result = scoped_attempt(&device, || {
+                                mask_check::run(&device, &queue, samples, deadline)
+                            })
+                            .map(|()| mode(samples));
+                            // Only the caller constructs a receipt. A late worker
+                            // cannot mutate it or enable a path after the deadline.
+                            if send.send(result).is_err() {
+                                return;
+                            }
+                        }
                     })
                     .map_err(|error| format!("qualification worker: {error}"))?;
-                let result = receive
-                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    .map_err(|error| format!("qualification deadline/worker: {error}"))?;
-                if Instant::now() >= deadline {
-                    return Err("qualification startup deadline elapsed".into());
+                let mut passed = 0;
+                let mut failures = Vec::new();
+                while let Ok(result) =
+                    receive.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                {
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                    match result {
+                        Ok(bit) => passed |= bit,
+                        Err(error) => failures.push(error),
+                    }
                 }
-                result
+                if passed == 0 {
+                    return Err(failures
+                        .pop()
+                        .unwrap_or_else(|| "qualification startup deadline elapsed".to_owned()));
+                }
+                Ok(passed)
             })
     };
     let info = device.adapter_info();
     let modes = match result {
         Ok(modes) => {
             eprintln!(
-                "ORDEREDALPHA admission=ready backend={:?} adapter={:?} dx12_compiler_policy={:?} samples1={} samples4={} mask_transitions_per_lane=11264 elapsed_ms={:.3}",
+                "ORDEREDALPHA admission=ready backend={:?} adapter={:?} dx12_compiler_policy={:?} samples1={} samples2={} samples4={} samples8={} mask_transitions_per_lane=11264 elapsed_ms={:.3}",
                 info.backend,
                 info.name,
                 compiler_policy,
                 modes & MODE_1 != 0,
+                modes & MODE_2 != 0,
                 modes & MODE_4 != 0,
+                modes & MODE_8 != 0,
                 started.elapsed().as_secs_f64() * 1000.0
             );
             modes
@@ -302,8 +330,8 @@ impl Capabilities {
             return Err("native/effective mask, scene or depth format usage is unsupported".into());
         }
         let mut modes = 0;
-        for samples in [1, 4] {
-            if samples == 4
+        for samples in SAMPLE_COUNTS {
+            if samples > 1
                 && (!self.flags.contains(D::MULTISAMPLED_SHADING)
                     || !self.formats[1].flags.contains(F::MULTISAMPLE_RESOLVE))
             {
@@ -318,7 +346,7 @@ impl Capabilities {
             }
         }
         if modes == 0 {
-            Err("no supported 1x/4x stored-sample mode".into())
+            Err("no supported 1x/2x/4x/8x stored-sample mode".into())
         } else {
             Ok(modes)
         }
@@ -338,7 +366,13 @@ mod tests {
                 wgpu::TextureFormat::Rgba8Unorm,
                 wgpu::TextureFormat::Depth24PlusStencil8,
             ]
-            .map(|format| format.guaranteed_format_features(wgpu::Features::empty())),
+            .map(|format| {
+                // The baseline guarantees 4x only; advertise 2x/8x as a native adapter may.
+                let mut features = format.guaranteed_format_features(wgpu::Features::empty());
+                features.flags |= wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X2
+                    | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X8;
+                features
+            }),
         }
     }
     #[test]
@@ -354,11 +388,27 @@ mod tests {
         }
     }
     #[test]
-    fn sample_shading_is_required_only_for_four_samples() {
+    fn every_sample_count_all_formats_support_is_a_mode() {
         let mut caps = caps();
-        caps.flags
+        assert_eq!(caps.modes().unwrap(), MODE_1 | MODE_2 | MODE_4 | MODE_8);
+        caps.formats[2]
+            .flags
+            .remove(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X8);
+        assert_eq!(caps.modes().unwrap(), MODE_1 | MODE_2 | MODE_4);
+    }
+    #[test]
+    fn sample_shading_and_resolve_are_required_for_every_multisampled_count() {
+        let mut shading = caps();
+        shading
+            .flags
             .remove(wgpu::DownlevelFlags::MULTISAMPLED_SHADING);
-        assert_eq!(caps.modes().unwrap(), MODE_1);
+        let mut resolve = caps();
+        resolve.formats[1]
+            .flags
+            .remove(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE);
+        for caps in [shading, resolve] {
+            assert_eq!(caps.modes().unwrap(), MODE_1);
+        }
     }
     #[test]
     fn created_device_arena_limit_is_enforced() {

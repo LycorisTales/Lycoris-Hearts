@@ -80,6 +80,20 @@ impl DecodedArgs<'_> {
         let word = self.word(index)?;
         Ok((((word & 0xFFFF), (word >> 16) & 0xFF), index + 1))
     }
+
+    /// Command_2d's secondary character keeps `word >> 16` unmasked
+    /// (USA2D1A2C rotate, 2D20B4 option) before GetAbstractionCharacterNumber.
+    fn second_character_id_unmasked(
+        &self,
+        index: usize,
+        bit: u8,
+    ) -> io::Result<((u32, u32), usize)> {
+        if self.argument & bit == 0 {
+            return self.second_character_id(index, bit);
+        }
+        let word = self.word(index)?;
+        Ok((((word & 0xFFFF), word >> 16), index + 1))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,10 +165,47 @@ pub struct WorldView<'a> {
 
     pub armour_type: Option<u8>,
 
-    pub person_action_present: bool,
+    /// `[gpCharaManager+0x54]`: the person records, present once the person
+    /// manager is initialized.
+    pub persons: Option<&'a crate::person::PersonManager>,
+    /// `CRadiApp::ProcessTaskReady(4) == 4`: the battle task is running.
+    pub battle: bool,
 }
 
 impl WorldView<'_> {
+    /// Command20 USA2D4334..2D43EC: outside battle, a person (number below
+    /// 0x131, variant 0) whose record names a schedule list (`+0x7C`) keeps
+    /// its own action set.
+    fn person_schedule_owns_action(&self, number: u32, variant: u32) -> bool {
+        number < 0x131
+            && variant == 0
+            && !self.battle
+            && self
+                .persons
+                .and_then(|persons| persons.get(number as u16))
+                .is_some_and(|person| person.list != 0)
+    }
+
+    /// CCharacterManager::GetEmptyCharaID 280FB0 over the live slots: the
+    /// first variant at or above `initial` that no live `number` holds.
+    fn empty_variant(&self, number: u32, initial: u32) -> u32 {
+        let mut slots = Vec::new();
+        for actor in self.actors {
+            let index = usize::from(actor.index);
+            if slots.len() <= index {
+                slots.resize(
+                    index + 1,
+                    crate::character_lookup::CharacterIdentity::default(),
+                );
+            }
+            slots[index] = crate::character_lookup::CharacterIdentity {
+                number: actor.number,
+                packed: actor.packed,
+            };
+        }
+        crate::character_lookup::empty_variant(&slots, number, initial, 0xFF, Ok).unwrap_or(initial)
+    }
+
     pub fn resolve(&self, number: u32, variant: u32) -> io::Result<(u32, u32)> {
         // Equipment rows are owned results, including native misses (0,0).
         // An absent row is an unresolved/failed lookup, never a raw actor ID.
@@ -205,6 +256,19 @@ impl WorldView<'_> {
         if number == 0 {
             return None;
         }
+        // GetCharacterClass2 USA 280EF0..280EFC: a number of 9900 or more
+        // (signed) goes through the global GetAbstractionCharacterNumber
+        // 2A88F0 again before the search; 2A88F0 maps 9900..9911 only and
+        // leaves every other number as it is.
+        let number = match number as i32 {
+            0x26AC => u32::from(self.current_character),
+            9901..=9911 => self
+                .abstraction
+                .iter()
+                .find(|row| row.code == number)
+                .map_or(number, |row| row.number),
+            _ => number,
+        };
         self.actors
             .iter()
             .find(|actor| actor.number == number && actor.packed & 0xFF == variant & 0xFF)
@@ -323,7 +387,7 @@ pub enum Target {
     EventLeaveManager,
 
     ScriptSlot,
-
+    /// The application bytes at `Radi+offset`; Command20 writes +0x175 bit 0.
     UserConfig,
 }
 
@@ -685,6 +749,18 @@ pub enum Call {
         flags: u32,
     },
 
+    /// The collision-record tail keyed on the handler's hierarchy parent
+    /// (`[[chr+0x5C]+0x208]`) as the attach or detach left it. `attached`:
+    /// Command_26 USA2D3708..2D3760 stashes `+4` into `+8`, clears attribute
+    /// bits 0xDF (`SetCollisionAttribute(0xDF, 0)`, a mask and a value) and
+    /// sets `+0x68` bit 2 when a parent exists and bit 2 is clear;
+    /// otherwise Command_27 USA2D33C0..2D3454 restores `+8` into `+4` and
+    /// clears bit 2 once no parent is left and bit 2 is set.
+    ParentCollisionOverride {
+        actor: ActorRef,
+        attached: bool,
+    },
+
     MovePointBuffer {
         actor: ActorRef,
         request: PointBufferRequest,
@@ -959,6 +1035,9 @@ pub enum Effect {
     /// carries the same typed value here, so a session never loses the part
     /// that is evidence and never silently runs the part that is not.
     Unimplemented(Unimplemented),
+    /// The handler tests the preceding call's result and returns -1 without
+    /// a `SetError` when it failed; nothing after this point runs.
+    ReturnOnFailure,
 }
 
 /// What one actor command does to the world, in the handler's own order.
@@ -995,6 +1074,11 @@ impl WorldMutation {
 
     fn call(&mut self, call: Call) {
         self.effects.push(Effect::Call(call));
+    }
+
+    /// [`Effect::ReturnOnFailure`] after the call just pushed.
+    fn return_on_failure(&mut self) {
+        self.effects.push(Effect::ReturnOnFailure);
     }
 
     fn fall_call(&mut self, actor: ActorRef, request: FallControl) {
@@ -1248,13 +1332,21 @@ fn command_20_inner(args: &DecodedArgs<'_>, view: &WorldView<'_>) -> io::Result<
 
     let existing = view.find(number, variant);
     let mut actor = existing;
+    // `[sp+0x88]`: the resolved variant, replaced by the one created.
+    let mut slot_variant = variant;
     if existing.is_none() || path != 0 {
         let create_variant = if raw_variant >= 200 { 10 } else { variant };
+        // USA2D4188..2D4190: GetEmptyCharaID picks the first free variant
+        // from there; the create, event value 17 and the slot byte all use it.
+        let create_variant = view.empty_variant(number, create_variant);
+        slot_variant = create_variant;
         mutation.call(Call::CreateCharacter {
             number,
             variant: create_variant,
             mask: 0xFF,
         });
+        // USA2D41AC..2D41B8: a null CreateCharacter returns -1 at once.
+        mutation.return_on_failure();
         let created = ActorRef {
             index: existing.map_or(u16::MAX, |actor| actor.index),
             number,
@@ -1298,27 +1390,34 @@ fn command_20_inner(args: &DecodedArgs<'_>, view: &WorldView<'_>) -> io::Result<
 
             attach: false,
         });
+        // USA2D42E0: a failed modelling load returns -1.
+        mutation.return_on_failure();
+        // USA2D42F0..2D4320: the current character's reload sets only
+        // Radi+0x175 bit 0 (DEBUG also clears bit 1; USA leaves it).
         if number == u32::from(view.current_character) {
             mutation.write(
                 Target::UserConfig,
-                0,
-                FieldValue::Bit { bit: 1, set: false },
+                0x175,
+                FieldValue::Bit { bit: 0, set: true },
             );
-            mutation.write(Target::UserConfig, 0, FieldValue::Bit { bit: 0, set: true });
         }
     }
     if flags & 2 != 0 {
         let word = args.word(cursor)?;
         cursor += 1;
 
-        if view.person_action_present {
+        // USA2D4334..2D4418: the schedule-owned person refusal returns -1
+        // with no SetError, before the action and every animation load.
+        if view.person_schedule_owns_action(number, slot_variant) {
             mutation.words_consumed = cursor;
-            return Ok(mutation.fail(112, 10013));
+            return Ok(mutation);
         }
         mutation.call(Call::LoadActionData {
             actor,
             action: (word & 0xFFFF) as u16,
         });
+        // USA2D440C: a failed action load returns -1.
+        mutation.return_on_failure();
     }
     for slot in 0..8u32 {
         if flags & (1 << (slot + 2)) == 0 {
@@ -1331,6 +1430,8 @@ fn command_20_inner(args: &DecodedArgs<'_>, view: &WorldView<'_>) -> io::Result<
             slot: slot as u8,
             set: (word & 0xFFFF) as u16,
         });
+        // USA2D4458: a failed animation load returns -1.
+        mutation.return_on_failure();
     }
     mutation.words_consumed = cursor;
     Ok(mutation)
@@ -1374,13 +1475,19 @@ pub fn hero_loading(state: HeroState, number: u32, selector: u8) -> WorldMutatio
             });
             created
         }
-        Some(actor) if state.reload_model && state.handler => {
-            mutation.call(Call::LoadModelingData {
-                actor,
-                modelling: ModellingSelector::Literal(selector),
-                second: 1,
-                attach: false,
-            });
+        // step1_01 382FD4..383038: Radi+0x175 bit 0 reloads a handled hero
+        // through DetachData_Main(0x20D) and LoadModelingData; a hero with no
+        // handler takes neither this nor the animation arm.
+        Some(actor) if state.reload_model => {
+            if state.handler {
+                mutation.call(Call::DetachData { actor, mode: 0x20D });
+                mutation.call(Call::LoadModelingData {
+                    actor,
+                    modelling: ModellingSelector::Literal(selector),
+                    second: 1,
+                    attach: false,
+                });
+            }
             actor
         }
         Some(actor) => {
@@ -1473,6 +1580,9 @@ pub fn command_22(
     let attached = view.actor(actor).is_some_and(|actor| actor.handler);
     if !attached {
         mutation.call(Call::AttachData { actor, no_render });
+        // USA2D3E84..2D3E90: a failed AttachData returns -1 before
+        // InhibitionCharacter and every flag write.
+        mutation.return_on_failure();
     } else if with_child {
         mutation.call(Call::SetNoRenderFlagWithChild {
             actor,
@@ -1570,7 +1680,9 @@ pub fn command_23(
     };
     mutation.words_consumed = at;
     let (blend, start, end, speed) = decoded.floats();
-    if args.argument >> 6 != 0 {
+    // USA2D3C0C..2D3C10: selector 0 always takes the Ez arm; argument
+    // bits 6-7 are read only for a nonzero selector (2D3C70).
+    if decoded.is_direct() && args.argument >> 6 != 0 {
         let selector = (animation_word >> 24) as u8;
         mutation.call(Call::SubAnimation {
             actor,
@@ -1729,10 +1841,14 @@ pub fn command_26(
     cursor = next;
     mutation.words_consumed = cursor;
 
-    let record = view
-        .actor(child)
-        .is_some_and(|actor| actor.collision_override);
-    if record {
+    // USA2D35E8..2D3660: the collision record `[mgr+0x44]+0x1C0+idx*4`; an
+    // override an earlier attach left is restored before this one.
+    let record = view.actor(child).is_some_and(|actor| actor.collision_class);
+    if record
+        && view
+            .actor(child)
+            .is_some_and(|actor| actor.collision_override)
+    {
         mutation.write(Target::Collision(child), 0x04, FieldValue::U32(0));
         mutation.write(
             Target::Collision(child),
@@ -1748,6 +1864,8 @@ pub fn command_26(
             flags: args.argument >> 5,
         }),
         None => {
+            // With no scene the node is null and CBackGround::AttachParent
+            // returns -1 at once (273988..2739C4), so the call is a no-op.
             if view.background.kind != 0x2000 && view.background.scene {
                 mutation.call(Call::AttachBackgroundParent {
                     child,
@@ -1757,17 +1875,13 @@ pub fn command_26(
             }
         }
     }
-    if record && view.actor(child).is_some_and(|actor| actor.parent_node) {
-        mutation.write(Target::Collision(child), 0x08, FieldValue::U32(0));
-        mutation.call(Call::SetCollisionAttribute {
+    // USA2D3708..2D3760: any attach that leaves a hierarchy parent, bone or
+    // background, first or repeated, gets the 0xDF collision override.
+    if record {
+        mutation.call(Call::ParentCollisionOverride {
             actor: child,
-            attribute: 223,
+            attached: true,
         });
-        mutation.write(
-            Target::Collision(child),
-            0x68,
-            FieldValue::Bit { bit: 2, set: true },
-        );
     }
     Ok(mutation)
 }
@@ -1789,7 +1903,10 @@ pub fn command_27(
     let Some(view_actor) = view.actor(actor) else {
         return Ok(mutation);
     };
-    if view_actor.parent {
+    // USA2D336C..2D33BC: the path follows chr+0x34, the parent character
+    // pointer only a bone attach sets; a background parent takes the
+    // CBackGround arm.
+    if view_actor.parent_node {
         mutation.call(Call::DetachParent {
             actor,
             flags: u32::from((args.argument >> 4) & 1) | (u32::from(args.argument >> 6) << 1),
@@ -1800,13 +1917,13 @@ pub fn command_27(
             flags: u32::from((args.argument >> 4) & 1),
         });
     }
-    if view_actor.parent_node && view_actor.collision_override {
-        mutation.write(Target::Collision(actor), 0x04, FieldValue::U32(0));
-        mutation.write(
-            Target::Collision(actor),
-            0x68,
-            FieldValue::Bit { bit: 2, set: false },
-        );
+    // USA2D3378, 2D33C0..2D3454: an actor that had any hierarchy parent and
+    // has none after the detach gets its stashed collision attribute back.
+    if view_actor.parent && view_actor.collision_class {
+        mutation.call(Call::ParentCollisionOverride {
+            actor,
+            attached: false,
+        });
     }
     Ok(mutation)
 }
@@ -1826,6 +1943,11 @@ pub fn command_28(
         return Ok(mutation.fail(685, CHARACTER_ERROR));
     };
     if !view.actor(actor).is_some_and(|actor| actor.move_class) {
+        return Ok(mutation);
+    }
+    // USA 2D31BC: fewer than three words size AllocBuffer(0), which returns
+    // -1 before Clear (29BA50); no point follows, so nothing changes.
+    if args.operand_count < 3 {
         return Ok(mutation);
     }
     let Some(rest) = args.operands.get(cursor..) else {
@@ -2440,7 +2562,7 @@ fn command_2d_rotate_target(
                 None
             };
             if operation == 1 || operation == 9 {
-                let ((number, variant), next) = args.second_character_id(at, 2)?;
+                let ((number, variant), next) = args.second_character_id_unmasked(at, 2)?;
                 at = next;
                 let character = view.resolve(number, variant)?;
                 Ok((
@@ -2511,6 +2633,23 @@ fn command_2d_rotate_target(
     }
 }
 
+/// The option capture's stored target name: `None` for the null pointer,
+/// otherwise `strncpy(capture+0x90, name, 15)` over the zeroed field
+/// (CCharacterCapture 291180 / 2910DC after Initialize 291A8C).
+fn capture_name(name: NodeName) -> Option<[u8; 16]> {
+    let (NodeName::Inline(bytes) | NodeName::Default(bytes)) = name else {
+        return None;
+    };
+    let mut stored = [0u8; 16];
+    for (out, byte) in stored
+        .iter_mut()
+        .zip(bytes.iter().take(15).take_while(|byte| **byte != 0))
+    {
+        *out = *byte;
+    }
+    Some(stored)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn command_2d_option(
     args: &DecodedArgs<'_>,
@@ -2532,15 +2671,17 @@ fn command_2d_option(
             value: u32::from(mode),
         },
     };
+    // USA2D1F30..2D1F60 (DEBUG 2F06B0/2F06E0): a null Option class returns
+    // 0 first; attribute 3 is set only once the class exists.
+    if !view.actor(actor).is_some_and(|actor| actor.option_class) {
+        mutation.words_consumed = cursor;
+        return Ok(mutation);
+    }
     mutation.call(Call::SetCharacterAttribute {
         actor,
         index: 3,
         value: 1,
     });
-    if !view.actor(actor).is_some_and(|actor| actor.option_class) {
-        mutation.words_consumed = cursor;
-        return Ok(mutation);
-    }
     let pitch_offset = (control & 0x40 != 0).then_some(euler[0]);
     let yaw_offset = (control & 0x80 != 0).then_some(euler[1]);
     if pitch_offset.is_some() {
@@ -2574,21 +2715,27 @@ fn command_2d_option(
                 } else {
                     [0., 0., 0.]
                 },
-                local: (control >> 11) & 1 != 0,
+                // USA2D2108..2D211C, 2D21C4..2D21D8: the flag is bit 11 of the
+                // saved argument byte ([sp+0xC8], 2D162C), so it is always 0.
+                local: (u32::from(args.argument) >> 11) & 1 != 0,
             };
+            let name = capture_name(name);
             let target = if mode == 1 {
-                let ((number, variant), next) =
-                    args.second_character_id(at, 2).map_err(|_| unimplemented)?;
+                let ((number, variant), next) = args
+                    .second_character_id_unmasked(at, 2)
+                    .map_err(|_| unimplemented)?;
                 at = next;
                 let (number, variant) = view.resolve(number, variant).map_err(|_| unimplemented)?;
+                // USA2D2100: the decoded node name reaches SetTargetCharacter.
                 LookTarget::Character {
                     character: (number & 0xFFFF) as u16,
                     variant: (variant & 0xFFFF) as u16,
+                    name,
                     offset,
                 }
             } else {
-                let _ = name;
-                LookTarget::MapObject { offset }
+                // USA2D21BC: SetTargetMapObject takes the same name.
+                LookTarget::MapObject { name, offset }
             };
             HeadLookRequest::Capture {
                 target,
@@ -2843,8 +2990,10 @@ pub fn command_31(
             .is_some_and(|actor| actor.collision_class)
             .then_some(WalkCollisionOverride {
                 radius,
-                centre_x: hundredths(first & 0xFFFF),
-                centre_z: hundredths(first >> 16),
+                // USA2D1238..2D1244: record +10 and +14, the half extents
+                // SetupCollisionData copies from the volume (2A2298/2A22A0).
+                half_x: hundredths(first & 0xFFFF),
+                half_z: hundredths(first >> 16),
                 resetup: radius == 0.0,
             })
     } else {
@@ -2858,14 +3007,11 @@ pub fn command_31(
         writes,
         walk,
     };
-    if flags == 0x200 {
-        mutation
-            .requests
-            .push(ActorRequest::AttributeSetup(setup.clone()));
-        mutation.call(Call::AttributeSetup { request: setup });
-    } else {
-        mutation.request(ActorRequest::AttributeSetup(setup), 0x31, SubMode::Whole);
-    }
+    // USA2D0EC8..2D1244: every flag form writes the RCAD and the walk record.
+    mutation
+        .requests
+        .push(ActorRequest::AttributeSetup(setup.clone()));
+    mutation.call(Call::AttributeSetup { request: setup });
     Ok(mutation)
 }
 
@@ -3302,8 +3448,9 @@ pub fn command_36(
         4..=6 => NodeQuery::LocalPosition(selector - 4),
         7..=9 => NodeQuery::WorldEuler(selector - 7),
         10..=12 => NodeQuery::LocalEuler(selector - 10),
-        13 => NodeQuery::None,
         14 => NodeQuery::AnimationSignal,
+        // USA2CFA38 / table entry 13 -> 2CFBE8: the result stays 0 and is
+        // still combined and written.
         _ => NodeQuery::None,
     };
     let combine = match (args.argument >> 2) & 7 {
@@ -3317,11 +3464,8 @@ pub fn command_36(
         _ => QueryCombine::Replace,
     };
     let value_id = (word0 & 0xFFFF) as u16;
-    if !matches!(combine, QueryCombine::Replace) {
-        mutation.call(Call::GetEventValue {
-            id: u32::from(value_id),
-        });
-    }
+    // USA2CFBFC reads the destination once, after the node query; the
+    // QueryNode consumer performs that read.
     mutation.call(Call::QueryNode {
         actor,
         name,
@@ -3360,12 +3504,6 @@ pub fn command_37(
     let id = (word0 & 0xFFFF) as u16;
     let family = (word0 >> 16) & 0xFF;
     let sub = (word0 >> 24) & 0xFF;
-    let mode = SubMode::Operand {
-        word: cursor,
-        shift: 16,
-        mask: 0xFF,
-        value: family,
-    };
     let mut actions: Vec<ChrEffect> = Vec::new();
 
     match family {
@@ -3436,7 +3574,9 @@ pub fn command_37(
                     at += 1;
                     Some(word1)
                 }
-                _ => None,
+                // USA2CEFF0 -> 2CF310: any other sub applies the settings
+                // from `word0` itself, with the cursor still on word 1.
+                _ => Some(word0),
             };
             if let Some(word) = settings_word {
                 actions.push(ChrEffect::TailSettings {
@@ -3461,17 +3601,13 @@ pub fn command_37(
                     }
                     let word1 = args.word(at).map_err(|_| unimplemented)?;
                     at += 1;
+                    // USA2CF51C..2CF534: a zero level byte is taken as 1, so
+                    // the filter is created with shape 0.
                     let low = (word1 & 0xFF) as u8;
-                    if low == 0 {
-                        mutation.effects.push(Effect::Fail(EngineFail {
-                            line: 2590,
-                            code: 10027,
-                        }));
-                    }
                     actions.push(ChrEffect::CreateMosaic {
                         id,
                         name,
-                        level: low.saturating_sub(1),
+                        level: low.max(1) - 1,
                     });
                     word1
                 }
@@ -3526,15 +3662,13 @@ pub fn command_37(
     }
     mutation.words_consumed = at;
     if !actions.is_empty() {
-        if family == 1 || family == 0xff {
-            mutation.requests.push(ActorRequest::ChrEffect {
-                actor,
-                actions: actions.clone(),
-            });
-            mutation.call(Call::ChrEffect { actor, actions });
-        } else {
-            mutation.request(ActorRequest::ChrEffect { actor, actions }, 0x37, mode);
-        }
+        // Families 1 (tail), 2 (mosaic, 2CF450) and 0xFF all reach the
+        // character's CChrEffectManager.
+        mutation.requests.push(ActorRequest::ChrEffect {
+            actor,
+            actions: actions.clone(),
+        });
+        mutation.call(Call::ChrEffect { actor, actions });
     }
     Ok(mutation)
 }
@@ -3705,9 +3839,11 @@ pub fn command_3a(
             index,
             node,
             offset,
-            offset_flag: word0 & 0x0010_0000 != 0,
+            // 2CE940/2CEA08: the rotate and alternate-product bits are
+            // cleared when their offset or posture is absent.
+            offset_flag: word0 & 0x0018_0000 == 0x0018_0000,
             posture,
-            posture_flag: word0 & 0x0040_0000 != 0,
+            posture_flag: word0 & 0x0060_0000 == 0x0060_0000,
             extra_flag: word0 & 0x0200_0000 != 0,
             operation,
         }),

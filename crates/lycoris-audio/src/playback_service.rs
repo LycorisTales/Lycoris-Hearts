@@ -482,12 +482,15 @@ pub fn session_request(kind: &EngineAudioRequestKind) -> Option<AudioRequestKind
         Engine::BgmVolume { bank, volume, time } => {
             AudioRequestKind::Bgm(BgmRequest::Volume { bank, volume, time })
         }
+        // The legacy voice stream has no 3D send; only source sound pans
+        // a Surround page voice.
         Engine::Voice {
             base_word,
             page_voice,
             alias,
             key,
             params,
+            spatial: _,
         } => AudioRequestKind::Voice(VoiceRequest {
             base: base_word,
             page_voice,
@@ -965,6 +968,15 @@ impl SessionPublicationSender {
     pub fn with_demand(mut self, demand: AssetDemandSender) -> Self {
         self.demand = Some(demand);
         self
+    }
+
+    /// Make the next page naming any dialogue voice a fresh declaration. See
+    /// [`AssetDemandSender::forget_voices`]; every clone shares the record.
+    /// Without a demand sender attached there is nothing to forget.
+    pub fn forget_voice_declarations(&self) {
+        if let Some(demand) = self.demand.as_ref() {
+            demand.forget_voices();
+        }
     }
 
     pub fn publish(&self, publication: &EngineAudioPublication) -> io::Result<()> {
@@ -2643,6 +2655,23 @@ impl AssetDemandSender {
             fresh,
             bank: None,
         });
+    }
+
+    /// Forget every dialogue voice declared so far, for a live change of the
+    /// primary speech source. The loader must have been switched first.
+    ///
+    /// The worker needs no command of its own for this. The next page naming
+    /// a forgotten alias is declared fresh, and its `Pending` reaches the
+    /// inbox ahead of the batch, as every first declaration's does: the newer
+    /// receipt is selected over the old body, which takes that body out of the
+    /// voice library and holds the page until the loader delivers the new one.
+    /// A voice already started keeps its own copy and plays out. File SEs and
+    /// SE banks stay declared: their residency is not replaced in place.
+    pub fn forget_voices(&self) {
+        // A poisoned set already declares every asset fresh.
+        if let Ok(mut declared) = self.declared.lock() {
+            declared.retain(|(key, _)| !matches!(key, AssetKey::Voice(_)));
+        }
     }
 
     fn declare_scene(&self, tick: u64, generation: u64, map: Option<u32>) {
@@ -5910,6 +5939,7 @@ where
             }
             if let Some(listener) = sink.listener_control() {
                 timeline.set_speaker_mode(listener.settings().speaker_mode);
+                timeline.set_mix_gains(listener.mix());
             }
             if reconstruction.is_some() {
                 if let Some(hold) = reconstruction_holds

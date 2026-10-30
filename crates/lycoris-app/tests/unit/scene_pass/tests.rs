@@ -529,6 +529,7 @@ fn build(index: u32, vertices: usize, items: usize, shadows: usize) -> PackageBu
         morph_record_digest: 0,
         texture_record_digest: 0,
         static_texture_comparison: false,
+        bustup_slot: None,
         items: (0..items).map(|_| item()).collect(),
         sources: (0..items).map(|record| (0, record)).collect(),
         submissions: (0..items)
@@ -536,6 +537,7 @@ fn build(index: u32, vertices: usize, items: usize, shadows: usize) -> PackageBu
                 segment_index: 0,
                 mesh: None,
                 material: 0,
+                address: crate::materials::AddressMode::Repeat,
                 tex1_1: Ok(None),
                 multipass_target: None,
                 animation: None,

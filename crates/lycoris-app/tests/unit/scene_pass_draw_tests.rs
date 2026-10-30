@@ -144,6 +144,7 @@ fn engine_draw(node_index: u32, centres: &[[f32; 3]]) -> EngineDraw {
         node_index,
         render_pass: 0,
         clone_passes: 0,
+        screen_locked: false,
         bucket: lycoris_render::sprites::PARTICLE_BUCKET,
         blend: BlendMode::Add,
         textured: true,

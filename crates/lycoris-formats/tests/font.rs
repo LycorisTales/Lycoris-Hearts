@@ -116,6 +116,40 @@ fn a_tile_is_thirty_two_squared_at_four_bits_low_nibble_first() -> io::Result<()
     Ok(())
 }
 
+#[test]
+fn a_tile_past_page_one_half_zero_reads_on_into_member_three() -> io::Result<()> {
+    let font = usa_font()?;
+    let page = font
+        .page(1, 0)
+        .ok_or_else(|| io::Error::other("no page 1 half 0"))?;
+    let next = font
+        .page(1, 1)
+        .and_then(|page| page.tile(0))
+        .ok_or_else(|| io::Error::other("no page 1 half 1 tile 0"))?;
+    assert_eq!(page.tile_count(), 2);
+    assert_eq!(page.readable_tiles(), 4);
+    // MallocHigh's header for member 3's 512 bytes, then its first 480.
+    let read = page
+        .tile(2)
+        .ok_or_else(|| io::Error::other("tile 2 not read on"))?;
+    assert_eq!(&read[..8], &[0x20, 0x02, 0, 0, 0, 1, 0x58, 0x40]);
+    assert_eq!(&read[0x08..0x10], &[0; 8]);
+    assert_eq!(&read[0x10..0x14], &0x0037_FA1Cu32.to_le_bytes());
+    assert_eq!(&read[0x1C..0x20], b"yReM");
+    assert_eq!(&read[0x20..], &next[..480]);
+    // The last 32 bytes of member 3, then memory nobody knows: zero.
+    let last = page
+        .tile(3)
+        .ok_or_else(|| io::Error::other("tile 3 not read on"))?;
+    assert_eq!(&last[..0x20], &next[480..]);
+    assert!(last[0x20..].iter().all(|&byte| byte == 0));
+    assert!(page.tile(4).is_none());
+    // Only the USA heap order is established.
+    let jpn = Font::parse(&synthetic_font_file(), GameBuild::Japan, &Limits::default())?;
+    assert!(jpn.page(1, 0).and_then(|page| page.tile(2)).is_none());
+    Ok(())
+}
+
 // ---------------------------------------------------------------- routing --
 
 #[test]

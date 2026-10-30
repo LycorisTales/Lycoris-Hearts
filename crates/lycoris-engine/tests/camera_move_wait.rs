@@ -82,10 +82,11 @@ fn trigger_type_5_holds_the_script_for_the_whole_camera_move() -> io::Result<()>
     Ok(())
 }
 
-/// The same script with the selector-2 destination refused by the provider:
-/// the hold is identical, because the engine's arming does not read `info`.
+/// The same script with a selector-3 source no live character answers:
+/// Command_54 returns -1 before MoveCameraEtc (USA 2D6BE8), so nothing is
+/// armed and the type-5 wait does not hold.
 #[test]
-fn the_hold_does_not_depend_on_resolving_the_destination() -> io::Result<()> {
+fn an_unresolved_source_arms_no_move_and_no_hold() -> io::Result<()> {
     const FRAMES: u64 = 8;
     let mut words = vec![0u32, 0];
 
@@ -110,9 +111,9 @@ fn the_hold_does_not_depend_on_resolving_the_destination() -> io::Result<()> {
             held += 1;
         }
     }
-    if held != FRAMES {
+    if held != 0 {
         return Err(io::Error::other(format!(
-            "an unresolved destination held {held} Runs, not {FRAMES}"
+            "an unresolved source held {held} Runs"
         )));
     }
     Ok(())

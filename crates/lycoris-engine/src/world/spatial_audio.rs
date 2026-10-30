@@ -5,6 +5,7 @@ use super::{
 use crate::{
     commands::DecodedCommand,
     dynamics::{inverse_rotate, transform_point},
+    movement::connect::{CaptureTarget, native_name},
 };
 use std::io;
 
@@ -27,16 +28,41 @@ struct Source {
     key: u32,
     volume: SpatialVolume,
     expires: u64,
+    /// A Surround page voice (port enhancement): aimed from the camera by
+    /// `World::voice_pan`, not by the SE listener's distance curve.
+    voice: bool,
 }
+
+/// CRadiSound+70's CCharacterCapture behind listener modes 1..3, and mode 4
+/// with argument 0x40 (USA SetListenerPointByCharaObject 2DE950,
+/// ByMapObject 2DE880, ByCamera 2DEA40).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ListenerCapture {
+    target: CaptureTarget,
+    /// +90, strncpy'd to 15 bytes; all zero selects the character root.
+    name: [u8; 16],
+    /// +0C as f32 bits: Capture2918D0 stops refreshing once it is spent.
+    life: u32,
+    /// +05 bit7, set when argument 0x40 is clear: the life never counts down
+    /// (2DE9C4..2DE9F8, Capture2919E8).
+    indefinite: bool,
+}
+
+/// The listener pose before any capture: origin, identity posture.
+const UNIT_POSE: [u32; 7] = [0, 0, 0, 0, 0, 0, 0x3f80_0000];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
-    // 4: camera; 5: direct. Other listener owners retain their explicit diagnostic.
+    // 1/2: character, 3: map object, 4: camera, 5: direct.
     listener: u8,
     direct: [u32; 3],
     offset: u32,
     radius: u32,
     sources: Vec<Option<Source>>,
+    capture: Option<ListenerCapture>,
+    /// The captured listener position xyz and posture quaternion xyzw (f32
+    /// bits) that CRadiSound::Run 2DDEF8..2DDF34 hands the sound manager.
+    pose: [u32; 7],
 }
 impl Default for State {
     fn default() -> Self {
@@ -50,6 +76,8 @@ impl Default for State {
             offset: 500f32.to_bits(),
             radius: 1000f32.to_bits(),
             sources: Vec::new(),
+            capture: None,
+            pose: UNIT_POSE,
         }
     }
 }
@@ -76,6 +104,26 @@ impl State {
         }
         word(self.offset);
         word(self.radius);
+        if self.capture.is_some() || self.pose != UNIT_POSE {
+            word(0x4c53_544e);
+            if let Some(capture) = self.capture {
+                word(match capture.target {
+                    CaptureTarget::Character { number, variant } => {
+                        u32::from(number) | (u32::from(variant) << 16)
+                    }
+                    CaptureTarget::Map => 0x4d41_5000,
+                    CaptureTarget::Camera => 0x4341_4d00,
+                });
+                for b in capture.name.chunks_exact(4) {
+                    word(u32::from_le_bytes(b.try_into().unwrap()));
+                }
+                word(capture.life);
+                word(u32::from(capture.indefinite));
+            }
+            for v in self.pose {
+                word(v);
+            }
+        }
         word(self.sources.len() as u32);
         for entry in &self.sources {
             let Some(s) = entry else {
@@ -97,6 +145,9 @@ impl State {
             word((s.expires >> 32) as u32);
             word(s.volume.token as u32);
             word((s.volume.token >> 32) as u32);
+            if s.voice {
+                word(0x564f_4943);
+            }
             word(s.volume.left as u32);
             word(s.volume.right as u32);
             if s.volume.reverb != 0 {
@@ -115,6 +166,7 @@ pub fn stereo_volume(
     mut relative: [f32; 3],
     offset: f32,
     radius: f32,
+    speakers: [f32; 4],
 ) -> io::Result<SpatialVolume> {
     relative[2] -= offset;
     let distance_squared = relative.iter().map(|v| v * v).sum::<f32>().max(1.0);
@@ -123,7 +175,9 @@ pub fn stereo_volume(
     if angle < 0.0 {
         angle += std::f32::consts::TAU;
     }
-    let sectors = [0x3f490fdb, 0x4016cbe4, 0x4075be0b, 0x40b2b8c2].map(f32::from_bits);
+    // Calc3DVolume12E3E0 pans between the sound manager's four speaker
+    // angles (+139C), which SetConfigSpeakerAngle keeps equal to config+854.
+    let sectors = speakers;
     let outputs = [
         [0x3fc90fdb, 0],
         [0x40490fdb, 0x4028ab2b],
@@ -198,20 +252,35 @@ impl World {
     ) -> io::Result<Option<SpatialVolume>> {
         let state = &self.audio.spatial;
         let relative = match state.listener {
-            4 => {
+            4 if state.capture.is_none() => {
                 let Some(frame) = self.camera_system.frame.as_ref() else {
                     return Ok(None);
                 };
                 transform_point(&inverse_rotate(&frame.world), source)
             }
             5 => std::array::from_fn(|i| source[i] - f32::from_bits(state.direct[i])),
+            // The last pose CRadiSound::Run captured (2DDEF8..2DDF34).
+            1..=4 => {
+                let pose = state.pose.map(f32::from_bits);
+                let listener = crate::dynamics::quaternion_rows(
+                    [pose[3], pose[4], pose[5], pose[6]],
+                    [pose[0], pose[1], pose[2]],
+                );
+                transform_point(&inverse_rotate(&listener), source)
+            }
             _ => return Ok(None),
         };
+        let speakers = self
+            .session_seed
+            .as_ref()
+            .and_then(|seed| seed.state.config.speaker_angles())
+            .unwrap_or(crate::game_state::DEFAULT_SPEAKER_ANGLES);
         let mut volume = stereo_volume(
             token,
             relative,
             f32::from_bits(state.offset),
             f32::from_bits(state.radius),
+            speakers,
         )?;
         if let Some(curve) = self
             .audio
@@ -222,16 +291,6 @@ impl World {
             volume.reverb = native_reverb_send(relative, f32::from_bits(state.offset), curve)?;
         }
         Ok(Some(volume))
-    }
-
-    fn foot_sound_volume(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        actor: crate::actors::ActorId,
-        name: &[u8; 16],
-        token: u64,
-    ) -> io::Result<Option<SpatialVolume>> {
-        self.character_sound_volume(assets, actor, Some(name), token)
     }
 
     fn character_sound_node(
@@ -309,32 +368,39 @@ impl World {
         Ok(Some(volume))
     }
 
+    /// Ground-class SE bound to a foot node, or with `None` to the
+    /// character's +5C root (landing 2952B4, water entry 295504).
     pub(super) fn bind_footstep_sound(
         &mut self,
         assets: &mut dyn EventAssets,
         actor: crate::actors::ActorId,
-        name: [u8; 16],
+        node: Option<[u8; 16]>,
         lane: u8,
         key: u32,
     ) -> io::Result<Option<SpatialVolume>> {
         let Some(map) = self.map.data_map() else {
             return Ok(None);
         };
+        let root = node.is_none();
+        let name = node.unwrap_or([0; 16]);
         let slot = self.audio.spatial.sources.iter().position(|entry| {
-            entry.is_some_and(|s| s.actor == Some(actor) && s.name == name && s.key == key)
+            entry.is_some_and(|s| {
+                s.actor == Some(actor) && s.root == root && s.name == name && s.key == key
+            })
         });
-        let token = footstep_token(actor, lane);
-        let Some(volume) = self.foot_sound_volume(assets, actor, &name, token)? else {
+        let token = footstep_token(actor, lane) | (u64::from(root) << 62);
+        let Some(volume) = self.character_sound_volume(assets, actor, node.as_ref(), token)? else {
             return Ok(None);
         };
         let source = Source {
             map,
             actor: Some(actor),
             name,
-            root: false,
+            root,
             key,
             volume,
             expires: u64::MAX,
+            voice: false,
         };
         if let Some(index) =
             slot.or_else(|| self.audio.spatial.sources.iter().position(Option::is_none))
@@ -349,39 +415,169 @@ impl World {
         Ok(Some(volume))
     }
 
-    pub(super) fn spatial_listener_command(&mut self, command: &DecodedCommand) -> bool {
+    /// USA Command79 2D8A40..2D8C50. Every operand is read before any state
+    /// changes; a short command returns `false` for the caller's diagnosis.
+    pub(super) fn spatial_listener_command(
+        &mut self,
+        command: &DecodedCommand,
+        values: Option<&crate::interpreter::ScriptValueAccess<'_>>,
+    ) -> io::Result<bool> {
         if command.opcode != 0x79 {
-            return false;
+            return Ok(false);
         }
-        let mode = command.argument & 7;
-        if !matches!(mode, 0 | 4 | 5) {
-            self.audio.spatial.listener = 0;
-            return false;
-        }
-
-        let mut at = if (command.argument >> 3) & 3 == 1 {
-            4
-        } else {
-            0
+        let argument = command.argument;
+        let mode = argument & 7;
+        let defaults = values.map(|values| values.character_context().0);
+        let mut at = 0usize;
+        // 2D8A80..2D8AE4: mode 1 resolves SCR_DATA+0x10/+0x12, mode 2 word0,
+        // both through GetAbstractionCharacterNumber.
+        let character = match mode {
+            1 => {
+                let (number, variant) =
+                    defaults.map_or(self.slot_defaults, |d| (d.character, d.variant));
+                Some(self.resolve_script_character_in(
+                    values,
+                    u32::from(number),
+                    u32::from(variant),
+                )?)
+            }
+            2 => {
+                let Some(&word) = command.operands.first() else {
+                    return Ok(false);
+                };
+                at = 1;
+                Some(self.resolve_script_character_in(
+                    values,
+                    word & 0xffff,
+                    (word >> 16) & 0xff,
+                )?)
+            }
+            _ => None,
         };
-        if mode == 5 {
+        // 2D8AE8..2D8B34: an inline name, or the default object name when
+        // SCR_DATA status bit7 is set; otherwise none.
+        let name = match (argument >> 3) & 3 {
+            1 => {
+                let Some(words) = command.operands.get(at..at + 4) else {
+                    return Ok(false);
+                };
+                at += 4;
+                let mut name = [0u8; 16];
+                for (bytes, word) in name.chunks_exact_mut(4).zip(words) {
+                    bytes.copy_from_slice(&word.to_le_bytes());
+                }
+                name
+            }
+            2 => defaults
+                .filter(|d| d.status & 0x80 != 0)
+                .map_or([0; 16], |d| d.object_name),
+            _ => [0; 16],
+        };
+        let direct = if mode == 5 {
             let Some(words) = command.operands.get(at..at + 3) else {
-                return false;
+                return Ok(false);
             };
-            self.audio.spatial.direct.copy_from_slice(words);
             at += 3;
-        }
-        if command.argument & 0x20 != 0 {
+            Some([words[0], words[1], words[2]])
+        } else {
+            None
+        };
+        let offset = if argument & 0x20 != 0 {
             let Some(words) = command.operands.get(at..at + 2) else {
-                return false;
+                return Ok(false);
             };
-            self.audio.spatial.offset = words[0];
-            self.audio.spatial.radius = words[1];
+            Some((words[0], words[1]))
+        } else {
+            None
+        };
+        // 2D8B38..2D8B58: argument 0x40 passes +1.0 (a one-Run capture),
+        // otherwise -1.0 (+0C = 1.0 with the no-countdown bit).
+        let indefinite = argument & 0x40 == 0;
+        let target = match (mode, character) {
+            (1 | 2, Some((number, variant))) => Some(CaptureTarget::Character {
+                number: number as u16,
+                variant: variant as u16,
+            }),
+            (3, _) => Some(CaptureTarget::Map),
+            (4, _) if !indefinite => Some(CaptureTarget::Camera),
+            _ => None,
+        };
+        if let Some(target) = target {
+            // Until the next Run captures, the manager keeps its last pose.
+            let pose = self.listener_pose();
+            let state = &mut self.audio.spatial;
+            state.pose = pose;
+            state.capture = Some(ListenerCapture {
+                target,
+                name: native_name(name),
+                life: 1f32.to_bits(),
+                indefinite,
+            });
+            state.listener = mode;
+        } else if mode == 4 {
+            // An indefinite camera capture is the live camera listener.
+            self.audio.spatial.capture = None;
+            self.audio.spatial.listener = 4;
+        } else if let Some(direct) = direct {
+            self.audio.spatial.capture = None;
+            self.audio.spatial.direct = direct;
+            self.audio.spatial.listener = 5;
         }
-        if mode != 0 {
-            self.audio.spatial.listener = mode;
+        // Modes 0, 6 and 7 make no listener call (2D8B8C) but still reach
+        // the offset/radius store (2D8C28..2D8C48).
+        if let Some((offset, radius)) = offset {
+            self.audio.spatial.offset = offset;
+            self.audio.spatial.radius = radius;
         }
-        true
+        Ok(true)
+    }
+
+    /// The listener pose the sound manager holds right now.
+    fn listener_pose(&self) -> [u32; 7] {
+        let state = &self.audio.spatial;
+        match state.listener {
+            4 if state.capture.is_none() => self
+                .camera_system
+                .frame
+                .as_ref()
+                .map_or(state.pose, |frame| matrix_pose(&frame.world)),
+            5 => {
+                let mut pose = UNIT_POSE;
+                pose[..3].copy_from_slice(&state.direct);
+                pose
+            }
+            _ => state.pose,
+        }
+    }
+
+    /// CRadiSound::Run 2DDEF0..2DDF34: the listener capture runs every Run
+    /// and hands its position and posture to the sound manager.
+    fn capture_sound_listener(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        let Some(mut capture) = self.audio.spatial.capture else {
+            return Ok(());
+        };
+        // Capture2918F0..291910: a spent capture keeps the last pose.
+        if f32::from_bits(capture.life) <= 0.0 {
+            return Ok(());
+        }
+        let matrix = match capture.target {
+            CaptureTarget::Camera => match self.camera_system.frame.as_ref() {
+                Some(frame) => Some(frame.world),
+                None => return Ok(()),
+            },
+            target => self
+                .movement_connect_target(assets, Some(target), &capture.name)?
+                .map(|sample| sample.matrix),
+        };
+        // 2919C0..2919DC: a failed Capture_sub captures the unit matrix.
+        self.audio.spatial.pose = matrix_pose(&matrix.unwrap_or(crate::dynamics::IDENTITY));
+        // 2919E8..291A08: only a one-Run capture counts down.
+        if !capture.indefinite {
+            let sync = self.game_speed * self.policy.frame_scale;
+            capture.life = (f32::from_bits(capture.life) - sync).to_bits();
+        }
+        self.audio.spatial.capture = Some(capture);
+        Ok(())
     }
     fn background_sound_volume(
         &mut self,
@@ -503,6 +699,7 @@ impl World {
                     key: *packed,
                     volume: spatial.unwrap(),
                     expires: u64::MAX,
+                    voice: false,
                 });
             } else {
                 if native && self.audio.spatial.sources.len() >= crate::native_sound::SE_ADMIN_ROWS
@@ -517,6 +714,7 @@ impl World {
                     key: *packed,
                     volume: spatial.unwrap(),
                     expires: u64::MAX,
+                    voice: false,
                 }));
             }
         } else if native {
@@ -528,6 +726,7 @@ impl World {
         Ok(true)
     }
     pub fn update_spatial_audio(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        self.capture_sound_listener(assets)?;
         for i in 0..self.audio.spatial.sources.len() {
             let Some(source) = self.audio.spatial.sources[i] else {
                 continue;
@@ -546,6 +745,14 @@ impl World {
                 continue;
             }
             let volume = match source.actor {
+                Some(actor) if source.voice => {
+                    let Some(listener) = self.voice_listener() else {
+                        // Left Surround: the line keeps its last direction.
+                        self.audio.spatial.sources[i] = None;
+                        continue;
+                    };
+                    self.voice_pan(&listener, actor, source.volume.token)
+                }
                 Some(actor) => self.character_sound_volume(
                     assets,
                     actor,
@@ -573,6 +780,121 @@ impl World {
 #[cfg(test)]
 #[path = "../../tests/unit/world/spatial_audio/tests.rs"]
 mod tests;
+
+impl World {
+    /// Dolby Surround only, a port enhancement: each speaker row's
+    /// direction from the camera, for its page voices. The camera itself is
+    /// the listener (not the SE listener 500 units ahead), so a speaker in
+    /// frame is always in front; distance never lowers the voice, only the
+    /// direction pans it between the configured speakers. Other modes keep
+    /// retail's centred voices.
+    pub(super) fn voice_speaker_pans(&self) -> Vec<Option<SpatialVolume>> {
+        let Some(listener) = self.voice_listener() else {
+            return Vec::new();
+        };
+        self.talk
+            .speakers
+            .iter()
+            .map(|entry| {
+                let actor = self
+                    .actors
+                    .find(u32::from(entry.character), u32::from(entry.variant))?;
+                self.voice_pan(&listener, actor, 0)
+            })
+            .collect()
+    }
+
+    /// The camera and speaker angles a Surround page voice is aimed with;
+    /// `None` outside Surround, where every voice stays centred as retail.
+    fn voice_listener(&self) -> Option<(crate::dynamics::Matrix, [f32; 4])> {
+        let seed = self.session_seed.as_ref()?;
+        if seed.state.config.sound_output() != 2 {
+            return None;
+        }
+        let frame = self.camera_system.frame.as_ref()?;
+        let speakers = seed
+            .state
+            .config
+            .speaker_angles()
+            .unwrap_or(crate::game_state::DEFAULT_SPEAKER_ANGLES);
+        Some((inverse_rotate(&frame.world), speakers))
+    }
+
+    fn voice_pan(
+        &self,
+        (camera, speakers): &(crate::dynamics::Matrix, [f32; 4]),
+        actor: crate::actors::ActorId,
+        token: u64,
+    ) -> Option<SpatialVolume> {
+        let position = transform_point(&self.actors.get(actor)?.world_matrix(), [0.0; 3]);
+        let relative = transform_point(camera, position);
+        stereo_volume(token, relative, 0.0, VOICE_PAN_RADIUS, *speakers).ok()
+    }
+
+    /// Surround page voices follow their speaker: each one this Run started
+    /// is held as a spatial source that `update_spatial_audio` re-aims every
+    /// Run while the line plays (the native row keeps its token), through
+    /// camera cuts and the speaker's own movement. The voice's token names
+    /// its speaker row (`audio::voice_pan_token`).
+    pub(super) fn bind_voice_pans(&mut self) {
+        let native = self
+            .audio
+            .native_bgm
+            .as_ref()
+            .is_some_and(|owner| owner.has_native_sound());
+        let Some(map) = self.map.data_map().filter(|_| native) else {
+            return;
+        };
+        let started: Vec<(u32, SpatialVolume)> = self
+            .audio_requests
+            .iter()
+            .filter(|record| record.tick == self.tick)
+            .filter_map(|record| match record.kind {
+                AudioRequestKind::Voice {
+                    key,
+                    spatial: Some(volume),
+                    ..
+                } => Some((key, volume)),
+                _ => None,
+            })
+            .collect();
+        for (key, volume) in started {
+            let Some(row) = super::audio::voice_pan_row(volume.token) else {
+                continue;
+            };
+            let Some(actor) = self.talk.speakers.get(row).and_then(|entry| {
+                self.actors
+                    .find(u32::from(entry.character), u32::from(entry.variant))
+            }) else {
+                continue;
+            };
+            // One voice channel: a new line replaces the last one's source.
+            for source in &mut self.audio.spatial.sources {
+                if source.is_some_and(|source| source.voice) {
+                    *source = None;
+                }
+            }
+            let source = Some(Source {
+                map,
+                actor: Some(actor),
+                name: [0; 16],
+                root: true,
+                key,
+                volume,
+                expires: u64::MAX,
+                voice: true,
+            });
+            if let Some(slot) = self.audio.spatial.sources.iter().position(Option::is_none) {
+                self.audio.spatial.sources[slot] = source;
+            } else if self.audio.spatial.sources.len() < crate::native_sound::SE_ADMIN_ROWS {
+                self.audio.spatial.sources.push(source);
+            }
+        }
+    }
+}
+
+/// Large enough that `stereo_volume`'s distance curve stays at full width.
+const VOICE_PAN_RADIUS: f32 = 1.0e6;
 
 impl World {
     /// USA2D8FE0..92DC: character sources use the actual selected hierarchy,
@@ -645,7 +967,8 @@ impl World {
                 ))
             },
         )?;
-        let Some(actor) = self.actors.find(number, variant).filter(|id| {
+        // GetCharacterClass2 (USA 280EF0) resolves a surviving 99xx again.
+        let Some(actor) = self.find_character(number, variant).filter(|id| {
             self.actors
                 .get(*id)
                 .is_some_and(|actor| actor.data_attached)
@@ -716,6 +1039,7 @@ impl World {
             key: *packed,
             volume,
             expires: u64::MAX,
+            voice: false,
         });
         if let Some(slot) = slot {
             self.audio.spatial.sources[slot] = source;
@@ -828,6 +1152,22 @@ fn background_root_name() -> [u8; 16] {
     let mut name = [0; 16];
     name[..4].copy_from_slice(b"Root");
     name
+}
+
+/// Capture's Calculate 291600 with no offsets: the matrix translation and
+/// its FromMatrix 1E8720 posture, normalised (2918B8).
+fn matrix_pose(matrix: &crate::dynamics::Matrix) -> [u32; 7] {
+    let posture = crate::dynamics::normalize(crate::dynamics::quaternion_from_matrix(matrix));
+    [
+        matrix[0][3],
+        matrix[1][3],
+        matrix[2][3],
+        posture[0],
+        posture[1],
+        posture[2],
+        posture[3],
+    ]
+    .map(f32::to_bits)
 }
 
 #[cfg(test)]

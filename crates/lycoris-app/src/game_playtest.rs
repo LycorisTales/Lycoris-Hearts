@@ -61,7 +61,10 @@ pub(super) struct PlaytestIo {
     initial_requested: bool,
     next_checkpoint: Option<Instant>,
     pending: Option<PendingCapture>,
-    mode_note: &'static str,
+    /// Launched with `--playtest`. Only then are runtime accuracy notices
+    /// (a skipped Run, an omitted output) drawn on screen; ordinary play
+    /// records them in the accuracy log alone.
+    launched_for_playtest: bool,
     last_message: Option<String>,
     notices: VecDeque<(String, Instant)>,
     last_status: Option<HudStatus>,
@@ -98,7 +101,7 @@ impl PlaytestIo {
             initial_requested: false,
             next_checkpoint: None,
             pending: None,
-            mode_note: "",
+            launched_for_playtest: auto_start,
             last_message: None,
             notices: VecDeque::new(),
             last_status: None,
@@ -109,6 +112,12 @@ impl PlaytestIo {
             mark_ticks,
             mark_movie_frames,
         }
+    }
+
+    /// Whether runtime accuracy notices are drawn on screen: only in a
+    /// `--playtest` launch.
+    pub(super) fn shows_runtime_notices(&self) -> bool {
+        self.launched_for_playtest
     }
 
     fn notice(&mut self, message: String) {
@@ -155,7 +164,7 @@ impl PlaytestIo {
             };
             let notice = self.notice_text();
             Some(format!(
-                "Playtest {:02}:{:02} · {} new / {} distinct issues\n{} retained / {} saved historically · {} attempts · {} marks · {} pending · {}{}{capturing}{finishing}{error}{}{notice}",
+                "Playtest {:02}:{:02} · {} new / {} distinct issues\n{} retained / {} saved historically · {} attempts · {} marks · {} pending{}{capturing}{finishing}{error}{}{notice}",
                 seconds / 60,
                 seconds % 60,
                 status.new_issues,
@@ -165,7 +174,6 @@ impl PlaytestIo {
                 status.capture_attempts,
                 status.manual_marks,
                 status.pending_captures,
-                self.mode_note,
                 if status.dropped_diagnostics == 0 {
                     String::new()
                 } else {
@@ -278,16 +286,6 @@ impl Game {
                 .retain(|(_, at)| at.elapsed() < NOTICE_LIFETIME);
             self.ui_redraw_pending = true;
         }
-        self.playtest.mode_note = if self
-            .runtime
-            .as_ref()
-            .map_or(self.accuracy_preview, |runtime| {
-                runtime.request.accuracy_preview
-            }) {
-            "Preview"
-        } else {
-            "Strict · accuracy stops remain active"
-        };
         if self.playtest.stop_requested {
             if let Some(pending) = &mut self.playtest.pending
                 && !pending.started
@@ -462,11 +460,6 @@ impl Game {
                 self.playtest.last_checkpoint = None;
                 self.playtest.inflight_manual_marks.clear();
                 self.playtest.pending_screenshots.clear();
-                self.playtest.mode_note = if self.accuracy_preview {
-                    "Preview"
-                } else {
-                    "Strict · accuracy stops remain active"
-                };
             }
             Err(error) => {
                 let message = format!("Could not start the playtest recorder: {error}");

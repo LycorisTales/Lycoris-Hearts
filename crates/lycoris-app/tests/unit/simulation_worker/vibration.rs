@@ -78,7 +78,7 @@ fn silent_seek_and_runtime_retirement_cannot_republish_an_old_pair() -> io::Resu
 }
 
 #[test]
-fn strict_fault_and_failed_picture_revoke_the_last_eligible_commit() -> io::Result<()> {
+fn picture_fault_keeps_the_commit_and_failed_picture_revokes_it() -> io::Result<()> {
     let (mut worker, publication) = live_motor_worker(56)?;
     worker.apply_accuracy_fault(
         56,
@@ -88,10 +88,13 @@ fn strict_fault_and_failed_picture_revoke_the_last_eligible_commit() -> io::Resu
             publication.completed_tick.0,
         ),
     );
-    assert!(worker.strict_paused);
-    assert!(worker.status.lock().unwrap().motor_publication.is_none());
-    assert!(worker.apply(TransportCommand::Play));
-    assert!(worker.status.lock().unwrap().motor_publication.is_none());
+    // An omitted picture output never stops play, so the eligible pair stays.
+    assert!(!worker.halted);
+    assert!(worker.committed_motor.is_some());
+    assert_eq!(
+        worker.status.lock().unwrap().motor_publication,
+        Some(publication)
+    );
     assert!(worker.apply(TransportCommand::Stop));
     assert!(worker.committed_motor.is_none());
 

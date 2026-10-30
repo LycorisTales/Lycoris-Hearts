@@ -57,6 +57,8 @@ impl KeyboardNavigation {
             (8192, egui::Key::Escape, "Escape"),
             (1024, egui::Key::PageUp, "PageUp"),
             (2048, egui::Key::PageDown, "PageDown"),
+            (4096, egui::Key::Tab, "Tab"),
+            (1, egui::Key::Backspace, "Backspace"),
         ]
         .into_iter()
         .filter_map(|(bit, key, native)| (mask & bit != 0 && physical != native).then_some(key))

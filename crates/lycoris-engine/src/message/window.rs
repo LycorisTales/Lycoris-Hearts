@@ -684,8 +684,16 @@ pub fn message_box_layout_with_metrics(
 ) -> MessageBoxLayout {
     let has_emblem = emblem_variant != 0;
     let main_height = metrics.main_height;
-
-    let option_height = metrics.option_height + if main_height != 0 { BOX_TEXT_GAP } else { 0 };
+    // USA 2FEB64 (Japan 2FE8A4): a box whose +0x7A is not 2 branches past the
+    // option list with opt_h = 0, over the + 12 at USA 2FF1C0 (Japan 2FEEC8),
+    // so a plain box is its main block alone and the gap only ever separates
+    // a laid option block from the text.
+    let option_gap = if main_height != 0 && options.lines != 0 {
+        BOX_TEXT_GAP
+    } else {
+        0
+    };
+    let option_height = metrics.option_height + option_gap;
 
     let option_width = options.width + decoration[0];
 

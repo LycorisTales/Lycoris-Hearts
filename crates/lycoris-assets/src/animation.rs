@@ -351,6 +351,18 @@ fn normalize_frame_number(
     (remainder, cycles)
 }
 
+/// CController::GetLoopCount (USA 1D5330) after GetValue at `frame`: the
+/// cycle count NormalizeFrameNumber (1D8920) stores at +0x10. GetValue only
+/// normalises with two or more control points, so a single point keeps 0.
+pub fn loop_count(channel: &Channel<'_>, frame: f32) -> i32 {
+    if channel.keys.len() < 2 {
+        return 0;
+    }
+    let before = WrapMode::from_nibble(channel.out_of_range_before().nibble());
+    let after = WrapMode::from_nibble(channel.out_of_range_after().nibble());
+    normalize_frame_number(&channel.keys, before, after, frame).1
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Placement {
     /// Return that key's value verbatim: one control point, or a clamp.

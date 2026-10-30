@@ -67,14 +67,16 @@ struct LaunchDto {
     mode: u8,
     seed: u32,
     fast_seed: Option<u32>,
-    #[serde(default)]
-    accuracy_preview: bool,
+    // Older states also carry an `accuracy_preview` key; it is ignored.
     current_character: u16,
     widescreen: bool,
     #[serde(default)]
     dialogue_mode: u8,
     #[serde(default)]
     sound_output: u8,
+    /// Speaker Settings' angle bits at entry; absent keeps the seed's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speaker_angles: Option<[u32; 4]>,
     world_clock_start_ticks: i32,
     ticks: Option<u64>,
     witness: Option<u64>,
@@ -178,9 +180,20 @@ struct BoundaryDto {
     title_after_reset: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title_sound_observation: Option<[bool; 3]>,
+    /// A live Audio Language change; `path: None` is the game's own speech.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    primary_voice_source: Option<VoiceSourceSwitchDto>,
+    /// Speaker Settings' angle bits from this Run on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speaker_angles: Option<[u32; 4]>,
     window_inputs: Vec<WindowInputDto>,
     #[serde(default)]
     save_load_events: Vec<SaveLoadHostEventDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct VoiceSourceSwitchDto {
+    path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -541,9 +554,13 @@ impl LycoState {
             return Err(invalid("unsupported lycostate format version"));
         }
         if self.application_build != executable_identity()? {
-            return Err(invalid(
-                "lycostate was written by a different application build",
-            ));
+            // A state still loads in a later build: its replay may reach a
+            // different state (the session reports the digest), but it should
+            // not be refused outright after every rebuild.
+            eprintln!(
+                "lycostate: written by application build {}; loading in this build",
+                self.application_build
+            );
         }
         if self.transcript.boundaries.len() > MAX_BOUNDARIES {
             return Err(invalid(
@@ -597,11 +614,13 @@ impl LaunchDto {
             mode: request.mode,
             seed: request.seed,
             fast_seed: request.fast_seed,
-            accuracy_preview: request.accuracy_preview,
             current_character: request.current_character,
             widescreen: request.widescreen,
             dialogue_mode: request.dialogue_mode.native_bits(),
             sound_output: decode_sound_output(request.sound_output)?,
+            speaker_angles: request
+                .speaker_angles
+                .map(|angles| angles.map(f32::to_bits)),
             world_clock_start_ticks: request.world_clock_start_ticks,
             ticks: request.ticks,
             witness: request.witness,
@@ -635,7 +654,6 @@ impl LaunchDto {
             SeedDto::Ready(bytes) => Some(decode_profile_for_restore(bytes, loaded)?),
         };
         Ok(PlayRequest {
-            accuracy_preview: self.accuracy_preview,
             game_path,
             file: self.file,
             script: self.script,
@@ -646,6 +664,7 @@ impl LaunchDto {
             widescreen: self.widescreen,
             dialogue_mode: decode_dialogue_mode(self.dialogue_mode)?,
             sound_output: decode_sound_output(self.sound_output)?,
+            speaker_angles: self.speaker_angles.map(|angles| angles.map(f32::from_bits)),
             world_clock_start_ticks: self.world_clock_start_ticks,
             ticks: self.ticks,
             witness: self.witness,
@@ -839,6 +858,10 @@ impl From<ReplayBoundary> for BoundaryDto {
             native_save: value.native_save.map(Into::into),
             title_after_reset: value.title_after_reset,
             title_sound_observation: value.title_sound_observation.map(Into::into),
+            primary_voice_source: value
+                .primary_voice_source
+                .map(|switch| VoiceSourceSwitchDto { path: switch.path }),
+            speaker_angles: value.speaker_angles,
             window_inputs: value.window_inputs.into_iter().map(Into::into).collect(),
             save_load_events: value.save_load_events.into_iter().map(Into::into).collect(),
         }
@@ -863,6 +886,10 @@ impl TryFrom<BoundaryDto> for ReplayBoundary {
             native_save: value.native_save.map(Into::into),
             title_after_reset: value.title_after_reset,
             title_sound_observation: value.title_sound_observation.map(Into::into),
+            primary_voice_source: value
+                .primary_voice_source
+                .map(|switch| lycoris_engine::session::VoiceSourceSwitch { path: switch.path }),
+            speaker_angles: value.speaker_angles,
             window_inputs: value.window_inputs.into_iter().map(Into::into).collect(),
             save_load_events: value
                 .save_load_events

@@ -51,6 +51,10 @@ fn proper_current_speaker_follows_two_callbacks_in_one_packet() -> io::Result<()
             variant: 0,
         },
         explicit_character: false,
+        speaker_default: SpeakerEntry {
+            character: 1,
+            variant: 0,
+        },
         packet: 0,
         raise_obi: false,
         argument5: false,
@@ -121,6 +125,10 @@ fn seeded_message_speed_three_consumes_glyph_without_drawing() -> io::Result<()>
             variant: 0,
         },
         explicit_character: false,
+        speaker_default: SpeakerEntry {
+            character: 1,
+            variant: 0,
+        },
         packet: 0,
         raise_obi: false,
         argument5: false,

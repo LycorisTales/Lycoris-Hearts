@@ -33,6 +33,13 @@ pub struct ActorId {
 pub struct GroundWaterEffectState {
     pub scale: [f32; 4],
     pub instance: Option<u8>,
+    /// +E4: the wading wake's countdown (ChrGroundEffectRun294800, 2958D8).
+    pub wake: f32,
+    /// +E8: 180 on a water surface, then counting down; wet footprints
+    /// follow while it is positive (294880, 294C38).
+    pub wet: f32,
+    /// +E0 bit31: the water-entry splash is armed (295398, 295518).
+    pub splash_armed: bool,
 }
 
 impl GroundWaterEffectState {
@@ -50,6 +57,9 @@ impl GroundWaterEffectState {
         Self {
             scale,
             instance: None,
+            wake: 0.0,
+            wet: 0.0,
+            splash_armed: false,
         }
     }
 
@@ -58,6 +68,9 @@ impl GroundWaterEffectState {
             fold(value.to_bits());
         }
         fold(self.instance.map_or(u32::MAX, u32::from));
+        fold(self.wake.to_bits());
+        fold(self.wet.to_bits());
+        fold(u32::from(self.splash_armed));
     }
 }
 
@@ -308,6 +321,16 @@ pub struct Actor {
     pub bustup_offsets: Option<crate::message::bustup::BustupOffsets>,
 
     pub fog: bool,
+    /// CCharaFixObjectManager+0x20[character]: the four CFixObjects the first
+    /// Command_3a allocates (USA 2CE71C); CharacterRun 284A40 drives them.
+    pub fix_objects: Option<crate::world::fix_object::FixObjects>,
+    /// CCharacter+5C's own `+0x6C` draw bits: 0x01 no-render, 0x20 the
+    /// visibility gate, 0x40 hidden. The object outlives every model; see
+    /// [`Actor::root_draw_flags`] for the bits while a model binds it.
+    pub root_draw_flags_6c: u8,
+    /// CCharacter+5C's own `+0x200` (constructor 1.0, 1CF0A4), kept like
+    /// [`Actor::root_draw_flags_6c`] while no model binds the object.
+    pub root_visibility_200: f32,
 }
 
 impl Actor {
@@ -468,6 +491,14 @@ impl Actor {
         // SwitchMotionGrp retains the logical immediate row and re-resolves
         // the live active slot when animation later consumes it.
         fold(u32::from(self.animation.motion_active_slot));
+        // CMotionSwitchData+334: CheckFallStart's per-slot attribute bit.
+        for attribute in self.animation.motion_attributes {
+            fold(match attribute {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            });
+        }
         fold(u32::from(self.animation.field_immediate.is_some()));
         if let Some((priority, row)) = self.animation.field_immediate {
             fold(u32::from(priority));
@@ -521,6 +552,23 @@ impl Actor {
     pub fn arm_attach_dynamics_blend(&mut self) {
         self.dynamics_blend_serial = self.dynamics_blend_serial.wrapping_add(1);
         self.dynamics_blend_frames = 8.0;
+    }
+
+    /// CCharacter::SetCharaPosition (USA 28ADB0): with a model handler the
+    /// dynamics joints move by the same change (MoveAllJoints, 28AE20) before
+    /// the position is written.
+    pub fn set_chara_position(&mut self, position: crate::placement::Vector3) {
+        let current = self.local_position();
+        if self.data_attached
+            && let Some(rig) = self.dynamics.as_mut()
+        {
+            rig.rig.move_all_joints([
+                position.x - current.x,
+                position.y - current.y,
+                position.z - current.z,
+            ]);
+        }
+        self.set_local_position(position);
     }
 
     pub fn set_local_position(&mut self, position: crate::placement::Vector3) {
@@ -579,6 +627,76 @@ impl Actor {
                 | Attachment::BackgroundRoot { transform, .. },
             ) => transform.local.position,
             _ => self.placement.position,
+        }
+    }
+
+    /// The selected model's category-3/type-0 object: CSsfHandler2::
+    /// CreateObject 312F38 returns handler+0xB0, which AttachModeling
+    /// 28B944..28B948 set to CCharacter+5C.
+    pub fn bound_root_node(&self) -> Option<usize> {
+        if !self.data_attached {
+            return None;
+        }
+        self.animation
+            .colours
+            .as_ref()?
+            .layout
+            .nodes
+            .iter()
+            .position(|node| {
+                matches!(
+                    node.destination,
+                    crate::animation_colour::ColourDestination::Unqualified {
+                        category: 3,
+                        node_type: 0
+                    }
+                )
+            })
+    }
+
+    /// CCharacter+5C's `+0x6C` bits 0x01/0x20/0x40. While a model binds it,
+    /// bit 0 is the handler's last SetNoRenderFlag 239020 (every +0x0A bit-0
+    /// writer also calls it) and bit 0x40 the gated `+0x200 < 0.5` of
+    /// SetVisibility 1CE870 (the root's +0x20C is 0, 23A95C). `None` while
+    /// the attached model's layout is unprepared.
+    pub fn root_draw_flags(&self) -> Option<u8> {
+        if !self.data_attached {
+            return Some(self.root_draw_flags_6c);
+        }
+        if self.animation.colours.is_none() {
+            return None;
+        }
+        let Some(root) = self.bound_root_node() else {
+            // Never bound, so no handler call reaches it.
+            return Some(self.root_draw_flags_6c);
+        };
+        let gate = self.root_draw_flags_6c & 0x20;
+        let fields = self.animation.applied.object_fields(root);
+        let visibility = fields
+            .and_then(|fields| fields.visibility_200)
+            .unwrap_or(1.0);
+        // Ungated, only CSsfHandler2::SetVisibility 312B04/312838 forces it.
+        let forced = fields.and_then(|fields| fields.hidden_6c_40) == Some(true);
+        let hidden = if (gate != 0 && visibility < 0.5) || (gate == 0 && forced) {
+            0x40
+        } else {
+            0
+        };
+        Some(gate | hidden | u8::from(self.render.no_render))
+    }
+
+    /// DetachData destroys the handler but not CCharacter+5C, which keeps
+    /// the bits it had.
+    pub fn retain_root_draw_flags(&mut self) {
+        if let Some(flags) = self.root_draw_flags() {
+            self.root_draw_flags_6c = flags;
+        }
+        if let Some(visibility) = self
+            .bound_root_node()
+            .and_then(|root| self.animation.applied.object_fields(root))
+            .and_then(|fields| fields.visibility_200)
+        {
+            self.root_visibility_200 = visibility;
         }
     }
 }
@@ -687,6 +805,9 @@ impl Actor {
                     + rig.rig.retained_bytes()
                     + rig.node_names.capacity()
                         * crate::animation_driver::TRACK_NAME_BYTES)
+            + self.fix_objects.as_ref().map_or(0, |_| {
+                std::mem::size_of::<[crate::world::fix_object::FixObject; 4]>()
+            })
     }
 }
 
@@ -1037,12 +1158,35 @@ impl ActorStore {
         out
     }
 
+    /// The slot search alone, for a number that is already an actor number.
+    /// A script's number goes through `World::find_character`, which gives
+    /// [`Self::find_resolving`] GetCharacterClass2's 99xx pass.
     pub fn find(&self, number: u32, variant: u32) -> Option<ActorId> {
+        self.find_resolving(number, variant, Ok)
+    }
+
+    /// CCharacterManager::GetCharacterClass2 (USA 280EB0..280F88): zero finds
+    /// nothing, a number of 9900 or more is resolved again through
+    /// `resolve_common`, the global GetAbstractionCharacterNumber
+    /// (280EF0..280EFC, 2A88F0), then the slots are searched by number and the
+    /// variant's low byte.
+    pub fn find_resolving(
+        &self,
+        number: u32,
+        variant: u32,
+        resolve_common: impl FnOnce(u32) -> io::Result<u32>,
+    ) -> Option<ActorId> {
         let identities = self.identities();
-        let index =
-            character_lookup::find_character(&identities, number as i32, variant, None, 0xff, Ok)
-                .ok()
-                .flatten()?;
+        let index = character_lookup::find_character(
+            &identities,
+            number as i32,
+            variant,
+            None,
+            0xff,
+            resolve_common,
+        )
+        .ok()
+        .flatten()?;
         self.id_at(index)
     }
 
@@ -1120,6 +1264,17 @@ impl ActorStore {
         }
     }
 
+    /// CCharacterManager+0x10: one past the highest occupied slot. Create
+    /// raises it to index + 1 (USA 282E40..282E50) and DeleteOneCharacter
+    /// recomputes it as the last occupied index + 1 when the top slot goes
+    /// (2827C0..282804), so it always equals that bound here.
+    fn high_water(&self) -> usize {
+        self.slots
+            .iter()
+            .rposition(|slot| slot.actor.is_some())
+            .map_or(0, |index| index + 1)
+    }
+
     pub fn empty_variant(&self, number: u32, initial: u32, mask: u32) -> io::Result<u32> {
         let identities = self.identities();
         character_lookup::empty_variant(&identities, number, initial, mask, Ok)
@@ -1133,7 +1288,11 @@ impl ActorStore {
         tick: u64,
     ) -> io::Result<CreateOutcome> {
         let identities = self.identities();
-        let outcome = character_lookup::creation_slot(&identities, self.live, number, packed)?;
+        // GetCharacterClass2 (USA 282DD4) scans to the manager's high-water
+        // mark at +0x10, not the live count: after a lower slot is deleted a
+        // duplicate above `live` is still found.
+        let outcome =
+            character_lookup::creation_slot(&identities, self.high_water(), number, packed)?;
         match outcome {
             CharacterCreationSlot::InvalidNumber => Ok(CreateOutcome::InvalidNumber),
             CharacterCreationSlot::Full => Ok(CreateOutcome::Full),
@@ -1237,6 +1396,10 @@ impl ActorStore {
                     scissor: None,
                     bustup_offsets: None,
                     fog: true,
+                    fix_objects: None,
+                    // CHierarchicalObject::CHierarchicalObject 1CF054: 0x10.
+                    root_draw_flags_6c: 0,
+                    root_visibility_200: 1.0,
                 });
                 self.live = self.live.saturating_add(1);
                 self.creation_order
@@ -1326,6 +1489,8 @@ impl ActorStore {
 
         actor.animation.precreated_sources = Default::default();
         actor.animation.loaded_sources = Default::default();
+        // The clone's own CMotionSwitchData starts with null attributes (2BBE3C).
+        actor.animation.motion_attributes = Default::default();
 
         actor.animation.collision_fields =
             crate::animation_precreate::collision::CollisionRuntimeState::null_handler();
@@ -1446,6 +1611,12 @@ impl ActorStore {
         actor.specified_camera = None;
         actor.scissor = None;
         actor.fog = true;
+        // A new character slot has no CFixObject array (CharacterRelease 284990).
+        actor.fix_objects = None;
+        // The clone's own +5C is a fresh object; CSsfHandler::Clone 236048
+        // binds it as the root without copying the source's +6C.
+        actor.root_draw_flags_6c = 0;
+        actor.root_visibility_200 = 1.0;
         actor.display_world = None;
         slot.actor = Some(actor);
         self.live = self.live.saturating_add(1);

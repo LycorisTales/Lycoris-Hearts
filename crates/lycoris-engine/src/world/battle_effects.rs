@@ -2676,6 +2676,10 @@ fn fold_effect_command(command: &EffectCommand, fold: &mut impl FnMut(u32)) {
             fold(*flag);
             fold(*delta as u32);
         }
+        C::HeroSpeedSetting { delta } => {
+            fold(27);
+            fold(*delta as u32);
+        }
         C::PersonForm { target, form } => {
             fold(19);
             fold_identity(*target, fold);
@@ -2901,7 +2905,8 @@ impl BattleHitEffectHost<'_> {
                                 continue;
                             }
                         }
-                        EffectCommand::FieldReference { .. } => {}
+                        EffectCommand::FieldReference { .. }
+                        | EffectCommand::HeroSpeedSetting { .. } => {}
                         _ => {
                             return Err(error(
                                 "retained SE callback contains a non-owner operation",
@@ -2984,7 +2989,10 @@ impl BattleHitEffectHost<'_> {
                         | EffectCommand::BuffStarted { .. }
                         | EffectCommand::BuffBlink { .. }
                         | EffectCommand::BuffFinished { .. } => continue,
-                        EffectCommand::FieldReference { .. } => {}
+                        // MoveSpeedUp Finish2E8600 writes cfg+4E0 after the
+                        // NULL GetBtlChr revision branch.
+                        EffectCommand::FieldReference { .. }
+                        | EffectCommand::HeroSpeedSetting { .. } => {}
                         _ => return Err(error("NULL SE callback contains a live-only operation")),
                     }
                 }
@@ -3361,6 +3369,19 @@ impl BattleHitEffectHost<'_> {
                     seed.state.set_config_event_flag(flag, *count != 0);
                     None
                 }
+                EffectCommand::HeroSpeedSetting { delta } => {
+                    // cfg+4E0 is also global52; the SE phase publishes it to
+                    // the live interpreter like flag 914 above.
+                    let seed = self
+                        .seed
+                        .as_mut()
+                        .ok_or_else(|| error("SE hero speed owner absent"))?;
+                    let current = seed.state.config.hero_speed_setting();
+                    seed.state.set_hero_speed_setting(
+                        (if current == 0 { 0x78 } else { current }).wrapping_add(delta),
+                    );
+                    None
+                }
                 other => Some(other),
             };
             if let Some(deferred) = deferred {
@@ -3406,9 +3427,10 @@ impl HitEffects for BattleHitEffectHost<'_> {
                 (request.result_flags >> 8) as u8,
             ],
         };
-        // Ailment chance uses the actual attacker. Creator revisions are used
-        // by theft, drain, recovery and instant death.
-        let probability_owner = if (1..=9).contains(&(effect.id & 0xfff)) {
+        // Ailment chance and 0x5A (GetExecBtlChr2E2900, no owner climb) use
+        // the actual attacker. Creator revisions are used by theft, drain,
+        // recovery and instant death.
+        let probability_owner = if matches!(effect.id & 0xfff, 1..=9 | 0x5a) {
             Some(&executor)
         } else {
             owner.as_ref()
@@ -4167,7 +4189,7 @@ impl World {
             8 => {
                 // USA2896D0: physical CCharacter+30 is walked distance.
                 // Every store clears it, independently of the supplied value.
-                let Some(id) = self.actors.find(number, variant) else {
+                let Some(id) = self.find_character(number, variant) else {
                     return Ok(0);
                 };
                 let actor = self
@@ -4296,7 +4318,7 @@ impl World {
                 // USA286FC0 selects CCharacter+50 once, then RCAD+70.
                 // Native masks low4 into halfword+0A bits6..9, overlapping
                 // the low2 bits of the separately retained +0B sound byte.
-                let Some(id) = self.actors.find(number, variant) else {
+                let Some(id) = self.find_character(number, variant) else {
                     return Ok(0);
                 };
                 let source = self
@@ -5536,6 +5558,7 @@ impl World {
                 character.order.character == 45 && character.order.instance as u8 == 0
             })
             .map(|character| character.actor);
+        let mut form_written = None;
         if let Some(actor) = actor {
             let order = find_character(&self.battle.characters, actor)?.order;
             let next = BattleParameters::initialize(
@@ -5607,6 +5630,8 @@ impl World {
             )?;
             self.battle_publish_effect_parameters();
         } else {
+            // The detached field owner's Execute shares Random and the forms.
+            let mut host = self.field_effect_host(&mut *assets, Some(&mut *random));
             let seed = self
                 .session_seed
                 .as_mut()
@@ -5636,13 +5661,17 @@ impl World {
                         character,
                         u32::from(id),
                         parameter,
+                        &mut host,
                     )?,
                 }
             }
+            form_written = host.written_form();
         }
         if let Some(person) = self.persons.get_mut(45) {
             person.model = model;
         }
+        // A form re-entered from the item effects wrote +77 last.
+        self.publish_person_form(form_written);
         Ok(())
     }
     pub(super) fn battle_progression_lifecycle_effect(
@@ -6094,7 +6123,8 @@ impl World {
             }
             owner = character.owner;
         }
-        let source = if (1..=9).contains(&(request.id & 0xfff)) {
+        // Ailments and 0x5A read GetExecBtlChr2E0100 without the +A8 climb.
+        let source = if matches!(request.id & 0xfff, 1..=9 | 0x5a) {
             request.executor.map(|id| id.actor)
         } else {
             owner
@@ -6389,7 +6419,7 @@ impl World {
             if let Some(seed) = self.session_seed.as_mut() {
                 seed.state.set_config_event_flag(220, false);
             }
-            self.run_person_form_equipment(assets)
+            self.run_person_form_equipment(assets, &mut interpreter.random)
         }
     }
 
@@ -6450,7 +6480,11 @@ impl World {
                 && self.application.task_readiness(4) != 4
                 && !interpreter.flags.get(220)
             {
-                return self.run_field_equipment_effects(&interpreter.flags, assets);
+                return self.run_field_equipment_effects_with_random(
+                    &interpreter.flags,
+                    assets,
+                    &mut interpreter.random,
+                );
             }
             self.battle_sync_effect_attached();
             let mut owners = EffectRunList::new(self.battle_effect_owner_order()?);
@@ -6710,6 +6744,17 @@ impl World {
                         .or_insert(i32::from(seed.state.flags.get(flag)));
                     *count = count.wrapping_add(delta);
                     seed.state.set_config_event_flag(flag, *count != 0);
+                }
+                // MoveSpeedUp Finish2E8600..2E8654 needs no GetBtlChr.
+                EffectCommand::HeroSpeedSetting { delta } => {
+                    let seed = self
+                        .session_seed
+                        .as_mut()
+                        .ok_or_else(|| error("SE hero speed owner absent"))?;
+                    let current = seed.state.config.hero_speed_setting();
+                    seed.state.set_hero_speed_setting(
+                        (if current == 0 { 0x78 } else { current }).wrapping_add(delta),
+                    );
                 }
                 EffectCommand::SetAilment { ailment: 0, .. } => {
                     // QueerState Finish2E9F78..9FFC has a separate direct

@@ -130,9 +130,65 @@ fn d5_field_production_publishes_live_values_and_wildcard_finish() -> std::io::R
             .unwrap()
             .contains(0x2082, 0xffff)
     );
+    // 907C needs config 220 (2E39A0); C01B fails its group test (2E1398).
+    run(&mut world, &mut interpreter, 2, &[0x907c, 22, 0])?;
+    run(&mut world, &mut interpreter, 3, &[0xc01b, 22, 22, 5])?;
+    assert!(
+        !world
+            .special_effects
+            .as_ref()
+            .unwrap()
+            .for_character(22, 0)
+            .unwrap()
+            .contains(0xc01b, 0xffff)
+    );
+    // A number >=305 keys its manager on the instance too (2E44E0..2E4508).
+    run(
+        &mut world,
+        &mut interpreter,
+        3,
+        &[0xe05d, 22, 0x0003_07d0, 0],
+    )?;
+    assert!(
+        world
+            .special_effects
+            .as_ref()
+            .unwrap()
+            .for_character(2000, 3)
+            .unwrap()
+            .contains(0xe05d, 0xffff)
+    );
+    assert!(
+        world
+            .special_effects
+            .as_ref()
+            .unwrap()
+            .for_character(2000, 0)
+            .is_none()
+    );
+    run(&mut world, &mut interpreter, 0x83, &[0, 0x0003_07d0, 22])?;
+    // ChangeKickSE writes 1 into 0x378..0x379 (2E6100); the tactic row sets
+    // 0x3B6 plus a value byte below 50 (2E27E0).
+    run(&mut world, &mut interpreter, 3, &[0x2079, 22, 1, 0])?;
+    run(&mut world, &mut interpreter, 3, &[0x9056, 22, 1, 3])?;
+    assert!(interpreter.flags.get(0x378) && !interpreter.flags.get(0x379));
+    assert!(interpreter.flags.get(0x3b9));
+    // USA372F60: category 0 creates nothing without flag 220. A category 14
+    // marker is a plain field record, cleared by the wildcard Finish below.
+    run(&mut world, &mut interpreter, 3, &[0x000a, 22, 1, 0])?;
+    run(&mut world, &mut interpreter, 3, &[0xe05d, 22, 1, 0])?;
+    let owner = world
+        .special_effects
+        .as_ref()
+        .unwrap()
+        .for_character(1, 0)
+        .unwrap();
+    assert!(owner.contains(0xe05d, 0xffff) && !owner.contains(0x000a, 0xffff));
     run(&mut world, &mut interpreter, 0x83, &[0, 1, 22])?;
     assert_eq!(interpreter.values.global[52], 130);
     assert!(!interpreter.flags.get(914));
+    // ChangeKickSE Finish 2E6070 clears both bits at count zero.
+    assert!(!interpreter.flags.get(0x378));
     assert_eq!(world.special_effects.as_ref().unwrap().hunter_count, 0);
     assert!(
         world
@@ -170,6 +226,8 @@ fn cure_only_finishes_owned_status_elements_and_keeps_other_effects() -> std::io
         equipment_owned: false,
         run_halt: 0,
         hunter_count: 0,
+        kick_count: 0,
+        avoid_count: 0,
         skill_parameters: Vec::new(),
         owners: vec![CharacterEffects {
             character: 22,
@@ -227,6 +285,7 @@ fn cure_only_finishes_owned_status_elements_and_keeps_other_effects() -> std::io
             22,
             0x9008,
             (-1f32).to_bits(),
+            &mut crate::world::equipment_effects::FieldEffectHost::default(),
         )?;
     let p = world
         .session_seed

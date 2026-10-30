@@ -128,7 +128,7 @@ impl World {
                 None => self.ground_effect_origin(assets, owner)?,
             };
             let root_y = origin.position.y;
-            let local_yaw = origin.yaw;
+            let local_yaw = origin.posture.yaw;
             // GroundTypeData372380's only bit3+bit4 rows are14(D9)/15(39).
             let surface = if matches!(kind, 14 | 15) {
                 let mut ground = super::fall_ground::PreparedFallGround::new(self, assets)?;

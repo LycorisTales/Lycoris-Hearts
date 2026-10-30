@@ -741,11 +741,19 @@ pub enum LookTarget {
     Character {
         character: u16,
         variant: u16,
+        /// CCharacterCapture+0x90, the target node. `None` is the null
+        /// pointer CCharacterOption::SetTargetCharacter replaces with "LOOK"
+        /// (29D2E0..29D300).
+        name: Option<[u8; 16]>,
 
         offset: CaptureOffset,
     },
 
     MapObject {
+        /// CCharacterCapture+0x90, the background node. `None` is the null
+        /// pointer CCharacterOption::SetTargetMapObject degrades to
+        /// SetHeadAngle(0, 0, 1) (29D190, 29D248..29D254).
+        name: Option<[u8; 16]>,
         offset: CaptureOffset,
     },
 

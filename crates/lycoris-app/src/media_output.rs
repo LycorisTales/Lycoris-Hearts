@@ -48,6 +48,7 @@ pub struct MediaOutputConfig {
     pub output_mode: crate::audio_lane::AudioOutputMode,
     pub requested_device_rate: Option<u32>,
     pub volume: u16,
+    pub mix: lycoris_audio::device::MixGains,
 
     pub device_name: Option<Arc<str>>,
 }
@@ -61,6 +62,7 @@ impl Default for MediaOutputConfig {
             output_mode: crate::audio_lane::AudioOutputMode::Stereo,
             requested_device_rate: None,
             volume: UNITY_VOLUME,
+            mix: lycoris_audio::device::MixGains::default(),
             device_name: None,
         }
     }
@@ -76,6 +78,7 @@ impl MediaOutputConfig {
             output_mode: settings.output_mode,
             requested_device_rate: None,
             volume: crate::audio_lane::volume_scale(settings.volume),
+            mix: crate::audio_lane::mix_gains(settings),
             device_name: settings.device.as_deref().map(Arc::from),
         }
     }
@@ -96,6 +99,7 @@ pub struct AudioPreviewSnapshot {
     enabled: bool,
     mute: bool,
     volume: u16,
+    mix: lycoris_audio::device::MixGains,
     output_mode: crate::audio_lane::AudioOutputMode,
 }
 
@@ -105,6 +109,7 @@ impl From<&MediaOutputConfig> for AudioPreviewSnapshot {
             enabled: config.enabled,
             mute: config.mute,
             volume: config.volume,
+            mix: config.mix,
             output_mode: config.output_mode,
         }
     }
@@ -474,6 +479,9 @@ struct MovieRoute {
 struct Core {
     sink: Option<Box<dyn BlockSink>>,
     listener: ListenerControl,
+    /// Host fade on the Music bus (`UNITY_VOLUME` = none), over the
+    /// player's own Music volume: Speaker Settings fades the BGM out.
+    music_duck: u16,
     config: Option<MediaOutputConfig>,
     endpoint: MediaEndpoint,
     effective_device_name: Option<String>,
@@ -510,6 +518,7 @@ impl Default for Core {
         Self {
             sink: None,
             listener: ListenerControl::default(),
+            music_duck: UNITY_VOLUME,
             config: None,
             endpoint: MediaEndpoint::default(),
             effective_device_name: None,
@@ -608,6 +617,20 @@ impl MediaOutputClient {
 
     /// Preview only reversible listener controls, without flushing PCM or
     /// changing event/movie pause ownership. Restoring uses the exact snapshot.
+    /// Fade the Music bus to `scale` (0.0..=1.0) of the player's own Music
+    /// volume; the music keeps playing underneath. 1.0 lifts the fade.
+    pub fn set_music_duck(&self, scale: f32) -> io::Result<()> {
+        let mut core = lock_core(self.shared()?)?;
+        core.music_duck = crate::audio_lane::volume_scale(scale);
+        let mix = core
+            .config
+            .as_ref()
+            .map(|config| config.mix)
+            .unwrap_or_default();
+        core.set_mix(mix);
+        Ok(())
+    }
+
     pub fn preview_settings(&self, settings: &AudioSettings) -> io::Result<AudioPreviewSnapshot> {
         let mut core = lock_core(self.shared()?)?;
         let previous = core.config.clone().unwrap_or_default();
@@ -1554,19 +1577,29 @@ impl Drop for MediaEventSink {
 }
 
 impl Core {
+    /// The player's bus gains with the host's music fade over them.
+    fn set_mix(&self, mut mix: lycoris_audio::device::MixGains) {
+        mix.music =
+            (u32::from(mix.music) * u32::from(self.music_duck) / u32::from(UNITY_VOLUME)) as u16;
+        self.listener.set_mix(mix);
+    }
     fn apply_listener(&mut self, snapshot: AudioPreviewSnapshot) -> io::Result<()> {
         let config = self.config.get_or_insert_with(MediaOutputConfig::default);
         config.enabled = snapshot.enabled;
         config.mute = snapshot.mute;
         config.volume = snapshot.volume.min(UNITY_VOLUME);
+        config.mix = snapshot.mix;
         config.output_mode = snapshot.output_mode;
         self.listener.set(config.listener_settings());
+        let mix = config.mix;
+        self.set_mix(mix);
         Ok(())
     }
 
     fn configure(&mut self, config: MediaOutputConfig) -> io::Result<()> {
         if self.config.as_ref() == Some(&config) && self.sink.is_some() {
             self.listener.set(config.listener_settings());
+            self.set_mix(config.mix);
             return Ok(());
         }
         if self.selected != MediaSelector::None && self.sink.is_some() {
@@ -1597,6 +1630,7 @@ impl Core {
             policy: RecoveryPolicy::default(),
         };
         self.listener.set(config.listener_settings());
+        self.set_mix(config.mix);
         let mut opened = (config.enabled || config.keep_endpoint_open).then(|| {
             DeviceSession::open_with_listener(session_config.clone(), self.listener.clone())
         });

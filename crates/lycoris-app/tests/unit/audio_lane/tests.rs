@@ -203,7 +203,7 @@ fn audio_off_is_a_named_refusal_not_a_silent_one() {
     let request = PlayRequest {
         dialogue_mode: Default::default(),
         sound_output: 0,
-        accuracy_preview: false,
+        speaker_angles: None,
         // The dual-voice lane is off in these fixtures (disabled by default).
         voice_source_2: None,
         primary_voice_source: None,

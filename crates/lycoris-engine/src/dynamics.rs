@@ -1264,6 +1264,21 @@ impl Rig {
         self.initialized_from_input = false;
     }
 
+    /// CSsfHandler2::MoveAllJoints (USA 312FA0) over every manager node:
+    /// CConnectDynamicsManager::MoveAllJoints (1BB2D0) adds the character's
+    /// position change to each joint's current (+0x30) and previous (+0x40)
+    /// point, so a teleport carries the chains instead of flinging them.
+    pub fn move_all_joints(&mut self, delta: [f32; 3]) {
+        for state in &self.managers {
+            for joint in state.joints.iter() {
+                for lane in 0..3 {
+                    self.store.position[joint][lane] += delta[lane];
+                    self.store.previous[joint][lane] += delta[lane];
+                }
+            }
+        }
+    }
+
     pub(crate) fn fresh_clone_at_root(&self, root: Matrix) -> io::Result<Self> {
         let mut skeleton = self.skeleton.clone();
         skeleton.root = root;

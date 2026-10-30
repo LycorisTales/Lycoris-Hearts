@@ -111,6 +111,7 @@ fn native_priority_equal_only_replaces_outside_time_transition() {
         applied_tick: None,
         load_hold: 0,
     });
+    world.persons.get_mut(2).unwrap().attributes |= 64;
     world
         .person_command(
             &mut Assets,
@@ -125,6 +126,8 @@ fn native_priority_equal_only_replaces_outside_time_transition() {
         )
         .unwrap();
     assert_eq!(world.persons.get(2).unwrap().list, 2);
+    // USA2DB0A8..2DB10C: a priority rejection still clears +8 bit 6.
+    assert_eq!(world.persons.get(2).unwrap().attributes & 64, 0);
     world
         .person_command(
             &mut Assets,

@@ -27,6 +27,14 @@ fn packed_actor(world: &World, id: ActorId) -> u32 {
         .get(id)
         .map_or(0, |actor| actor.number | actor.packed.wrapping_shl(16))
 }
+/// D2 modes 0 and 4 pack only the low byte of CCharacter+4 (LBU at USA2DBEE8
+/// and 2DC68C), unlike D3's full word.
+fn array_actor(world: &World, id: ActorId) -> u32 {
+    world
+        .actors
+        .get(id)
+        .map_or(0, |actor| actor.number | ((actor.packed & 0xff) << 16))
+}
 
 impl World {
     /// Script counters and tactic/formation queries shared by every battle.
@@ -172,12 +180,29 @@ impl ScriptBattleOwner<'_> {
         }
         let mut cursor = 0;
         let subject = reference(command, &mut cursor, 1, self.pair())?;
+        if command.opcode == 0xd2 {
+            // USA2DB844/2DC6D8: the result starts at 0 and every early exit,
+            // a missing subject included, still stores it. The indirect
+            // selector is read first (2DB8C4), and D2 always returns 0.
+            let parsed = ArrayCommand::decode(command, self.pair())?;
+            let identity = self.resolve_character(subject)?;
+            let selector = if parsed.indirect {
+                self.event_get(slot, parsed.selector)?
+            } else {
+                u32::from(parsed.selector)
+            };
+            let result = match self.field_character(identity)? {
+                Some(actor) => self.array_command(parsed.mode, selector, actor)?,
+                None => 0,
+            };
+            self.event_set(slot, parsed.destination, result)?;
+            return Ok(0);
+        }
         let Some(actor) = self.resolve_field(subject)? else {
             return Ok(-1);
         };
         match command.opcode {
             0xd1 => self.scale_command(command, actor),
-            0xd2 => self.array_command(command, slot, actor),
             0xd3 => {
                 let copy = self.world.battle_copy_field_actor(
                     self.assets,
@@ -236,15 +261,10 @@ impl ScriptBattleOwner<'_> {
                 None => return Ok(-1),
             },
         };
-        let source = if let Some(reference) = parsed.source {
-            let Some(source) = self.resolve_field(reference)? else {
-                return Ok(-1);
-            };
-            Some(source)
-        } else {
-            None
-        };
-        let scale = if let Some(source) = source {
+        // USA2DC7F0..2DC830: without bit 3 the slot-default character is the
+        // source. A missing source keeps (1,1,1) and the subject is still
+        // scaled (2DC844..2DC87C, 2DC918).
+        let scale = if let Some(source) = self.resolve_field(parsed.source)? {
             if let Some(node) = self.world.battle_local_node_channels(
                 self.assets,
                 source,
@@ -294,19 +314,8 @@ impl ScriptBattleOwner<'_> {
             .script_character_array = values;
         Ok(count)
     }
-    fn array_command(
-        &mut self,
-        command: &DecodedCommand,
-        slot: usize,
-        actor: ActorId,
-    ) -> io::Result<i32> {
-        let parsed = ArrayCommand::decode(command, self.pair())?;
-        let selector = if parsed.indirect {
-            self.event_get(slot, parsed.selector)?
-        } else {
-            u32::from(parsed.selector)
-        };
-        let result = match parsed.mode {
+    fn array_command(&mut self, mode: u8, selector: u32, actor: ActorId) -> io::Result<u32> {
+        Ok(match mode {
             0 => {
                 if self.world.application.task_readiness(4) != 4
                     || self.world.battle.character(actor).is_none()
@@ -333,35 +342,45 @@ impl ScriptBattleOwner<'_> {
                 } else {
                     let values = children
                         .into_iter()
-                        .map(|child| packed_actor(self.world, child))
+                        .map(|child| array_actor(self.world, child))
                         .collect();
                     self.replace_array(actor, values)?
                 }
             }
             _ => 0,
-        };
-        self.event_set(slot, parsed.destination, result)?;
-        Ok(0)
+        })
+    }
+    /// SieveBySameTeam(-2) 3B6C60 and SieveByOtherTeam(-1) 3B6BD0 over
+    /// SetAll 3B6360, which visits physical character slots. The team
+    /// predicates (3B8E50, 3B8DF0) keep self and neutral characters. A
+    /// neutral (team 15) subject sieves by its own CharacterClass instead:
+    /// itself only for "same", everyone else for "other" (inverted 3B8FF0).
+    fn array_team(&self, actor: ActorId, team: u8, same: bool) -> Vec<ActorId> {
+        if team == 15 && same {
+            return vec![actor];
+        }
+        let mut candidates: Vec<ActorId> = self
+            .world
+            .battle
+            .characters
+            .iter()
+            .filter(|other| {
+                if team == 15 {
+                    other.actor != actor
+                } else {
+                    (other.team == team) == same
+                }
+            })
+            .map(|other| other.actor)
+            .collect();
+        candidates.sort_by_key(|id| id.index);
+        candidates
     }
     fn array_battle_targets(&mut self, actor: ActorId, selector: u32) -> io::Result<u32> {
         let subject = self.character(actor)?.clone();
         let candidates: Vec<ActorId> = match selector {
-            1 => self
-                .world
-                .battle
-                .characters
-                .iter()
-                .filter(|other| other.team != 15 && other.team == subject.team)
-                .map(|other| other.actor)
-                .collect(),
-            2 => self
-                .world
-                .battle
-                .characters
-                .iter()
-                .filter(|other| other.team != 15 && other.team != subject.team)
-                .map(|other| other.actor)
-                .collect(),
+            1 => self.array_team(actor, subject.team, true),
+            2 => self.array_team(actor, subject.team, false),
             3 => subject.target.into_iter().collect(),
             4 => self
                 .world
@@ -379,26 +398,15 @@ impl ScriptBattleOwner<'_> {
                         .collect();
                     return self.replace_array(actor, values);
                 }
-                Some(item) if item.target_type == 1 => self
-                    .world
-                    .battle
-                    .characters
-                    .iter()
-                    .filter(|other| other.team != 15 && other.team == subject.team)
-                    .map(|other| other.actor)
-                    .collect(),
-                Some(item) if item.target_type == 2 => self
-                    .world
-                    .battle
-                    .characters
-                    .iter()
-                    .filter(|other| other.team != 15 && other.team != subject.team)
-                    .map(|other| other.actor)
-                    .collect(),
+                Some(item) if item.target_type == 1 => self.array_team(actor, subject.team, true),
+                Some(item) if item.target_type == 2 => self.array_team(actor, subject.team, false),
                 Some(item) if item.target_type == 3 => item.target.into_iter().collect(),
-                _ => vec![actor],
+                // USA2DBD88: other item target types leave the array empty.
+                _ => Vec::new(),
             },
-            _ => vec![actor],
+            // USA2DBDC8: selector 0 and 6+ leave the array empty; the push
+            // at 2DBDE0 is unreachable.
+            _ => Vec::new(),
         };
         // This query's Live sieve is literally HP!=0. Finish uses Action::IsDying.
         let values = candidates
@@ -409,7 +417,7 @@ impl ScriptBattleOwner<'_> {
                     .character(*id)
                     .is_some_and(|other| !other.effect && other.hp != 0)
             })
-            .map(|id| packed_actor(self.world, id))
+            .map(|id| array_actor(self.world, id))
             .collect();
         self.replace_array(actor, values)
     }
@@ -839,10 +847,11 @@ impl World {
             } else {
                 Posture::default()
             };
+            // CopyCharacter 2903DC writes the copy through SetCharaPosition.
             self.actors
                 .get_mut(copy)
                 .ok_or_else(|| io::Error::other("required battle script actor disappeared"))?
-                .set_local_position(position);
+                .set_chara_position(position);
             self.actors
                 .get_mut(copy)
                 .ok_or_else(|| io::Error::other("required battle script actor disappeared"))?

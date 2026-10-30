@@ -156,3 +156,25 @@ fn the_808_1_box_sizes_itself_from_its_own_text() {
         ]
     );
 }
+
+#[test]
+fn a_plain_one_line_box_has_no_option_gap() {
+    // USA 2FEB64: +0x7A != 2 skips the option list and the + 12 at 2FF1C0.
+    let main = window::BoxTextBlock {
+        width: 200,
+        lines: 1,
+        first_line_height: 44,
+    };
+    let options = window::BoxTextBlock::default();
+    let layout =
+        window::message_box_layout(main, options, 0, false, window::BOX_EMBLEM_SIZE, [0, 0], 0);
+    // 28 + 4 down and nothing under it; 200 + 32 across, 32 + 32 down.
+    assert_eq!(layout.text_height, 32);
+    assert_eq!(layout.frame, [232, 64]);
+    assert_eq!(layout.text_origin, [16 - 116, -16 + 44]);
+    // The emblem's 128 sets the frame, and the line stays centred on its own 32.
+    let layout =
+        window::message_box_layout(main, options, 1, false, window::BOX_EMBLEM_SIZE, [0, 0], 0);
+    assert_eq!(layout.frame, [200 + 32 + 64 + 32, 160]);
+    assert_eq!(layout.text_origin[1], -16 + 44);
+}

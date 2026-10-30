@@ -1232,6 +1232,16 @@ impl CharaAutoRate {
         });
     }
 
+    /// A direct programmable colour store on this object (slot 0 is +0x570,
+    /// slots 1-2 +0x820/+0x830; SetProgrammableColorRate 307070). A running
+    /// record keeps its ramp and writes the slot again at its next Run.
+    pub fn store_colour_value(&mut self, index: u32, rgba: [f32; 4]) {
+        if let Some(slot) = self.colour_slot(index) {
+            slot.value = [rgba[0], rgba[1], rgba[2]];
+            slot.alpha = rgba[3];
+        }
+    }
+
     pub fn sync_node_colour_value(&mut self, node: u32, index: u32, rgba: [f32; 4]) {
         let rates = self.named_slot(node);
         if let Some(slot) = rates.colour.iter_mut().find(|slot| slot.index == index) {

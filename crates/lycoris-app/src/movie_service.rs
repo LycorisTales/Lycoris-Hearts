@@ -1101,7 +1101,7 @@ impl MovieService {
         true
     }
 
-    /// Share the decoder pause latch with the simulation worker so a strict accuracy stop does not wait for the next window pass.
+    /// Share the decoder pause latch with the simulation worker so an accuracy stop does not wait for the next window pass.
     pub fn pause_flag(&self) -> Option<Arc<AtomicBool>> {
         self.runtime
             .as_ref()

@@ -43,13 +43,10 @@ fn report_keeps_route_form_and_consumer_outcome_independent() {
     assert_eq!(no_store["form_qualification"]["kind"], "known_native_noop");
     assert_eq!(no_store["consumer_outcome"], "unobserved");
 
-    // An actually unowned write form stays distinct from the no-op.
-    let unowned_write = entry_json(&trace(0x4c, 0, &[4]));
-    assert_eq!(unowned_write["route"], "generic_unowned");
-    assert_eq!(unowned_write["form_qualification"]["finding"], "CB10c");
-    assert_eq!(
-        unowned_write["form_qualification"]["activation_proven"],
-        false
-    );
-    assert_eq!(unowned_write["consumer_outcome"], "unobserved");
+    // A write form stays distinct from the no-op; its stores are ported
+    // (Command_4c 2D5250), so no static finding is attached.
+    let write = entry_json(&trace(0x4c, 0, &[4]));
+    assert_eq!(write["route"], "generic_unowned");
+    assert_eq!(write["form_qualification"]["kind"], "unclassified");
+    assert_eq!(write["consumer_outcome"], "unobserved");
 }

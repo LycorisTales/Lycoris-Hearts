@@ -2113,7 +2113,7 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
                     nodes.push(serde_json::json!({
                         "tree_offset": segment.offset, "index": index, "parent": hierarchy.parents[index],
                         "category": node.category(), "type": node.node_type(),
-                        "shadow_flags": node.shadow_flags()?,
+                        "shadow_flags": node.shadow_flags()?, "attributes": node.attributes()?,
                         "segment_offset": node.segment_offset()?, "segment_index": target,
                         "segment_tag": target.map(|i| segments[i].magic),
                         "suppresses_spf_attach": node.suppresses_spf_attach()?,

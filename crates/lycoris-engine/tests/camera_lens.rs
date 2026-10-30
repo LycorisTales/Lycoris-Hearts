@@ -228,3 +228,194 @@ fn reselecting_live_camera_preserves_script_pose_until_scene_replacement() {
     apply(&mut session, &mut source, &select_camera(1, 1, 0));
     assert_eq!(session.system.camera().position, [1502.0, -343.0, -2963.0]);
 }
+
+/// SelectCamera cut 0 and DetachData's SelectCamera(0, 0) make +0x100 active
+/// again with the object and lens a scene camera left it (USA 27A8F8,
+/// 275440); selecting it again keeps that lens.
+#[test]
+fn cut_zero_returns_the_systems_own_camera_and_lens() {
+    struct Node;
+    impl CameraSceneSource for Node {
+        fn object(&mut self, name: SceneCameraName) -> Option<[f32; 3]> {
+            (name.cut == 1 && !name.target).then_some([500.0, 0.0, 0.0])
+        }
+        fn lens(&mut self, name: SceneCameraName) -> Option<AuthoredLens> {
+            (name.cut == 1 && !name.target).then_some(map6_lens())
+        }
+    }
+    let mut session = posed_session();
+    let mut node = Node;
+    session.system.set_camera_position([10.0, 20.0, 30.0]);
+    session.system.lens_mut().angle_260 = 0.7;
+    apply(&mut session, &mut node, &select_camera(1, 0xffff, 0));
+    assert_eq!(session.system.lens().angle_260.to_bits(), MAP6_ANGLE_BITS);
+    apply(&mut session, &mut node, &select_camera(0, 0xffff, 0));
+    assert_eq!(session.system.camera().position, [10.0, 20.0, 30.0]);
+    assert_eq!(session.system.lens().angle_260, 0.7);
+    apply(&mut session, &mut node, &select_camera(0, 0xffff, 0));
+    assert_eq!(session.system.lens().angle_260, 0.7);
+    apply(&mut session, &mut node, &select_camera(1, 0xffff, 0));
+    session.reset_scene_objects();
+    assert_eq!(session.system.camera().position, [10.0, 20.0, 30.0]);
+    assert_eq!(session.system.lens().angle_260, 0.7);
+}
+
+/// Command_54 source 0 cut 0 moves from GetCameraObject's own +0x100 (USA
+/// 27A8F8), which keeps its state while a scene camera holds +0x10; offset
+/// mode 2 dots the offset's unwritten +0xAC with the matrix translation.
+#[test]
+fn a_cut_zero_move_source_is_the_systems_own_camera() {
+    struct Node;
+    impl CameraSceneSource for Node {
+        fn object(&mut self, name: SceneCameraName) -> Option<[f32; 3]> {
+            (name.cut == 1 && !name.target).then_some([500.0, 0.0, 0.0])
+        }
+        fn lens(&mut self, _: SceneCameraName) -> Option<AuthoredLens> {
+            None
+        }
+    }
+    let mut session = posed_session();
+    let mut node = Node;
+    session.system.set_camera_position([10.0, 20.0, 30.0]);
+    apply(&mut session, &mut node, &select_camera(1, 0xffff, 0));
+    assert_eq!(session.system.camera().position, [500.0, 0.0, 0.0]);
+    let offset = [0.0f32, 1.0, 0.0, 0.0].map(f32::to_bits);
+    let own = command(0x54, 0x04, &[offset[0], offset[1], offset[2], offset[3], 0]);
+    apply(&mut session, &mut node, &own);
+    assert_eq!(session.system.camera().position, [11.0, 20.0, 30.0]);
+    let rotated = command(0x54, 0x08, &[offset[0], offset[1], offset[2], offset[3], 0]);
+    let mut scene = CameraScene {
+        source: &mut node,
+        screen: DEFAULT_SCREEN,
+    };
+    for request in requests(&rotated).unwrap() {
+        assert!(matches!(
+            session.apply(request, &mut scene, false),
+            lycoris_engine::world::camera::CameraOutcome::Unowned(_)
+        ));
+    }
+}
+
+/// A scene camera selected again is the node it was left as: SelectCamera
+/// 27A1AC..27A1E8 only clears the outgoing node's pivot and parent, and
+/// GetCameraObject 27A850 finds the same object by name later.
+#[test]
+fn a_reselected_scene_camera_keeps_what_was_done_to_it() {
+    struct Nodes;
+    impl CameraSceneSource for Nodes {
+        fn object(&mut self, name: SceneCameraName) -> Option<[f32; 3]> {
+            (!name.target && matches!(name.cut, 1 | 2)).then_some([
+                100.0 * name.cut as f32,
+                0.0,
+                0.0,
+            ])
+        }
+        fn lens(&mut self, name: SceneCameraName) -> Option<AuthoredLens> {
+            (!name.target && matches!(name.cut, 1 | 2)).then_some(map6_lens())
+        }
+    }
+    let mut session = posed_session();
+    let mut nodes = Nodes;
+    apply(&mut session, &mut nodes, &select_camera(1, 0xffff, 0));
+    session.system.set_camera_position([7.0, 8.0, 9.0]);
+    session.system.lens_mut().angle_260 = 0.7;
+    apply(&mut session, &mut nodes, &select_camera(2, 0xffff, 0));
+    assert_eq!(session.system.camera().position, [200.0, 0.0, 0.0]);
+    assert_eq!(session.system.lens().angle_260.to_bits(), MAP6_ANGLE_BITS);
+    apply(&mut session, &mut nodes, &select_camera(1, 0xffff, 0));
+    assert_eq!(session.system.camera().position, [7.0, 8.0, 9.0]);
+    assert_eq!(session.system.lens().angle_260, 0.7);
+    session.reset_scene_objects();
+    apply(&mut session, &mut nodes, &select_camera(1, 0xffff, 0));
+    assert_eq!(session.system.camera().position, [100.0, 0.0, 0.0]);
+}
+
+/// SelectCamera never writes the incoming camera's CTargetObject +0x210
+/// (USA 27A180): a camera selected again without SetCameraTarget looks at
+/// the target it was left with, until SetCameraTarget (27A0F8) points it
+/// at +0x14 again.
+#[test]
+fn a_camera_selected_without_a_target_looks_at_its_own() -> io::Result<()> {
+    struct Pairs;
+    impl CameraSceneSource for Pairs {
+        fn object(&mut self, name: SceneCameraName) -> Option<[f32; 3]> {
+            let cut = name.cut as f32;
+            match (name.cut, name.target) {
+                (1 | 2, false) => Some([10.0 * cut, 0.0, 0.0]),
+                (1 | 2, true) => Some([0.0, 0.0, 400.0 * cut]),
+                _ => None,
+            }
+        }
+        fn lens(&mut self, _: SceneCameraName) -> Option<AuthoredLens> {
+            None
+        }
+    }
+    fn look(session: &mut SessionCamera) -> io::Result<[f32; 3]> {
+        let frame = session
+            .system
+            .run(&TickInput::default())
+            .map_err(io::Error::other)?;
+        Ok(frame.target)
+    }
+    let mut session = SessionCamera::default();
+    let mut pairs = Pairs;
+    apply(&mut session, &mut pairs, &select_camera(1, 1, 0));
+    assert_eq!(look(&mut session)?, [0.0, 0.0, 400.0]);
+    apply(&mut session, &mut pairs, &select_camera(2, 2, 0));
+    assert_eq!(look(&mut session)?, [0.0, 0.0, 800.0]);
+    apply(&mut session, &mut pairs, &select_camera(1, 0xffff, 0));
+    assert_eq!(look(&mut session)?, [0.0, 0.0, 400.0]);
+    assert_eq!(session.system.target().position, [0.0, 0.0, 800.0]);
+    apply(&mut session, &mut pairs, &select_camera(0xffff, 2, 0));
+    assert_eq!(look(&mut session)?, [0.0, 0.0, 800.0]);
+    Ok(())
+}
+
+/// CCamera's constructor leaves +0x210 at 0 (1B5364) and InitBgCamera never
+/// sets +0x100's, so the first view is the camera's own posture; a first
+/// SelectCamera keeps the record's own target node (CreateTree 23BD08..
+/// 23BD10), or 0 for a record without one, until SetCameraTarget.
+#[test]
+fn a_first_selection_looks_at_the_records_own_target() -> io::Result<()> {
+    use lycoris_engine::world::camera::AuthoredLook;
+    struct Records;
+    impl CameraSceneSource for Records {
+        fn object(&mut self, name: SceneCameraName) -> Option<[f32; 3]> {
+            (!name.target && matches!(name.cut, 1 | 2)).then_some([0.0, 0.0, 0.0])
+        }
+        fn lens(&mut self, _: SceneCameraName) -> Option<AuthoredLens> {
+            None
+        }
+        fn authored_look(&mut self, camera: SceneCameraName) -> Option<AuthoredLook> {
+            Some(match camera.cut {
+                1 => AuthoredLook::Node {
+                    name: None,
+                    object: camera::SceneObject {
+                        position: [0.0, 300.0, 300.0],
+                        ..Default::default()
+                    },
+                },
+                _ => AuthoredLook::Zero,
+            })
+        }
+    }
+    fn look(session: &mut SessionCamera) -> io::Result<[f32; 3]> {
+        let frame = session
+            .system
+            .run(&TickInput::default())
+            .map_err(io::Error::other)?;
+        Ok(frame.target)
+    }
+    let mut session = SessionCamera::default();
+    session.system.set_camera_position([0.0, 0.0, 0.0]);
+    session.system.set_target_position([500.0, 0.0, 0.0]);
+    assert_eq!(look(&mut session)?, [0.0, 0.0, 1.0]);
+    let mut records = Records;
+    apply(&mut session, &mut records, &select_camera(1, 0xffff, 0));
+    assert_eq!(look(&mut session)?, [0.0, 300.0, 300.0]);
+    apply(&mut session, &mut records, &select_camera(2, 0xffff, 0));
+    assert_eq!(look(&mut session)?, [0.0, 0.0, 1.0]);
+    apply(&mut session, &mut records, &select_camera(0xffff, 1, 0));
+    assert_eq!(look(&mut session)?, [500.0, 0.0, 0.0]);
+    Ok(())
+}

@@ -42,22 +42,19 @@ impl CommonCharacters {
                 }
                 Ok(u32::from(ordered[(number - 9907) as usize].0))
             }
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid common character reference",
-            )),
+            // USA 2A8924..2A8928: no arm above 9911, the number is unchanged.
+            _ => Ok(number),
         }
     }
 }
 
+/// GetAbstractionItemNumber (USA 2C74E0). 9900..9909 read the caller's locals;
+/// above that it returns -1 and leaves the number (2C7538), and no caller
+/// tests the return, so the raw number is the item.
 pub fn item(number: u32, values: &ScriptValues) -> io::Result<u32> {
     match number {
-        0..9900 => Ok(number),
         9900..=9909 => Ok(values.local[(number - 9900) as usize]),
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid abstract item number",
-        )),
+        _ => Ok(number),
     }
 }
 
@@ -84,11 +81,10 @@ pub fn character(
         9950..=9952 | 9970..=9971 => {
             (number, variant) = external(number)?;
         }
+        // USA 2C7A80: 9963..9969 and numbers above 9971 resolve to (0, 0).
         _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid abstract character number",
-            ));
+            number = 0;
+            variant = 0;
         }
     }
     if variant >= 200 {

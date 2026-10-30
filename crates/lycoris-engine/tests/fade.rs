@@ -2,6 +2,19 @@ use lycoris_engine::fade::{FadeRequest, command_67};
 use lycoris_formats::evd::Instruction;
 
 #[test]
+fn curve_15_holds_its_second_vertex_at_the_start_color() -> std::io::Result<()> {
+    // USA 32E220 row [0, FFFFFFFF, denormal, 0]: mul.s 2B121C clamps the
+    // second delay to -max, so cvt.w.s 2B0F44 keeps its t below zero.
+    let mut fade = lycoris_engine::fade::ColorFade::new(0, 0x8000_0000, 4., 0x11, 15)?;
+    for _ in 0..4 {
+        fade.run(1., false)?;
+    }
+    let colors = fade.run(1., false)?.expect("held fade");
+    assert_eq!(colors, [0x8000_0000, 0, 0x8000_0000, 0x8000_0000]);
+    Ok(())
+}
+
+#[test]
 fn dissolve_waits_for_capture_then_authored_delay_and_releases() -> std::io::Result<()> {
     use lycoris_engine::fade::DissolveFade;
     let mut effect = DissolveFade::new(7, 0x80808080, 0x00808080, 2., 17, 4.)?;
@@ -67,6 +80,7 @@ fn fade_requests_preserve_mode_controls_and_lazy_color() -> std::io::Result<()> 
                     header,
                     operands: &data
                 },
+                || unreachable!(),
                 || unreachable!()
             )?,
             Some(FadeRequest::Color {
@@ -86,6 +100,7 @@ fn fade_requests_preserve_mode_controls_and_lazy_color() -> std::io::Result<()> 
                 header,
                 operands: &data
             },
+            || unreachable!(),
             || Ok(0xffabcdef)
         )?,
         Some(FadeRequest::Color {
@@ -105,6 +120,7 @@ fn fade_requests_preserve_mode_controls_and_lazy_color() -> std::io::Result<()> 
                     header,
                     operands: &data
                 },
+                || unreachable!(),
                 || unreachable!()
             )?,
             Some(FadeRequest::Dissolve {
@@ -124,6 +140,7 @@ fn fade_requests_preserve_mode_controls_and_lazy_color() -> std::io::Result<()> 
                 header,
                 operands: &data
             },
+            || unreachable!(),
             || unreachable!()
         )?,
         Some(FadeRequest::BattleIn {
@@ -139,6 +156,7 @@ fn fade_requests_preserve_mode_controls_and_lazy_color() -> std::io::Result<()> 
                 header,
                 operands: &data[..4]
             },
+            || unreachable!(),
             || unreachable!()
         )?,
         None
@@ -151,21 +169,35 @@ fn fade_requests_preserve_mode_controls_and_lazy_color() -> std::io::Result<()> 
                 header,
                 operands: &data[..4]
             },
+            || unreachable!(),
             || unreachable!()
         )
         .is_err()
     );
-    let (header, data) = make(0, 0x2000, 0);
-    assert!(
-        command_67(
-            &Instruction {
-                offset: 12,
-                header,
-                operands: &data
-            },
-            || unreachable!()
-        )
-        .is_err()
-    );
+    // USA2D7E08: presets 2..14 colour with the handler's int (slot or -1).
+    for (control, register, start, end) in [
+        (0x2000, 7, 0x8000_0007, 7),
+        (0xe001, u32::MAX, u32::MAX, u32::MAX),
+    ] {
+        let (header, data) = make(0, control, 0);
+        assert_eq!(
+            command_67(
+                &Instruction {
+                    offset: 12,
+                    header,
+                    operands: &data
+                },
+                || Ok(register),
+                || unreachable!()
+            )?,
+            Some(FadeRequest::Color {
+                start,
+                end,
+                duration: 60.,
+                flags: 16,
+                curve: 0
+            })
+        );
+    }
     Ok(())
 }

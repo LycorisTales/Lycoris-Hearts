@@ -531,7 +531,7 @@ fn finish_wins_before_pending_volty_dispatch_and_results_wait_for_liquidate() {
 }
 
 #[test]
-fn return_fades_and_starts_live_field_then_clears_life_flag_only_for_list_one() {
+fn return_fades_and_starts_live_field_leaving_the_life_flag_to_step0() {
     for result in [0x104, 0x204, 0x400] {
         let (mut runtime, mut host) = loop_runtime();
         runtime.phase = BattlePhase::BattleEnd;
@@ -561,17 +561,14 @@ fn return_fades_and_starts_live_field_then_clears_life_flag_only_for_list_one() 
         runtime.run_scene_host(&mut host).unwrap();
         let field = runtime.run_scene_host(&mut host).unwrap();
         assert!(runtime.finished());
-        assert_eq!(
-            field
-                .effects
-                .contains(&BattleEffect::ClearFieldPlacementLifeFlag(77)),
-            result == 0x104
-        );
-        assert!(
-            field
-                .effects
-                .contains(&BattleEffect::ClearInitiatingPlacementLifeFlag)
-        );
+        // CGame Step0 route4 owns the Radi+32C tail (USA3852DC..385334).
+        assert!(!field.effects.iter().any(|effect| matches!(
+            effect,
+            BattleEffect::ClearFieldPlacementLifeFlag(_)
+                | BattleEffect::ClearInitiatingPlacementLifeFlag
+                | BattleEffect::SetGameModeTag(_)
+        )));
+        assert_eq!(runtime.setup.settings.field_life_flag, 77);
         assert!(field.effects.iter().any(|effect| matches!(
             effect,
             BattleEffect::StartFieldFromBattle { map: 0x409, .. }

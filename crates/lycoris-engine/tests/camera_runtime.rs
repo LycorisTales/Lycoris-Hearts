@@ -323,9 +323,13 @@ fn camera_command_decode() -> io::Result<()> {
     }
     // 0x51 modes 2 and 4 raise SetError 0x5D.
     let mut refusals = Vec::new();
-    camera::decode_camera_command(&command(0x51, 0x02, &[]), &mut refusals)?;
+    let refused = camera::decode_camera_command(&command(0x51, 0x02, &[]), &mut refusals)?;
     if !refusals.contains(&CameraDiagnostic::SetModeRefused(2)) {
         return Err(io::Error::other("0x51 mode 2 was not refused"));
+    }
+    // ...and return before SetInstantMode (USA 2D76C0).
+    if !refused.is_empty() {
+        return Err(io::Error::other("0x51 mode 2 still cuts"));
     }
     Ok(())
 }

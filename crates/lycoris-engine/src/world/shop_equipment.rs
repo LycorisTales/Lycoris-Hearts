@@ -124,6 +124,12 @@ impl World {
                 crate::actors::ModelLoadState::Idle
             };
             actor.set_animation_slot(0, set);
+            // A kind 1 set's attach makes slot 0's CMotionAtrb (MakeMotionAtrb
+            // 2BB960 via AttachAnimationData 281758).
+            if let Some(bytes) = &source {
+                actor.animation.motion_attributes[0] =
+                    Some(super::fall_control::motion_attribute_bit(bytes)?);
+            }
             actor.animation.loaded_sources[0] = source;
             actor.arm_attach_dynamics_blend();
         }

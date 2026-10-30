@@ -61,6 +61,7 @@ fn fixture_state(path: &Path, request: &CaptureRequest, tick: u64) -> io::Result
         "source": { "build": "Debug", "revision": "journal-fixture", "fingerprint": null, "original_hint": path.parent().unwrap(), "leaf_hint": null },
         "launch": {
             "file": 650, "script": 1, "mode": 1, "seed": 2,
+            // A retired key older states still carry; loading ignores it.
             "accuracy_preview": true, "current_character": 1,
             "widescreen": false, "world_clock_start_ticks": 0,
             "window_capture_holds": [], "preload_trigger_map": false,

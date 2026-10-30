@@ -58,3 +58,23 @@ fn manager_order_rotated_pivot_and_clear_match_camera_process() -> io::Result<()
     );
     Ok(())
 }
+
+#[test]
+fn select_camera_ends_a_running_zoom_and_roll_like_native_select() -> io::Result<()> {
+    // SelectCamera27A2B8..27A2F8 deletes the +24/+28 rate controllers after
+    // resetting scale and roll; an event's 300-frame zoom must not resume.
+    let mut system = CameraSystem::new();
+    system.move_camera_etc2(MoveKind::Scale254, MoveFlags(0), -1.0, 3.0, 300.0);
+    system.move_camera_etc2(MoveKind::Roll, MoveFlags(0), -1.0, 0.5, 300.0);
+    let input = TickInput {
+        sync_count: 1.0,
+        ..TickInput::default()
+    };
+    system.run(&input)?;
+    assert!(system.lens().scale_254 > 1.0);
+    system.select_camera(None, None);
+    system.run(&input)?;
+    assert_eq!(system.lens().scale_254, 1.0);
+    assert_eq!(system.lens().roll_214, 0.0);
+    Ok(())
+}

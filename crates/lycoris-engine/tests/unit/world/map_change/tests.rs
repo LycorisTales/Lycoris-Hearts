@@ -53,6 +53,28 @@ impl crate::world::EventAssets for NoAssets {
 }
 
 #[test]
+fn setting_map_restores_an_event_faded_background_colour_rate() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|index| BackgroundSlot {
+        map: if index == 0 { 11 } else { 0 },
+        status: if index == 0 { 0x40 } else { 0 },
+        flags: 0,
+        resource: (index == 0).then_some(crate::world::MapResource {
+            serial: 1,
+            map: 11,
+            disk: None,
+        }),
+    }));
+    world
+        .map
+        .auto_rate
+        .play_colour_rate(0, 0, 0.0, None, [0.0; 3]);
+    setting_map(&mut world, &mut NoAssets, 0)?;
+    assert_eq!(world.map.auto_rate.colour_rate(0), [1.0; 3]);
+    Ok(())
+}
+
+#[test]
 fn placed_map_remains_the_person_destination_for_time_resync() -> io::Result<()> {
     struct Assets;
     impl crate::world::EventAssets for Assets {

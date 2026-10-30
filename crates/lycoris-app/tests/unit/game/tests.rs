@@ -318,3 +318,56 @@ fn a_key_repeat_cannot_restore_a_cleared_held_key() {
     super::track_key_press(&mut held, "KeyX", false);
     assert_eq!(held, ["KeyX"]);
 }
+
+#[test]
+fn hot_plug_follows_a_new_controller_or_the_one_left() {
+    use crate::game_settings::ControllerDeviceView;
+    let pad = |id: &str| ControllerDeviceView {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        buttons: Vec::new(),
+        axes: Vec::new(),
+        hats: Vec::new(),
+        available_buttons: Vec::new(),
+        available_axes: Vec::new(),
+        available_hats: Vec::new(),
+        connected: false,
+        kind: lycoris_input_windows::DeviceKind::Generic,
+        vendor_id: None,
+        product_id: None,
+    };
+    let target = |known: Option<&[&str]>, now: &[&str], selected: Option<&str>| {
+        let known = known.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>());
+        let devices: Vec<_> = now.iter().map(|id| pad(id)).collect();
+        super::hot_plug_target(known.as_deref(), &devices, selected).map(|device| device.id.clone())
+    };
+    // The first refresh keeps an attached saved choice.
+    assert_eq!(
+        target(None, &["xinput:0", "xinput:1"], Some("xinput:1")),
+        None
+    );
+    // Plugging one in selects it, even from No Controller.
+    assert_eq!(
+        target(
+            Some(&["xinput:0"]),
+            &["xinput:0", "xinput:1"],
+            Some("xinput:0")
+        ),
+        Some("xinput:1".into())
+    );
+    assert_eq!(
+        target(Some(&[]), &["xinput:0"], None),
+        Some("xinput:0".into())
+    );
+    // Unplugging the selected one falls back to one still attached.
+    assert_eq!(
+        target(
+            Some(&["xinput:0", "xinput:1"]),
+            &["xinput:1"],
+            Some("xinput:0")
+        ),
+        Some("xinput:1".into())
+    );
+    // Nothing left: the saved choice stays for its profile.
+    assert_eq!(target(Some(&["xinput:0"]), &[], Some("xinput:0")), None);
+}

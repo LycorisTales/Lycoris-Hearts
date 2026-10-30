@@ -120,6 +120,17 @@ fn tactics_pause_restores_clock_and_native_mask_without_touching_new_mask_bits()
 }
 
 #[test]
+fn live_analysis_window_halts_the_battle_loop_like_the_tactics_pause() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    assert!(!world.battle_tactics_window_doing());
+    admitted_analysis(&mut world)?;
+    assert!(world.battle_tactics_window_doing());
+    world.battle_window_message(4, 2)?;
+    assert!(!world.battle_tactics_window_doing());
+    Ok(())
+}
+
+#[test]
 fn battle_frame_publishes_each_active_and_exiting_menu_primitive_once_after_checkpoint_replay()
 -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());

@@ -126,6 +126,10 @@ pub struct PersonManager {
     pub requested_refresh: bool,
 
     pub cohort: u8,
+    /// USA EnablePersonManager(false) 283270 at CGame::TaskEnd removes
+    /// submanager 0x11 until the next Step0 (384FAC). Records stay alive and
+    /// gpCharaManager+0x54 stays set; only the 0x11 lookups see it absent.
+    pub retired: bool,
 }
 impl Default for PersonManager {
     fn default() -> Self {
@@ -139,6 +143,7 @@ impl Default for PersonManager {
             initialized: false,
             requested_refresh: false,
             cohort: 0,
+            retired: false,
         }
     }
 }

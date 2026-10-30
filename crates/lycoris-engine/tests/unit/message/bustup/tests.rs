@@ -98,6 +98,24 @@ fn a_create_that_finds_its_bustup_asks_for_no_clone() {
     );
 }
 
+/// CTalkBustup::SetVisiblity 2EF7C0: Create's visible call (2EED7C) hands the
+/// clone to SetVisibilityWithChild(0.0, "SHADOW"); a hide (2EEE28) does not.
+#[test]
+fn a_visible_create_hides_the_clones_shadow_objects() {
+    let mut runtime = BustupRuntime::new();
+    let clone = CloneAttachment {
+        actor: crate::actors::ActorId {
+            index: 3,
+            generation: 1,
+        },
+        offsets: None,
+    };
+    assert!(runtime.create(0, who(1), 0, 0, Some(clone)));
+    assert_eq!(runtime.take_shadow_hides(), vec![clone.actor]);
+    runtime.disp(1, who(1), 0, 0, 0, 0.0, 0, None);
+    assert!(runtime.take_shadow_hides().is_empty());
+}
+
 /// Mode 0 hides without deleting, mode 2 erases after its delay and fade.
 #[test]
 fn hide_and_erase_follow_their_own_clocks() {

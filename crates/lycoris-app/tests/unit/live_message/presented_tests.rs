@@ -210,6 +210,7 @@ fn an_open_window_draws_its_page_under_the_plate_and_over_the_fade() -> io::Resu
         message: 0,
         speaker: Some(0),
         name: None,
+        flipped: false,
     });
     let overlay = assets(font);
     let out = compose_presented(

@@ -179,7 +179,7 @@ pub fn euler_quaternion(euler: [f32; 3]) -> io::Result<[f32; 4]> {
     Ok(normalize(quaternion_multiply(z, quaternion_multiply(x, y))))
 }
 
-fn quaternion_multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+pub(crate) fn quaternion_multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [
         sub(
             add(mul(a[1], b[2]), add(mul(a[3], b[0]), mul(b[3], a[0]))),
@@ -200,7 +200,7 @@ fn quaternion_multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-fn normalize(q: [f32; 4]) -> [f32; 4] {
+pub(crate) fn normalize(q: [f32; 4]) -> [f32; 4] {
     let squares = q.map(|value| mul(value, value));
     let square = add(add(add(squares[0], squares[1]), squares[2]), squares[3]);
     let reciprocal = normalization_reciprocal(square);

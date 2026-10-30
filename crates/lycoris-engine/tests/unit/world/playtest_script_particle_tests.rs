@@ -57,6 +57,7 @@ fn pack() -> io::Result<Arc<MapParticlePack>> {
             node_index: 0,
             camera_frame_flags: 0,
             multipass: Default::default(),
+            specified_camera: false,
             light_mask: 0,
             parameters,
             sequence: Vec::new(),

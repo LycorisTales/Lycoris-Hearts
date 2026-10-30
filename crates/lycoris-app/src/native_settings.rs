@@ -1,8 +1,16 @@
 //! Source-backed settings presentation. Host effects and persistence stay in settings_service.
+//! The top menu, categories and option windows follow r_InitialSetting
+//! (`settings_screens`); deeper pages (bindings, developer tools) keep a
+//! label/value list on the same parchment.
 use crate::{
     game_settings::{ControllerDeviceView, ControlsEditor},
     settings_draw::SettingsArtwork,
-    settings_service::{CloseChoice, CloseIntent, SettingId, SettingsSession, SettingsTab},
+    settings_screens::{
+        self as screens, Category, Entry, FrameRow, FrameWindow, OPTION_ROWS, OptionId, OptionKind,
+        ScreenText, SettingsFrame, TOP_ROWS, WindowKind,
+    },
+    settings_service::{CloseChoice, CloseIntent, SettingId, SettingsSession},
+    settings_text as words,
 };
 use lycoris_engine::fade::ColorFade;
 use std::{
@@ -29,11 +37,13 @@ pub(crate) enum NativeSettingsAction {
     ChooseClose(CloseChoice),
     KeepDisplay,
     RevertDisplay,
-    ResetTab(SettingsTab),
     ResetAll,
     Pick(NativeSettingsPicker),
     RefreshAudioOutputs,
     BlockInputUntilRelease,
+    /// Speaker Settings: play one of Flau's lines from where she stands,
+    /// relative to the listener in the room (x right, y down, z ahead).
+    RoomVoice([f32; 3]),
 }
 
 /// Availability is host evidence. A unavailable choice never claims a working effect.
@@ -56,7 +66,12 @@ pub(crate) struct NativeSettingsContext<'a> {
     /// Set when HD Haptics are chosen but their audio endpoint is not open.
     pub haptics_unavailable: Option<&'a str>,
     pub battle_camera_available: bool,
+    /// `--debug-menu`: shows the Developer category.
+    pub developer: bool,
     pub error: Option<&'a str>,
+    /// The left analog stick (x right, y down), kept apart from the
+    /// directional buttons while the speaker room is up.
+    pub stick: [f32; 2],
 }
 impl Default for NativeSettingsContext<'_> {
     fn default() -> Self {
@@ -77,20 +92,27 @@ impl Default for NativeSettingsContext<'_> {
             rumble_device_selected: false,
             haptics_unavailable: None,
             battle_camera_available: false,
+            developer: false,
             error: None,
+            stick: [0.0; 2],
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Page {
-    Root,
+pub(crate) enum Page {
+    /// "Settings Menu": the categories and End.
+    Top,
+    Category(Category),
+    Option(OptionId),
     AudioOutputs {
         second: bool,
     },
-    AudioLanguage,
-    Controllers,
-    SimpleBindings,
+    /// The PS2 controls; players capture straight away, Developer opens details.
+    SimpleBindings {
+        details: bool,
+    },
+    AdvancedControls,
     AdvancedGroups,
     AdvancedBindings(crate::game_actions::ActionGroup),
     BindingDetails {
@@ -107,12 +129,45 @@ enum Page {
     Recording,
     AdvancedApplication,
 }
+impl Page {
+    /// Pages drawn as r_InitialSetting windows.
+    fn native(&self) -> bool {
+        matches!(self, Self::Top | Self::Category(_) | Self::Option(_))
+    }
+    /// Rows one screen shows before it scrolls.
+    fn visible_rows(&self) -> usize {
+        match self {
+            Self::Top | Self::Category(_) => TOP_ROWS,
+            Self::Option(_) => OPTION_ROWS,
+            _ => PAGE_ROWS,
+        }
+    }
+    fn title(&self) -> String {
+        match self {
+            Self::AudioOutputs { .. } => "Second Output",
+            Self::SimpleBindings { .. } => return words::text("button_mapping.title"),
+            Self::AdvancedControls => "Advanced Controls",
+            Self::AdvancedGroups => "Context Bindings",
+            Self::AdvancedBindings(group) => group.label(),
+            Self::BindingDetails { .. } => "Binding",
+            Self::BindingChoices { .. } => "Reported Inputs",
+            Self::Calibration => "Calibration",
+            Self::ControllerDetails => "Input Test",
+            Self::MessageText => "Font Details",
+            Self::Startup => "Startup",
+            Self::Recording => "Recording",
+            Self::AdvancedApplication => "Playback",
+            Self::Top | Self::Category(_) | Self::Option(_) => "",
+        }
+        .into()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Focus {
     Row(usize),
+    /// The top menu's End footer.
     End,
-    Defaults,
 }
 #[derive(Clone, Debug)]
 struct PageFocus {
@@ -123,43 +178,59 @@ struct PageFocus {
 impl PageFocus {
     fn root() -> Self {
         Self {
-            page: Page::Root,
+            page: Page::Top,
             focus: Focus::Row(0),
             first_row: 0,
         }
     }
 }
 
-const TABS: [SettingsTab; 5] = [
-    SettingsTab::Screen,
-    SettingsTab::Sound,
-    SettingsTab::Controls,
-    SettingsTab::Game,
-    SettingsTab::Application,
-];
 const PAGE_ROWS: usize = 6;
+/// Speaker Settings' four speakers; the row after them is Default Positions.
+const ROOM_ROWS: usize = 4;
+/// Flau's walk in room units per second at full tilt, the stick's dead
+/// zone, and how near to and far from the listener she may stand.
+const FLAU_SPEED: f32 = 260.0;
+const FLAU_DEADZONE: f32 = 0.25;
+const FLAU_NEAREST: f32 = 60.0;
+const FLAU_FARTHEST: f32 = 430.0;
 
 /// Focus and page navigation are independent from the immutable committed snapshot.
 pub(crate) struct NativeSettings {
     artwork: Option<SettingsArtwork>,
     artwork_source: Option<PathBuf>,
     pub(crate) artwork_error: Option<String>,
-    tab: usize,
-    roots: [PageFocus; 5],
+    root: PageFocus,
     nested: Vec<PageFocus>,
     input_armed: bool,
     modal_focus: usize,
     modal_kind: Option<u8>,
     reset: Option<ResetTarget>,
-    nested_saved: [Vec<PageFocus>; 5],
     retired_artwork: Vec<SettingsArtwork>,
     cursor_current: Option<[f32; 2]>,
     cursor_destination: Option<[f32; 2]>,
     cursor_frames: f32,
-    intro_ticks: f32,
+    /// UI ticks since the shown window changed (PAF open/exit ramps).
+    swap_ticks: f32,
+    /// The page whose window is shown, the window it published last and
+    /// the one cross-fading out.
+    shown: Option<Page>,
+    last_window: Option<FrameWindow>,
+    outgoing: Option<FrameWindow>,
+    /// Marker alphas per option row and the stored value's row.
+    markers: Vec<f32>,
+    marker_target: Option<usize>,
+    frame: SettingsFrame,
     opening_fade: Option<SettingsFade>,
     closing_fade: Option<SettingsFade>,
     binding_column: usize,
+    /// 16:9: the windows' objects are squeezed toward the centre.
+    wide: bool,
+    /// Speaker Settings: the focused speaker is picked up and the
+    /// directional buttons move it.
+    room_held: bool,
+    /// Where the player walked Flau (room x, z); `None` is her own place.
+    flau: Option<[f32; 2]>,
 }
 impl Default for NativeSettings {
     fn default() -> Self {
@@ -172,32 +243,46 @@ impl NativeSettings {
             artwork: None,
             artwork_source: None,
             artwork_error: None,
-            tab: 0,
-            roots: std::array::from_fn(|_| PageFocus::root()),
+            root: PageFocus::root(),
             nested: Vec::new(),
             input_armed: false,
             modal_focus: 0,
             modal_kind: None,
             reset: None,
             binding_column: 0,
-            nested_saved: std::array::from_fn(|_| Vec::new()),
             retired_artwork: Vec::new(),
             cursor_current: None,
             cursor_destination: None,
             cursor_frames: 0.0,
-            intro_ticks: 0.0,
+            swap_ticks: 0.0,
+            shown: None,
+            last_window: None,
+            outgoing: None,
+            markers: Vec::new(),
+            marker_target: None,
+            frame: SettingsFrame::default(),
             opening_fade: None,
             closing_fade: None,
+            wide: false,
+            room_held: false,
+            flau: None,
         }
     }
     pub(crate) fn open(&mut self) {
         self.nested.clear();
+        self.root = PageFocus::root();
         self.input_armed = false;
         self.reset = None;
         self.modal_kind = None;
-        self.intro_ticks = 0.0;
+        self.swap_ticks = 0.0;
+        self.shown = None;
+        self.last_window = None;
+        self.outgoing = None;
+        self.frame = SettingsFrame::default();
         self.opening_fade = None;
         self.closing_fade = None;
+        self.room_held = false;
+        self.flau = None;
         self.cursor_current = self.cursor_target();
         self.cursor_destination = self.cursor_current;
         self.cursor_frames = 0.0;
@@ -238,9 +323,10 @@ impl NativeSettings {
             old.retire(render);
         }
         let target = self.cursor_current.or_else(|| self.cursor_target());
+        let frame = &self.frame;
         self.artwork
             .as_mut()
-            .map(|art| art.render(render, mode, canvas, target))
+            .map(|art| art.render(render, mode, canvas, target, frame))
             .transpose()
     }
     pub(crate) fn retire(&mut self, render: &egui_wgpu::RenderState) {
@@ -252,10 +338,31 @@ impl NativeSettings {
         }
     }
     fn current(&self) -> &PageFocus {
-        self.nested.last().unwrap_or(&self.roots[self.tab])
+        self.nested.last().unwrap_or(&self.root)
+    }
+    /// The room's listener and Flau's own place, when the room is drawn.
+    fn room_places(&self) -> Option<([f32; 2], [f32; 2])> {
+        self.artwork.as_ref()?.room_places()
+    }
+    fn flau_position(&self) -> [f32; 2] {
+        self.flau
+            .or_else(|| self.room_places().map(|(_, home)| home))
+            .unwrap_or([0.0; 2])
+    }
+    /// Speaker Settings is up over the room: the host keeps the analog stick
+    /// apart from the directional buttons for Flau.
+    pub(crate) fn room_shown(&self) -> bool {
+        self.current().page == Page::Option(OptionId::Speakers) && self.room_places().is_some()
+    }
+    /// The source's row objects, or USA's without artwork.
+    fn layout(&self) -> screens::MenuLayout {
+        self.artwork
+            .as_ref()
+            .map(|art| art.layout().clone())
+            .unwrap_or_default()
     }
     fn current_mut(&mut self) -> &mut PageFocus {
-        self.nested.last_mut().unwrap_or(&mut self.roots[self.tab])
+        self.nested.last_mut().unwrap_or(&mut self.root)
     }
     fn push_page(&mut self, page: Page) {
         self.nested.push(PageFocus {
@@ -265,37 +372,51 @@ impl NativeSettings {
         });
         self.input_armed = false;
     }
-    fn switch_tab(&mut self, direction: i32) {
-        std::mem::swap(&mut self.nested, &mut self.nested_saved[self.tab]);
-        self.tab = (self.tab as i32 + direction).rem_euclid(TABS.len() as i32) as usize;
-        std::mem::swap(&mut self.nested, &mut self.nested_saved[self.tab]);
+    /// An option window opens with the cursor on the stored value
+    /// (CConfigSettingWindowBase::Init: +0xD4 = GetSelectIndex).
+    fn push_option(
+        &mut self,
+        option: OptionId,
+        session: &SettingsSession,
+        devices: &[ControllerDeviceView],
+        context: &NativeSettingsContext<'_>,
+    ) {
+        let row = screens::option_window(option, session, devices, context)
+            .selected
+            .unwrap_or(0);
+        self.nested.push(PageFocus {
+            page: Page::Option(option),
+            focus: Focus::Row(row),
+            first_row: row.saturating_sub(OPTION_ROWS - 1),
+        });
+        self.input_armed = false;
     }
+    /// Up/Down walk a ring (CCampCursor POINTDATA prev/next); the top menu's
+    /// ring includes End.
     fn move_focus(&mut self, direction: i32, count: usize) {
-        let root = self.nested.is_empty();
         let page = self.current_mut();
-        let total = count + if root { 2 } else { 0 };
+        let end = page.page == Page::Top;
+        let total = count + usize::from(end);
         if total == 0 {
             return;
         }
         let index = match page.focus {
             Focus::Row(i) => i.min(count.saturating_sub(1)),
             Focus::End => count,
-            Focus::Defaults => count + 1,
         };
         let index = (index as i32 + direction).rem_euclid(total as i32) as usize;
         page.focus = if index < count {
             Focus::Row(index)
-        } else if index == count {
-            Focus::End
         } else {
-            Focus::Defaults
+            Focus::End
         };
+        let visible = page.page.visible_rows();
         if let Focus::Row(row) = page.focus {
             if row < page.first_row {
                 page.first_row = row;
             }
-            if row >= page.first_row + PAGE_ROWS {
-                page.first_row = row + 1 - PAGE_ROWS;
+            if row >= page.first_row + visible {
+                page.first_row = row + 1 - visible;
             }
         }
     }
@@ -304,18 +425,30 @@ impl NativeSettings {
             return Some([208.0, 262.0 + self.modal_focus as f32 * 30.0]);
         }
         let page = self.current();
-        Some(match page.focus {
-            Focus::End => [164.0, 396.0],
-            Focus::Defaults => [286.0, 391.0],
-            Focus::Row(row) => [
-                208.0,
-                row_top(
-                    &page.page,
-                    TABS[self.tab],
-                    row.saturating_sub(page.first_row),
-                ) + 27.0,
-            ],
-        })
+        let layout = self.layout();
+        let [x, y] = match (page.focus, &page.page) {
+            (Focus::End, _) => layout.end_cursor(),
+            (Focus::Row(row), Page::Top | Page::Category(_)) => {
+                layout.cursor_point(WindowKind::Top, row.saturating_sub(page.first_row))
+            }
+            (Focus::Row(row), Page::Option(_)) => {
+                layout.cursor_point(WindowKind::Option, row.saturating_sub(page.first_row))
+            }
+            (Focus::Row(row), list) => {
+                return Some([
+                    208.0,
+                    row_top(list, row.saturating_sub(page.first_row)) + 27.0,
+                ]);
+            }
+        };
+        // GetTargetPosition reads the object's position, which 16:9 squeezes
+        // with the text it belongs to; the stroke itself keeps its shape.
+        let squeeze = if self.wide {
+            lycoris_render::view::DisplayMode::SixteenNine.overlay_horizontal_scale()
+        } else {
+            1.0
+        };
+        Some([320.0 + (x - 320.0) * squeeze, y])
     }
     pub(crate) fn show(
         &mut self,
@@ -328,8 +461,180 @@ impl NativeSettings {
         self.show_inner(ui, session, controls, devices, &context)
     }
 }
+
+/// One row of a native window, before it is drawn.
+struct NativeRow {
+    label: ScreenText,
+    value: Option<String>,
+    comment: Option<ScreenText>,
+    enabled: bool,
+    step: bool,
+}
+/// The current native page as the input and drawing code see it.
+struct NativeView {
+    kind: WindowKind,
+    title: ScreenText,
+    rows: Vec<NativeRow>,
+    end: bool,
+    selected: Option<usize>,
+    /// Speaker Settings: what the room behind the window shows.
+    room: Option<screens::RoomFrame>,
+}
+impl NativeSettings {
+    fn native_view(
+        &self,
+        page: &Page,
+        session: &SettingsSession,
+        devices: &[ControllerDeviceView],
+        context: &NativeSettingsContext<'_>,
+    ) -> NativeView {
+        let label_row = |label: ScreenText| NativeRow {
+            label,
+            value: None,
+            comment: None,
+            enabled: true,
+            step: false,
+        };
+        match page {
+            Page::Category(category) => NativeView {
+                kind: WindowKind::Top,
+                title: category.label(),
+                rows: screens::category_rows(*category, session, devices)
+                    .into_iter()
+                    .map(|row| label_row(row.label))
+                    .collect(),
+                end: false,
+                selected: None,
+                room: None,
+            },
+            Page::Option(option) => {
+                let window = screens::option_window(*option, session, devices, context);
+                NativeView {
+                    kind: WindowKind::Option,
+                    title: window.title,
+                    rows: window
+                        .rows
+                        .into_iter()
+                        .map(|row| NativeRow {
+                            label: row.label,
+                            value: row.value,
+                            comment: Some(row.comment),
+                            enabled: row.enabled,
+                            step: matches!(row.kind, OptionKind::Step),
+                        })
+                        .collect(),
+                    end: false,
+                    selected: window.selected,
+                    room: (*option == OptionId::Speakers).then(|| screens::RoomFrame {
+                        angles: session.draft.app.audio.speaker_angles,
+                        flau: self.flau_position(),
+                        focus: focused_index(self.current())
+                            .and_then(screens::speaker_slot)
+                            .map(|slot| (slot, self.room_held)),
+                    }),
+                }
+            }
+            _ => NativeView {
+                kind: WindowKind::Top,
+                title: words::screen("menu.title"),
+                rows: Category::visible(context.developer)
+                    .into_iter()
+                    .map(|category| label_row(category.label()))
+                    .collect(),
+                end: true,
+                selected: None,
+                room: None,
+            },
+        }
+    }
+    /// Publish this page's window: a new page cross-fades over three UI
+    /// ticks (PAF 0x1B4/0x1B6, 0x1BA/0x1BC) and the stored value's marker
+    /// follows SwitchSelectMarker's fade.
+    fn publish(&mut self, page: &PageFocus, view: Option<&NativeView>) {
+        if self.shown.as_ref() != Some(&page.page) {
+            self.outgoing = self.last_window.take().filter(|_| self.shown.is_some());
+            self.swap_ticks = 0.0;
+            self.shown = Some(page.page.clone());
+            self.markers = vec![0.0; view.map_or(0, |view| view.rows.len())];
+            self.marker_target = view.and_then(|view| view.selected);
+            if let Some(marker) = self.marker_target.and_then(|row| self.markers.get_mut(row)) {
+                *marker = screens::MARKER_ALPHA;
+            }
+        } else if let Some(view) = view {
+            self.markers.resize(view.rows.len(), 0.0);
+            self.marker_target = view.selected;
+        }
+        let window = view.map(|view| {
+            let visible = page.first_row
+                ..view
+                    .rows
+                    .len()
+                    .min(page.first_row + page.page.visible_rows());
+            let mut markers = [0; OPTION_ROWS];
+            for (slot, row) in visible.clone().enumerate().take(OPTION_ROWS) {
+                markers[slot] = self.markers.get(row).copied().unwrap_or(0.0).round() as u8;
+            }
+            let focused = match page.focus {
+                Focus::Row(row) => view.rows.get(row),
+                Focus::End => None,
+            };
+            FrameWindow {
+                kind: view.kind,
+                alpha: 128,
+                title: view.title.clone(),
+                rows: view.rows[visible.clone()]
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, row)| FrameRow {
+                        text: row.label.clone(),
+                        value: row.value.as_ref().map(|value| {
+                            if row.step
+                                && row.enabled
+                                && Some(slot + page.first_row) == focused_index(page)
+                            {
+                                format!("< {value} >")
+                            } else {
+                                value.clone()
+                            }
+                        }),
+                        dim: !row.enabled,
+                    })
+                    .collect(),
+                end: view.end,
+                markers,
+                // Over the room the floor's own prompts stand in for it.
+                comment: focused
+                    .filter(|_| view.room.is_none())
+                    .and_then(|row| row.comment.clone()),
+                more: [page.first_row > 0, visible.end < view.rows.len()],
+                room: view.room,
+            }
+        });
+        self.last_window = window.clone();
+        let ramp = screens::window_ramp(self.swap_ticks);
+        let mut windows = Vec::new();
+        if let Some(mut outgoing) = self.outgoing.clone()
+            && ramp < 128
+        {
+            outgoing.alpha = 128 - ramp;
+            windows.push(outgoing);
+        }
+        if let Some(mut window) = window {
+            window.alpha = ramp;
+            windows.push(window);
+        }
+        self.frame = SettingsFrame { windows };
+    }
+}
+fn focused_index(page: &PageFocus) -> Option<usize> {
+    match page.focus {
+        Focus::Row(row) => Some(row),
+        Focus::End => None,
+    }
+}
+
 #[derive(Clone)]
-enum RowAction {
+pub(crate) enum RowAction {
     Setting(SettingId),
     Page(Page),
     Picker(NativeSettingsPicker),
@@ -337,10 +642,9 @@ enum RowAction {
         second: bool,
         name: Option<String>,
     },
-    Language(crate::audio_language::AudioLanguage),
-    Device(Option<String>),
     Binding(crate::game_settings::ControlsBindingRow),
     Calibration(u8),
+    ResetSpeakers,
     BeginCapture {
         target: crate::game_settings::BindingEditTarget,
         source: crate::game_settings::BindingSource,
@@ -365,7 +669,6 @@ enum RowAction {
     ClearAlternateSource,
     ClearSecondVoice,
     ClearFont,
-    ResetAll,
     Unsupported,
 }
 #[derive(Clone)]
@@ -440,7 +743,7 @@ impl NativeSettings {
         devices: &[ControllerDeviceView],
         context: &NativeSettingsContext<'_>,
     ) -> Vec<Row> {
-        use crate::{audio_language::AudioLanguage, game_settings::ControlsMode};
+        use crate::game_settings::ControlsMode;
         let game = &session.draft.game;
         let app = &session.draft.app;
         let selected = game
@@ -448,242 +751,45 @@ impl NativeSettings {
             .as_ref()
             .and_then(|id| devices.iter().find(|d| &d.id == id));
         match &self.current().page {
-            Page::Root => match TABS[self.tab] {
-                SettingsTab::Screen => vec![
+            Page::AdvancedControls => {
+                let simple = game.controls_mode() == ControlsMode::Simple;
+                vec![
                     Row::setting(
-                        "Aspect Ratio",
-                        if game.aspect_ratio == crate::game_settings::AspectRatio::Wide16x9 {
-                            "16:9"
-                        } else {
-                            "4:3"
-                        },
-                        "Preview the game's display aspect. Keep the picture or let the countdown restore the previous display.",
-                        "Display",
-                        SettingId::AspectRatio,
-                    ),
-                    Row::setting(
-                        "Fullscreen",
-                        on_off(game.fullscreen),
-                        "Preview fullscreen on this monitor. Keep the change or revert it before the countdown ends.",
-                        "Display",
-                        SettingId::Fullscreen,
-                    ),
-                    Row::setting(
-                        "Texture Filter",
-                        app.texture_filter.label(),
-                        "Nearest keeps texels crisp; Bilinear blends nearby texels. Anisotropic sampling requires Bilinear.",
-                        "Rendering",
-                        SettingId::TextureFilter,
-                    ),
-                    Row::setting(
-                        "Texture Sampling",
-                        if app.texture_filtering == crate::materials::TextureFiltering::Console {
-                            "Console"
-                        } else {
-                            app.texture_filtering.label()
-                        },
-                        "Console keeps the PS2's sampling. Mipmaps reduce distant shimmer; anisotropic taps need Bilinear filtering.",
-                        "Rendering",
-                        SettingId::TextureSampling,
-                    ),
-                    Row::setting(
-                        "Depth of Field",
-                        on_off(app.depth_of_field.enabled()),
-                        "Soften out-of-focus areas using enhanced depth of field. Off disables the blur.",
-                        "Rendering",
-                        SettingId::DepthOfField,
-                    ),
-                ],
-                SettingsTab::Sound => {
-                    let language = app.audio.primary_language.or(context.active_audio_language);
-                    let output_help = context.audio_output_status.map(|status| format!("{status} Device preference changes apply at the next game session."))
-                        .unwrap_or_else(|| "Choose the configured output device. Device changes take effect at the next game session; missing devices retain their preference.".into());
-                    vec![
-                        Row::setting("Audio Enabled", on_off(app.audio.enabled), "Enable audio output. Off and Mute both silence live playback without changing game timing; Mute keeps the enabled preference.", "Playback", SettingId::AudioEnabled),
-                        Row::setting("Mute", on_off(app.audio.mute), "Silence playback without stopping its timeline. Discard restores the previous output state.", "Playback", SettingId::AudioMute),
-                        Row::setting("Master Volume", format!("{}%", (app.audio.volume * 100.0).round() as u32), "Adjust the master output volume. Music, effects and spoken audio keep their game mix.", "Playback", SettingId::AudioVolume),
-                        Row::page("Output Device", app.audio.device.as_deref().unwrap_or("System default"), &output_help, Page::AudioOutputs { second: false }),
-                        Row::page("Audio Language", language.map(AudioLanguage::label).unwrap_or("Game language"), context.audio_language_status.unwrap_or("Choose English or Japanese spoken audio using a validated source for that release. Text and gameplay keep the active game source."), Page::AudioLanguage),
-                        Row::setting("Output Mode", app.audio.output_mode.label(), "Mono folds music and movie channels and centers native sound effects. Stereo keeps the speaker mix. Headphones uses the native effect-pan curve while music and movies keep stereo.", "Output", SettingId::AudioOutputMode),
-                    ]
-                }
-                SettingsTab::Controls => {
-                    let mut rows = vec![
-                        Row::page(
-                            "Controller",
-                            selected
-                                .map(|d| d.display_name(devices))
-                                .unwrap_or_else(|| {
-                                    if game.selected_device.is_some() {
-                                        "Disconnected".into()
-                                    } else {
-                                        "None".into()
-                                    }
-                                }),
-                            "Choose a controller explicitly. A disconnected controller keeps its profile; keyboard and mouse recovery remain available.",
-                            Page::Controllers,
-                        ),
-                        Row::setting(
-                            "Mapping Mode",
-                            if game.controls_mode() == ControlsMode::Simple {
-                                "Simple"
-                            } else {
-                                "Advanced"
-                            },
-                            "Simple uses one-to-one PS2 mappings. Advanced adds contextual overrides. Switching modes preserves both mapping layers.",
-                            "Mapping",
-                            SettingId::ControlBindings,
-                        ),
-                        Row::page(
-                            if game.controls_mode() == ControlsMode::Simple {
-                                "PS2 Mapping"
-                            } else {
-                                "Context Bindings"
-                            },
-                            "Edit",
-                            "Edit the PS2 base mapping or the current contextual overrides. Controller and keyboard assignments are shown separately.",
-                            if game.controls_mode() == ControlsMode::Simple {
-                                Page::SimpleBindings
-                            } else {
-                                Page::AdvancedGroups
-                            },
-                        ),
-                        Row::page(
-                            "Calibration",
-                            "Edit",
-                            "Adjust the selected controller's stick and trigger deadzones. Live input feedback appears on the detail page.",
-                            Page::Calibration,
-                        ),
-                        Row::page(
-                            "Input Test",
-                            "Details",
-                            "See the selected controller's connection, reported controls and pressed-input feedback without changing a binding.",
-                            Page::ControllerDetails,
-                        ),
-                        if context.vibration_available {
-                            Row::setting(
-                                "Vibration",
-                                if game.vibration { "On" } else { "Off" },
-                                if context.rumble_device_selected {
-                                    "The game's own vibration option. It applies when Settings closes."
-                                } else {
-                                    "The game's own vibration option. It applies when Settings closes. The selected controller has no supported rumble output, so nothing will be felt."
-                                },
-                                "Feedback",
-                                SettingId::Vibration,
-                            )
-                        } else {
-                            Row::unavailable(
-                                "Vibration",
-                                "Vibration is set from Camp → Config or New Game setup, as in the original.",
-                                "Feedback",
-                            )
-                        },
-                    ];
-                    if selected.is_some_and(|device| {
-                        device.kind == lycoris_input_windows::DeviceKind::DualSense
-                    }) {
-                        rows.push(Row::setting(
-                            "DualSense Feedback",
-                            match context.haptics_unavailable {
-                                Some(reason) => format!(
-                                    "{} (unavailable: {reason})",
-                                    game.dualsense_feedback.label()
-                                ),
-                                None => game.dualsense_feedback.label().to_owned(),
-                            },
-                            "HD Haptics plays the game's rumble as voice-coil waveforms (USB only). Classic Rumble uses the pad's rumble emulation.",
-                            "Feedback",
-                            SettingId::DualSenseFeedback,
-                        ));
-                        if game.dualsense_feedback
-                            == crate::game_settings::DualSenseFeedback::Haptics
-                        {
-                            rows.push(Row::setting(
-                                "Haptic Strength",
-                                format!("{}%", game.haptic_strength),
-                                "Scales the HD Haptics waveform.",
-                                "Feedback",
-                                SettingId::HapticStrength,
-                            ));
-                        }
-                    }
-                    if game.controls_mode() == ControlsMode::Simple {
-                        rows.retain(|row| {
-                            !matches!(row.action, RowAction::Page(Page::Calibration))
-                        });
-                    }
-                    rows
-                }
-                SettingsTab::Game => vec![
-                    Row::page(
-                        "Message Text",
-                        app.message_font.mode.label(),
-                        "Choose message glyphs, font cut, raster scale and an optional custom font file. The game's own glyphs remain the default.",
-                        Page::MessageText,
-                    ),
-                    Row::setting(
-                        "Dialogue Mode",
-                        app.dialogue_mode.label(),
-                        "Voice + Text is the original default. Voice Only hides voiced dialogue text; choices and unvoiced text remain. Text Only suppresses new message voices and uses native text waits.",
-                        "Dialogue",
-                        SettingId::DialogueMode,
-                    ),
-                    if context.battle_camera_available {
-                        Row::setting(
-                            "Battle Camera",
-                            if game.battle_camera_homing {
-                                "Homing"
-                            } else {
-                                "Manual"
-                            },
-                            "Homing follows the current target. Manual keeps automatic follow off; camera buttons remain available.",
-                            "Camera",
-                            SettingId::BattleCamera,
-                        )
-                    } else {
-                        Row::unavailable(
-                            "Battle Camera",
-                            "Battle Camera is available while a game with native configuration is active.",
-                            "Camera",
-                        )
-                    },
-                ],
-                SettingsTab::Application => vec![
-                    Row::page(
-                        "Startup",
-                        if game.remember_boot_source {
-                            "Remember source"
-                        } else {
-                            "Choose at boot"
-                        },
-                        "Configure the remembered game source for a future boot. Selecting a path never replaces the active game session.",
-                        Page::Startup,
+                        "Mapping Mode",
+                        if simple { "Simple" } else { "Advanced" },
+                        "Simple uses one-to-one PS2 mappings. Advanced adds contextual overrides. Switching modes preserves both mapping layers.",
+                        "Mapping",
+                        SettingId::ControlBindings,
                     ),
                     Row::page(
-                        "Recording",
-                        if app.audio.voice_source_2.is_some() {
-                            "Second voice source"
+                        if simple {
+                            "PS2 Mapping"
                         } else {
-                            "Off"
+                            "Context Bindings"
                         },
-                        "Configure simultaneous recording separately from the primary Audio Language choice. Second output and dual wait have independent settings.",
-                        Page::Recording,
+                        "Edit",
+                        "Edit the PS2 base mapping or the current contextual overrides.",
+                        if simple {
+                            Page::SimpleBindings { details: true }
+                        } else {
+                            Page::AdvancedGroups
+                        },
                     ),
                     Row::page(
-                        "Advanced",
-                        "Options",
-                        "Viewer trigger-map preload and accuracy-preview preferences.",
-                        Page::AdvancedApplication,
+                        "Calibration",
+                        "Edit",
+                        "Adjust the selected controller's stick and trigger deadzones.",
+                        Page::Calibration,
                     ),
-                    Row::command(
-                        "Restore All Settings",
-                        "Confirm",
-                        "Restore application and game preferences to defaults after confirmation. This never deletes game sources or saves.",
-                        RowAction::ResetAll,
+                    Row::page(
+                        "Input Test",
+                        "Details",
+                        "See the selected controller's reported controls and live input.",
+                        Page::ControllerDetails,
                     ),
-                ],
-            },
+                ]
+            }
+            Page::Top | Page::Category(_) | Page::Option(_) => Vec::new(),
             Page::AudioOutputs { second } => {
                 let current = if *second {
                     &app.audio.device_2
@@ -730,73 +836,29 @@ impl NativeSettings {
                 }
                 result
             }
-            Page::AudioLanguage => {
-                let language = app.audio.primary_language.or(context.active_audio_language);
-                let mut result = [AudioLanguage::English, AudioLanguage::Japanese].into_iter().map(|choice| {
-                    let enabled = match choice { AudioLanguage::English => context.english_voice_available, AudioLanguage::Japanese => context.japanese_voice_available };
-                    let mut row = Row::command(choice.label(), if language == Some(choice) { "Selected" } else if enabled { "Available" } else { "Source required" }, context.audio_language_status.unwrap_or("Supply and validate a game source of this language. Spoken audio changes at a safe session boundary; text and gameplay remain unchanged."), RowAction::Language(choice));
-                    row.enabled = enabled; row
-                }).collect::<Vec<_>>();
-                result.extend([
-                    Row::command("Locate Other ISO", path_label(app.audio.alternate_voice_source.as_deref()), "Choose the other-language game ISO. The source is identified and validated from its metadata and required audio assets.", RowAction::Picker(NativeSettingsPicker::AlternateAudioIso)),
-                    Row::command("Locate Other Folder", "Browse", "Choose extracted data for the other-language game. A same-language or unsupported source is rejected.", RowAction::Picker(NativeSettingsPicker::AlternateAudioFolder)),
-                    Row::command("Clear Alternate Source", "Clear", "Remove the alternate spoken-audio source reference. No game data is deleted; the active game's language remains available.", RowAction::ClearAlternateSource),
-                ]);
-                result
-            }
-            Page::Controllers => {
-                let mut result = vec![Row::command(
-                    "No Controller",
-                    if game.selected_device.is_none() {
-                        "Selected"
-                    } else {
-                        ""
-                    },
-                    "Use keyboard and mouse. Existing controller profiles stay saved.",
-                    RowAction::Device(None),
-                )];
-                for device in devices {
-                    let mut row = Row::command(
-                        &device.display_name(devices),
-                        if game.selected_device.as_deref() == Some(device.id.as_str()) {
-                            "Selected"
-                        } else {
-                            "Available"
-                        },
-                        "Choose this stable device identity. Disconnecting does not silently select a different controller.",
-                        RowAction::Device(Some(device.id.clone())),
-                    );
-                    if game.selected_device.as_deref() == Some(device.id.as_str()) {
-                        row.value = if device.connected {
-                            "Connected"
-                        } else {
-                            "Disconnected"
-                        }
-                        .into();
-                    }
-                    result.push(row);
+            Page::SimpleBindings { details } => {
+                let mut rows = controls
+                    .simple_rows(game, selected)
+                    .into_iter()
+                    .map(binding_row)
+                    .collect::<Vec<_>>();
+                if !details {
+                    rows.push(Row::command(
+                        &words::text("button_mapping.restore"),
+                        words::text("button_mapping.restore_value"),
+                        &words::text("button_mapping.restore_help"),
+                        RowAction::ResetBindings(None),
+                    ));
                 }
-                if game
-                    .selected_device
-                    .as_ref()
-                    .is_some_and(|id| !devices.iter().any(|device| &device.id == id))
-                {
-                    result.push(Row::unavailable("Selected Controller Missing", "The saved controller is not attached. Its mapping remains saved; select a listed device explicitly to use another controller.", ""));
-                }
-                result
+                rows
             }
-            Page::SimpleBindings => controls
-                .simple_rows(game, selected)
-                .into_iter()
-                .map(binding_row)
-                .collect(),
             Page::AdvancedGroups => {
                 let mut groups = Vec::new();
                 if game.controls_base().is_none() {
                     groups.push(Row::command("Choose Base PS2 Preset", "Required for Simple", "This migrated profile has no base mapping. Create one explicitly while retaining all Advanced overrides.", RowAction::ChooseBasePreset));
                 }
                 if game.controls_base().is_some() {
-                    groups.push(Row::page("Base PS2 Mapping", "Edit", "Edit the base PS2 mapping independently while Advanced stays active. Existing contextual overrides remain saved.", Page::SimpleBindings));
+                    groups.push(Row::page("Base PS2 Mapping", "Edit", "Edit the base PS2 mapping independently while Advanced stays active. Existing contextual overrides remain saved.", Page::SimpleBindings { details: true }));
                 }
                 groups.extend(crate::game_actions::ActionGroup::ALL.into_iter().map(|group| Row::page(group.label(), "Edit", "Edit this context's overrides, multiple bindings and conflicts. Inherited mappings follow the PS2 base map.", Page::AdvancedBindings(group))));
                 groups
@@ -1046,22 +1108,13 @@ impl NativeSettings {
                     RowAction::ClearSecondVoice,
                 ),
             ],
-            Page::AdvancedApplication => vec![
-                Row::setting(
-                    "Preload Trigger Map",
-                    on_off(app.preload_trigger_map),
-                    "Viewer preference: attach a triggering map before a viewer event starts. Game mode follows its native field-map lifecycle.",
-                    "Viewer",
-                    SettingId::PreloadTriggerMap,
-                ),
-                Row::setting(
-                    "Accuracy Preview",
-                    on_off(app.accuracy_preview),
-                    "Next session: allow preview playback through known unsupported behavior. Native accuracy pauses remain the default.",
-                    "Playback",
-                    SettingId::AccuracyPreview,
-                ),
-            ],
+            Page::AdvancedApplication => vec![Row::setting(
+                "Preload Trigger Map",
+                on_off(app.preload_trigger_map),
+                "Viewer preference: attach a triggering map before a viewer event starts. Game mode follows its native field-map lifecycle.",
+                "Viewer",
+                SettingId::PreloadTriggerMap,
+            )],
         }
     }
 }
@@ -1076,7 +1129,6 @@ fn binding_row(binding: crate::game_settings::ControlsBindingRow) -> Row {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResetTarget {
-    Tab,
     All,
     Bindings,
     BasePreset,
@@ -1090,8 +1142,10 @@ struct MenuInput {
     right: bool,
     confirm: bool,
     back: bool,
-    previous_tab: bool,
-    next_tab: bool,
+    /// The pad's Triangle (the host sends it as Tab).
+    triangle: bool,
+    /// The pad's Select (the host sends it as Backspace).
+    select: bool,
 }
 impl MenuInput {
     fn read(ui: &egui::Ui, armed: bool) -> Self {
@@ -1104,12 +1158,8 @@ impl MenuInput {
                 && (input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)),
             back: input.key_pressed(egui::Key::Escape)
                 || (armed && input.pointer.secondary_clicked()),
-            previous_tab: armed
-                && (input.key_pressed(egui::Key::PageUp)
-                    || (input.modifiers.shift && input.key_pressed(egui::Key::Tab))),
-            next_tab: armed
-                && (input.key_pressed(egui::Key::PageDown)
-                    || (!input.modifiers.shift && input.key_pressed(egui::Key::Tab))),
+            triangle: armed && input.key_pressed(egui::Key::Tab),
+            select: armed && input.key_pressed(egui::Key::Backspace),
         })
     }
 }
@@ -1134,26 +1184,17 @@ impl MenuMap {
         value * self.rect.width() / 640.0
     }
 }
-fn row_top(page: &Page, tab: SettingsTab, index: usize) -> f32 {
-    if matches!(page, Page::Root) && tab == SettingsTab::Screen {
-        [114.0, 148.0, 182.0, 216.0, 250.0]
-            .get(index)
-            .copied()
-            .unwrap_or(274.0)
-    } else if matches!(page, Page::Root) && tab == SettingsTab::Sound {
-        [112.0, 146.0, 180.0, 214.0, 248.0, 282.0]
-            .get(index)
-            .copied()
-            .unwrap_or(292.0)
-    } else if matches!(
+fn row_top(page: &Page, index: usize) -> f32 {
+    if matches!(
         page,
-        Page::SimpleBindings | Page::AdvancedBindings(_) | Page::ControllerDetails
+        Page::SimpleBindings { .. } | Page::AdvancedBindings(_) | Page::ControllerDetails
     ) {
-        132.0 + index as f32 * 30.0
+        122.0 + index as f32 * 30.0
     } else {
-        118.0 + index as f32 * 32.0
+        100.0 + index as f32 * 34.0
     }
 }
+
 impl Row {
     fn calibration(label: &str, value: String, _help: &str, which: u8) -> Self {
         Self {
@@ -1196,7 +1237,6 @@ fn sound(actions: &mut Vec<NativeSettingsAction>, cue: crate::settings_audio::Me
 
 impl NativeSettings {
     pub(crate) fn open_control_group(&mut self, group: crate::game_actions::ActionGroup) {
-        self.tab = 2;
         self.nested = vec![PageFocus {
             page: Page::AdvancedBindings(group),
             focus: Focus::Row(0),
@@ -1230,7 +1270,7 @@ impl NativeSettings {
             egui::Color32::from_rgba_unmultiplied(59, 43, 33, alpha)
         };
         if let Some(artwork) = &mut self.artwork {
-            artwork.text(ui.ctx()).paint(
+            artwork.bitmap_text(ui.ctx()).paint(
                 ui.painter(),
                 map.point(position[0], position[1]),
                 text,
@@ -1258,9 +1298,12 @@ impl NativeSettings {
         width: f32,
     ) -> egui::Rect {
         if let Some(artwork) = &mut self.artwork {
-            artwork
-                .text(ui.ctx())
-                .measure(ui.painter(), text, map.height(size), map.width(width))
+            artwork.bitmap_text(ui.ctx()).measure(
+                ui.painter(),
+                text,
+                map.height(size),
+                map.width(width),
+            )
         } else {
             crate::settings_draw::fallback_measure(
                 ui.painter(),
@@ -1284,7 +1327,7 @@ impl NativeSettings {
         let alpha = self.text_alpha(alpha);
         let colour = egui::Color32::from_rgba_unmultiplied(59, 43, 33, alpha);
         if let Some(artwork) = &mut self.artwork {
-            artwork.text(ui.ctx()).lines(
+            artwork.bitmap_text(ui.ctx()).lines(
                 ui.painter(),
                 map.point(position[0], position[1]),
                 text,
@@ -1345,7 +1388,6 @@ impl NativeSettings {
         devices: &[ControllerDeviceView],
         context: &NativeSettingsContext<'_>,
     ) -> Vec<NativeSettingsAction> {
-        use crate::settings_audio::MenuSound;
         let mut actions = Vec::new();
         let available = ui.max_rect();
         let ratio =
@@ -1372,7 +1414,7 @@ impl NativeSettings {
             ui.painter()
                 .rect_filled(map.rect, 0.0, egui::Color32::from_rgb(225, 214, 192));
         }
-        self.paint(ui, map, [82.0, 17.0], "Settings", 46.0, 450.0, 255);
+        self.wide = session.draft.game.aspect_ratio == crate::game_settings::AspectRatio::Wide16x9;
         let recovery_armed = self.arm_input(ui);
         let armed = recovery_armed && !self.opening_active() && self.closing_fade.is_none();
         let mut input = if self.closing_fade.is_some() {
@@ -1407,49 +1449,12 @@ impl NativeSettings {
                 self.input_armed = false;
             }
         }
-        let modal = kind.is_some();
-        let tab_positions = [82.0, 180.0, 270.0, 382.0, 467.0];
-        for (index, tab) in TABS.into_iter().enumerate() {
-            let position = tab_positions[index];
-            let width = match index {
-                2 => 108.0,
-                4 => 144.0,
-                _ => 96.0,
-            };
-            self.paint(
-                ui,
-                map,
-                [position, 63.0],
-                tab.label(),
-                29.0,
-                width,
-                if self.tab == index { 255 } else { 200 },
-            );
-            let response = ui.interact(
-                map.rect(position - 5.0, 61.0, width, 29.0),
-                ui.id().with(("settings-tab", index)),
-                egui::Sense::click(),
-            );
-            if self.tab == index {
-                ui.painter().line_segment(
-                    [
-                        map.point(position + 3.0, 90.0),
-                        map.point(position + 47.0, 90.0),
-                    ],
-                    egui::Stroke::new(map.height(1.5), egui::Color32::from_rgb(119, 54, 25)),
-                );
-            }
-            if !modal
-                && !controls.blocks_close()
-                && armed
-                && response.clicked()
-                && self.tab != index
-            {
-                self.switch_tab(index as i32 - self.tab as i32);
-                sound(&mut actions, MenuSound::WindowMove);
-            }
-        }
-        if modal {
+        if kind.is_some() {
+            // A dialog replaces the window; the window opens again after it.
+            self.frame = SettingsFrame::default();
+            self.shown = None;
+            self.last_window = None;
+            self.outgoing = None;
             self.draw_modal(
                 ui,
                 map,
@@ -1465,12 +1470,527 @@ impl NativeSettings {
             ui.ctx().request_repaint();
             return actions;
         }
+        if input.back && self.room_held && self.room_shown() {
+            self.room_held = false;
+            input.back = false;
+            sound(&mut actions, crate::settings_audio::MenuSound::Cancel);
+        }
         if input.back {
             self.back(&mut actions);
-        } else if !controls.blocks_close() && (input.previous_tab || input.next_tab) {
-            self.switch_tab(if input.previous_tab { -1 } else { 1 });
-            sound(&mut actions, MenuSound::WindowMove);
         }
+        if self.current().page.native() {
+            self.native_page(
+                ui,
+                map,
+                session,
+                controls,
+                devices,
+                context,
+                input,
+                armed,
+                &mut actions,
+            );
+        } else {
+            self.list_page(
+                ui,
+                map,
+                session,
+                controls,
+                devices,
+                context,
+                input,
+                armed,
+                &mut actions,
+            );
+        }
+        let error = if !session.error.is_empty() {
+            Some(session.error.clone())
+        } else if !controls.error.is_empty() {
+            Some(controls.error.clone())
+        } else {
+            context.error.map(str::to_owned)
+        };
+        if let Some(error) = error {
+            self.lines(ui, map, [156.0, 392.0], &error, 19.0, 460.0, 2, 245);
+        }
+        self.paint_fade(ui);
+        ui.ctx().request_repaint();
+        actions
+    }
+    /// The top menu, a category or an option window (r_InitialSetting).
+    #[allow(clippy::too_many_arguments)]
+    fn native_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        map: MenuMap,
+        session: &mut SettingsSession,
+        controls: &mut ControlsEditor,
+        devices: &[ControllerDeviceView],
+        context: &NativeSettingsContext<'_>,
+        input: MenuInput,
+        armed: bool,
+        actions: &mut Vec<NativeSettingsAction>,
+    ) {
+        use crate::settings_audio::MenuSound;
+        let page = self.current().page.clone();
+        let view = self.native_view(&page, session, devices, context);
+        let count = view.rows.len();
+        if let Focus::Row(index) = self.current().focus
+            && index >= count
+        {
+            self.current_mut().focus = Focus::Row(count.saturating_sub(1));
+        }
+        let blocked = controls.blocks_close();
+        if page == Page::Option(OptionId::Speakers) && self.room_places().is_some() {
+            if !blocked {
+                self.room_page(
+                    ui, session, controls, devices, context, input, armed, actions,
+                );
+            }
+            let page = self.current().clone();
+            let view = self.native_view(&page.page, session, devices, context);
+            self.publish(&page, Some(&view));
+            return;
+        }
+        // Sound Mode's Surround row: Triangle opens Speaker Settings, the
+        // way tri-Ace's speaker setups open (Star Ocean 3's Initial
+        // Settings), with the field's camp-menu opening cue.
+        if page == Page::Option(OptionId::SoundMode)
+            && input.triangle
+            && !blocked
+            && self.current().focus == Focus::Row(3)
+        {
+            self.room_held = false;
+            self.push_option(OptionId::Speakers, session, devices, context);
+            sound(actions, MenuSound::MenuOpen);
+            let page = self.current().clone();
+            let view = self.native_view(&page.page, session, devices, context);
+            self.publish(&page, Some(&view));
+            return;
+        }
+        // (row, direction, confirm); `None` row is End.
+        let mut activation: Option<(Option<usize>, i32, bool)> = None;
+        if !blocked && !input.back {
+            if input.up || input.down {
+                self.move_focus(if input.up { -1 } else { 1 }, count);
+                sound(actions, MenuSound::Cursor);
+            }
+            if (input.left || input.right)
+                && let Focus::Row(index) = self.current().focus
+                && view
+                    .rows
+                    .get(index)
+                    .is_some_and(|row| row.step && row.enabled)
+            {
+                activation = Some((Some(index), if input.left { -1 } else { 1 }, false));
+            }
+        }
+        // Mouse: hover moves the cursor, a click confirms; a step row's
+        // value halves step down and up. 16:9 squeezes the windows' x.
+        let squeeze =
+            if session.draft.game.aspect_ratio == crate::game_settings::AspectRatio::Wide16x9 {
+                lycoris_render::view::DisplayMode::SixteenNine.overlay_horizontal_scale()
+            } else {
+                1.0
+            };
+        let wide = |x: f32| 320.0 + (x - 320.0) * squeeze;
+        let focus = self.current().clone();
+        let mouse_moved = ui.input(|input| input.pointer.delta().length_sq() > 0.0);
+        let visible = focus.first_row..count.min(focus.first_row + focus.page.visible_rows());
+        let layout = self.layout();
+        for index in visible {
+            let [row_x, top] = layout.row(view.kind, index - focus.first_row);
+            let pitch = match view.kind {
+                WindowKind::Top => 40.0,
+                WindowKind::Option => 30.0,
+            };
+            let row = &view.rows[index];
+            let response = ui.interact(
+                map.rect(wide(300.0), top + 2.0, 300.0 * squeeze, pitch),
+                ui.id().with(("settings-native-row", index)),
+                egui::Sense::click(),
+            );
+            if armed && !blocked && mouse_moved && response.hovered() {
+                self.current_mut().focus = Focus::Row(index);
+            }
+            if !(armed && !blocked && response.clicked()) || activation.is_some() {
+                continue;
+            }
+            self.current_mut().focus = Focus::Row(index);
+            if row.step {
+                let x = ui
+                    .input(|input| input.pointer.interact_pos())
+                    .map_or(0.0, |pos| {
+                        (pos.x - map.rect.left()) * 640.0 / map.rect.width()
+                    });
+                if x >= wide(row_x + screens::VALUE_OFFSET - 8.0) {
+                    let middle = wide(row_x + screens::VALUE_OFFSET + 45.0);
+                    activation = Some((Some(index), if x < middle { -1 } else { 1 }, false));
+                }
+            } else {
+                activation = Some((Some(index), 1, true));
+            }
+        }
+        if view.end {
+            let response = ui.interact(
+                map.rect(
+                    wide(layout.end_at[0] - 5.0),
+                    layout.end_at[1] + 2.0,
+                    130.0 * squeeze,
+                    40.0,
+                ),
+                ui.id().with("settings-end"),
+                egui::Sense::click(),
+            );
+            if armed && !blocked && mouse_moved && response.hovered() {
+                self.current_mut().focus = Focus::End;
+            }
+            if armed && !blocked && response.clicked() && activation.is_none() {
+                self.current_mut().focus = Focus::End;
+                activation = Some((None, 1, true));
+            }
+        }
+        if input.confirm && !blocked && !input.back && activation.is_none() {
+            activation = Some((focused_index(self.current()), 1, true));
+        }
+        if let Some((row, direction, confirm)) = activation {
+            self.activate_native(
+                &page, &view, row, direction, confirm, session, controls, devices, context, actions,
+            );
+        }
+        // Draw what the input left: values and markers follow the draft.
+        let page = self.current().clone();
+        if page.page.native() {
+            let view = self.native_view(&page.page, session, devices, context);
+            self.publish(&page, Some(&view));
+        } else {
+            self.publish(&page, None);
+        }
+        if self.artwork.is_none()
+            && let Some(window) = self.frame.windows.last().cloned()
+        {
+            self.paint_window(ui, map, &window);
+        }
+    }
+    /// Speaker Settings over the room (Star Ocean 3's speaker setup): the
+    /// directional buttons walk the cursor between the speakers, Confirm
+    /// picks one up and the buttons then move it round the listener, the
+    /// left stick walks Flau, and Triangle has her speak from where she is.
+    #[allow(clippy::too_many_arguments)]
+    fn room_page(
+        &mut self,
+        ui: &egui::Ui,
+        session: &mut SettingsSession,
+        controls: &mut ControlsEditor,
+        devices: &[ControllerDeviceView],
+        context: &NativeSettingsContext<'_>,
+        input: MenuInput,
+        armed: bool,
+        actions: &mut Vec<NativeSettingsAction>,
+    ) {
+        use crate::settings_audio::MenuSound;
+        let Some((listener, home)) = self.room_places() else {
+            return;
+        };
+        if !armed {
+            return;
+        }
+        // Flau walks at a fixed room speed; W/A/S/D stand in for the stick.
+        let mut stick = context.stick;
+        ui.input(|state| {
+            for (key, axis, value) in [
+                (egui::Key::A, 0, -1.0),
+                (egui::Key::D, 0, 1.0),
+                (egui::Key::W, 1, -1.0),
+                (egui::Key::S, 1, 1.0),
+            ] {
+                if state.key_down(key) {
+                    stick[axis] += value;
+                }
+            }
+        });
+        let tilt = stick[0].hypot(stick[1]);
+        if tilt > FLAU_DEADZONE {
+            let speed =
+                FLAU_SPEED * tilt.min(1.0) / tilt * ui.input(|state| state.stable_dt).min(0.1);
+            let flau = self.flau.unwrap_or(home);
+            let mut offset = [
+                flau[0] + stick[0] * speed - listener[0],
+                flau[1] - stick[1] * speed - listener[1],
+            ];
+            let distance = offset[0].hypot(offset[1]);
+            let kept = distance.clamp(FLAU_NEAREST, FLAU_FARTHEST);
+            if distance > 0.0 {
+                offset = offset.map(|value| value * kept / distance);
+            }
+            self.flau = Some([listener[0] + offset[0], listener[1] + offset[1]]);
+        }
+        let row = focused_index(self.current()).filter(|row| *row < ROOM_ROWS);
+        if row.is_none() {
+            self.current_mut().focus = Focus::Row(0);
+        }
+        if input.select {
+            // The floor's own prompt: SELECT puts every speaker back.
+            self.room_held = false;
+            let page = self.current().page.clone();
+            let view = self.native_view(&page, session, devices, context);
+            self.activate_native(
+                &page,
+                &view,
+                Some(ROOM_ROWS),
+                1,
+                true,
+                session,
+                controls,
+                devices,
+                context,
+                actions,
+            );
+            return;
+        }
+        if self.room_held {
+            let dx = i32::from(input.right) - i32::from(input.left);
+            let dz = i32::from(input.up) - i32::from(input.down);
+            if (dx != 0 || dz != 0)
+                && let Some(row) = row
+                && let Some(id) = screens::speaker_screen_step(row, dx, dz, session, controls)
+            {
+                changed(session, actions, id);
+                sound(actions, MenuSound::Cursor);
+            }
+            if input.confirm {
+                self.room_held = false;
+                sound(actions, MenuSound::Confirm);
+            }
+        } else {
+            // Rows 0..3 are front left, front right, rear left, rear right:
+            // left/right cross the room, up/down go front to back.
+            let row = row.unwrap_or(0);
+            let next = if input.left || input.right {
+                row ^ 1
+            } else if input.up || input.down {
+                row ^ 2
+            } else {
+                row
+            };
+            if next != row {
+                self.current_mut().focus = Focus::Row(next);
+                sound(actions, MenuSound::Cursor);
+            }
+            if input.confirm {
+                self.room_held = true;
+                sound(actions, MenuSound::Confirm);
+            }
+        }
+        if input.triangle {
+            let flau = self.flau.unwrap_or(home);
+            actions.push(NativeSettingsAction::RoomVoice([
+                flau[0] - listener[0],
+                0.0,
+                flau[1] - listener[1],
+            ]));
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn activate_native(
+        &mut self,
+        page: &Page,
+        view: &NativeView,
+        row: Option<usize>,
+        direction: i32,
+        confirm: bool,
+        session: &mut SettingsSession,
+        controls: &mut ControlsEditor,
+        devices: &[ControllerDeviceView],
+        context: &NativeSettingsContext<'_>,
+        actions: &mut Vec<NativeSettingsAction>,
+    ) {
+        use crate::settings_audio::MenuSound;
+        let Some(index) = row else {
+            // CConfigTopMenuWindow::OnPush: End (id 7) exits with result 2.
+            if confirm {
+                actions.push(NativeSettingsAction::Close(CloseIntent::End));
+                sound(actions, MenuSound::Confirm);
+            }
+            return;
+        };
+        match page {
+            Page::Top => {
+                if let Some(category) = Category::visible(context.developer).get(index) {
+                    self.push_page(Page::Category(*category));
+                    sound(actions, MenuSound::Confirm);
+                }
+            }
+            Page::Category(category) => {
+                let Some(entry) = screens::category_rows(*category, session, devices)
+                    .into_iter()
+                    .nth(index)
+                    .map(|row| row.entry)
+                else {
+                    return;
+                };
+                match entry {
+                    Entry::Option(option) => {
+                        self.push_option(option, session, devices, context);
+                        if option == OptionId::OutputDevice {
+                            actions.push(NativeSettingsAction::RefreshAudioOutputs);
+                        }
+                    }
+                    Entry::Page(page) => self.push_page(page),
+                    Entry::RestoreDefaults => {
+                        self.reset = Some(ResetTarget::All);
+                        self.input_armed = false;
+                    }
+                }
+                sound(actions, MenuSound::Confirm);
+            }
+            Page::Option(option) => {
+                let window = screens::option_window(*option, session, devices, context);
+                let Some(row) = window.rows.get(index) else {
+                    return;
+                };
+                if !row.enabled {
+                    if confirm {
+                        sound(actions, MenuSound::Warning);
+                    }
+                    return;
+                }
+                match &row.kind {
+                    OptionKind::Step if !confirm => {
+                        if let Some(id) =
+                            screens::step(*option, index, direction, session, controls)
+                        {
+                            changed(session, actions, id);
+                            sound(actions, MenuSound::Cursor);
+                        }
+                    }
+                    OptionKind::Step => {}
+                    OptionKind::Choice if confirm => {
+                        // OnPush 0x419E0C: confirming the stored value fades
+                        // its marker in again as acknowledgement.
+                        if view.selected == Some(index)
+                            && let Some(marker) = self.markers.get_mut(index)
+                        {
+                            *marker = 0.0;
+                        }
+                        let applied =
+                            screens::choose(*option, index, session, controls, devices, context);
+                        for id in applied.edited {
+                            changed(session, actions, id);
+                        }
+                        if applied.block_input {
+                            actions.push(NativeSettingsAction::BlockInputUntilRelease);
+                        }
+                        sound(actions, MenuSound::Confirm);
+                        if let Some(next) = applied.open {
+                            self.push_option(next, session, devices, context);
+                        }
+                    }
+                    OptionKind::Choice => {}
+                    OptionKind::Command(action) if confirm => {
+                        let row = Row {
+                            label: String::new(),
+                            value: String::new(),
+                            enabled: true,
+                            action: action.clone(),
+                        };
+                        self.activate_row(
+                            &row, 1, session, controls, devices, context, true, actions,
+                        );
+                    }
+                    OptionKind::Command(_) => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    /// Host text for a native window when the source artwork is absent.
+    fn paint_window(&mut self, ui: &egui::Ui, map: MenuMap, window: &FrameWindow) {
+        let [x, y] = screens::TITLE_AT;
+        self.paint(
+            ui,
+            map,
+            [x, y],
+            window.title.english().trim(),
+            40.0,
+            320.0,
+            255,
+        );
+        let option = window.kind == WindowKind::Option;
+        for (slot, row) in window.rows.iter().enumerate() {
+            let top = if option {
+                screens::OPTION_ROW_Y + slot as f32 * screens::OPTION_PITCH
+            } else {
+                screens::TOP_ROW_Y + slot as f32 * screens::TOP_PITCH
+            };
+            let alpha = if row.dim { 105 } else { 245 };
+            let size = if option { 27.0 } else { 31.0 };
+            self.paint(
+                ui,
+                map,
+                [screens::ROW_X, top],
+                row.text.english().trim(),
+                size,
+                165.0,
+                alpha,
+            );
+            if let Some(value) = &row.value {
+                self.paint(
+                    ui,
+                    map,
+                    [screens::ROW_X + screens::VALUE_OFFSET, top],
+                    value,
+                    size,
+                    150.0,
+                    alpha,
+                );
+            }
+            if option && window.markers.get(slot).is_some_and(|alpha| *alpha > 0) {
+                ui.painter().line_segment(
+                    [
+                        map.point(screens::ROW_X - 7.0, top + 30.0),
+                        map.point(screens::ROW_X + 160.0, top + 30.0),
+                    ],
+                    egui::Stroke::new(map.height(2.0), egui::Color32::from_rgb(140, 70, 30)),
+                );
+            }
+        }
+        if window.end {
+            let end = words::text("menu.end");
+            self.paint(ui, map, screens::END_AT, &end, 31.0, 105.0, 245);
+        }
+        if let Some(comment) = &window.comment {
+            let text = comment.english().replace('\n', " ");
+            self.lines(
+                ui,
+                map,
+                screens::COMMENT_AT,
+                &text,
+                screens::COMMENT_PITCH,
+                440.0,
+                screens::COMMENT_LINES,
+                245,
+            );
+        }
+    }
+    /// Deeper pages: a label/value list on the parchment.
+    #[allow(clippy::too_many_arguments)]
+    fn list_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        map: MenuMap,
+        session: &mut SettingsSession,
+        controls: &mut ControlsEditor,
+        devices: &[ControllerDeviceView],
+        context: &NativeSettingsContext<'_>,
+        input: MenuInput,
+        armed: bool,
+        actions: &mut Vec<NativeSettingsAction>,
+    ) {
+        use crate::settings_audio::MenuSound;
+        let page = self.current().clone();
+        self.publish(&page, None);
+        self.paint(ui, map, [82.0, 30.0], &page.page.title(), 40.0, 470.0, 255);
         let mut rows = self.rows(session, controls, devices, context);
         let count = rows.len();
         if let Focus::Row(index) = self.current().focus {
@@ -1481,45 +2001,41 @@ impl NativeSettings {
         if !controls.blocks_close() && !input.back {
             if input.up || input.down {
                 self.move_focus(if input.up { -1 } else { 1 }, count);
-                sound(&mut actions, MenuSound::Cursor);
+                sound(actions, MenuSound::Cursor);
             }
-            if let Focus::Row(index) = self.current().focus {
-                if input.left || input.right {
-                    if let Some(row) = rows.get(index) {
-                        if let RowAction::Binding(binding) = &row.action {
-                            let next = if input.left { 0 } else { 1 };
-                            if (next == 0 && binding.controller_editable)
-                                || (next == 1 && binding.keyboard_editable)
-                            {
-                                self.binding_column = next;
-                                sound(&mut actions, MenuSound::Cursor);
-                            }
-                        } else {
-                            self.activate_row(
-                                row,
-                                if input.left { -1 } else { 1 },
-                                session,
-                                controls,
-                                devices,
-                                context,
-                                false,
-                                &mut actions,
-                            );
+            if let Focus::Row(index) = self.current().focus
+                && (input.left || input.right)
+            {
+                if let Some(row) = rows.get(index) {
+                    if let RowAction::Binding(binding) = &row.action {
+                        let next = if input.left { 0 } else { 1 };
+                        if (next == 0 && binding.controller_editable)
+                            || (next == 1 && binding.keyboard_editable)
+                        {
+                            self.binding_column = next;
+                            sound(actions, MenuSound::Cursor);
                         }
+                    } else {
+                        self.activate_row(
+                            row,
+                            if input.left { -1 } else { 1 },
+                            session,
+                            controls,
+                            devices,
+                            context,
+                            false,
+                            actions,
+                        );
                     }
-                    rows = self.rows(session, controls, devices, context);
                 }
-            } else if self.nested.is_empty() && (input.left || input.right) {
-                self.current_mut().focus = match self.current().focus {
-                    Focus::End => Focus::Defaults,
-                    Focus::Defaults => Focus::End,
-                    Focus::Row(_) => unreachable!(),
-                };
-                sound(&mut actions, MenuSound::Cursor);
+                rows = self.rows(session, controls, devices, context);
             }
         }
         let page = self.current().clone();
-        let bindings = matches!(page.page, Page::SimpleBindings | Page::AdvancedBindings(_));
+        let bindings = matches!(
+            page.page,
+            Page::SimpleBindings { .. } | Page::AdvancedBindings(_)
+        );
         let selected_device = session
             .draft
             .game
@@ -1536,16 +2052,16 @@ impl NativeSettings {
                         "Keyboard profile - no controller".into()
                     }
                 });
-            self.paint(ui, map, [78.0, 96.0], &name, 20.0, 525.0, 245);
+            self.paint(ui, map, [78.0, 80.0], &name, 20.0, 525.0, 245);
             if bindings {
                 self.paint(
                     ui,
                     map,
-                    [208.0, 116.0],
-                    if matches!(page.page, Page::SimpleBindings) {
-                        "PS2 Control"
+                    [208.0, 106.0],
+                    &if matches!(page.page, Page::SimpleBindings { .. }) {
+                        words::text("button_mapping.control_column")
                     } else {
-                        "Action"
+                        "Action".into()
                     },
                     17.0,
                     198.0,
@@ -1554,8 +2070,8 @@ impl NativeSettings {
                 self.paint(
                     ui,
                     map,
-                    [406.0, 116.0],
-                    "Controller Binding",
+                    [406.0, 106.0],
+                    &words::text("button_mapping.controller_column"),
                     16.0,
                     107.0,
                     220,
@@ -1563,8 +2079,8 @@ impl NativeSettings {
                 self.paint(
                     ui,
                     map,
-                    [518.0, 116.0],
-                    "Keyboard Binding",
+                    [518.0, 106.0],
+                    &words::text("button_mapping.keyboard_column"),
                     16.0,
                     104.0,
                     220,
@@ -1578,7 +2094,7 @@ impl NativeSettings {
         for index in visible {
             let row = &rows[index];
             let local = index - page.first_row;
-            let top = row_top(&page.page, TABS[self.tab], local);
+            let top = row_top(&page.page, local);
             let focused = page.focus == Focus::Row(index);
             let alpha = if !row.enabled {
                 105
@@ -1664,6 +2180,12 @@ impl NativeSettings {
                             activation = Some((index, 1, true));
                         }
                     }
+                } else {
+                    self.paint(ui, map, [461.0, top], &row.value, 30.0, 151.0, alpha);
+                    if armed && !controls.blocks_close() && response.clicked() {
+                        self.current_mut().focus = Focus::Row(index);
+                        activation = Some((index, 1, true));
+                    }
                 }
             } else {
                 let value_bounds =
@@ -1709,7 +2231,7 @@ impl NativeSettings {
             self.paint(
                 ui,
                 map,
-                [515.0, 379.0],
+                [515.0, 352.0],
                 &format!("Page {page_number} / {pages}"),
                 20.0,
                 105.0,
@@ -1719,7 +2241,7 @@ impl NativeSettings {
                 && !controls.blocks_close()
                 && ui
                     .interact(
-                        map.rect(512.0, 378.0, 112.0, 29.0),
+                        map.rect(512.0, 351.0, 112.0, 29.0),
                         ui.id().with("settings-page-next"),
                         egui::Sense::click(),
                     )
@@ -1728,7 +2250,7 @@ impl NativeSettings {
                 let next = ((page.first_row / PAGE_ROWS + 1) % pages) * PAGE_ROWS;
                 self.current_mut().first_row = next;
                 self.current_mut().focus = Focus::Row(next);
-                sound(&mut actions, MenuSound::Cursor);
+                sound(actions, MenuSound::Cursor);
             }
             if armed
                 && !controls.blocks_close()
@@ -1742,122 +2264,34 @@ impl NativeSettings {
                     }
                 });
                 self.move_focus(direction, count);
-                sound(&mut actions, MenuSound::Cursor);
+                sound(actions, MenuSound::Cursor);
             }
         }
-        let focus = self.current().focus;
         let mut help = String::new();
-        if let Focus::Row(index) = focus {
-            if let Some(row) = rows.get(index) {
-                match &row.action {
-                    RowAction::Setting(id) if context.pending_restart.contains(id) => {
-                        help = "Applies next session.".into();
-                    }
-                    RowAction::Page(Page::AudioOutputs { second: false }) => {
-                        help = context.audio_output_status.unwrap_or_default().into();
-                    }
-                    RowAction::Page(Page::AudioLanguage) | RowAction::Language(_) => {
-                        help = context.audio_language_status.unwrap_or_default().into();
-                    }
-                    RowAction::AudioOutput { second: false, .. } => {
-                        help = context.audio_output_status.unwrap_or_default().into();
-                    }
-                    RowAction::Device(Some(id))
-                        if session.draft.game.selected_device.as_deref() == Some(id.as_str()) =>
-                    {
-                        if selected_device.is_none_or(|device| !device.connected) {
-                            help = "Selected controller disconnected.".into();
-                        }
-                    }
-                    _ if !row.enabled && row.value == "Unavailable" => help = "Unavailable.".into(),
-                    _ => {}
+        if let Focus::Row(index) = self.current().focus
+            && let Some(row) = rows.get(index)
+        {
+            match &row.action {
+                RowAction::Setting(id) if context.pending_restart.contains(id) => {
+                    help = "Applies next session.".into();
                 }
+                _ if !row.enabled && row.value == "Unavailable" => help = "Unavailable.".into(),
+                _ => {}
             }
         }
-        if !session.error.is_empty() {
-            help = session.error.clone();
-        } else if !controls.error.is_empty() {
-            help = controls.error.clone();
-        } else if let Some(error) = context.error {
-            help = error.into();
+        self.lines(ui, map, [83.0, 340.0], &help, 19.0, 535.0, 1, 245);
+        if input.confirm && !controls.blocks_close() && !input.back && activation.is_none() {
+            if let Focus::Row(index) = self.current().focus {
+                activation = Some((index, 1, true));
+            }
         }
-        self.lines(ui, map, [83.0, 328.0], &help, 19.0, 535.0, 2, 245);
-        if self.nested.is_empty() {
-            self.paint(
-                ui,
-                map,
-                [164.0, 369.0],
-                "End",
-                32.0,
-                105.0,
-                if focus == Focus::End { 255 } else { 220 },
+        if let Some((index, direction, confirm)) = activation
+            && let Some(row) = rows.get(index)
+        {
+            self.activate_row(
+                row, direction, session, controls, devices, context, confirm, actions,
             );
-            self.paint(
-                ui,
-                map,
-                [286.0, 375.0],
-                "Restore Defaults",
-                23.0,
-                207.0,
-                if focus == Focus::Defaults { 255 } else { 185 },
-            );
-            for (target, rect) in [
-                (Focus::End, map.rect(155.0, 369.0, 111.0, 34.0)),
-                (Focus::Defaults, map.rect(278.0, 373.0, 212.0, 29.0)),
-            ] {
-                let response = ui.interact(
-                    rect,
-                    ui.id().with(if target == Focus::End {
-                        "settings-end"
-                    } else {
-                        "settings-defaults"
-                    }),
-                    egui::Sense::click(),
-                );
-                if armed && mouse_moved && response.hovered() {
-                    self.current_mut().focus = target;
-                }
-                if armed
-                    && (!controls.blocks_close() || target == Focus::Defaults)
-                    && response.clicked()
-                {
-                    self.current_mut().focus = target;
-                    self.activate_footer(target, &mut actions);
-                }
-            }
         }
-        if input.confirm && !controls.blocks_close() && !input.back {
-            match self.current().focus {
-                Focus::Row(index) => activation = Some((index, 1, true)),
-                target => self.activate_footer(target, &mut actions),
-            }
-        }
-        if let Some((index, direction, confirm)) = activation {
-            if let Some(row) = rows.get(index) {
-                self.activate_row(
-                    row,
-                    direction,
-                    session,
-                    controls,
-                    devices,
-                    context,
-                    confirm,
-                    &mut actions,
-                );
-            }
-        }
-        self.paint_fade(ui);
-        ui.ctx().request_repaint();
-        actions
-    }
-    fn activate_footer(&mut self, focus: Focus, actions: &mut Vec<NativeSettingsAction>) {
-        if focus == Focus::End {
-            actions.push(NativeSettingsAction::Close(CloseIntent::End));
-        } else if focus == Focus::Defaults {
-            self.reset = Some(ResetTarget::Tab);
-            self.input_armed = false;
-        }
-        sound(actions, crate::settings_audio::MenuSound::Confirm);
     }
     fn activate_row(
         &mut self,
@@ -1865,7 +2299,7 @@ impl NativeSettings {
         direction: i32,
         session: &mut SettingsSession,
         controls: &mut ControlsEditor,
-        devices: &[ControllerDeviceView],
+        _devices: &[ControllerDeviceView],
         context: &NativeSettingsContext<'_>,
         confirm: bool,
         actions: &mut Vec<NativeSettingsAction>,
@@ -1883,91 +2317,9 @@ impl NativeSettings {
         match &row.action {
             RowAction::Setting(id) => {
                 let mut edited = true;
-                let mut sampling_changed = false;
                 let game = &mut session.draft.game;
                 let app = &mut session.draft.app;
                 match id {
-                    SettingId::AspectRatio => cycle(
-                        &mut game.aspect_ratio,
-                        &[
-                            crate::game_settings::AspectRatio::Standard4x3,
-                            crate::game_settings::AspectRatio::Wide16x9,
-                        ],
-                        direction,
-                    ),
-                    SettingId::Fullscreen => game.fullscreen = !game.fullscreen,
-                    SettingId::Vibration if context.vibration_available => {
-                        game.vibration = !game.vibration
-                    }
-                    SettingId::DualSenseFeedback => cycle(
-                        &mut game.dualsense_feedback,
-                        &[
-                            crate::game_settings::DualSenseFeedback::Haptics,
-                            crate::game_settings::DualSenseFeedback::Rumble,
-                        ],
-                        direction,
-                    ),
-                    SettingId::HapticStrength => cycle(
-                        &mut game.haptic_strength,
-                        &crate::game_settings::HAPTIC_STRENGTHS,
-                        direction,
-                    ),
-                    SettingId::BattleCamera if context.battle_camera_available => {
-                        game.battle_camera_homing = !game.battle_camera_homing;
-                    }
-                    SettingId::TextureFilter => {
-                        cycle(
-                            &mut app.texture_filter,
-                            &[
-                                crate::materials::TextureFilter::Nearest,
-                                crate::materials::TextureFilter::Bilinear,
-                            ],
-                            direction,
-                        );
-                        if app.texture_filter == crate::materials::TextureFilter::Nearest
-                            && matches!(
-                                app.texture_filtering,
-                                crate::materials::TextureFiltering::Anisotropic(_)
-                            )
-                        {
-                            app.texture_filtering = crate::materials::TextureFiltering::Mipmapped;
-                            sampling_changed = true;
-                        }
-                    }
-                    SettingId::TextureSampling => {
-                        let modes =
-                            if app.texture_filter == crate::materials::TextureFilter::Nearest {
-                                &crate::materials::TextureFiltering::ALL[..2]
-                            } else {
-                                &crate::materials::TextureFiltering::ALL[..]
-                            };
-                        cycle(&mut app.texture_filtering, modes, direction);
-                    }
-                    SettingId::DepthOfField => cycle(
-                        &mut app.depth_of_field,
-                        &[
-                            crate::config::DepthOfFieldSetting::On,
-                            crate::config::DepthOfFieldSetting::Off,
-                        ],
-                        direction,
-                    ),
-                    SettingId::AudioEnabled => app.audio.enabled = !app.audio.enabled,
-                    SettingId::AudioMute => app.audio.mute = !app.audio.mute,
-                    SettingId::AudioVolume => {
-                        app.audio.volume = ((app.audio.volume + direction as f32 * 0.05) * 100.0)
-                            .round()
-                            .clamp(0.0, 100.0)
-                            / 100.0
-                    }
-                    SettingId::AudioOutputMode => cycle(
-                        &mut app.audio.output_mode,
-                        &[
-                            crate::audio_lane::AudioOutputMode::Mono,
-                            crate::audio_lane::AudioOutputMode::Stereo,
-                            crate::audio_lane::AudioOutputMode::Headphones,
-                        ],
-                        direction,
-                    ),
                     SettingId::ControlBindings => {
                         let mode = if game.controls_mode() == ControlsMode::Simple {
                             ControlsMode::Advanced
@@ -1976,15 +2328,6 @@ impl NativeSettings {
                         };
                         edited = controls.set_mode(game, mode);
                     }
-                    SettingId::DialogueMode => cycle(
-                        &mut app.dialogue_mode,
-                        &[
-                            lycoris_engine::game_state::DialogueMode::VoiceAndText,
-                            lycoris_engine::game_state::DialogueMode::VoiceOnly,
-                            lycoris_engine::game_state::DialogueMode::TextOnly,
-                        ],
-                        direction,
-                    ),
                     SettingId::MessageFont => cycle(
                         &mut app.message_font.mode,
                         &lycoris_render::font_glyphs::MessageFont::ALL,
@@ -2015,14 +2358,10 @@ impl NativeSettings {
                     SettingId::PreloadTriggerMap => {
                         app.preload_trigger_map = !app.preload_trigger_map
                     }
-                    SettingId::AccuracyPreview => app.accuracy_preview = !app.accuracy_preview,
                     _ => edited = false,
                 }
                 if edited {
                     changed(session, actions, *id);
-                    if sampling_changed {
-                        changed(session, actions, SettingId::TextureSampling);
-                    }
                     sound(actions, MenuSound::Cursor);
                 }
             }
@@ -2072,32 +2411,26 @@ impl NativeSettings {
                 self.input_armed = false;
                 sound(actions, MenuSound::Confirm);
             }
-            RowAction::Language(language) if confirm => {
-                session.draft.app.audio.primary_language = Some(*language);
-                changed(session, actions, SettingId::AudioLanguage);
-                sound(actions, MenuSound::Confirm);
-            }
-            RowAction::Device(id) if confirm => {
-                let device = id
-                    .as_ref()
-                    .and_then(|id| devices.iter().find(|device| &device.id == id));
-                if controls.select_device(&mut session.draft.game, device) {
-                    changed(session, actions, SettingId::ControllerDevice);
-                    actions.push(NativeSettingsAction::BlockInputUntilRelease);
-                }
-                self.nested.pop();
-                self.input_armed = false;
-                sound(actions, MenuSound::Confirm);
-            }
             RowAction::Binding(binding) if confirm => {
+                let column_editable = [binding.controller_editable, binding.keyboard_editable];
+                // Without a controller only the keyboard column can change.
+                if !column_editable[self.binding_column] && column_editable[1 - self.binding_column]
+                {
+                    self.binding_column = 1 - self.binding_column;
+                }
                 let source = if self.binding_column == 0 {
                     BindingSource::Controller
                 } else {
                     BindingSource::Keyboard
                 };
-                if (source == BindingSource::Controller && binding.controller_editable)
-                    || (source == BindingSource::Keyboard && binding.keyboard_editable)
-                {
+                let editable = column_editable[self.binding_column];
+                if editable && self.current().page == (Page::SimpleBindings { details: false }) {
+                    // Button Mapping: pick a control, press the new input.
+                    controls.begin_capture(binding.target.clone(), source, false);
+                    self.input_armed = false;
+                    actions.push(NativeSettingsAction::BlockInputUntilRelease);
+                    sound(actions, MenuSound::Confirm);
+                } else if editable {
                     self.push_page(Page::BindingDetails {
                         target: binding.target.clone(),
                         source,
@@ -2166,6 +2499,11 @@ impl NativeSettings {
                 changed(session, actions, SettingId::BootSource);
                 sound(actions, MenuSound::Confirm);
             }
+            RowAction::ResetSpeakers if confirm => {
+                session.draft.app.audio.speaker_angles = crate::config::DEFAULT_SPEAKER_DEGREES;
+                changed(session, actions, SettingId::SpeakerAngles);
+                sound(actions, MenuSound::Confirm);
+            }
             RowAction::ClearAlternateSource if confirm => {
                 session.draft.app.audio.alternate_voice_source = None;
                 changed(session, actions, SettingId::AlternateAudioSource);
@@ -2183,11 +2521,6 @@ impl NativeSettings {
             }
             RowAction::ChooseBasePreset if confirm => {
                 self.reset = Some(ResetTarget::BasePreset);
-                self.input_armed = false;
-                sound(actions, MenuSound::Confirm);
-            }
-            RowAction::ResetAll if confirm => {
-                self.reset = Some(ResetTarget::All);
                 self.input_armed = false;
                 sound(actions, MenuSound::Confirm);
             }
@@ -2279,7 +2612,7 @@ impl NativeSettings {
             .selected_device
             .as_ref()
             .and_then(|id| devices.iter().find(|device| &device.id == id));
-        let (title, body, labels): (String, String, Vec<&str>) = match kind {
+        let (title, body, labels): (String, String, Vec<String>) = match kind {
             1 => {
                 let seconds = session
                     .display_confirmation()
@@ -2293,68 +2626,79 @@ impl NativeSettings {
                 (
                     "Keep this display?".into(),
                     format!("Reverts in {seconds} seconds."),
-                    vec!["Keep Display", "Revert Display"],
+                    vec!["Keep Display".into(), "Revert Display".into()],
                 )
             }
             2 => (
                 "Save changes?".into(),
                 "Unsaved changes.".into(),
-                vec!["Save Changes", "Discard Changes", "Keep Editing"],
+                vec![
+                    "Save Changes".into(),
+                    "Discard Changes".into(),
+                    "Keep Editing".into(),
+                ],
             ),
             3 => {
-                let target = self.reset.unwrap_or(ResetTarget::Tab);
-                let label = match target {
-                    ResetTarget::Tab => TABS[self.tab].label(),
-                    ResetTarget::All => "all settings",
-                    ResetTarget::Bindings => "controls",
-                    ResetTarget::BasePreset => "the base PS2 mapping",
-                    ResetTarget::Group(group) => group.label(),
-                };
-                let body = match target {
-                    ResetTarget::Tab if TABS[self.tab] == SettingsTab::Controls => {
-                        "Restore standard PS2 controls and Simple mode."
-                    }
-                    ResetTarget::Bindings => "Restore standard PS2 controls and Simple mode.",
-                    ResetTarget::BasePreset => "Restore the PS2 base. Keep Advanced overrides.",
-                    ResetTarget::Group(_) => {
-                        "Restore group bindings and replace conflicts in other groups."
-                    }
-                    _ => "",
+                let target = self.reset.unwrap_or(ResetTarget::All);
+                // Advanced resets (developer pages) keep their wording here.
+                let (title, body) = match target {
+                    ResetTarget::All => (words::text("restore.all_title"), String::new()),
+                    ResetTarget::Bindings => (
+                        words::text("restore.controls_title"),
+                        words::text("restore.controls_body"),
+                    ),
+                    ResetTarget::BasePreset => (
+                        "Restore the base PS2 mapping?".into(),
+                        "Restore the PS2 base. Keep Advanced overrides.".into(),
+                    ),
+                    ResetTarget::Group(group) => (
+                        format!("Restore {}?", group.label()),
+                        "Restore group bindings and replace conflicts in other groups.".into(),
+                    ),
                 };
                 (
-                    format!("Restore {label}?"),
-                    body.into(),
-                    vec!["Restore Defaults", "Keep Current Settings"],
+                    title,
+                    body,
+                    vec![words::text("restore.confirm"), words::text("restore.keep")],
                 )
             }
             4 => {
                 let capture = controls.capture().unwrap();
-                let source = if capture.source == crate::game_settings::BindingSource::Controller {
-                    "controller input"
+                let body = if capture.source == crate::game_settings::BindingSource::Controller {
+                    "capture.controller_body"
                 } else {
-                    "keyboard key"
+                    "capture.keyboard_body"
                 };
                 (
-                    format!("Bind {}", capture.target.label()),
-                    format!("Press {source}. Escape cancels."),
-                    vec!["Cancel Capture", "Restore Mode Defaults"],
+                    words::fill("capture.title", &[("control", &capture.target.label())]),
+                    words::text(body),
+                    vec![
+                        words::text("capture.cancel"),
+                        words::text("capture.restore_mode"),
+                    ],
                 )
             }
             5 => {
                 let conflict = controls.pending_conflict().unwrap();
+                let controls = conflict
+                    .conflicts
+                    .iter()
+                    .map(|target| target.label())
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 (
-                    "Binding conflict".into(),
-                    format!(
-                        "{} conflicts with {}.",
-                        conflict.binding.label_for_device(selected),
-                        conflict
-                            .conflicts
-                            .iter()
-                            .map(|target| target.label())
-                            .collect::<Vec<_>>()
-                            .join(", ")
+                    words::text("conflict.title"),
+                    words::fill(
+                        "conflict.body",
+                        &[
+                            ("binding", &conflict.binding.label_for_device(selected)),
+                            ("controls", &controls),
+                        ],
                     ),
-                    vec!["Replace Conflicting Bindings", "Keep Existing Bindings"],
+                    vec![
+                        words::text("conflict.replace"),
+                        words::text("conflict.keep"),
+                    ],
                 )
             }
             _ => return,
@@ -2375,7 +2719,7 @@ impl NativeSettings {
         self.paint(ui, map, [150.0, 126.0], &title, 34.0, 430.0, 255);
         self.lines(ui, map, [150.0, 169.0], &body, 21.0, 428.0, 3, 245);
         let mut choice = None;
-        for (index, label) in labels.into_iter().enumerate() {
+        for (index, label) in labels.iter().enumerate() {
             let top = 235.0 + index as f32 * 30.0;
             self.paint(
                 ui,
@@ -2423,15 +2767,6 @@ impl NativeSettings {
                     let target = self.reset.take();
                     if choice == 0 {
                         match target {
-                            Some(ResetTarget::Tab) if TABS[self.tab] == SettingsTab::Controls => {
-                                controls
-                                    .restore_controls_defaults(&mut session.draft.game, devices);
-                                changed(session, actions, SettingId::ControllerDevice);
-                                changed(session, actions, SettingId::ControlBindings);
-                            }
-                            Some(ResetTarget::Tab) => {
-                                actions.push(NativeSettingsAction::ResetTab(TABS[self.tab]))
-                            }
                             Some(ResetTarget::All) => actions.push(NativeSettingsAction::ResetAll),
                             Some(ResetTarget::BasePreset) => {
                                 controls.choose_base_preset(&mut session.draft.game, selected);
@@ -2486,57 +2821,37 @@ mod tests {
         .begin_session(crate::settings_service::SettingsCaller::Startup)
     }
     #[test]
-    fn battle_camera_row_changes_the_native_draft_only_with_a_native_config_owner() {
-        let mut menu = NativeSettings::new();
-        menu.tab = 3;
+    fn battle_camera_changes_the_native_draft_only_with_a_native_config_owner() {
         let mut session = session();
         session.bind_native_battle_camera(0);
         let mut controls = ControlsEditor::new();
         let mut context = NativeSettingsContext::default();
-        let rows = menu.rows(&session, &controls, &[], &context);
-        let row = rows
-            .iter()
-            .find(|row| row.label == "Battle Camera")
-            .unwrap();
-        assert!(!row.enabled);
-        let mut actions = Vec::new();
-        menu.activate_row(
-            row,
+        let window = screens::option_window(OptionId::BattleCamera, &session, &[], &context);
+        assert!(window.rows.iter().all(|row| !row.enabled));
+        let applied = screens::choose(
+            OptionId::BattleCamera,
             1,
             &mut session,
             &mut controls,
             &[],
             &context,
-            true,
-            &mut actions,
         );
+        assert!(applied.edited.is_empty());
         assert!(!session.native_battle_camera_changed());
         context.battle_camera_available = true;
-        let rows = menu.rows(&session, &controls, &[], &context);
-        let row = rows
-            .iter()
-            .find(|row| row.label == "Battle Camera")
-            .unwrap();
-        assert!(row.enabled);
-        assert!(matches!(
-            row.action,
-            RowAction::Setting(SettingId::BattleCamera)
-        ));
-        menu.activate_row(
-            row,
+        let window = screens::option_window(OptionId::BattleCamera, &session, &[], &context);
+        assert!(window.rows.iter().all(|row| row.enabled));
+        assert_eq!(window.selected, Some(0), "Manual is the stored value");
+        let applied = screens::choose(
+            OptionId::BattleCamera,
             1,
             &mut session,
             &mut controls,
             &[],
             &context,
-            true,
-            &mut actions,
         );
         assert!(session.draft.game.battle_camera_homing);
-        assert!(actions.iter().any(|action| matches!(
-            action,
-            NativeSettingsAction::Edited(SettingId::BattleCamera)
-        )));
+        assert_eq!(applied.edited, vec![SettingId::BattleCamera]);
     }
     #[test]
     fn fixed_escape_can_leave_a_waiting_controller_but_end_cannot() {
@@ -2714,6 +3029,15 @@ mod tests {
             }]);
             actions
         }
+        fn open_option(&mut self, option: OptionId) {
+            self.menu.push_option(
+                option,
+                &self.session,
+                &[],
+                &NativeSettingsContext::default(),
+            );
+            self.settle();
+        }
     }
     fn close_intents(actions: &[NativeSettingsAction]) -> Vec<CloseIntent> {
         actions
@@ -2721,6 +3045,18 @@ mod tests {
             .filter_map(|action| {
                 if let NativeSettingsAction::Close(intent) = action {
                     Some(*intent)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+    fn edits(actions: &[NativeSettingsAction]) -> Vec<SettingId> {
+        actions
+            .iter()
+            .filter_map(|action| {
+                if let NativeSettingsAction::Edited(id) = action {
+                    Some(*id)
                 } else {
                     None
                 }
@@ -2736,10 +3072,10 @@ mod tests {
             harness.menu.opening_fade.as_ref().unwrap().corners,
             [0x80000000; 4]
         );
-        assert!(harness.key(egui::Key::PageDown).is_empty());
+        assert!(harness.key(egui::Key::ArrowDown).is_empty());
         assert!(harness.click_text("Sound").is_empty());
-        assert!(harness.click_text("Texture Filter").is_empty());
-        assert_eq!(harness.menu.tab, 0);
+        assert_eq!(harness.menu.current().page, Page::Top);
+        assert_eq!(harness.menu.current().focus, Focus::Row(0));
         assert!(!harness.session.dirty());
         harness.menu.advance_ui(6.0);
         assert_eq!(
@@ -2758,12 +3094,12 @@ mod tests {
             harness.menu.opening_active(),
             "clock completion is not a clear paint"
         );
-        assert!(harness.key(egui::Key::PageDown).is_empty());
+        assert!(harness.key(egui::Key::ArrowDown).is_empty());
         harness.menu.acknowledge_painted();
         assert!(!harness.menu.opening_active());
         harness.settle();
-        harness.key(egui::Key::PageDown);
-        assert_eq!(harness.menu.tab, 1);
+        harness.key(egui::Key::ArrowDown);
+        assert_eq!(harness.menu.current().focus, Focus::Row(1));
     }
     #[test]
     fn camp_entry_does_not_accept_a_navigation_key_held_through_the_fade() {
@@ -2782,14 +3118,13 @@ mod tests {
         harness.frame(Vec::new());
         harness.menu.acknowledge_painted();
         assert!(harness.frame(vec![enter(true, true)]).0.is_empty());
-        assert!(!harness.session.dirty());
+        assert_eq!(harness.menu.current().page, Page::Top);
         harness.frame(vec![enter(false, false)]);
         harness.settle();
-        assert!(
-            harness.key(egui::Key::Enter).iter().any(|action| matches!(
-                action,
-                NativeSettingsAction::Edited(SettingId::AspectRatio)
-            ))
+        harness.key(egui::Key::Enter);
+        assert_eq!(
+            harness.menu.current().page,
+            Page::Category(Category::Display)
         );
     }
     #[test]
@@ -2843,12 +3178,20 @@ mod tests {
         );
     }
     #[test]
-    fn a_failed_close_restores_the_same_page_and_draft_with_fresh_input() {
+    fn a_failed_close_restores_the_same_window_and_draft_with_fresh_input() {
         let mut harness = UiHarness::new();
-        harness.click_text("Texture Filter");
+        harness.click_text("Display");
+        assert_eq!(
+            harness.menu.current().page,
+            Page::Category(Category::Display)
+        );
+        harness.click_text("Texture Quality");
+        assert_eq!(
+            harness.menu.current().page,
+            Page::Option(OptionId::TextureQuality)
+        );
+        harness.click_text("Sharp");
         let draft = harness.session.draft.clone();
-        harness.click_text("Sound");
-        harness.click_text("Output Device");
         let page = harness.menu.current().clone();
         harness.menu.begin_close();
         harness.menu.advance_ui(15.0);
@@ -2863,22 +3206,25 @@ mod tests {
         assert_eq!(harness.session.draft, draft);
         harness.settle();
         assert!(close_intents(&harness.key(egui::Key::Escape)).is_empty());
-        assert_eq!(harness.menu.tab, 1);
-        assert_eq!(harness.menu.current().page, Page::Root);
+        assert_eq!(
+            harness.menu.current().page,
+            Page::Category(Category::Display),
+            "Back returns to the row the window came from"
+        );
+        assert_eq!(harness.menu.current().focus, Focus::Row(4));
     }
     #[test]
     fn held_input_guard_is_silent_and_capture_still_has_cancel_recovery() {
         use crate::game_settings::{BindingEditTarget, BindingSource, Ps2Button, Ps2Target};
         let mut harness = UiHarness::new();
         harness.controls.require_release();
-        for tab in 0..TABS.len() {
-            harness.menu.tab = tab;
-            let (_, output) = harness.frame(Vec::new());
-            assert!(harness.controls.waiting_for_release());
-            assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
-                egui::epaint::Shape::Text(text) if text.galley.job.text.contains("Release held"))));
-        }
-        harness.menu.tab = 2;
+        let (_, output) = harness.frame(Vec::new());
+        assert!(harness.controls.waiting_for_release());
+        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::epaint::Shape::Text(text) if text.galley.job.text.contains("Release held"))));
+        harness
+            .menu
+            .push_page(Page::SimpleBindings { details: false });
         harness.controls.begin_capture(
             BindingEditTarget::Simple(Ps2Target::Button(Ps2Button::Cross)),
             BindingSource::Keyboard,
@@ -2902,50 +3248,72 @@ mod tests {
         assert!(harness.controls.waiting_for_release());
     }
     #[test]
-    fn choosing_nearest_removes_anisotropic_taps_and_records_both_edits() {
-        use crate::materials::{TextureFilter, TextureFiltering};
-        for sampling in TextureFiltering::ALL
-            .into_iter()
-            .filter(|sampling| matches!(sampling, TextureFiltering::Anisotropic(_)))
-        {
-            let mut harness = UiHarness::new();
-            harness.session.draft.app.texture_filter = TextureFilter::Bilinear;
-            harness.session.draft.app.texture_filtering = sampling;
-            let actions = harness.click_text("Texture Filter");
-            assert_eq!(
-                harness.session.draft.app.texture_filter,
-                TextureFilter::Nearest
-            );
-            assert_eq!(
-                harness.session.draft.app.texture_filtering,
-                TextureFiltering::Mipmapped
-            );
-            let edits = actions
-                .iter()
-                .filter_map(|action| {
-                    if let NativeSettingsAction::Edited(id) = action {
-                        Some(*id)
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(
-                edits,
-                vec![SettingId::TextureFilter, SettingId::TextureSampling]
-            );
-            let recorded = harness.session.edited_ids();
-            assert!(recorded.contains(&SettingId::TextureFilter));
-            assert!(recorded.contains(&SettingId::TextureSampling));
-            for _ in 0..4 {
-                harness.menu.current_mut().focus = Focus::Row(3);
-                harness.key(egui::Key::ArrowRight);
-                assert!(!matches!(
-                    harness.session.draft.app.texture_filtering,
-                    TextureFiltering::Anisotropic(_)
-                ));
-            }
-        }
+    fn texture_quality_sets_filter_and_sampling_together() {
+        use crate::materials::{Anisotropy, TextureFilter, TextureFiltering};
+        let mut harness = UiHarness::new();
+        harness.session.draft.app.texture_filtering =
+            TextureFiltering::Anisotropic(Anisotropy::X16);
+        harness.open_option(OptionId::TextureQuality);
+        assert_eq!(harness.menu.current().focus, Focus::Row(4));
+        let actions = harness.click_text("Sharp");
+        assert_eq!(
+            harness.session.draft.app.texture_filter,
+            TextureFilter::Nearest
+        );
+        assert_eq!(
+            harness.session.draft.app.texture_filtering,
+            TextureFiltering::Console
+        );
+        assert_eq!(
+            edits(&actions),
+            vec![SettingId::TextureFilter, SettingId::TextureSampling]
+        );
+        assert_eq!(
+            harness.menu.current().page,
+            Page::Option(OptionId::TextureQuality),
+            "Decide applies and the window stays open"
+        );
+    }
+    #[test]
+    fn dolby_surround_stays_and_triangle_opens_the_speaker_window() {
+        use crate::audio_lane::AudioOutputMode;
+        let mut harness = UiHarness::new();
+        harness.open_option(OptionId::SoundMode);
+        assert_eq!(
+            harness.menu.current().focus,
+            Focus::Row(1),
+            "the cursor starts on the stored value (Stereo)"
+        );
+        let actions = harness.click_text("Surround");
+        assert_eq!(edits(&actions), vec![SettingId::AudioOutputMode]);
+        assert_eq!(
+            harness.session.draft.app.audio.output_mode,
+            AudioOutputMode::Surround
+        );
+        assert_eq!(
+            harness.menu.current().page,
+            Page::Option(OptionId::SoundMode),
+            "choosing Surround no longer opens Speaker Settings"
+        );
+        harness.settle();
+        harness.key(egui::Key::Tab);
+        assert_eq!(
+            harness.menu.current().page,
+            Page::Option(OptionId::Speakers),
+            "Triangle on the Dolby row opens Speaker Settings"
+        );
+        harness.settle();
+        harness.key(egui::Key::ArrowRight);
+        assert_eq!(
+            harness.session.draft.app.audio.speaker_angles,
+            [45, 140, 220, 320],
+            "front left moves 5 degrees outward"
+        );
+        harness.key(egui::Key::Escape);
+        assert_eq!(
+            harness.menu.current().page,
+            Page::Option(OptionId::SoundMode)
+        );
     }
     #[test]
     fn nested_back_preserves_caller_page_and_root_back_is_explicit() {
@@ -3031,7 +3399,22 @@ impl NativeSettings {
         if !sync.is_finite() || sync <= 0.0 {
             return;
         }
-        self.intro_ticks = (self.intro_ticks + sync).min(3.0);
+        self.swap_ticks = (self.swap_ticks + sync).min(3.0);
+        // SwitchSelectMarker 0x419C50: other markers fade out at 3 alpha per
+        // frame; the stored value's fades in once they are clear.
+        let target = self.marker_target;
+        let clearing = self
+            .markers
+            .iter()
+            .enumerate()
+            .any(|(row, alpha)| Some(row) != target && *alpha > 0.0);
+        for (row, alpha) in self.markers.iter_mut().enumerate() {
+            if Some(row) != target {
+                *alpha = (*alpha - 3.0 * sync).max(0.0);
+            } else if !clearing {
+                *alpha = (*alpha + 3.0 * sync).min(screens::MARKER_ALPHA);
+            }
+        }
         if let Some(fade) = self.opening_fade.as_mut().or(self.closing_fade.as_mut()) {
             fade.advance(sync);
         }
@@ -3101,15 +3484,7 @@ impl NativeSettings {
             return alpha;
         }
         // PAF 0x1B4 adds source alpha 42,43,43 on the first three UI ticks.
-        let source = if self.intro_ticks < 1.0 {
-            0.0
-        } else if self.intro_ticks < 2.0 {
-            42.0
-        } else if self.intro_ticks < 3.0 {
-            85.0
-        } else {
-            128.0
-        };
+        let source = f32::from(screens::window_ramp(self.swap_ticks));
         (f32::from(alpha) * source / 128.0).round() as u8
     }
 }

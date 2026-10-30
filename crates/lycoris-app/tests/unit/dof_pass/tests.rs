@@ -57,6 +57,11 @@ fn fade_in_state() -> FocusDepthState {
         far_z: 16_770_000.0,
         window_height: 416.0,
         ratio_27c: 1.031_745_9,
+        layer_base_3d4: 1,
+        shift_3d8: 3,
+        mode_3d9: 1,
+        depth_3cc: 0.0,
+        depth_3d0: 15_728_639.0,
     }
 }
 

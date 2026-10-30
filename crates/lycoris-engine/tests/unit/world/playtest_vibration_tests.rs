@@ -327,3 +327,71 @@ fn battle_action_vibration_uses_loaded_member_and_retires_with_character() -> io
     }
     Ok(())
 }
+
+/// USA DataIndex member 8 is the Kods sentinel: Command80 faults in
+/// GetKodsDataOffset304AB8, so the global file object never loads and
+/// Command81 kind4 takes the no-call path (2D9B90..2D9BA8).
+#[test]
+fn global_vibration_source_follows_the_data_index() -> io::Result<()> {
+    use crate::world::vibration::{GlobalVibLookup, global_vibration_offset};
+    struct UsaIndex;
+    impl crate::world::EventAssets for UsaIndex {
+        fn global_vibration_lookup(&mut self, _number: u16) -> io::Result<Option<GlobalVibLookup>> {
+            Ok(Some(GlobalVibLookup::Sentinel))
+        }
+    }
+    let request = |opcode: u8, argument: u8| {
+        EngineRequest::Vibration(VibrationCommand {
+            origin: RequestOrigin {
+                tick: 0,
+                slot: 0,
+                mode: 1,
+                script: 3,
+            },
+            command: DecodedCommand {
+                offset: 0,
+                header: u32::from(opcode) | 0x100 | (u32::from(argument) << 16),
+                opcode,
+                argument,
+                operand_count: 1,
+                keep_going: false,
+                operands: vec![1],
+            },
+        })
+    };
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let before = world.vibration.clone();
+    let mut assets = UsaIndex;
+    let mut host = WorldHost {
+        world: &mut world,
+        assets: &mut assets,
+    };
+    let fault = host.request(request(0x80, 0)).unwrap_err();
+    assert_eq!(fault.kind(), io::ErrorKind::InvalidData);
+    host.request(request(0x81, 3))?;
+    assert_eq!(world.vibration, before);
+
+    // A real member-8 table (the Japanese index's two-byte form).
+    let table = [
+        &b"Kods"[..],
+        &0x401b_0004u32.to_le_bytes()[..],
+        &[0u8, 0, 0, 0, 1, 0, 1, 0][..],
+    ]
+    .concat();
+    assert_eq!(
+        global_vibration_offset(&table, 0, 0)?,
+        GlobalVibLookup::Miss
+    );
+    assert_eq!(
+        global_vibration_offset(&table, 0, 1)?,
+        GlobalVibLookup::Span {
+            sector: 0,
+            bytes: 0x800
+        }
+    );
+    assert_eq!(
+        global_vibration_offset(&table, 0, 3)?,
+        GlobalVibLookup::Miss
+    );
+    Ok(())
+}

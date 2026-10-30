@@ -21,6 +21,9 @@ pub(crate) struct PersistencePass {
     composite_layout: wgpu::BindGroupLayout,
     active: usize,
     initialized: bool,
+    /// The CPersistence restart count `initialized` belongs to. A later
+    /// InitializePersist (USA 2B5A40) clears +97 (2B5ADC) again.
+    restarts: u32,
 }
 
 impl PersistencePass {
@@ -204,11 +207,16 @@ impl PersistencePass {
             composite_layout,
             active: 0,
             initialized: false,
+            restarts: 0,
         })
     }
 
     pub fn initialized(&self) -> bool {
         self.initialized
+    }
+
+    pub fn restarts(&self) -> u32 {
+        self.restarts
     }
 
     /// Host target changes replace only presentation resources. The native
@@ -224,6 +232,7 @@ impl PersistencePass {
             std::mem::swap(&mut replacement.history, &mut self.history);
             replacement.active = self.active;
             replacement.initialized = self.initialized;
+            replacement.restarts = self.restarts;
             *self = replacement;
         }
         Ok(())
@@ -306,13 +315,16 @@ impl PersistencePass {
                 "CPersistence resolve attachment disagrees with the target sample count".into(),
             );
         }
+        // InitializeDB's InitializePersist (2B5E08 -> 2B5ADC) clears +97, so
+        // the first painted frame after a restart initialises the history.
+        let initialized = self.initialized && state.restarts == self.restarts;
         let plan = state
-            .compile(self.initialized, tex1)
+            .compile(initialized, tex1)
             .map_err(|error| error.to_string())?;
         if !plan.enabled {
             return Ok(());
         }
-        if !advance && !self.initialized {
+        if !advance && !initialized {
             return Err("persistence redraw requires its completed history owner".into());
         }
         let descriptor = parameter_bytes(plan, viewport);
@@ -395,7 +407,10 @@ impl PersistencePass {
             "CPersistence sequential DATE sprites",
         );
         self.active = next_index;
-        self.initialized |= advance;
+        if advance {
+            self.initialized = true;
+            self.restarts = state.restarts;
+        }
         Ok(())
     }
 
@@ -403,7 +418,9 @@ impl PersistencePass {
         &mut self,
         queue: &wgpu::Queue,
         pixels: Option<&[u8]>,
+        restarts: u32,
     ) -> Result<(), String> {
+        self.restarts = restarts;
         let Some(pixels) = pixels else {
             self.initialized = false;
             return Ok(());
@@ -523,7 +540,7 @@ fn render(
 }
 
 fn parameter_bytes(plan: PersistencePlan, viewport: [u32; 4]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(208);
+    let mut bytes = Vec::with_capacity(240);
     for word in [
         u32::from(plan.initialize),
         u32::from(plan.image),
@@ -537,8 +554,8 @@ fn parameter_bytes(plan: PersistencePlan, viewport: [u32; 4]) -> Vec<u8> {
         plan.warp_xy[1] as u32,
         plan.warp_xy[2] as u32,
         plan.warp_xy[3] as u32,
-        u32::from(plan.sampling.magnify_linear),
-        u32::from(plan.sampling.minify_linear),
+        u32::from(plan.sampling.linear),
+        0,
         0,
         0,
     ] {

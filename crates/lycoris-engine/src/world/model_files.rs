@@ -422,6 +422,13 @@ impl World {
         };
         let actor = self.actors.get_mut(id).unwrap();
         actor.set_animation_slot(slot, u32::from(selector));
+        // AttachAnimationData 281740..281768 (from LoadAnimationData 2822D0,
+        // CharacterRun 280874 and AttachData 281F3C): a kind 1/3 set makes the
+        // slot's CMotionAtrb (MakeMotionAtrb 2BB960) from the data attached.
+        if matches!(selector >> 10, 1 | 3) {
+            actor.animation.motion_attributes[usize::from(slot)] =
+                Some(super::fall_control::motion_attribute_bit(&source)?);
+        }
         actor.animation.loaded_sources[usize::from(slot)] = Some(source);
         self.precreate_animation_with_scripts(assets, interpreter.as_deref_mut(), id, slot, 0)?;
         Ok(true)

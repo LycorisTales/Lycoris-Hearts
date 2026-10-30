@@ -1,0 +1,269 @@
+# Settings wording, in menu order. Edit the text in quotes, then rebuild.
+#
+#   "@N"      the game's own wording: message data 9 packet N. It follows the
+#             disc's language. Replace it with plain text to change it.
+#   {name}    filled in by the game; keep it somewhere in the text.
+#   *_help    the description shown under the window while that row is
+#             selected. Three short lines at most; it wraps on its own.
+#             Delete a *_help line to show no description.
+#   \n        a line break inside the text.
+#
+# A test checks that every key here is used and every key used is here.
+
+[menu]
+title = "Settings Menu"
+end = "@7" # End
+display = "Display"
+sound = "@3"
+voices = "@4"
+controls = "Controls"
+game = "Game"
+developer = "Developer"
+
+# ---------------------------------------------------------------- Display
+
+[aspect_ratio]
+title = "Aspect Ratio"
+"4:3" = "@8"
+"4:3_help" = "@9"
+"16:9" = "@10"
+"16:9_help" = "@11"
+
+[display_mode]
+title = "Display Mode"
+windowed = "Windowed"
+windowed_help = "Play in Windowed mode."
+borderless = "Borderless Fullscreen"
+borderless_help = "Play in Borderless Fullscreen mode."
+fullscreen = "Fullscreen"
+fullscreen_help = "Play in Exclusive Fullscreen mode."
+
+[resolution]
+title = "Resolution"
+ps2 = "480p"
+ps2_help = "Set the internal resolution to 480p."
+720p = "720p"
+720p_help = "Set the internal resolution to 720p."
+1080p = "1080p"
+1080p_help = "Set the internal resolution to 1080p."
+1440p = "1440p"
+1440p_help = "Set the internal resolution to 1440p."
+4k = "2160p"
+4k_help = "Set the internal resolution to 2160p."
+
+[anti_aliasing]
+title = "Anti-Aliasing"
+off = "Off"
+off_help = "Disable Anti-Aliasing."
+fxaa = "FXAA"
+fxaa_help = "Enable FXAA Anti-Aliasing."
+msaa2 = "MSAA 2x"
+msaa2_help = "Enable MSAA 2x Anti-Aliasing."
+msaa4 = "MSAA 4x"
+msaa4_help = "Enable MSAA 4x Anti-Aliasing."
+msaa8 = "MSAA 8x"
+msaa8_help = "Enable MSAA 8x Anti-Aliasing."
+
+[texture_quality]
+title = "Texture Quality"
+original = "Original"
+original_help = "The console's own texture sampling."
+sharp = "Sharp"
+sharp_help = "Crisp, unfiltered texture pixels."
+mipmapped = "Mipmapped"
+mipmapped_help = "Less shimmer on distant surfaces."
+anisotropic4 = "Anisotropic 4x"
+anisotropic4_help = "Keeps floors and walls sharp when seen at an angle."
+anisotropic16 = "Anisotropic 16x"
+anisotropic16_help = "The sharpest angled textures. Heavier on the graphics card."
+
+[depth_of_field]
+title = "Depth of Field"
+on = "On"
+on_help = "Enable the Depth of Field (blur) effect."
+off = "Off"
+off_help = "Disable the Depth of Field (blur) effect."
+
+[black_bars]
+title = "Letterboxing"
+show = "On"
+show_help = "Enable letterboxing (black bars)."
+hide = "Off"
+hide_help = "Disable letterboxing (black bars)."
+
+# ---------------------------------------------------------------- Sound
+
+[sound_mode]
+title = "Sound Mode"
+mono = "@16"
+mono_help = "@17"
+stereo = "@18"
+stereo_help = "@19"
+headphones = "@20"
+headphones_help = "@21"
+speakers = "Surround"
+speakers_help = "Choose this if you are playing\nthe game with surround speakers.\nPress △ to set up your speakers."
+
+[speakers]
+title = "@22"
+front_left = "Front Left"
+front_left_value = "{degrees} left"
+front_left_help = "How far the front left speaker sits from straight ahead, in degrees."
+front_right = "Front Right"
+front_right_value = "{degrees} right"
+front_right_help = "How far the front right speaker sits from straight ahead, in degrees."
+rear_left = "Rear Left"
+rear_left_value = "{degrees} left"
+rear_left_help = "How far the rear left speaker sits from straight ahead, in degrees."
+rear_right = "Rear Right"
+rear_right_value = "{degrees} right"
+rear_right_help = "How far the rear right speaker sits from straight ahead, in degrees."
+default = "Default Positions"
+default_help = "Put the speakers back at the game's own positions: front 45, rear 130."
+
+[volume]
+title = "Volume"
+master = "Master"
+master_help = "Press left or right to change the overall volume, movies included."
+voices = "Voices"
+voices_help = "The volume of spoken lines: dialogue, battle voices and crowd voices."
+bgm = "BGM"
+bgm_help = "The volume of the background music."
+effects = "Effects"
+effects_help = "The volume of sound effects and the room's echo."
+
+[mute]
+title = "Mute"
+on = "On"
+on_help = "Silence all sound. The game keeps running normally."
+off = "Off"
+off_help = "Play sound."
+
+[output_device]
+title = "Output Device"
+default = "System Default"
+default_help = "Use the Windows default output. Applies at the next game session."
+status_help = "{status} Applies at the next game session."
+device_help = "Play sound through this device. Applies at the next game session."
+missing_help = "This device is not connected. Its choice is kept until another is chosen."
+
+# ---------------------------------------------------------------- Voices
+
+[voice_mode]
+title = "Voice Mode"
+voice_only = "@24"
+voice_only_help = "@25"
+voice_text = "@26"
+voice_text_help = "@27"
+text_only = "@28"
+text_only_help = "@29"
+
+[voice_language]
+title = "Voice Language"
+english = "English"
+english_help = "Voices change right away. Text and gameplay stay the same."
+english_missing = "English voices need an English game source. Locate one below."
+japanese = "Japanese"
+japanese_help = "Voices change right away. Text and gameplay stay the same."
+japanese_missing = "Japanese voices need a Japanese game source. Locate one below."
+locate_iso = "Locate Other ISO"
+locate_iso_help = "Choose the other language's game disc image."
+locate_folder = "Locate Other Folder"
+locate_folder_help = "Choose the other language's extracted game folder."
+clear = "Clear Other Source"
+clear_help = "Forget the other language's game source. Nothing is deleted."
+
+# ---------------------------------------------------------------- Controls
+
+[vibration]
+title = "@2"
+on = "@12"
+on_help = "@13"
+off = "@14"
+off_help = "@15"
+rumble = "Rumble"
+rumble_help = "Use the controller's standard rumble."
+haptics = "HD Haptics"
+haptics_help = "Play vibration as fine haptic waveforms. Needs a USB connection."
+no_motor_help = "Enable Vibration Mode. The selected controller cannot vibrate."
+unavailable_help = "Vibration can be set while a game is running."
+
+[haptic_strength]
+title = "Haptic Strength"
+strength = "Strength"
+strength_help = "How strongly HD Haptics plays the game's vibration."
+
+[controller]
+title = "Controller"
+none = "No Controller"
+none_help = "Use the keyboard and mouse. Controller settings stay saved."
+device_help = "Use this controller."
+saved = "Saved Controller"
+saved_help = "The saved controller is not attached. Its settings are kept."
+
+[button_mapping]
+title = "Button Mapping"
+control_column = "PS2 Control"
+controller_column = "Controller Binding"
+keyboard_column = "Keyboard Binding"
+restore = "Restore Defaults"
+restore_value = "Confirm"
+restore_help = "Restore the standard PS2 controls."
+
+[stick_deadzone]
+title = "Stick Deadzone"
+deadzone = "Deadzone"
+deadzone_help = "Ignore small stick movements near the centre. Raise it if the character drifts."
+no_controller_help = "Choose a controller first."
+
+# ---------------------------------------------------------------- Game
+
+[battle_camera]
+title = "@5"
+manual = "@30"
+manual_help = "@31"
+homing = "@32"
+homing_help = "@33"
+unavailable_help = "Battle Camera can be set while a game is running."
+
+[text_font]
+title = "Text Font"
+original = "Original"
+original_help = "The game's own lettering."
+smooth = "Smooth"
+smooth_help = "A smooth outline font drawn in the same places as the original."
+unavailable_help = "The smooth font needs an English game source."
+
+[game]
+restore_defaults = "Restore Defaults"
+
+# ---------------------------------------------------------------- Prompts
+
+[restore]
+all_title = "Restore all settings?"
+controls_title = "Restore controls?"
+controls_body = "Restore standard PS2 controls and Simple mode."
+confirm = "Restore Defaults"
+keep = "Keep Current Settings"
+
+[capture]
+title = "Bind {control}"
+controller_body = "Press controller input. Escape cancels."
+keyboard_body = "Press keyboard key. Escape cancels."
+cancel = "Cancel Capture"
+restore_mode = "Restore Mode Defaults"
+
+[conflict]
+title = "Binding conflict"
+body = "{binding} conflicts with {controls}."
+replace = "Replace Conflicting Bindings"
+keep = "Keep Existing Bindings"
+
+# ---------------------------------------------------------------- Developer (--debug-menu)
+
+[developer]
+startup = "Startup"
+recording = "Recording"
+playback = "Playback"
+advanced_controls = "Advanced Controls"
+font_details = "Font Details"

@@ -86,7 +86,7 @@ fn picture_target(
     if owner.source_qualified_video() {
         CaptureTarget::console_draw_target()
     } else {
-        CaptureTarget::default()
+        CaptureTarget::picture()
     }
 }
 
@@ -318,6 +318,8 @@ pub struct Presenter {
     pub map_shadows_enabled: bool,
 
     pub depth_of_field_enabled: bool,
+    /// Draw the event letterbox bands (the Black Bars setting).
+    pub black_bars: bool,
 
     pub overlay_enabled: bool,
     /// One tick whose presented picture is written to this path as a PNG, for
@@ -655,6 +657,7 @@ impl Default for Presenter {
             pose_upload: PoseUploadPolicy::default(),
             map_shadows_enabled: true,
             depth_of_field_enabled: true,
+            black_bars: true,
             overlay_enabled: true,
             capture: None,
             capture_after_epoch: None,
@@ -902,7 +905,8 @@ impl Presenter {
         let persistence = if let Some(staged) = &self.staged_persistence_media {
             staged.clone()
         } else if let Some(pass) = &self.staged_persistence_pass {
-            crate::native_visual::PersistenceMediaState::new(
+            crate::native_visual::PersistenceMediaState::from_pass(
+                pass,
                 pass.read_history(&render.device, &render.queue)?,
             )?
         } else {
@@ -948,7 +952,8 @@ impl Presenter {
         let pixels = if let Some(media) = &self.staged_persistence_media {
             media.clone()
         } else if let Some(pass) = &self.staged_persistence_pass {
-            crate::native_visual::PersistenceMediaState::new(
+            crate::native_visual::PersistenceMediaState::from_pass(
+                pass,
                 pass.read_history(&render.device, &render.queue)?,
             )?
         } else {
@@ -976,12 +981,24 @@ impl Presenter {
             if self.staged_native_media.is_some() {
                 return Err("saved picture has both host AA and native S/H media".into());
             }
+            // Before the first picture the selected Resolution is the target.
             let target = self
                 .view
                 .as_ref()
-                .map_or_else(CaptureTarget::default, |view| view.target);
+                .map_or_else(CaptureTarget::picture, |view| view.target);
             if media.pixels.dimensions != [target.width, target.height] {
-                return Err("saved host AA dimensions differ from the selected host target".into());
+                // The history is a host picture at the Resolution selected
+                // when the state was saved. Another Resolution has nothing to
+                // continue from, so the pass starts fresh, as on a first frame.
+                eprintln!(
+                    "load state: saved host AA history is {}x{}, the host target is {}x{}; starting the AA pass fresh",
+                    media.pixels.dimensions[0],
+                    media.pixels.dimensions[1],
+                    target.width,
+                    target.height
+                );
+                self.staged_host_aa = None;
+                return Ok(());
             }
         }
         self.staged_host_aa = media;
@@ -1032,7 +1049,10 @@ impl Presenter {
         snapshot: Option<usize>,
     ) -> Result<(), String> {
         if !packet.global_visual.source_qualified_host_aa() {
-            if self.staged_host_aa.is_some() || self.host_aa.is_some() {
+            // A restored history has no picture to attach to; the state still
+            // loads and the pass starts fresh when a qualified picture comes.
+            self.staged_host_aa = None;
+            if self.host_aa.is_some() {
                 return Err("host AA history cannot attach to an unqualified picture".into());
             }
             return Ok(());
@@ -1060,7 +1080,13 @@ impl Presenter {
             if staged.pixels.dimensions != dimensions
                 || (staged.prepared.tick == picture.tick && staged.prepared != picture)
             {
-                return Err("restored host AA media disagrees with the prepared picture".into());
+                // A history saved at another Resolution, or one whose replay
+                // reached a different picture, is not this picture's history:
+                // the pass starts fresh instead of refusing the restore.
+                eprintln!(
+                    "load state: restored host AA history does not match this picture; starting the AA pass fresh"
+                );
+                self.staged_host_aa = None;
             }
         }
         if self.host_aa.is_none() {
@@ -1203,9 +1229,41 @@ impl Presenter {
             .as_ref()
             .ok_or("native incoming recycling guard has no packet")?;
         let started = Instant::now();
+        // SystemParaCode_001 276D20: SetProgressiveMode's sceGsResetGraph
+        // (124174/124194), then InitializeDB(true) deletes the CDB whose S/H
+        // this owner holds (2B5B30) and builds a new one in the stored mode.
+        let changed = self
+            .native_video
+            .as_ref()
+            .is_some_and(|video| packet.global_visual.reset_graph != video.cpu.reset_graph);
+        if changed {
+            self.drain_native(render)?;
+            if let Some(gpu) = self.native_gpu.take() {
+                gpu.retire(render);
+            }
+            self.native_video = None;
+            self.native_prepared = None;
+        }
+        // A reset in this boundary's own Run also outdates a first
+        // attachment's Swap plan, which belonged to the deleted CDB.
+        let reset = changed
+            || packet.global_visual.reset_graph == Some(packet.global_visual.main_loop_serial);
         if self.native_video.is_none() {
-            if let Some(media) = self.staged_native_media.take() {
-                let video = media.restore(&packet.global_visual, picture)?;
+            // A history saved by another build, or one whose replay reached a
+            // different picture, starts S/H fresh instead of refusing the load.
+            let mut fresh_restore = false;
+            let restored = match self.staged_native_media.take() {
+                Some(media) => match media.restore(&packet.global_visual, picture) {
+                    Ok(video) => Some((media, video)),
+                    Err(error) => {
+                        eprintln!("load state: {error}; starting the native S/H history fresh");
+                        fresh_restore = true;
+                        None
+                    }
+                },
+                None => None,
+            };
+            if let Some((media, video)) = restored {
                 let mut gpu = crate::antialias_pass::AntialiasPass::new(render, video.config())?;
                 gpu.import(render, &media.source, &media.history)?;
                 self.staged_persistence_media = Some(media.persistence.clone());
@@ -1213,7 +1271,7 @@ impl Presenter {
                 self.native_video = Some(video);
                 self.native_gpu = Some(gpu);
             } else {
-                if packet.global_visual.main_loop_serial > 1 {
+                if !fresh_restore && !reset && packet.global_visual.main_loop_serial > 1 {
                     return Err("native resumed boundary lacks its retained S/H media; no history was reconstructed from the final picture".into());
                 }
                 let video = crate::native_visual::NativeVideo::new(&packet.global_visual, picture)?;
@@ -1225,9 +1283,15 @@ impl Presenter {
                 // A fresh port attachment has no historical console image.
                 // Its first actually prepared Draw and disabled-ABE/full Copy
                 // establish an explicit overwrite anchor for future history.
+                // After a reset the new CDB's bank 0 is that Copy: no H
+                // crosses sceGsResetGraph.
                 self.submit_native_draw(render, packet)?;
                 self.drain_native(render)?;
-                let operation = self.native_video_mut()?.startup_copy()?;
+                let operation = if reset {
+                    self.native_video_mut()?.reset_copy()?
+                } else {
+                    self.native_video_mut()?.startup_copy()?
+                };
                 self.native_gpu_mut()?.copy(render, operation)?;
                 self.native_video_mut()?.prepared_and_half(picture)?;
             }
@@ -2773,9 +2837,15 @@ impl Presenter {
             && packet.camera.frame.is_some()
             && packet.camera.focus.active();
         let clear_only = clear_only_picture(packet, resolved.is_empty(), focus_filter);
+        let target_changed = self
+            .view
+            .as_ref()
+            .is_some_and(|view| view.target != picture_target(&packet.global_visual));
         let layout_changed = self.view.is_none()
             || (!clear_only
-                && (self.layout != Some(packet.layout) || self.uploaded_map_hidden != map_hidden));
+                && (self.layout != Some(packet.layout)
+                    || self.uploaded_map_hidden != map_hidden
+                    || target_changed));
         let content_changed = self.content != Some(packet.content);
         let content_upload = !clear_only
             && !layout_changed
@@ -3070,15 +3140,21 @@ impl Presenter {
             if !packet.global_visual.source_qualified_persistence()
                 || (staged.prepared.tick == packet.tick.0 && staged.prepared != persistence_stamp)
             {
-                return Err(
-                    "restored persistence media disagrees with the prepared picture".into(),
+                // A history saved by another build, or one whose replay
+                // reached a different picture, is not this picture's history.
+                // Like host AA, the trail starts fresh instead of refusing
+                // the restore.
+                eprintln!(
+                    "load state: restored persistence history does not match this picture; starting the persistence trail fresh"
                 );
+                self.staged_persistence_pass = None;
+            } else {
+                // A movie may have held an older scene Draw at this CPU cut. The
+                // restore paint uses those exact pixels without recapturing the
+                // current scene; a duplicate paint of the cut must do the same.
+                self.persistence_draw = Some(persistence_stamp);
+                self.staged_persistence_media = Some(staged.pixels);
             }
-            // A movie may have held an older scene Draw at this CPU cut. The
-            // restore paint uses those exact pixels without recapturing the
-            // current scene; a duplicate paint of the cut must do the same.
-            self.persistence_draw = Some(persistence_stamp);
-            self.staged_persistence_media = Some(staged.pixels);
         }
         if self
             .persistence_draw
@@ -3423,6 +3499,7 @@ impl Presenter {
             },
             &packet.overlay.fade,
             self.display,
+            self.black_bars,
         ) {
             Ok(composed) => composed,
             Err(error) => {
@@ -3587,17 +3664,19 @@ impl Presenter {
         {
             match assets.camp_menu.as_ref() {
                 Some(page) => {
-                    if !packet.accuracy_preview
-                        && let Err(error) = page.validate_required_sources(
-                            menu,
-                            packet.overlay.camp_presentation.as_ref(),
-                        )
+                    // A missing required source is noted once; the menu is
+                    // still drawn, without the parts that source would draw.
+                    if let Err(error) = page
+                        .validate_required_sources(menu, packet.overlay.camp_presentation.as_ref())
                     {
-                        return Err(self.refuse_overlay(
-                            "overlay.camp-required-source-unreadable",
-                            packet.tick.0,
-                            error,
-                        ));
+                        let code = "overlay.camp-required-source-unreadable";
+                        self.note_once(
+                            code,
+                            format!(
+                                "{code}: omitted at tick {}: {error}; the unavailable Camp producer contributes no quad",
+                                packet.tick.0
+                            ),
+                        );
                     }
                     if let Err(error) = crate::camp_menu_draw::draw_full(
                         &mut composed.items,
@@ -4050,18 +4129,16 @@ impl Presenter {
         message
     }
 
+    /// An unavailable Camp source is noted once and its quads are omitted;
+    /// the rest of the overlay is still drawn.
     fn require_camp_asset(
         &mut self,
         packet: &FramePacket,
         code: &str,
         detail: &str,
     ) -> Result<(), String> {
-        if packet.accuracy_preview {
-            self.note_once(code, format!("{code}: explicit Preview omission at tick {}: {detail}; the unavailable Camp producer contributes no quad", packet.tick.0));
-            Ok(())
-        } else {
-            Err(self.refuse_overlay(code, packet.tick.0, detail))
-        }
+        self.note_once(code, format!("{code}: omitted at tick {}: {detail}; the unavailable Camp producer contributes no quad", packet.tick.0));
+        Ok(())
     }
 
     /// Write the picture just submitted to `capture`'s path, once, when its
@@ -4130,10 +4207,13 @@ impl Presenter {
         let fog = packet.map.as_ref().and_then(|map| map.fog);
         // The in-place replacement keeps the retained multipass targets, so a
         // layout that adds or drops one is built as a new view instead.
+        // A Resolution or Anti-Aliasing change, or a switch between the
+        // console and host targets, also needs targets of the new size.
         if let Some(view) = self.view.as_ref()
-            && !view
-                .multipass_layout_matches(&packages)
-                .map_err(|error| error.to_string())?
+            && (view.target != picture_target(&packet.global_visual)
+                || !view
+                    .multipass_layout_matches(&packages)
+                    .map_err(|error| error.to_string())?)
         {
             if let Some(texture) = self.texture.take() {
                 render.renderer.write().free_texture(&texture);

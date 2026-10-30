@@ -31,6 +31,49 @@ fn invalid(text: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, text.into())
 }
 
+/// The five event banks and four programs whose crowd vocals the language
+/// route classifies as speech (lycoris-session-assets' native_sound_banks).
+const VOCAL_BANKS: [u32; 5] = [515060, 654040, 658040, 658060, 658070];
+const VOCAL_PROGRAMS: [u16; 4] = [4133, 4134, 4135, 4136];
+
+/// Which of a binding's voices are speech, for the listener's Voices gain.
+/// The families are the ones the spoken-language route selects: battle voice
+/// banks (kinds 0/4 in slots 1..=7), PlaySe -1/-2/-3 file vocals and page
+/// dialogue (kinds 1..=3), and the crowd-vocal programs of the event banks.
+#[derive(Clone, Debug)]
+enum Speech {
+    None,
+    All,
+    /// Zone bodies of the vocal programs, by byte offset into the bank.
+    Bodies(Arc<[usize]>),
+}
+
+impl Speech {
+    fn classify(admission: &NativeSoundBankAdmission, bank: &SeBank) -> Self {
+        let (slot, kind) = (admission.slot, admission.kind);
+        if matches!(kind, 0 | 4) && matches!(slot, 1..=7) || matches!(kind, 1..=3) && slot < 0 {
+            return Self::All;
+        }
+        if kind != 5 || !VOCAL_BANKS.contains(&admission.alias) {
+            return Self::None;
+        }
+        let bodies = VOCAL_PROGRAMS
+            .iter()
+            .filter_map(|program| bank.program(*program))
+            .flat_map(|program| program.zones.iter().filter_map(|zone| zone.sample_offset))
+            .collect::<Vec<_>>();
+        Self::Bodies(bodies.into())
+    }
+
+    fn covers(&self, body_start: usize) -> bool {
+        match self {
+            Self::None => false,
+            Self::All => true,
+            Self::Bodies(bodies) => bodies.contains(&body_start),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Binding {
     slot: i32,
@@ -42,6 +85,8 @@ struct Binding {
     /// Immutable file preparation may precede its genuine service wake.
     /// Retain the source until that selected request is actually attempted.
     pending_play: bool,
+    /// Derived from the bound bytes; listener-only, so never folded.
+    speech: Speech,
 }
 
 impl Binding {
@@ -227,6 +272,10 @@ impl SoundLane {
             self.banks
                 .insert_resident_incarnation(bank, BANKS, SOUND_WORK_LIMIT)?
         };
+        let speech = self
+            .banks
+            .bank(index)
+            .map_or(Speech::None, |bank| Speech::classify(admission, bank));
         self.bindings.push(Binding {
             slot: admission.slot,
             kind: admission.kind,
@@ -235,6 +284,7 @@ impl SoundLane {
             hash,
             source_hash: admission.content_sha256,
             pending_play: admission.slot < 0,
+            speech,
         });
         Ok(())
     }
@@ -389,9 +439,28 @@ impl SoundLane {
         self.pending_events.clear();
         self.handles
             .retain(|_, slot| self.synth.native_handle_active(*slot));
+        // Voices start only here, so the speech slots are settled until the
+        // next publication.
+        let mut mask = 0u64;
+        for (index, voice) in self.mixer.voices().iter().enumerate().take(64) {
+            let Some(voice) = voice else { continue };
+            let key = voice.key();
+            if self
+                .bindings
+                .iter()
+                .find(|binding| binding.index == key.body_bank)
+                .is_some_and(|binding| binding.speech.covers(key.body_start))
+            {
+                mask |= 1 << index;
+            }
+        }
+        self.mixer.set_speech_mask(mask);
     }
-    fn render_sample(&mut self, wet_mask: bool) -> io::Result<[i16; 2]> {
+    /// One native sample and the dry speech share already inside it.
+    fn render_sample(&mut self, wet_mask: bool) -> io::Result<([i16; 2], [i16; 2])> {
         let buses = self.mixer.render_buses(&self.banks, &mut self.synth, 1)?;
+        let clamp = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let speech = [clamp(buses.speech[0]), clamp(buses.speech[1])];
         let mut output = [buses.dry[0], buses.dry[1]];
         for core in 0..2 {
             let input = if wet_mask {
@@ -404,7 +473,7 @@ impl SoundLane {
                 output[channel] = output[channel].saturating_add(wet[channel]);
             }
         }
-        Ok(output.map(|value| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16))
+        Ok((output.map(clamp), speech))
     }
     fn sounding(&self) -> [u8; 2] {
         let mut result = [0; 2];
@@ -1219,11 +1288,14 @@ impl NativeSoundWork for NativeSoundDriver {
         // later Play of the same alias asks its preparation again.
         next.primary.retain_absent(&next.deferred_plays);
         let mut pcm = Vec::with_capacity(800);
+        let mut speech = Vec::with_capacity(800);
         let mut alternate = next.secondary.as_ref().map(|_| Vec::with_capacity(800));
         for sample in 0..800 {
-            pcm.push(next.primary.render_sample(next.wet_mask)?);
+            let (frame, spoken) = next.primary.render_sample(next.wet_mask)?;
+            pcm.push(frame);
+            speech.push(spoken);
             if let (Some(lane), Some(output)) = (&mut next.secondary, &mut alternate) {
-                output.push(lane.render_sample(next.wet_mask)?);
+                output.push(lane.render_sample(next.wet_mask)?.0);
             }
             next.dma_cycles(
                 IOP_CYCLES_PER_SAMPLE,
@@ -1265,6 +1337,10 @@ impl NativeSoundWork for NativeSoundDriver {
                 .as_ref()
                 .map(|pcm| lycoris_formats::sac::work::pcm_hash(pcm)),
             alternate_pcm: alternate.map(Into::into),
+            speech_pcm: speech
+                .iter()
+                .any(|frame| *frame != [0, 0])
+                .then(|| speech.into()),
             sounding_se,
             sounding_voice,
             writes: writes.into(),

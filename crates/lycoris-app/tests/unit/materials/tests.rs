@@ -360,3 +360,29 @@ fn a_lens_flare_takes_its_parent_lights_colour_and_needs_its_streaks() {
     assert_eq!(sources[1].key, ("map".to_owned(), 16, 3));
     assert_eq!(sources[1].light.position, [1.0, 2.0, 3.0]);
 }
+
+/// CreateTree's hemisphere node with +0x3D7 set, then SetValue types 332-335:
+/// CalcHemisphereCoefficient 1E4840 rebuilds the +0x390 ambient and the
+/// +0x3A0 row from the stored colours; a tree without the node ignores them.
+#[test]
+fn stored_hemisphere_colours_rebuild_the_ambient_and_the_row() {
+    let mut bindings = LightBindings::empty("hemisphere".to_owned());
+    bindings.store_hemisphere([Some([1.0; 3]), None]);
+    assert!(bindings.hemisphere.is_none());
+    assert_eq!(bindings.hemisphere_390([0.1, 0.2, 0.3, 1.0]), None);
+    bindings.install_hemisphere(Some(HemisphereNode {
+        direction: [0.0, 1.0, 0.0],
+        enabled: true,
+        colours: lycoris_render::lighting::HemisphereColours {
+            sky_370: [0.5, 0.5, 0.5],
+            ground_380: [0.25, 0.25, 0.25],
+        },
+    }));
+    bindings.store_hemisphere([Some([1.0, 0.75, 0.5]), Some([0.5, 0.25, 0.5])]);
+    assert_eq!(
+        bindings.hemisphere_390([0.1, 0.2, 0.3, 1.0]),
+        Some([0.75, 0.5, 0.5, 1.0])
+    );
+    let row = bindings.hemisphere.map(|hemisphere| hemisphere.colour);
+    assert_eq!(row, Some([0.25, 0.25, 0.0]));
+}

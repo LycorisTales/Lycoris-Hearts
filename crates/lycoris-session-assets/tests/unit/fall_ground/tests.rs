@@ -270,12 +270,16 @@ fn prepared_queries_share_geometry_but_keep_groups_private_until_runtime_import(
     Ok(())
 }
 
+/// CBackGround::GetHeight 273000 runs on EE words: an exponent-255 group
+/// origin is a value past every bound, and an exponent-255 query Y with no
+/// normal hit within 250 comes back as the height word over a reset payload.
 #[test]
-fn late_group_precision_refusal_discards_source_shadow_and_full_query_write() -> io::Result<()> {
+fn exponent_255_words_take_the_console_answer() -> io::Result<()> {
     let mut assets = assets()?;
     install_geometry(&mut assets, 7)?;
     let cache = assets.landscapes.get_mut(&7).unwrap().as_mut().unwrap();
-    Arc::make_mut(&mut cache.bytes)[84..88].copy_from_slice(&f32::NAN.to_bits().to_le_bytes());
+    // Group 1's origin X is the word 0x7FC00000: 1.5 x 2^128 on the EE.
+    Arc::make_mut(&mut cache.bytes)[84..88].copy_from_slice(&0x7fc0_0000u32.to_le_bytes());
     cache.geometry_digest = hash_bytes(&cache.bytes);
     let parsed = rlf::parse(&cache.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;
     cache.states = parsed
@@ -294,28 +298,24 @@ fn late_group_precision_refusal_discards_source_shadow_and_full_query_write() ->
     )?;
     world.actors.create(1, 0, None, 0)?;
     let actor = world.actors.find(1, 0).unwrap();
-    world.map.landscape_visibility.push(
-        LandscapeVisibilityRequest {
-            slot: 0,
-            kind: 0,
-            id: 10,
-            hidden: true,
-        },
-        8,
-    )?;
     assets.source = Box::new(NoReads);
-    let before = world.seeded_digest("precision fixture".into());
     let mut query = PreparedFallGround::new(&world, &mut assets)?;
-    let error = query
-        .height(NativeQuad::from_f32([2.0, 30.0, 2.0, 1.0]))
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-    assert!(query.commit(&mut world, actor).is_err());
-    assert_eq!(world.seeded_digest("precision fixture".into()), before);
-    assert!(world.background_query.is_pristine());
+    let height = query.height(NativeQuad::from_f32([2.0, 30.0, 2.0, 1.0]))?;
+    assert_eq!(height.to_bits(), 0.0f32.to_bits());
+    let words = query.query_state().payload.unwrap().words_1430_145f;
+    assert_eq!(words[..5], [0x0001_0203, 0xd155_6677, 0x0222_3344, 0, 13]);
+    // 2^128 - 28 truncates to FLT_MAX, so the floor 250 below passes 0.
+    let high = NativeQuad([
+        2.0f32.to_bits(),
+        0x7f80_0000,
+        2.0f32.to_bits(),
+        1.0f32.to_bits(),
+    ]);
+    assert_eq!(query.height(high)?.to_bits(), 0x7f80_0000);
+    query.commit(&mut world, actor)?;
     assert_eq!(
-        assets.landscapes[&7].as_ref().unwrap().states[0].flags & 0x8000,
-        0
+        world.background_query.payload,
+        Some(BackgroundPayload::reset(true))
     );
     Ok(())
 }

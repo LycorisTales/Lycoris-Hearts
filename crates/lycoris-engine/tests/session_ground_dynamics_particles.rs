@@ -692,6 +692,7 @@ fn synthetic_actor_pack(
             node_index: 1,
             camera_frame_flags: 0,
             multipass: Default::default(),
+            specified_camera: false,
             parameters,
             sequence: Vec::new(),
             loop_mode: lycoris_formats::fisp::LoopMode::from_byte(0),
@@ -1065,6 +1066,7 @@ fn map_particles_publish_once_per_engine_and_replay_from_a_checkpoint() -> io::R
         node_index: 7,
         camera_frame_flags: 0,
         multipass: Default::default(),
+        specified_camera: false,
         parameters: synthetic_emitter(),
         sequence: Vec::new(),
         loop_mode: lycoris_formats::fisp::LoopMode::from_byte(0),
@@ -1258,7 +1260,7 @@ fn shared_knuth_command38_interleaves_script_reads_refusals_and_checkpoint_resto
         let expected: [f32; 3] = std::array::from_fn(|axis| {
             fast = fast.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let magnitude = f32::from_bits(0x3f80_0000 | (fast & 0x7f_ffff)) - 1.0;
-            magnitude * signs[axis] * [2.0, 3.0, 4.0][axis] + if axis == 0 { 10.0 } else { 0.0 }
+            magnitude * signs[axis] * [2.0, 3.0, 4.0][axis]
         });
         if count == 2 {
             for _ in 0..3 {
@@ -1271,7 +1273,9 @@ fn shared_knuth_command38_interleaves_script_reads_refusals_and_checkpoint_resto
             "the actor phase must not rewind Command38 fast draws"
         );
         let position = session.world().particles.engines[0].pool.position[0];
-        // Null source resolves the full emitter frame: authored node +10 X.
+        // USA2CEE94 always passes the resolved point, here the source
+        // character's root at the origin, so Emit never takes its NULL-vector
+        // arm through the emitter node's own +10 X frame.
         for axis in 0..3 {
             assert!(
                 (position[axis] - expected[axis]).abs() < 0.00001,

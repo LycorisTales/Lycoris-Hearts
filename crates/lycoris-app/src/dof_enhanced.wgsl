@@ -24,7 +24,6 @@ struct Lens {
     misc: vec4<f32>,
 }
 
-const TILE: f32 = 16.0;
 const GOLDEN_ANGLE: f32 = 2.39996323;
 const GS_Z_MAX: f32 = 16777215.0;
 
@@ -136,48 +135,6 @@ fn clamp_full(p: vec2<f32>) -> vec2<i32> {
     return vec4(colour / weight, coc);
 }
 
-// E3: per 16x16 half-resolution tile, the largest near CoC and largest |CoC|.
-@fragment fn tile_max(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    let origin = vec2<i32>(floor(p.xy) * TILE);
-    let limit = vec2<i32>(lens.half.xy) - vec2(1);
-    var near = 0.;
-    var widest = 0.;
-    for (var y = 0; y < i32(TILE); y = y + 1) {
-        for (var x = 0; x < i32(TILE); x = x + 1) {
-            let c = textureLoad(first, min(origin + vec2(x, y), limit), 0).a;
-            near = max(near, -c);
-            widest = max(widest, abs(c));
-        }
-    }
-    return vec4(near, widest, 0., 1.);
-}
-
-// E4: spread each tile's near CoC to every tile it can reach. Separable, so
-// corners over-reach slightly, which only costs taps.
-fn dilate(p: vec2<f32>, axis: vec2<i32>) -> vec4<f32> {
-    let here = vec2<i32>(floor(p));
-    let limit = vec2<i32>(lens.half.zw) - vec2(1);
-    let own = textureLoad(first, here, 0);
-    var near = own.x;
-    let reach = i32(lens.coc.w);
-    for (var k = 1; k <= reach; k = k + 1) {
-        let gap = f32(k - 1) * TILE;
-        let a = textureLoad(first, clamp(here + axis * k, vec2(0), limit), 0).x;
-        let b = textureLoad(first, clamp(here - axis * k, vec2(0), limit), 0).x;
-        near = max(near, select(0., a, a > gap));
-        near = max(near, select(0., b, b > gap));
-    }
-    return vec4(near, max(own.y, near), 0., 1.);
-}
-
-@fragment fn dilate_h(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return dilate(p.xy, vec2(1, 0));
-}
-
-@fragment fn dilate_v(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return dilate(p.xy, vec2(0, 1));
-}
-
 struct Gathered {
     // Background: blurred colour, and the centre's own CoC for the upsample.
     @location(0) background: vec4<f32>,
@@ -196,13 +153,16 @@ fn half_texel(at: vec2<f32>) -> vec4<f32> {
 // E5: scatter-as-gather over a Vogel disc. A sample contributes where its own
 // circle reaches the centre. Background samples are additionally limited by
 // the centre's CoC, so a sharper (nearer) pixel never bleeds onto a blurrier
-// one behind it; near samples gather separately with coverage, which lets an
-// out-of-focus foreground spread over whatever lies behind its silhouette.
+// one behind it; near samples gather separately with coverage.
+//
+// The disc is the centre's own circle, as the console filter blurs every
+// pixel with its own band's radius: a nearer, blurrier surface reaches a
+// pixel only as far as that pixel itself blurs. A sharper surface behind a
+// near object keeps its detail rather than taking the object's whole spread.
 @fragment fn gather(@builtin(position) p: vec4<f32>) -> Gathered {
     let centre = half_texel(p.xy);
     let c0 = centre.a;
-    let tile = textureLoad(second, vec2<i32>(floor(p.xy / TILE)), 0);
-    let radius = max(abs(c0), tile.x);
+    let radius = abs(c0);
     var out: Gathered;
     if radius < 0.5 {
         out.background = vec4(centre.rgb, c0);
@@ -228,7 +188,14 @@ fn half_texel(at: vec2<f32>) -> vec4<f32> {
         let r = radius * sqrt((fi + 0.5) / f32(taps));
         let angle = (fi + jitter) * GOLDEN_ANGLE;
         let offset = vec2(cos(angle), sin(angle)) * r;
-        let s = half_texel(p.xy + offset);
+        let q = p.xy + offset;
+        // Nothing lies past the picture's edge. Clamping such a tap onto the
+        // edge row would repeat whatever touches the edge and, for a near
+        // surface, spread it inward as a solid band.
+        if any(q < vec2(0.)) || any(q >= lens.half.xy) {
+            continue;
+        }
+        let s = half_texel(q);
         let cs = s.a;
         if cs >= 0. {
             let w = select(clamp(min(cs, far_reach) - r + 1., 0., 1.), 1., near_centre);

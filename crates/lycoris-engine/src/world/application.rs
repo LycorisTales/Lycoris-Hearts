@@ -66,6 +66,10 @@ pub struct ApplicationTasks {
     /// Radi+0x177 is already owned by SystemParameterState.
     pub flags_176: u8,
     pub flags_174: u8,
+    /// Radi+0x175. Bit 0 is Command20's hero model-reload request
+    /// (USA2D4320), consumed and cleared by CGame::HeroLoading (step1_01
+    /// 382FE4, 3830B0).
+    pub flags_175: u8,
     /// Radi+0x180, Command4C flag8. Retained across ordinary map/Camp changes.
     pub battle_fallback_map: u16,
     /// Radi+0x182, the native live game-mode tag.
@@ -88,6 +92,7 @@ impl Default for ApplicationTasks {
             paf_slot3: None,
             flags_176: 0,
             flags_174: 0,
+            flags_175: 0,
             battle_fallback_map: 0,
             game_mode_tag: 0,
             battle_tactics_pause_byte: 0,
@@ -122,6 +127,7 @@ impl ApplicationTasks {
             && self.paf_slot3.is_none()
             && self.flags_176 == 0
             && self.flags_174 == 0
+            && self.flags_175 == 0
             && self.battle_fallback_map == 0
             && self.game_mode_tag == 0
             && self.battle_tactics_pause_byte == 0
@@ -137,6 +143,12 @@ impl ApplicationTasks {
         fold(u32::from(self.game_mode_tag));
         fold(u32::from(self.battle_tactics_pause_byte));
         fold(u32::from(self.pending_1ac));
+        // Folded only while set, so states without a reload request keep
+        // their earlier digests.
+        if self.flags_175 != 0 {
+            fold(0x175);
+            fold(u32::from(self.flags_175));
+        }
         if let Some(reset) = self.reset {
             fold(1);
             reset.fold_digest(fold);

@@ -509,9 +509,6 @@ fn submission_shader_flags(key: PipelineKey, alpha_test: AlphaTestPolicy, sphere
 /// is stated in the capture report, because each changes the picture.
 #[derive(Debug, Clone, Copy)]
 pub struct SceneOptions {
-    /// The live strict session's tick. Standalone inspection and explicit
-    /// preview leave this absent; only an executed session can accuracy-stop.
-    pub accuracy_tick: Option<u64>,
     /// Actual InitializeDB AA draw dimensions for gpSubCameraManager.
     pub sub_camera_dimensions: Option<[u16; 2]>,
     /// Native global37F130. Only renderer objects whose retained +59D bit1
@@ -550,7 +547,6 @@ pub struct SceneOptions {
 impl Default for SceneOptions {
     fn default() -> Self {
         Self {
-            accuracy_tick: None,
             sub_camera_dimensions: None,
             polygon_alpha_cap_enabled: false,
             include_shadow: true,
@@ -1039,21 +1035,6 @@ fn combined_particle_colour_rate(
     }
 }
 
-fn unsupported_ribbon(shape: particle_draw::ElementShape, has_elements: bool) -> Option<u8> {
-    if !has_elements {
-        return None;
-    }
-    match shape {
-        particle_draw::ElementShape::Line { vertices, .. }
-        | particle_draw::ElementShape::BroadLine { vertices, .. }
-            if vertices > 2 =>
-        {
-            Some(vertices)
-        }
-        _ => None,
-    }
-}
-
 fn build_particle_content(
     particles: &SceneParticles,
     options: SceneOptions,
@@ -1096,19 +1077,6 @@ fn build_particle_content(
         if draw.elements.is_empty() {
             continue;
         }
-        if let (Some(tick), Some(vertices)) = (
-            options.accuracy_tick,
-            unsupported_ribbon(draw.shape, !draw.elements.is_empty()),
-        ) {
-            return Err(lycoris_engine::accuracy::UnsupportedBehavior::new(
-                "PA07",
-                format!(
-                    "live particle draw {} node {} publishes {vertices} ribbon vertices; only one tail segment is retained",
-                    draw.label, draw.node_index,
-                ),
-                tick,
-            ).into_error());
-        }
         let state = lycoris_render::sprites::SpriteState::new(draw.blend);
         let paint = DrawItem {
             name: Some(draw.label.clone()),
@@ -1131,7 +1099,7 @@ fn build_particle_content(
             second_pass: false,
             sphere_map: false,
             shadow: false,
-            screen_locked: false,
+            screen_locked: draw.screen_locked,
             colour_sum: 0.0,
             sphere: Some(draw.sphere),
             forced_sort_depth: None,
@@ -1213,10 +1181,13 @@ fn build_particle_content(
 /// head/tail ribbon, and renderer 6 is camera-independent. Each GS corner
 /// colour is one whole byte per lane: record modulation and the VU colour-rate
 /// stage are already applied, and the VU's `ftoi0` truncation is reproduced.
+/// `locked` is the SubCamera's billboard basis: an engine that takes its
+/// owner's specified camera faces that camera, not the game camera.
 fn expand_particle_corners(
     build: &ParticleBuild,
     right: [f32; 3],
     up: [f32; 3],
+    locked: Option<([f32; 3], [f32; 3])>,
     out: &mut Vec<u8>,
 ) -> io::Result<()> {
     out.clear();
@@ -1226,6 +1197,7 @@ fn expand_particle_corners(
         .filter(|draw| !draw.elements.is_empty())
         .zip(&build.flags);
     for (draw, &flags) in &mut submitting {
+        let (right, up) = locked.filter(|_| draw.screen_locked).unwrap_or((right, up));
         for element in &draw.elements {
             let quad = element.quad_for(draw.shape, right, up);
             append_particle_quad(&quad, flags, out);
@@ -2378,7 +2350,7 @@ pub struct ScenePass {
     /// The billboard basis the uploaded particle corners were expanded against,
     /// as bit patterns. `None` means the corner stream on the GPU is the
     /// placeholder assembly sized and has not been written for a camera yet.
-    particle_axes: Cell<Option<[u32; 6]>>,
+    particle_axes: Cell<Option<[u32; 12]>>,
     /// Reused staging bytes for that expansion; nothing is allocated per frame.
     particle_scratch: RefCell<Vec<u8>>,
     /// The shader module and pipeline layout the pipelines were built from,
@@ -3921,7 +3893,12 @@ impl ScenePass {
     /// the wrong one leaves the quad square but in a plane that is not the
     /// camera's, collapsing every sprite to a sliver whenever the camera is
     /// rotated.
-    fn expand_particles(&self, queue: &wgpu::Queue, view_rows: &[[f32; 4]; 4]) -> io::Result<()> {
+    fn expand_particles(
+        &self,
+        queue: &wgpu::Queue,
+        view_rows: &[[f32; 4]; 4],
+        sub_view: Option<&[[f32; 4]; 4]>,
+    ) -> io::Result<()> {
         let probe = particle_probe()
             .then(|| PARTICLE_PROBE_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
         if self.particles.items.is_empty() {
@@ -3935,17 +3912,20 @@ impl ScenePass {
             return Ok(());
         }
         let (right, up) = lycoris_render::particle_draw::camera_billboard_axes(view_rows);
-        let axes: [u32; 6] = std::array::from_fn(|lane| {
-            if lane < 3 {
-                right[lane].to_bits()
-            } else {
-                up[lane - 3].to_bits()
-            }
+        let locked = sub_view
+            .filter(|_| self.particles.draws.iter().any(|draw| draw.screen_locked))
+            .map(lycoris_render::particle_draw::camera_billboard_axes);
+        let (locked_right, locked_up) = locked.unwrap_or(([0.0; 3], [0.0; 3]));
+        let axes: [u32; 12] = std::array::from_fn(|lane| match lane {
+            0..3 => right[lane].to_bits(),
+            3..6 => up[lane - 3].to_bits(),
+            6..9 => locked_right[lane - 6].to_bits(),
+            _ => locked_up[lane - 9].to_bits(),
         });
         let unchanged = self.particle_axes.get() == Some(axes);
         let mut scratch = self.particle_scratch.borrow_mut();
         if !unchanged {
-            expand_particle_corners(&self.particles, right, up, &mut scratch)?;
+            expand_particle_corners(&self.particles, right, up, locked, &mut scratch)?;
             queue.write_buffer(
                 &self.vertices,
                 self.particle_offset.vertex_base as u64 * VERTEX_STRIDE,
@@ -4331,7 +4311,7 @@ impl ScenePass {
                 chunk.copy_from_slice(&value.to_le_bytes());
             }
             queue.write_buffer(&target.camera_buffer, 0, &bytes);
-            self.expand_particles(queue, view)?;
+            self.expand_particles(queue, view, None)?;
             self.prepare_indices_into(
                 queue,
                 view,
@@ -4614,7 +4594,8 @@ impl ScenePass {
             }
             queue.write_buffer(&self.sub_camera_buffer, 0, &bytes);
         }
-        self.expand_particles(queue, view_rows)?;
+        let sub_view = self.sub_camera.as_ref().map(GameCamera::view);
+        self.expand_particles(queue, view_rows, sub_view)?;
         if let Some(cost) = cost.as_deref_mut() {
             cost.uniform = preparation_mark(&mut phase);
         }
@@ -6808,6 +6789,8 @@ struct PlannedSubmission {
     mesh: Option<lycoris_engine::animation_colour::ColourObjectId>,
     /// Bind index in the material library.
     material: usize,
+    /// `CLAMP_1` addressing chosen at plan time ([`materials::address_mode`]).
+    address: materials::AddressMode,
     tex1_1: Result<Option<u64>, String>,
     /// One-based runtime target this material samples, when named by `MlPs`.
     multipass_target: Option<u8>,
@@ -6833,6 +6816,11 @@ struct PackagePlan {
     morph_record_digest: u64,
     texture_record_digest: u64,
     static_texture_comparison: bool,
+    /// The bust-up slot the items were submitted under. Each item carries it
+    /// for the per-slot draw filter, so a bust-up that changes slot (USA
+    /// `CTalkBustupTotalControl::Create` 0x2EEC00 moving an existing one,
+    /// 0x2EED00..0x2EED9C) must replan; a reused plan drew it in neither slot.
+    bustup_slot: Option<u8>,
     /// The submitted paint items, after the entry script's hides.
     items: Vec<DrawItem>,
     /// `(assembled instance, record)` behind each item.
@@ -7408,7 +7396,7 @@ fn apply_prepared_package(
                                 entries,
                                 slot: usize::from(item.second_pass),
                                 reference: binding.reference,
-                                address: materials::address_mode(segment),
+                                address: submission.address,
                                 palette_morph: package.palette_morph,
                                 palette_records: &palette_records,
                             },
@@ -8002,6 +7990,7 @@ fn build_plan(
         morph_record_digest: palette_record_digest(package.node_palette_morphs),
         texture_record_digest: texture_record_digest(package.texture_modifiers),
         static_texture_comparison: package.static_texture_comparison,
+        bustup_slot: package.bustup.map(|bustup| bustup.slot),
         items: Vec::new(),
         sources: Vec::new(),
         submissions: Vec::new(),
@@ -8104,12 +8093,42 @@ fn build_plan(
         preparation.list.items = kept_items;
         kept_sources
     };
+    // `LYCORIS_SCENE_HIDE=label[:node],...` leaves the named packages or nodes
+    // out of the picture, so an on-screen mesh can be bisected from one build.
+    // A measurement switch, never a policy.
+    let sources = match std::env::var("LYCORIS_SCENE_HIDE") {
+        Ok(hide) if !hide.is_empty() => {
+            let hidden = |node: u32| {
+                hide.split(',').any(|entry| match entry.rsplit_once(':') {
+                    Some((label, wanted)) => label == package.label && wanted.parse() == Ok(node),
+                    None => entry == package.label,
+                })
+            };
+            let mut kept_items = Vec::new();
+            let mut kept_sources = Vec::new();
+            for (item, source) in preparation.list.items.iter().zip(sources) {
+                if !hidden(item.node_index) {
+                    kept_items.push(item.clone());
+                    kept_sources.push(source);
+                }
+            }
+            if kept_items.is_empty() {
+                plan.empty = true;
+                return Ok(plan);
+            }
+            preparation.list.items = kept_items;
+            kept_sources
+        }
+        _ => sources,
+    };
 
     plan.tints = materials::rgba_tints(segments, diagnostics)?;
     // Local texture lists are parsed once per FPS segment, not per record.
     let mut entry_cache: BTreeMap<usize, Vec<texture::Entry<'_>>> = BTreeMap::new();
     // Record offsets too, for the few records whose texture is FilterTexture.
     let mut record_offset_cache: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    // Attached FSS trees, parsed once, for the node half of CLAMP_1.
+    let mut tree_cache: BTreeMap<usize, lycoris_formats::ssf::Tree<'_>> = BTreeMap::new();
     plan.submissions
         .try_reserve_exact(preparation.list.items.len())
         .map_err(other)?;
@@ -8144,7 +8163,22 @@ fn build_plan(
                 slot.insert(texture::entries(bytes, segment, 65536)?)
             }
         };
-        let address = materials::address_mode(segment);
+        let tree = match instance.attachment {
+            Some(source) => match tree_cache.entry(source.tree_segment) {
+                std::collections::btree_map::Entry::Occupied(slot) => Some(&*slot.into_mut()),
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    let tree_segment = segments
+                        .get(source.tree_segment)
+                        .ok_or_else(|| other("instance attachment names no FSS segment"))?;
+                    Some(&*slot.insert(lycoris_formats::ssf::parse(tree_segment, 65536, 65536)?))
+                }
+            },
+            None => None,
+        };
+        let node = instance
+            .attachment
+            .and_then(|source| tree.and_then(|tree| tree.nodes.get(source.node)));
+        let address = materials::address_mode(segment, node);
         let multipass_target = item
             .texture
             .map(|binding| materials::multipass_reference(entries, binding.reference))
@@ -8323,6 +8357,7 @@ fn build_plan(
             segment_index,
             mesh,
             material,
+            address,
             tex1_1,
             multipass_target,
             animation,
@@ -8336,6 +8371,27 @@ fn build_plan(
     }
     plan.items = std::mem::take(&mut preparation.list.items);
     plan.sources = sources;
+    // `LYCORIS_SCENE_PACKAGE_PROBE` names every package a picture prepares and
+    // its paint items, so a mesh seen on screen can be traced to its node.
+    if std::env::var_os("LYCORIS_SCENE_PACKAGE_PROBE").is_some() {
+        for item in &plan.items {
+            eprintln!(
+                "SCENEPACKAGE {} model {} node {} {:?} record {} bucket {} blend {:?} screen_locked {} triangles {} zmsk {:?} two_sided {} inherits {}",
+                package.label,
+                item.model_index,
+                item.node_index,
+                item.name,
+                item.record_index,
+                item.bucket,
+                item.blend,
+                item.screen_locked,
+                item.triangles,
+                item.zmsk,
+                item.two_sided,
+                item.inherits_state
+            );
+        }
+    }
     if let (Some((_, _, library)), Some(staged)) = (gpu, staged_library) {
         *library = staged;
     }
@@ -8636,6 +8692,7 @@ fn prepare_package_content_inner(
             && plan.morph_record_digest == palette_record_digest(package.node_palette_morphs)
             && plan.texture_record_digest == texture_record_digest(package.texture_modifiers)
             && plan.static_texture_comparison == package.static_texture_comparison
+            && plan.bustup_slot == package.bustup.map(|bustup| bustup.slot)
     });
     if replanned {
         build.items.clear();
@@ -8758,6 +8815,31 @@ fn object_colour_rate(
                 .map(|rate| rate.value)
         })
         .unwrap_or(fallback)
+}
+
+/// A shadow object's programmable rate. CAutoRateManager's handler walk
+/// (USA 270488..2704C8) admits mesh type 1, shadow objects included, and
+/// PlayTransparentAnimOne writes their slot through SetProgrammableColorRate
+/// (26FFD4), so a character's slot-0 fade fades its shadow with it.
+fn shadow_programmable_rate(
+    placement: Option<&LivePlacement<'_>>,
+    pose_node: Option<usize>,
+    fallback: [f32; 4],
+) -> [f32; 4] {
+    let Some(live) = placement else {
+        return fallback;
+    };
+    let mut rate = live.shadow_colour_rate;
+    if let Some(posed) = pose_node
+        .map(|node| live.pose.node(node))
+        .filter(|node| node.colour_rate_written)
+    {
+        let own = posed.effective_colour_rate();
+        for lane in 0..4 {
+            rate[lane] *= own[lane];
+        }
+    }
+    rate
 }
 
 /// A pose uses local indices in one actual FSS tree. Concatenated ordinals
@@ -10235,8 +10317,11 @@ fn write_item_rows<const PROBE: bool>(
 
                     root_local_y: placement
                         .map_or(package.position[1], |live| live.root.world[1][3]),
-                    programmable_colour_rate: placement
-                        .map_or(package.colour_rate, |live| live.shadow_colour_rate),
+                    programmable_colour_rate: shadow_programmable_rate(
+                        placement,
+                        attachment_pose_node(placement, instance.attachment, segments),
+                        package.colour_rate,
+                    ),
                 },
                 sphere_center,
                 content_limits().triangles,

@@ -22,3 +22,16 @@ fn media_rejects_incomplete_excessive_reshaped_or_changed_history() -> Result<()
     assert!(changed.validate().is_err());
     Ok(())
 }
+
+#[test]
+fn fxaa_shader_parses_and_validates() {
+    use egui_wgpu::wgpu::naga;
+    let module = naga::front::wgsl::parse_str(include_str!("../../../src/fxaa.wgsl"))
+        .unwrap_or_else(|error| panic!("fxaa.wgsl: {}", error.emit_to_string("fxaa.wgsl")));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .expect("fxaa.wgsl validates");
+}

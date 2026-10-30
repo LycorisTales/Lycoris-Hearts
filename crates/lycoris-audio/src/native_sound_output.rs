@@ -48,6 +48,11 @@ impl NativeSoundConsumer {
                         .alternate_pcm
                         .as_ref()
                         .map_or(0, |pcm| pcm.len() * 4)
+                    + value
+                        .body
+                        .speech_pcm
+                        .as_ref()
+                        .map_or(0, |pcm| pcm.len() * 4)
             })
             .sum()
     }
@@ -80,13 +85,18 @@ impl NativeSoundConsumer {
         }
         Ok(())
     }
+    /// `speech` receives the dry speech share already inside `primary`.
     pub fn read(
         &mut self,
         primary: &mut [i16],
         mut alternate: Option<&mut [i16]>,
+        mut speech: Option<&mut [i16]>,
     ) -> io::Result<([u8; 2], usize)> {
         if primary.len() % 2 != 0
             || alternate
+                .as_ref()
+                .is_some_and(|other| other.len() < primary.len())
+            || speech
                 .as_ref()
                 .is_some_and(|other| other.len() < primary.len())
         {
@@ -94,6 +104,9 @@ impl NativeSoundConsumer {
         }
         primary.fill(0);
         if let Some(other) = alternate.as_deref_mut() {
+            other[..primary.len()].fill(0);
+        }
+        if let Some(other) = speech.as_deref_mut() {
             other[..primary.len()].fill(0);
         }
         let mut written = 0;
@@ -108,6 +121,11 @@ impl NativeSoundConsumer {
                     .copy_from_slice(&next.body.pcm[next.offset + index]);
                 if let (Some(other), Some(pcm)) =
                     (alternate.as_deref_mut(), next.body.alternate_pcm.as_ref())
+                {
+                    other[(written + index) * 2..][..2].copy_from_slice(&pcm[next.offset + index]);
+                }
+                if let (Some(other), Some(pcm)) =
+                    (speech.as_deref_mut(), next.body.speech_pcm.as_ref())
                 {
                     other[(written + index) * 2..][..2].copy_from_slice(&pcm[next.offset + index]);
                 }
@@ -160,6 +178,7 @@ mod tests {
             pcm,
             alternate_sha256: Some(lycoris_formats::sac::work::pcm_hash(&other)),
             alternate_pcm: Some(other),
+            speech_pcm: None,
             sounding_se: 1,
             sounding_voice: 1,
             writes: Vec::new().into(),
@@ -173,14 +192,17 @@ mod tests {
         state.accept(&body(2), false)?;
         let mut out = vec![0; 1598];
         let mut second = vec![0; 1598];
-        assert_eq!(state.read(&mut out, Some(&mut second))?, ([1, 1], 799));
+        assert_eq!(
+            state.read(&mut out, Some(&mut second), None)?,
+            ([1, 1], 799)
+        );
         assert!(out.chunks_exact(2).all(|pair| pair == [7, -3]));
         assert!(second.chunks_exact(2).all(|pair| pair == [11, -5]));
         let mut replay = state.clone();
         let mut a = vec![0; 1602];
         let mut b = vec![0; 1602];
-        state.read(&mut a, None)?;
-        replay.read(&mut b, None)?;
+        state.read(&mut a, None, None)?;
+        replay.read(&mut b, None, None)?;
         assert_eq!(a, b);
         assert!(state.empty());
         assert_eq!(state.consumed, 1600);
