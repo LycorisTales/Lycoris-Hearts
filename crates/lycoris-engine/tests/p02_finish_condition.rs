@@ -24,14 +24,18 @@ fn condition_0f_tracks_the_native_running_battle_and_checkpoint_restore() -> io:
     let mut world = World::new(GameBuild::Usa, policy);
     let mut assets = ScriptAsset(Arc::from([0u8; 4].as_slice()));
     let slots = ConditionSlots::new(&[], 0);
-    assert_eq!(world.battle_transition.script_condition_finish_word(), None);
+    // Startup's ResetParameter zeroed Radi+0x31C before any script ran.
+    assert_eq!(
+        world.battle_transition.script_condition_finish_word(),
+        Some(0)
+    );
     assert!(
         (WorldHost {
             world: &mut world,
             assets: &mut assets
         })
         .condition_base(0x0f, 0, 0, &slots)
-        .is_none()
+        .is_some()
     );
     let origin = RequestOrigin {
         tick: 1,

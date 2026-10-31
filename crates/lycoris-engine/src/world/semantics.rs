@@ -633,12 +633,13 @@ impl World {
             // Mode3 preserves table and mode after stopping playback.
             return Ok(true);
         }
-        if self
-            .actors
-            .get(id)
-            .and_then(|entry| entry.animation_slot(slot))
-            .is_none()
-        {
+        // PrecreateAnimationCtrl 28E3CC..28E3D8 returns -1 before any stop when
+        // the slot holds no data, and Command_2b ignores it (2D2494). A set
+        // whose file is still loading has none until AttachData (28EA58).
+        if self.actors.get(id).is_none_or(|entry| {
+            entry.animation_slot(slot).is_none()
+                || (!table_owned && entry.animation.loaded_sources[usize::from(slot)].is_none())
+        }) {
             return Ok(false);
         }
         // Mode 1 <-> 2 and 0 -> 2 stop matching playback before creating or
@@ -785,9 +786,17 @@ impl World {
             fault.opcode = Some(0x2b);
             return Err(fault.into_error());
         }
+        let loaded = self
+            .actors
+            .get(id)
+            .is_some_and(|actor| actor.animation.loaded_sources[usize::from(slot)].is_some());
         self.note_once(
             "session.actor.precreate_animation_unowned",
-            "Command2B needs per-slot precreated controller lifetime and synchronous playback stops; Preview leaves this transition unapplied".into(),
+            format!(
+                "Command2B slot {slot} mode {mode} (table {table_owned}, cached sub {cached_sub}, \
+                 loaded source {loaded}) needs per-slot precreated controller lifetime and \
+                 synchronous playback stops; Preview leaves this transition unapplied"
+            ),
             Some(0x2b),
         );
         Ok(false)
@@ -2377,7 +2386,6 @@ impl World {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
                 };
-                self.animation.note_play_speed();
                 match request {
                     SwitchRequest::Direct(mut block) => {
                         if (copies.object_name || copies.event_floats || copies.slot_quads)

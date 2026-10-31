@@ -7466,6 +7466,23 @@ fn camera(state: &CameraState, system: &crate::camera_runtime::CameraSystem) -> 
     }
 }
 
+/// The actor whose palettes a draw uses. A clone owns no texture animation:
+/// `CPolygonObject::AddSpfTextureAnimation` (0x0020A680) runs only from
+/// CreateTree, and `CPolygonObject2::Clone` (0x00307230..0x0030769C) points
+/// the clone's replace-CLUT table (+0x840) and hooks at the source's buffers
+/// (entry byte +2 = 1, not owned). The CLUTs the source's
+/// `CPaletMorphing::SetTexture` (0x00269F60) writes are therefore what the
+/// clone, e.g. a battle bust-up, draws, so a cure reaches it at once.
+fn palette_owner<'a>(
+    actors: &'a ActorStore,
+    actor: &'a crate::actors::Actor,
+) -> &'a crate::actors::Actor {
+    actor
+        .clone_of
+        .and_then(|source| actors.get(source))
+        .unwrap_or(actor)
+}
+
 fn presentation(
     actors: &ActorStore,
     registrations: &crate::world::object_registration::ObjectRegistration,
@@ -7572,9 +7589,10 @@ fn presentation(
                 .as_ref()
                 .map_or_else(|| Arc::from([]), |waves| Arc::clone(&waves.lens_flares)),
             palette_morph: {
+                let owner = palette_owner(actors, actor);
                 let mut live = lycoris_formats::palette_morph::LiveParameters::default();
-                if !actor.animation.texture_modifiers.installed() {
-                    for channel in actor.auto_rate.palette_morphs() {
+                if !owner.animation.texture_modifiers.installed() {
+                    for channel in owner.auto_rate.palette_morphs() {
                         live.set(channel.index, channel.value);
                     }
                 }
@@ -7617,7 +7635,7 @@ fn presentation(
                         })
                 })
                 .collect(),
-            node_palette_morphs: actor
+            node_palette_morphs: palette_owner(actors, actor)
                 .animation
                 .colours
                 .as_ref()
@@ -7634,7 +7652,7 @@ fn presentation(
                             .then_some(node.object)
                         })
                         .flat_map(|mesh| {
-                            actor
+                            palette_owner(actors, actor)
                                 .animation
                                 .texture_modifiers
                                 .palette_values_for_mesh(mesh)

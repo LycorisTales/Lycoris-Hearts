@@ -420,7 +420,7 @@ fn checkpoint_midcamp_restores_application_and_environment() -> io::Result<()> {
         crate::rng::EngineRandom::from_seed(1),
     );
     assert_eq!(
-        world.game_mode.request(3, &mut world.application, Some(0)),
+        world.game_mode.request(3, &mut world.application, 0),
         super::super::game_mode::ModeRequest::Accepted
     );
     let first = world.run_application_mode(&mut interpreter, Ps2PadState::default(), 1.)?;
@@ -609,7 +609,7 @@ fn camp_task_only_starts_after_source_artifact_and_run_stage() -> io::Result<()>
     assert_eq!(world.application.task_readiness(2), 4);
     assert!(world.messages.windows.overlay_running(Overlay::Field));
     assert_eq!(
-        world.game_mode.request(3, &mut world.application, Some(0)),
+        world.game_mode.request(3, &mut world.application, 0),
         super::super::game_mode::ModeRequest::Accepted
     );
     let effects = world.advance_application_mode(true);
@@ -674,7 +674,7 @@ fn camp_task_only_starts_after_source_artifact_and_run_stage() -> io::Result<()>
         .cloned()
         .unwrap();
     assert_eq!(
-        world.game_mode.request(3, &mut world.application, Some(0)),
+        world.game_mode.request(3, &mut world.application, 0),
         super::super::game_mode::ModeRequest::Accepted
     );
     world.advance_application_mode(true);

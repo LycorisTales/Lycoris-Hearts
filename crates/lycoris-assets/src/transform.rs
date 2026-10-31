@@ -74,11 +74,13 @@ pub fn created_transform(node_type: u8, authored: TransformChannels) -> Transfor
 
 /// CSsfHandler::CreateTree USA 23A854 gives a CLodGroup (category 1,
 /// type 7) SetStandardParameter, and 23EA40 sends its members (type 8)
-/// through the type-1 mesh path.
+/// through the type-1 mesh path. Type 12 (23C648) builds a
+/// CParticleDeflectorSphere through SetStandardParameter; its MakeMatrix is
+/// CHierarchicalObject's own (vtable +0x60, 1CEAF0).
 pub fn composes_hierarchy_matrix(category: u8, node_type: u8) -> bool {
     matches!(
         (category, node_type),
-        (0 | 2, 1 | 5 | 6 | 8 | 9 | 10) | (1, 4 | 7)
+        (0 | 2, 1 | 5 | 6 | 8 | 9 | 10 | 12) | (1, 4 | 7)
     )
 }
 

@@ -109,7 +109,7 @@ impl World {
     ) -> io::Result<()> {
         // The outer manager293C14..28 rejects these modes before calling
         // ChrGroundEffectRun, including its disabled-water cleanup.
-        if matches!(self.background_mode_low6(), Some(3..=8)) {
+        if matches!(self.background_mode_low6(), 3..=8) {
             return Ok(());
         }
         self.collect_stage_actors(only);
@@ -208,7 +208,7 @@ impl World {
         if (!self.field_active && !self.battle.active())
             || self.map.slots.slots()[0].status == 0x2000
             || self.map.data_map().is_none()
-            || matches!(self.background_mode_low6(), Some(3..=8))
+            || matches!(self.background_mode_low6(), 3..=8)
         {
             return Ok(Vec::new());
         }

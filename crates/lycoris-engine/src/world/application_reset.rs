@@ -104,19 +104,11 @@ impl World {
             );
             return true;
         }
-        let background = self.background_mode_low6();
-        if background.is_none() {
-            self.refuse_accuracy(
-                "SC03",
-                "native title reset requires the background lifecycle owner",
-            );
-            return true;
-        }
         // ChangeGameMode2C2E50 refuses a pending scene, a busy background or
         // application transition; the caller still observes flag0=false.
         let accepted = self.game_mode.pending == 0
             && self.battle.scene_mode == 0
-            && background == Some(0)
+            && self.background_mode_low6() == 0
             && self.application.flags_174 & 0x0c == 0;
         // Command_0a 2CD4F8 adds flag 99 after an accepted change.
         self.publish_game_mode_flags(accepted);

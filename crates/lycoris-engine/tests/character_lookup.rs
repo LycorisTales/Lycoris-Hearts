@@ -44,7 +44,11 @@ fn lookup_preserves_native_signed_and_masked_search() -> std::io::Result<()> {
         Some(1)
     );
     assert_eq!(find_character(&slots, 9901, 0, None, 0, |_| Ok(0))?, None);
-    assert!(find_character(&slots, 0, 0, None, 0, |_| unreachable!()).is_err());
+    // USA 280EDC returns null for character 0.
+    assert_eq!(
+        find_character(&slots, 0, 0, None, 0, |_| unreachable!())?,
+        None
+    );
     assert!(find_character(&slots, 3, 0, Some(4), 0, |_| unreachable!()).is_err());
     assert!(
         find_character(

@@ -149,6 +149,9 @@ pub enum ParticleEvent {
     },
 }
 
+/// [`Emitter::engine`] of a together emitter whose `+0x3E4` stayed null.
+pub const NO_ENGINE: usize = usize::MAX;
+
 #[derive(Debug, Clone)]
 pub struct Emitter {
     /// CParticleEmitter2+4A0 substitutes zero elapsed time while nonzero.
@@ -157,7 +160,7 @@ pub struct Emitter {
     /// Raw polygon records for volume 11, bound through SSFPARTICLE `+0x10`.
     pub mesh: Option<Arc<MeshVolume>>,
     /// Index into [`ParticleWorld::engines`]. A together emitter shares its
-    /// partner's.
+    /// partner's, or holds [`NO_ENGINE`] while its `+0x3E4` is null.
     pub engine: usize,
 
     pub accumulator: f32,
@@ -355,34 +358,44 @@ impl ParticleWorld {
                     entry.node_index
                 )));
             }
-            if !entry.emitter_matrix.iter().flatten().all(|v| v.is_finite())
-                || !entry.engine_matrix.iter().flatten().all(|v| v.is_finite())
-                || !entry.engine_inverse.iter().flatten().all(|v| v.is_finite())
-            {
-                return Err(invalid(format!(
-                    "create tree particle node {} has nonfinite matrices",
-                    entry.node_index
-                )));
-            }
+            // A zero-scale node's inverse is not finite here or on the
+            // console, whose general inverse divides unguarded; Run
+            // recomputes the frame every tick (`set_live_frame`).
         }
-        // The second pass reads the partner's engine directly. Do not invent
-        // recursive attachment for a partner that has no engine of its own.
-        let mut partners = Vec::with_capacity(tree.len());
-        for entry in tree {
-            let partner = if entry.parameters.together {
-                let index = usize::try_from(entry.parameters.partner_node)
-                    .ok()
-                    .and_then(|node| nodes.get(&node).copied())
-                    .filter(|index| !tree[*index].parameters.together)
-                    .ok_or_else(|| invalid(format!(
-                        "create tree attach engine particle node {} has unresolved engine owner {}",
-                        entry.node_index, entry.parameters.partner_node
-                    )))?;
-                Some(index)
-            } else {
-                None
-            };
-            partners.push(partner);
+        // CreateTree's second pass (USA 23E9E8..23F37C) walks the nodes in
+        // order. A together node hands its partner object's +0x3E4 to
+        // AttachEngine (23EC48..23EC7C) with no range or type check, and a
+        // null engine attaches nothing (1FF458). A non-together partner gives
+        // its own engine, a together partner earlier in node order the one it
+        // was given. A later or self partner still holds null, and a partner
+        // that is no emitter has no +0x3E4 this port can read, so those
+        // emitters keep no engine; Run and Emit then return at once (1FED18,
+        // 1F927C).
+        let mut order: Vec<usize> = (0..tree.len()).collect();
+        order.sort_by_key(|index| tree[*index].node_index);
+        let mut owners: Vec<Option<usize>> = tree
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (!entry.parameters.together).then_some(index))
+            .collect();
+        let mut attached = vec![false; tree.len()];
+        for index in order {
+            if !tree[index].parameters.together {
+                continue;
+            }
+            owners[index] = usize::try_from(tree[index].parameters.partner_node)
+                .ok()
+                .and_then(|node| nodes.get(&node).copied())
+                .and_then(|partner| {
+                    if !tree[partner].parameters.together {
+                        Some(partner)
+                    } else if attached[partner] {
+                        owners[partner]
+                    } else {
+                        None
+                    }
+                });
+            attached[index] = true;
         }
         let emitter_start = self.emitters.len();
         let engine_start = self.engines.len();
@@ -405,8 +418,10 @@ impl ParticleWorld {
             }
         }
         for (index, entry) in tree.iter().enumerate() {
-            let owner = partners[index].unwrap_or(index);
-            if partners[index].is_some() {
+            let Some(owner) = owners[index] else {
+                continue;
+            };
+            if owner != index {
                 self.attach(created[index], created[owner])?;
             }
             let emitter = &mut self.emitters[created[index]];
@@ -485,6 +500,7 @@ impl ParticleWorld {
         let engines: std::collections::BTreeSet<_> = removed
             .iter()
             .map(|index| self.emitters[*index].engine)
+            .filter(|engine| *engine != NO_ENGINE)
             .collect();
         if engines.iter().any(|index| *index >= self.engines.len()) {
             return Err(invalid(
@@ -493,6 +509,7 @@ impl ParticleWorld {
         }
         for (index, emitter) in self.emitters.iter().enumerate() {
             if !removed.contains(&index)
+                && emitter.engine != NO_ENGINE
                 && (emitter.engine >= self.engines.len() || engines.contains(&emitter.engine))
             {
                 return Err(invalid(
@@ -542,6 +559,7 @@ impl ParticleWorld {
         let engines: std::collections::BTreeSet<_> = removed
             .iter()
             .map(|index| self.emitters[*index].engine)
+            .filter(|engine| *engine != NO_ENGINE)
             .collect();
         if self
             .emitters
@@ -590,7 +608,11 @@ impl ParticleWorld {
             index += 1;
             keep
         });
-        for emitter in &mut self.emitters {
+        for emitter in self
+            .emitters
+            .iter_mut()
+            .filter(|emitter| emitter.engine != NO_ENGINE)
+        {
             emitter.engine = engine_mapping[emitter.engine]
                 .ok_or_else(|| invalid("retained emitter lost engine".to_owned()))?;
         }
@@ -798,7 +820,11 @@ impl ParticleWorld {
             self.diagnostics.push(Diagnostic::CallbackLifeUnported);
         }
         let index = self.emitters.len();
-        let engine = self.engines.len();
+        let engine = if parameters.together {
+            NO_ENGINE
+        } else {
+            self.engines.len()
+        };
 
         if !parameters.together {
             let capacity = usize::try_from(parameters.pool_size)
@@ -938,7 +964,8 @@ impl ParticleWorld {
         let _ = random.take_counts();
 
         for index in 0..self.emitters.len() {
-            if !self.emitters[index].alive {
+            // CParticleEmitter::Run 1FED14 returns before its clock with no engine.
+            if !self.emitters[index].alive || self.emitters[index].engine == NO_ENGINE {
                 continue;
             }
 

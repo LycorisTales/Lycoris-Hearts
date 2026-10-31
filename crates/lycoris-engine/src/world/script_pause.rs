@@ -136,7 +136,7 @@ impl super::World {
                 .application
                 .installed
                 .then_some(self.application.pending_1ac),
-            background_mode_low6: self.background_mode_low6().map(|mode| mode != 0),
+            background_mode_low6: Some(self.background_mode_low6() != 0),
         }
     }
 }

@@ -46,7 +46,7 @@ fn mode_request(mode: u8) -> crate::commands::request::EngineRequest {
 }
 
 #[test]
-fn authored_field_return_preserves_native_rejection_order_and_unknown_boundary() -> io::Result<()> {
+fn authored_field_return_preserves_native_rejection_order() -> io::Result<()> {
     let mut world = return_owner_world()?;
     world.battle.scene_mode = 3;
     world.map.displayed = None;
@@ -54,17 +54,16 @@ fn authored_field_return_preserves_native_rejection_order_and_unknown_boundary()
     assert_eq!(world.battle.scene_mode, 3);
     assert_eq!(world.field_transition_flags, [(0, false)]);
     assert!(world.accuracy_fault.is_none());
-    // Only after the pending-scene gate succeeds does native read BG+14E8.
+    // With no map change in flight BG+14E8 reads 0 even with no map shown:
+    // CBackGround::Initialize (2764D0..27654C) cleared it.
     world.battle.scene_mode = 0;
     world.execute(&mut super::super::NoAssets, mode_request(1))?;
-    assert!(
-        world
-            .accuracy_fault
-            .as_ref()
-            .is_some_and(|fault| fault.finding == "FL02")
+    assert!(world.accuracy_fault.is_none());
+    assert_eq!(world.battle.scene_mode, 1);
+    assert_eq!(
+        world.field_transition_flags,
+        [(0, false), (0, true), (99, true)]
     );
-    assert_eq!(world.battle.scene_mode, 0);
-    assert_eq!(world.field_transition_flags, [(0, false)]);
 
     let mut world = return_owner_world()?;
     world.application.flags_174 = 0x08;

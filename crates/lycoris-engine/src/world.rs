@@ -17268,11 +17268,11 @@ impl ScriptHost for WorldHost<'_> {
                 if self.world.map.time_transition.is_some() {
                     return Some(1);
                 }
-                return self
-                    .world
-                    .application
-                    .mode_task_busy(self.world.background_mode_low6())
-                    .map(u32::from);
+                return Some(u32::from(
+                    self.world
+                        .application
+                        .mode_task_busy(self.world.background_mode_low6()),
+                ));
             }
             14..=u32::MAX => return Some(0),
             _ => {}

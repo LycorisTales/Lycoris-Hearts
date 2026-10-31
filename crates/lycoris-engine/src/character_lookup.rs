@@ -94,11 +94,11 @@ pub fn find_character(
             "character slot count exceeds196",
         ));
     }
+    // USA 280ED8..280EE8 returns null for character 0 without a report, and
+    // every caller treats that as not found (Command_20 2D4154 goes on to
+    // CreateCharacter, which returns null for 0 at 282DB0).
     if number == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "GetCharacterClass2 rejects zero character",
-        ));
+        return Ok(None);
     }
     let number = if number >= 9900 {
         resolve_common(number as u32)? as i32

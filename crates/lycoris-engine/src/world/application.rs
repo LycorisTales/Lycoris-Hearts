@@ -423,12 +423,8 @@ impl ApplicationTasks {
     /// Selector 13 ORs the mode-transition bits with the installed task's
     /// low-six-bit +0x14E8 state, supplied by that task's actual owner.
     #[must_use]
-    pub fn mode_task_busy(&self, task_mode_low6: Option<u8>) -> Option<bool> {
-        if self.flags_174 & 0x0c != 0 {
-            Some(true)
-        } else {
-            task_mode_low6.map(|mode| mode & 0x3f != 0)
-        }
+    pub fn mode_task_busy(&self, task_mode_low6: u8) -> bool {
+        self.flags_174 & 0x0c != 0 || task_mode_low6 & 0x3f != 0
     }
 
     /// The watcher decrements Radi+0x178 before scanning these records.

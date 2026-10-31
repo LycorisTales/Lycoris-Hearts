@@ -81,8 +81,8 @@ impl WorldClock {
         self.counters.get(index).copied().unwrap_or(0)
     }
 
-    /// `[cfg+0x00]` bit 28 and the counter's own bit 30/31. The caller adds
-    /// the field-task, event-flag and time-transition gates.
+    /// `[cfg+0x00]` bit 28 and the counter's own bit 30/31, the last two of
+    /// GetRadiataTimeEnable's gates (`World::radiata_time_enable`).
     #[must_use]
     pub fn runnable(&self, index: usize) -> bool {
         self.enabled && self.running.get(index).copied().unwrap_or(false)
@@ -93,13 +93,17 @@ impl WorldClock {
         (TICKS_PER_SYNC * sync) as i32
     }
 
+    /// Advance by the clock's own two gates only (`runnable`).
     pub fn advance(&mut self, sync: f32) {
+        self.advance_counters(sync, [self.runnable(0), self.runnable(1)]);
+    }
+
+    /// CRadiScene::Run 2C50F0..2C51D0 advances each counter whose
+    /// GetRadiataTimeEnable answered true.
+    pub fn advance_counters(&mut self, sync: f32, enabled: [bool; 2]) {
         let delta = Self::sync_delta(sync);
-        for index in 0..2 {
-            if !self.runnable(index) {
-                continue;
-            }
-            if let Some(counter) = self.counters.get_mut(index) {
+        for (counter, enabled) in self.counters.iter_mut().zip(enabled) {
+            if enabled {
                 let advanced = (*counter as u32).wrapping_add(delta as u32) % WRAP_TICKS;
                 *counter = advanced as i32;
             }
@@ -608,6 +612,10 @@ pub fn owns(opcode: u8) -> bool {
 
 impl super::World {
     pub fn advance_world_clock(&mut self, sync: f32) {
+        self.advance_world_clock_gated(sync, &crate::flags::EventFlags::from_words([0; 256]));
+    }
+
+    pub fn advance_world_clock_gated(&mut self, sync: f32, flags: &crate::flags::EventFlags) {
         if self.policy.world_clock_start_ticks.is_none() {
             self.note_once(
                 "session.clock.start_unstated",
@@ -618,28 +626,6 @@ impl super::World {
                 None,
             );
         }
-        if self.map.world_clock.runnable(0) || self.map.world_clock.runnable(1) {
-            self.note_once(
-                "session.clock.enable_partially_owned",
-                "World time advances when the global and per-counter enable flags allow it. Time transitions, event flags 0 and 99, and active reactions pause the clock; remaining application pause and status gates are treated as open."
-                    .to_owned(),
-                None,
-            );
-        }
-
-        if self.map.time_transition.is_some() {
-            self.note_once(
-                "session.clock.transition_halts_counters",
-                "A time transition is active, so both world-clock counters remain paused until the transition completes."
-                    .to_owned(),
-                None,
-            );
-            return;
-        }
-        self.map.world_clock.advance(sync);
-    }
-
-    pub fn advance_world_clock_gated(&mut self, sync: f32, flags: &crate::flags::EventFlags) {
         if flags.get(0) || flags.get(99) {
             self.note_once(
                 "session.clock.event_flag_stops_counters",
@@ -647,13 +633,46 @@ impl super::World {
                     .to_owned(),
                 None,
             );
-            return;
         }
+        if self.application.flags_174 & 0x0c != 0 {
+            self.note_once(
+                "session.clock.transition_halts_counters",
+                "A time change is requested (Radi+0x174 bits 2..3), so both world-clock counters remain paused until the transition clears it."
+                    .to_owned(),
+                None,
+            );
+        }
+        let enabled = [
+            self.radiata_time_enable(0, flags),
+            self.radiata_time_enable(1, flags),
+        ];
+        self.map.world_clock.advance_counters(sync, enabled);
+    }
 
-        if self.field_active && self.talk_action_running {
-            return;
-        }
-        self.advance_world_clock(sync);
+    /// CRadiApp::GetRadiataTimeEnable (USA 2775A0), asked for each counter by
+    /// CRadiScene::Run before it advances it (2C50F0..2C5100).
+    #[must_use]
+    pub fn radiata_time_enable(&self, index: usize, flags: &crate::flags::EventFlags) -> bool {
+        let application = self.application.flags_174;
+        let system = self.system_parameters.app_flags_177();
+        // 2775C0: only counters 0 and 1.
+        index < 2
+            // 2775D8..2775F8: Radi+0x174's time-change request (bits 2..3)
+            // and its application request (bit 0).
+            && application & 0x0d == 0
+            // 277610..277670: Radi+0x177's debug pause (bit 7), IsPause
+            // (2A8E90), its pause/storage pair (bits 2..3) and reset bit 1.
+            && system & 0x8e == 0
+            && self.in_game_pause.last_mask == 0
+            // 277680..277704: config event flags 0 and 99.
+            && !flags.get(0)
+            && !flags.get(99)
+            // 277738..27776C: the field task's +0x34 bit 0, which
+            // RunPersonsAct sets while a mode 12/13 reaction runs (38C0A8,
+            // 38C450..38C4A4).
+            && !(self.field_active && self.talk_action_running)
+            // 277710..277734 cfg bit 28, then 277778..2777AC the counter's bit.
+            && self.map.world_clock.runnable(index)
     }
 
     /// Apply one decoded world-clock command.

@@ -163,6 +163,43 @@ fn live_field_reaction_halts_both_counters_until_ownership_ends() {
     assert_eq!(world.map.world_clock.counters, [180, 300]);
 }
 
+/// CRadiApp::GetRadiataTimeEnable (USA 2775A0): Radi+0x174 bits 0 and 2..3,
+/// Radi+0x177 bits 7, 2..3 and 1, and IsPause each stop both counters.
+#[test]
+fn radiata_time_enable_follows_every_native_gate() {
+    use crate::world::system_parameters::SystemParameterState;
+    let (mut world, interpreter) = setup();
+    world.map.world_clock.set_running(0, true);
+    world.map.world_clock.set_running(1, true);
+    for (flags_174, flags_177, paused) in [
+        (0x01, 0x00, 0),
+        (0x04, 0x00, 0),
+        (0x08, 0x00, 0),
+        (0x00, 0x02, 0),
+        (0x00, 0x04, 0),
+        (0x00, 0x08, 0),
+        (0x00, 0x80, 0),
+        (0x00, 0x00, 1),
+    ] {
+        world.map.world_clock.counters = [120, 240];
+        world.application.flags_174 = flags_174;
+        world.system_parameters = SystemParameterState::from_app_flags_177(flags_177);
+        world.in_game_pause.last_mask = paused;
+        world.advance_world_clock_gated(1.0, &interpreter.flags);
+        assert_eq!(
+            world.map.world_clock.counters,
+            [120, 240],
+            "174 {flags_174:#x} 177 {flags_177:#x} pause {paused}"
+        );
+    }
+    // Every other bit of both bytes is no gate.
+    world.application.flags_174 = 0xf2;
+    world.system_parameters = SystemParameterState::from_app_flags_177(0x71);
+    world.in_game_pause.last_mask = 0;
+    world.advance_world_clock_gated(1.0, &interpreter.flags);
+    assert_eq!(world.map.world_clock.counters, [180, 300]);
+}
+
 #[test]
 fn field_observes_2359_only_on_clock_zero_and_clamps_while_event_busy() -> io::Result<()> {
     let (mut world, mut interpreter) = setup();

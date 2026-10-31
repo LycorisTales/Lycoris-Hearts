@@ -133,7 +133,7 @@ impl World {
         } else {
             return None;
         };
-        let background_mode = self.background_mode_low6()?;
+        let background_mode = self.background_mode_low6();
         Some((
             u32::from(step),
             u32::from(substep) * 100 + u32::from(background_mode & 0x3f),

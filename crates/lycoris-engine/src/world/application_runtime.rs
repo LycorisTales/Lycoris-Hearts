@@ -1192,16 +1192,14 @@ impl World {
         }
     }
 
+    /// gpBackGround+0x14E8 low six bits. ResetParameter's CBackGround::Initialize
+    /// (USA 2764D0..27654C) clears the whole byte, so with no map change in
+    /// flight it reads 0 even before any map is attached (title, New Game).
     #[must_use]
-    pub fn background_mode_low6(&self) -> Option<u8> {
-        if self.map.displayed.is_none() && self.map.transition.is_none() {
-            return None;
-        }
-        Some(
-            self.map
-                .transition
-                .map_or(0, |transition| transition.state & 0x3f),
-        )
+    pub fn background_mode_low6(&self) -> u8 {
+        self.map
+            .transition
+            .map_or(0, |transition| transition.state & 0x3f)
     }
 
     pub fn install_title_application_task(&mut self, artifact: TaskArtifact) -> bool {
@@ -1383,13 +1381,6 @@ impl World {
             .request(mode, &mut self.application, background_mode)
         {
             super::game_mode::ModeRequest::Accepted => self.publish_game_mode_flags(true),
-            super::game_mode::ModeRequest::BackgroundUnknown => {
-                self.refuse_accuracy(
-                    "FL02",
-                    "camp mode request has no qualified background task state".to_owned(),
-                );
-                return true;
-            }
             // Pending scene, busy background or application transition.
             _ => self.publish_game_mode_flags(false),
         }
@@ -1436,16 +1427,9 @@ impl World {
         let accepted = if pending {
             false
         } else {
-            let Some(background) = self.background_mode_low6() else {
-                self.refuse_accuracy(
-                    "FL02",
-                    "game mode request has no qualified background task state".to_owned(),
-                );
-                return true;
-            };
             // The clock transition holds Radi+174 bits 2..3 (Command_c5
             // 2DAA10), as for the camp request.
-            background == 0
+            self.background_mode_low6() == 0
                 && self.map.time_transition.is_none()
                 && self.application.flags_174 & 0x0c == 0
         };

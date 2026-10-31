@@ -190,7 +190,7 @@ impl World {
                     p8: 0,
                 },
             });
-            if self.game_mode.request(mode, &mut self.application, Some(0))
+            if self.game_mode.request(mode, &mut self.application, 0)
                 == super::game_mode::ModeRequest::Accepted
             {
                 interpreter.flags.set(0, true);

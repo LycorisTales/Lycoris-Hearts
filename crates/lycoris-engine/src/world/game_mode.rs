@@ -6,7 +6,6 @@ pub enum ModeRequest {
     Busy,
     Invalid,
     BackgroundBusy,
-    BackgroundUnknown,
     AppTransitionBusy,
     UnsupportedMode,
 }
@@ -3144,7 +3143,7 @@ impl GameMode {
         &mut self,
         mode: u8,
         app: &mut ApplicationTasks,
-        background_mode_low6: Option<u8>,
+        background_mode_low6: u8,
     ) -> ModeRequest {
         if self.pending != 0 {
             return ModeRequest::Busy;
@@ -3152,9 +3151,6 @@ impl GameMode {
         if mode == 0 {
             return ModeRequest::Invalid;
         }
-        let Some(background_mode_low6) = background_mode_low6 else {
-            return ModeRequest::BackgroundUnknown;
-        };
         if background_mode_low6 & 0x3f != 0 {
             return ModeRequest::BackgroundBusy;
         }

@@ -6,12 +6,14 @@ use crate::{
 };
 
 #[test]
-fn precreation_preserves_noops_and_refuses_unowned_transitions() -> io::Result<()> {
+fn precreation_without_attached_data_is_a_noop() -> io::Result<()> {
     let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
     world.slot_defaults = (7, 0);
     let CreateOutcome::Created(id) = world.actors.create(7, 0, None, 0)? else {
         unreachable!()
     };
+    // A set whose data never attached: PrecreateAnimationCtrl 28E3D8 returns
+    // -1 before any stop, and Command_2b ignores it (2D2494).
     world.actors.get_mut(id).unwrap().set_animation_slot(3, 1);
     let origin = RequestOrigin {
         tick: 0,
@@ -24,14 +26,7 @@ fn precreation_preserves_noops_and_refuses_unowned_transitions() -> io::Result<(
         if replay != 0 {
             saved.restore(&mut world)?;
         }
-        for (slot, mode, unsupported) in [
-            (3, 0, false),
-            (8, 1, false),
-            (2, 1, false),
-            (3, 1, true),
-            (3, 2, false),
-            (3, 3, true),
-        ] {
+        for (slot, mode) in [(3, 0), (8, 1), (2, 1), (3, 1), (3, 2), (3, 3)] {
             let before = world.seeded_digest("precreate".into());
             let command = DecodedCommand {
                 offset: 12,
@@ -42,18 +37,11 @@ fn precreation_preserves_noops_and_refuses_unowned_transitions() -> io::Result<(
                 keep_going: false,
                 operands: vec![slot],
             };
-            let result =
-                world.actor_semantics_command_with_values(&mut NoAssets, origin, &command, None);
-            if unsupported {
-                let error = result.expect_err("precreated controller ownership is required");
-                assert!(error.to_string().contains("AM05"), "{error}");
-            } else {
-                result?;
-            }
+            world.actor_semantics_command_with_values(&mut NoAssets, origin, &command, None)?;
             assert_eq!(
                 world.seeded_digest("precreate".into()),
                 before,
-                "refusal/no-op must preserve state"
+                "a no-op must preserve state"
             );
         }
     }

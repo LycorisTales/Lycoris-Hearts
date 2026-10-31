@@ -119,7 +119,7 @@ fn camp_saves_hero_only_with_live_field_task_then_restores() {
     // A battle Camp has no live field task: no hero save, same progression.
     let mut app = ApplicationTasks::default();
     let mut battle = GameMode::default();
-    assert_eq!(battle.request(3, &mut app, Some(0)), ModeRequest::Accepted);
+    assert_eq!(battle.request(3, &mut app, 0), ModeRequest::Accepted);
     let battle_input = ModeInputs {
         task_2_ready: 0,
         task_3_ready: 0,
@@ -134,7 +134,7 @@ fn camp_saves_hero_only_with_live_field_task_then_restores() {
     let mut app = ApplicationTasks::default();
     app.flags_176 = 0x20;
     let mut mode = GameMode::default();
-    assert_eq!(mode.request(3, &mut app, Some(0)), ModeRequest::Accepted);
+    assert_eq!(mode.request(3, &mut app, 0), ModeRequest::Accepted);
     assert_eq!(app.flags_176 & 0x20, 0);
     let mut input = ModeInputs {
         task_2_ready: 4,

@@ -390,9 +390,7 @@ impl World {
                     .session_seed
                     .as_ref()
                     .is_some_and(|seed| seed.state.flags.get(99));
-                let low6 = self.background_mode_low6().ok_or_else(|| {
-                    io::Error::other("Step3 state4 has no qualified background mode")
-                })?;
+                let low6 = self.background_mode_low6();
                 if low6 == 0 || !flag99 {
                     // Step3 registers now; the host reads disc29 before the next Run.
                     self.request_battle_preload_application_task();

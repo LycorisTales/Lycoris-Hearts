@@ -69,21 +69,18 @@ impl BattleTransition {
             .or_else(|| self.native_reset_parameter_ready.then_some(1))
     }
 
-    /// The same reset zeroes Radi+0x320..+0x32B. Field Command16 also clears
-    /// the finish halfword; a preview battle request leaves its result unowned.
+    /// Radi+0x31C, read by CheckCondition_15 (USA 2C84C0). It is BSS, and
+    /// CRadiApp::Startup (2B6770) and MainLoop (2B5538) both run
+    /// ResetParameter, which zeroes it (2B4BE0), before any field script on
+    /// every boot route, debug ones included. Title AtFirstProcMain (382F14)
+    /// and field Command16 (2CBDDC) clear it again; only the battle overlay
+    /// writes a result. A preview battle request leaves its result unowned.
     pub fn script_condition_finish_word(&self) -> Option<u16> {
-        if let Some(request) = &self.last_request {
-            return match request.result {
-                BattleTransitionResult::Unavailable => None,
-                BattleTransitionResult::Running => Some(0),
-                BattleTransitionResult::Completed(word) => Some(word),
-            };
+        match self.last_request.as_ref().map(|request| request.result) {
+            Some(BattleTransitionResult::Unavailable) => None,
+            Some(BattleTransitionResult::Completed(word)) => Some(word),
+            Some(BattleTransitionResult::Running) | None => Some(0),
         }
-        self.preparation
-            .configuration
-            .as_ref()
-            .map(|_| 0)
-            .or_else(|| self.native_reset_parameter_ready.then_some(0))
     }
     pub fn retained_bytes(&self) -> usize {
         fn preparation_bytes(value: &BattlePreparation) -> usize {
@@ -325,21 +322,11 @@ impl World {
                 );
                 return true;
             }
-            // ChangeGameMode2C2E64 first rejects an existing Scene+28
-            // request. Only the reached background read needs qualification.
-            let pending = self.battle.scene_mode != 0 || self.game_mode.pending != 0;
-            let accepted = if pending {
-                false
-            } else {
-                let Some(background) = self.background_mode_low6() else {
-                    self.refuse_accuracy(
-                        "FL02",
-                        "battle field return has no qualified background lifecycle".to_owned(),
-                    );
-                    return true;
-                };
-                background == 0 && self.application.flags_174 & 0x0c == 0
-            };
+            // ChangeGameMode2C2E64 first rejects an existing Scene+28 request.
+            let accepted = self.battle.scene_mode == 0
+                && self.game_mode.pending == 0
+                && self.background_mode_low6() == 0
+                && self.application.flags_174 & 0x0c == 0;
             self.field_transition_flags.push((0, accepted));
             let Some(seed) = self.session_seed.as_mut() else {
                 self.refuse_accuracy(
@@ -372,7 +359,7 @@ impl World {
             || self.application.flags_174 & 0x0c != 0
             || self.game_mode.pending != 0
             || self.battle.active()
-            || self.background_mode_low6().is_some_and(|mode| mode != 0)
+            || self.background_mode_low6() != 0
         {
             self.field_transition_flags.push((0, false));
             if let Some(seed) = &mut self.session_seed {

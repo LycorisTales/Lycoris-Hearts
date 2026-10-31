@@ -107,6 +107,8 @@ fn a_category_one_type_four_parent_poses_its_child() -> std::io::Result<()> {
     // its type-8 members take the mesh path.
     assert!(composes_hierarchy_matrix(1, 7));
     assert!(composes_hierarchy_matrix(2, 8));
+    // USA 23C648: a deflector sphere (0/12) takes SetStandardParameter.
+    assert!(composes_hierarchy_matrix(0, 12));
     assert!(!composes_hierarchy_matrix(1, 2));
 
     let root = NodeMatrices {

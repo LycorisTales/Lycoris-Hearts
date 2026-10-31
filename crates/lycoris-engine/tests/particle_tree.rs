@@ -96,6 +96,36 @@ fn allocation_refusal_rolls_back_every_new_pool() -> io::Result<()> {
     Ok(())
 }
 
+/// CreateTree's second pass (USA 23EC48..23EC7C) attaches a together emitter
+/// to its partner's +0x3E4 in node order; a null one leaves it engineless.
+#[test]
+fn together_emitters_take_their_partners_engine_in_node_order() -> io::Result<()> {
+    use lycoris_engine::particles::NO_ENGINE;
+    let mut world = ParticleWorld::new(3, 9);
+    let created = world.add_tree(&[
+        emitter(1, false, -1)?,
+        emitter(2, true, 1)?, // owner
+        emitter(3, true, 2)?, // earlier together partner: its engine
+        emitter(4, true, 5)?, // later together partner: still null
+        emitter(5, true, 9)?, // no emitter at node 9
+        emitter(6, true, 6)?, // itself
+    ])?;
+    let engine = world.emitters[created[0]].engine;
+    assert_eq!(world.emitters[created[1]].engine, engine);
+    assert_eq!(world.emitters[created[2]].engine, engine);
+    for index in &created[3..] {
+        assert_eq!(world.emitters[*index].engine, NO_ENGINE);
+    }
+    assert_eq!(world.engines.len(), 1);
+    // Run returns before the clock (1FED14): an engineless emitter never ages.
+    world.emitters[created[3]].parameters.rate = 120.0;
+    world.tick(1.0 / 60.0);
+    assert_eq!(world.emitters[created[3]].age, 0.0);
+    assert_eq!(world.remove_tree(&created)?, [None; 6]);
+    assert!(world.emitters.is_empty() && world.engines.is_empty());
+    Ok(())
+}
+
 #[test]
 fn tree_retirement_rebases_other_live_owners_without_resetting_rng() -> io::Result<()> {
     let mut world = ParticleWorld::new(3, 9);

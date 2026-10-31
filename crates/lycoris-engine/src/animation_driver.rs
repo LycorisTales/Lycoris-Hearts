@@ -1659,8 +1659,6 @@ pub enum AnimationDiagnostic {
         actor: ActorId,
     },
 
-    PlaySpeedUntraced,
-
     NoMotionSubstituted {
         actor: ActorId,
         was: ClipAddress,
@@ -1742,7 +1740,6 @@ impl AnimationDiagnostic {
             Self::RootYawUntranscribed => "session.animation.root_yaw_untranscribed",
             Self::StageNotDriven(_) => "session.animation.stage_not_driven",
             Self::HeadLookCaptureUnavailable { .. } => "session.animation.head_look_capture",
-            Self::PlaySpeedUntraced => "session.animation.play_speed_untraced",
             Self::NoMotionSubstituted { .. } => "session.animation.no_motion_substituted",
             Self::ClipRefusedAbsent { .. } => "session.animation.clip_refused_absent",
             Self::LoopResetSampleUntaken => "session.animation.loop_reset_sample_untaken",
@@ -1784,10 +1781,9 @@ impl AnimationDiagnostic {
             }
             Self::RootProxyUnidentified { address } => u64::from(address.index),
             Self::HeadLookCaptureUnavailable { actor } => pack(*actor, 0),
-            Self::RootYawUntranscribed
-            | Self::StageNotDriven(_)
-            | Self::PlaySpeedUntraced
-            | Self::LoopResetSampleUntaken => 0,
+            Self::RootYawUntranscribed | Self::StageNotDriven(_) | Self::LoopResetSampleUntaken => {
+                0
+            }
             Self::NoMotionSubstituted { actor, was, .. } => pack(*actor, was.index),
             Self::ClipRefusedAbsent { actor, address } => pack(*actor, address.index),
             Self::SubAnimationRefused { actor, reason } => pack(*actor, *reason as u32),
@@ -1874,8 +1870,6 @@ impl AnimationDiagnostic {
                 "a head-look request stands on actor slot {}, and character capture is not transcribed: no LOOK world position, resolved target point or root yaw exists, so HeadLook::step is not run and the published pose keeps every per-axis position lane (defect D007)",
                 actor.index
             ),
-            Self::PlaySpeedUntraced => "opcode 0x23 keeps a play-speed float register whose default is 1.0 (lui 0x3f80); which operand loads it is not transcribed, so every applied switch runs at the register default"
-                .to_owned(),
             Self::SubAnimationRefused { actor, reason } => format!(
                 "set sub animation refused the second controller on actor slot {}: {reason}",
                 actor.index
@@ -2437,7 +2431,6 @@ impl AnimationDriver {
         if let Some(lasting) = actor.animation.field_lasting.as_mut() {
             lasting.request.play_speed = 0.0;
         }
-        self.note_play_speed();
         true
     }
 
@@ -5380,10 +5373,6 @@ impl AnimationDriver {
             group,
             kinds,
         });
-    }
-
-    pub fn note_play_speed(&mut self) {
-        self.note(AnimationDiagnostic::PlaySpeedUntraced);
     }
 }
 
