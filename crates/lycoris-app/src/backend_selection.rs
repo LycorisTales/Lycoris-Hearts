@@ -6,6 +6,7 @@ pub enum BackendRequest {
     Auto,
     Dx12,
     Vulkan,
+    Metal,
 }
 
 impl BackendRequest {
@@ -14,22 +15,34 @@ impl BackendRequest {
             Self::Auto => "Auto",
             Self::Dx12 => "Dx12",
             Self::Vulkan => "Vulkan",
+            Self::Metal => "Metal",
         }
     }
 
     const fn candidates(self) -> &'static [Backend] {
         match self {
-            Self::Auto => &[Backend::Dx12, Backend::Vulkan],
+            Self::Auto => AUTO,
             Self::Dx12 => &[Backend::Dx12],
             Self::Vulkan => &[Backend::Vulkan],
+            Self::Metal => &[Backend::Metal],
         }
     }
 }
+
+/// Auto's startup order on this platform. An explicit request for a backend
+/// the platform lacks fails like any other unavailable backend.
+#[cfg(windows)]
+const AUTO: &[Backend] = &[Backend::Dx12, Backend::Vulkan];
+#[cfg(target_vendor = "apple")]
+const AUTO: &[Backend] = &[Backend::Metal];
+#[cfg(not(any(windows, target_vendor = "apple")))]
+const AUTO: &[Backend] = &[Backend::Vulkan];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Dx12,
     Vulkan,
+    Metal,
 }
 
 impl Backend {
@@ -37,6 +50,16 @@ impl Backend {
         match self {
             Self::Dx12 => "Dx12",
             Self::Vulkan => "Vulkan",
+            Self::Metal => "Metal",
+        }
+    }
+
+    /// The name in report prose.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Dx12 => "DX12",
+            Self::Vulkan => "Vulkan",
+            Self::Metal => "Metal",
         }
     }
 
@@ -44,6 +67,7 @@ impl Backend {
         match self {
             Self::Dx12 => egui_wgpu::wgpu::Backends::DX12,
             Self::Vulkan => egui_wgpu::wgpu::Backends::VULKAN,
+            Self::Metal => egui_wgpu::wgpu::Backends::METAL,
         }
     }
 
@@ -51,6 +75,7 @@ impl Backend {
         match self {
             Self::Dx12 => egui_wgpu::wgpu::Backend::Dx12,
             Self::Vulkan => egui_wgpu::wgpu::Backend::Vulkan,
+            Self::Metal => egui_wgpu::wgpu::Backend::Metal,
         }
     }
 }
@@ -59,8 +84,9 @@ impl Backend {
 pub struct BackendSelection {
     pub(crate) request: BackendRequest,
     pub selected: Backend,
-    /// The preferred DX12 attempt's error when automatic selection reached
-    /// Vulkan. Explicit requests never populate this field.
+    /// The preferred backend's error when automatic selection reached a later
+    /// candidate (DX12 → Vulkan on Windows). Explicit requests never populate
+    /// this field.
     pub(crate) fallback_error: Option<String>,
 }
 
@@ -68,11 +94,13 @@ impl BackendSelection {
     /// Text retained in existing request/actual report fields. The actual
     /// backend and adapter remain independently queried from wgpu.
     pub fn requested_report(&self) -> String {
+        let preferred = AUTO[0].name();
         match (self.request, self.fallback_error.as_deref()) {
             (BackendRequest::Auto, Some(error)) => format!(
-                "Auto (DX12 preferred; DX12 initialization failed: {error}; Vulkan fallback selected)"
+                "Auto ({preferred} preferred; {preferred} initialization failed: {error}; {} fallback selected)",
+                self.selected.name()
             ),
-            (BackendRequest::Auto, None) => "Auto (DX12 preferred)".to_owned(),
+            (BackendRequest::Auto, None) => format!("Auto ({preferred} preferred)"),
             (request, None) => request.label().to_owned(),
             // Construction only attaches an error to an automatic fallback.
             (request, Some(_)) => request.label().to_owned(),
@@ -82,7 +110,9 @@ impl BackendSelection {
     pub fn summary(&self) -> String {
         match self.fallback_error.as_deref() {
             Some(error) => format!(
-                "Backend selection: requested Auto; DX12 initialization failed ({error}); selected Vulkan before the first frame"
+                "Backend selection: requested Auto; {} initialization failed ({error}); selected {} before the first frame",
+                AUTO[0].name(),
+                self.selected.name()
             ),
             None => format!(
                 "Backend selection: requested {}; selected {} before the first frame",
@@ -127,12 +157,11 @@ where
     for &backend in request.candidates() {
         match attempt(backend) {
             Ok(value) => {
-                let fallback_error =
-                    if request == BackendRequest::Auto && backend == Backend::Vulkan {
-                        failures.first().map(|(_, error)| error.clone())
-                    } else {
-                        None
-                    };
+                let fallback_error = if request == BackendRequest::Auto {
+                    failures.first().map(|(_, error)| error.clone())
+                } else {
+                    None
+                };
                 return Ok((
                     value,
                     BackendSelection {

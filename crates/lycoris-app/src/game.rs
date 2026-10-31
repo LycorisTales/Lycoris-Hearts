@@ -53,7 +53,8 @@ use std::{
 #[derive(Parser)]
 #[command(version, about = "Lycoris Tales — game")]
 struct Args {
-    /// Graphics backend for this launch. Auto tries Direct3D 12, then Vulkan.
+    /// Graphics backend for this launch. Auto tries Direct3D 12, then Vulkan,
+    /// on Windows, and Metal on macOS and iOS.
     #[arg(long, value_enum, default_value = "auto")]
     backend: crate::backend_selection::BackendRequest,
     /// Background map preparation. Defaults to on; use off to disable it.
@@ -3047,6 +3048,7 @@ impl ApplicationHandler for Game {
                     )
                     .map_err(|e| e.to_string())?,
             );
+            window_icon::show(&window, None);
             // The viewer's LYCORIS_DX12_DXC_PATH diagnostic, honoured here too.
             let dynamic_dxc_path =
                 crate::dxc_override::configured_dynamic_dxc_path().map_err(|e| e.to_string())?;
@@ -3074,14 +3076,16 @@ impl ApplicationHandler for Game {
                             .latency_waitable_object =
                             egui_wgpu::wgpu::Dx12UseFrameLatencyWaitableObject::DontWait;
                     }
-                    eprintln!(
-                        "game DX12 frame-latency policy: {:?}",
-                        setup
-                            .instance_descriptor
-                            .backend_options
-                            .dx12
-                            .latency_waitable_object
-                    );
+                    if backend == crate::backend_selection::Backend::Dx12 {
+                        eprintln!(
+                            "game DX12 frame-latency policy: {:?}",
+                            setup
+                                .instance_descriptor
+                                .backend_options
+                                .dx12
+                                .latency_waitable_object
+                        );
+                    }
                     let mut surface_config = WgpuConfiguration {
                         wgpu_setup: setup.into(),
                         ..Default::default()
@@ -3192,6 +3196,7 @@ impl ApplicationHandler for Game {
                 }
                 if let Some(state) = &self.window {
                     state.window.set_visible(true);
+                    self.window_icon.shown(&state.window);
                 }
             }
             Err(error) => {
@@ -4185,21 +4190,39 @@ impl Drop for Game {
         self.stop_motor_output(true);
     }
 }
+/// Print a fatal error, and show it in a dialog when no terminal would.
+fn fail(context: &str, error: impl std::fmt::Display) -> ExitCode {
+    eprintln!("{context}: {error}");
+    lycoris_platform::console::report_fatal(&format!(
+        "Lycoris Tales stopped because of an error:\n\n{error}"
+    ));
+    ExitCode::FAILURE
+}
 pub(crate) fn run() -> ExitCode {
-    let args = Args::parse();
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(error) => {
+            let _ = error.print();
+            if error.use_stderr() {
+                lycoris_platform::console::report_fatal(&format!(
+                    "Lycoris Tales could not start:\n\n{}",
+                    error.render()
+                ));
+            }
+            return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
+        }
+    };
     if let Err(error) = lycoris_session_assets::preparation_service::Config::configure(
         args.map_preload.as_deref(),
         args.map_preload_budget_mib,
     ) {
-        eprintln!("game: {error}");
-        return ExitCode::FAILURE;
+        return fail("game", error);
     }
     crate::playback::set_debug_menu_enabled(args.debug_menu);
     crate::playback::set_defer_live_digests(true);
     let mut game = Game::new(args);
     if game.scripted_cross.is_some_and(|(start, end)| end <= start) {
-        eprintln!("game: --cross-release-tick must exceed --cross-tick");
-        return ExitCode::FAILURE;
+        return fail("game", "--cross-release-tick must exceed --cross-tick");
     }
     for capture in game
         .captures
@@ -4211,17 +4234,18 @@ pub(crate) fn run() -> ExitCode {
             || capture.path.exists()
             || capture.path.with_extension("json").exists()
         {
-            eprintln!(
-                "game capture: ticks must be positive and output files must be new: {}",
-                capture.path.display()
+            return fail(
+                "game capture",
+                format_args!(
+                    "ticks must be positive and output files must be new: {}",
+                    capture.path.display()
+                ),
             );
-            return ExitCode::FAILURE;
         }
         if let Some(parent) = capture.path.parent()
             && let Err(error) = std::fs::create_dir_all(parent)
         {
-            eprintln!("game capture directory: {error}");
-            return ExitCode::FAILURE;
+            return fail("game capture directory", error);
         }
     }
     let result = EventLoop::new().and_then(|events| events.run_app(&mut game));
@@ -4229,25 +4253,24 @@ pub(crate) fn run() -> ExitCode {
     game.finish_playtest_on_exit();
     crate::metrics::cadence_probe::flush();
     if let Err(error) = result {
-        eprintln!("game: {error}");
-        return ExitCode::FAILURE;
+        return fail("game", error);
     }
     if let Some(error) = &game.error {
-        eprintln!("game: {error}");
-        return ExitCode::FAILURE;
+        return fail("game", error);
     }
     if let Some(window) = &game.window
         && !window.surface.pending_capture_ticks().is_empty()
     {
-        eprintln!(
-            "game: requested captures were not completed: {:?}",
-            window.surface.pending_capture_ticks()
+        return fail(
+            "game",
+            format_args!(
+                "requested captures were not completed: {:?}",
+                window.surface.pending_capture_ticks()
+            ),
         );
-        return ExitCode::FAILURE;
     }
     if let Some(error) = &game.error {
-        eprintln!("game: {error}");
-        ExitCode::FAILURE
+        fail("game", error)
     } else {
         ExitCode::SUCCESS
     }

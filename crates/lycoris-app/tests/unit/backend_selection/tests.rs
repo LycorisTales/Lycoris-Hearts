@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(windows)]
 #[test]
 fn automatic_selection_records_dx12_failure_before_vulkan() {
     let mut attempted = Vec::new();
@@ -8,6 +9,7 @@ fn automatic_selection_records_dx12_failure_before_vulkan() {
         match backend {
             Backend::Dx12 => Err("no DX12 adapter"),
             Backend::Vulkan => Ok("vulkan device"),
+            Backend::Metal => Err("Metal is not a Windows backend"),
         }
     });
     let (_, selection) = match result {
@@ -28,9 +30,30 @@ fn automatic_selection_records_dx12_failure_before_vulkan() {
     );
 }
 
+#[cfg(target_vendor = "apple")]
+#[test]
+fn automatic_selection_on_apple_tries_metal_only() {
+    let mut attempted = Vec::new();
+    let result = select(BackendRequest::Auto, |backend| {
+        attempted.push(backend);
+        Ok::<_, &str>(())
+    });
+    let (_, selection) = match result {
+        Ok(success) => success,
+        Err(error) => panic!("automatic selection failed: {error}"),
+    };
+    assert_eq!(attempted, [Backend::Metal]);
+    assert_eq!(selection.fallback_error, None);
+    assert_eq!(selection.requested_report(), "Auto (Metal preferred)");
+}
+
 #[test]
 fn explicit_requests_never_fall_back() {
-    for request in [BackendRequest::Vulkan, BackendRequest::Dx12] {
+    for request in [
+        BackendRequest::Vulkan,
+        BackendRequest::Dx12,
+        BackendRequest::Metal,
+    ] {
         let mut attempted = Vec::new();
         let result = select(request, |backend| {
             attempted.push(backend);

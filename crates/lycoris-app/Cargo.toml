@@ -43,12 +43,14 @@ flate2 = "1.1.10"
 toml_edit = { version = "0.25.15", default-features = false, features = ["parse"] }
 raw-window-handle = "0.6.2"
 lycoris-input-windows = { path = "../lycoris-input-windows" }
+lycoris-platform = { path = "../lycoris-platform" }
 egui = "=0.36.1"
 egui-winit = "=0.36.1"
-# Only the two backends the game selects between (Direct3D 12, Vulkan); the
-# defaults would also build GLES, Metal and the web backends.
+# Only the backends the game selects between: Direct3D 12 and Vulkan on
+# Windows, Metal on macOS and iOS (each builds only on its own platforms). The
+# defaults would also build GLES and the web backends.
 egui-wgpu = { version = "=0.36.1", default-features = false, features = ["winit"] }
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"] }
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "metal", "wgsl"] }
 pollster = "0.4"
 png = "=0.18.1"
 zune-jpeg = "0.5.15"

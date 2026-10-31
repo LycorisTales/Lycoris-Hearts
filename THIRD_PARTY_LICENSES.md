@@ -38,7 +38,7 @@ are not inventoried by Cargo. If such files are
 included in a release, their exact builds and redistribution terms must also
 be recorded. No complete release-bundle audit is claimed here.
 
-- Dependency packages: 210
+- Dependency packages: 203
 - Missing source-license records: 0
 
 ## Package index
@@ -447,32 +447,12 @@ be recorded. No complete release-bundle audit is claimed here.
 - `LICENSE-APACHE` -> [text aaff376532ea30a0](#text-aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf)
 - `LICENSE-MIT` -> [text 29e9fe5074bd27e0](#text-29e9fe5074bd27e0e5d5d110394fbbcd841baee2651a3c4b4560a632702cede4)
 
-### gl_generator 0.14.0
-
-- Declared: Apache-2.0
-- Upstream: https://github.com/brendanzab/gl-rs/
-- `licensing/upstream/gl-generator/LICENSE` -> [text cfc7749b96f63bd3](#text-cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30)
-
 ### glifo 0.2.0
 
 - Declared: Apache-2.0 OR MIT
 - Upstream: https://github.com/linebender/vello
 - `LICENSE-APACHE` -> [text 62c7a1e35f564068](#text-62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a)
 - `LICENSE-MIT` -> [text 3252fc481fda4d2b](#text-3252fc481fda4d2bad9e1ae675065889abd35c8abb500499ac01e70aaffa02b9)
-
-### glow 0.17.0
-
-- Declared: MIT OR Apache-2.0 OR Zlib
-- Upstream: https://github.com/grovesNL/glow
-- `LICENSE-APACHE` -> [text a60eea8175145316](#text-a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2)
-- `LICENSE-MIT` -> [text 23f18e03dc49df91](#text-23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3)
-- `LICENSE-ZLIB` -> [text b3ec01ad0869c5c5](#text-b3ec01ad0869c5c50937bc68780cd0bb44e235ad858dfa54a7a381dced9b115a)
-
-### glutin_wgl_sys 0.6.1
-
-- Declared: Apache-2.0
-- Upstream: https://github.com/rust-windowing/glutin
-- `LICENSE` -> [text a4445427440043e8](#text-a4445427440043e8ce6fadf7a43fb906cb0d7f6c573a560a9f142cf9f9bf8ff4)
 
 ### gpu-allocator 0.28.0
 
@@ -613,44 +593,12 @@ be recorded. No complete release-bundle audit is claimed here.
 - `LICENSE-APACHE` -> [text 62c7a1e35f564068](#text-62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a)
 - `LICENSE-MIT` -> [text 23f18e03dc49df91](#text-23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3)
 
-### khronos-egl 6.0.0
-
-- Declared: MIT/Apache-2.0
-- Upstream: https://github.com/timothee-haudebourg/khronos-egl
-- `LICENSE-APACHE` -> [text a60eea8175145316](#text-a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2)
-- `LICENSE-MIT` -> [text 23f18e03dc49df91](#text-23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3)
-
-### khronos_api 3.1.0
-
-- Declared: Apache-2.0
-- Upstream: https://github.com/brendanzab/gl-rs/
-- `licensing/upstream/khronos-api/ANGLE-LICENSE` -> [text bf4da21bd20bcfb5](#text-bf4da21bd20bcfb5b60b7ecc67fa864a79be049e21d6178076887f178dd6c71a)
-- `licensing/upstream/khronos-api/LICENSE` -> [text cfc7749b96f63bd3](#text-cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30)
-- `api/xml/gl.xml (notice 1)` -> [text a09477db54103cef](#text-a09477db54103cef8f5c3bc9c6b4f64c746cd153c50160278f77c4a2a01bc681)
-- `api/xml/glx.xml (notice 1)` -> [text 2a764db352cd095c](#text-2a764db352cd095c69c69624928c9cbb329b688d81c0b81c8268c3eb806bd8cf)
-- `api/xml/wgl.xml (notice 1)` -> [text 9cdac79785d27e94](#text-9cdac79785d27e94138bcadf27578ffce3ffedea41c9dc9b404bf3cbb2a2be2a)
-- `api_angle/scripts/egl.xml (notice 1)` -> [text 9212f132e266e953](#text-9212f132e266e9530ee53c3b08e407adfdbc958716e4c729809dfeba2dc2d3cf)
-- `api_angle/scripts/egl_angle_ext.xml (notice 1)` -> [text b8c8d843c95d984d](#text-b8c8d843c95d984d861e8195a87136fb70ff2d6c407c0bb6d5d65ab9870e1473)
-- `api_angle/scripts/gl.xml (notice 1)` -> [text a09477db54103cef](#text-a09477db54103cef8f5c3bc9c6b4f64c746cd153c50160278f77c4a2a01bc681)
-- `api_angle/scripts/gl_angle_ext.xml (notice 1)` -> [text 4ce88f0637f09c60](#text-4ce88f0637f09c6028e279d14b309534637a41e157d485f216c03c84c882f78e)
-- `api_angle/scripts/wgl.xml (notice 1)` -> [text 9cdac79785d27e94](#text-9cdac79785d27e94138bcadf27578ffce3ffedea41c9dc9b404bf3cbb2a2be2a)
-- `api_egl/api/egl.xml (notice 1)` -> [text 9212f132e266e953](#text-9212f132e266e9530ee53c3b08e407adfdbc958716e4c729809dfeba2dc2d3cf)
-- `api_webgl/specs/latest/1.0/webgl.idl (header)` -> [text 1456e7661b742c74](#text-1456e7661b742c74b3f9828779b2a271db287a7a2220c53c8ff4a17cb5e3ba66)
-- `api_webgl/specs/latest/2.0/webgl2.idl (header)` -> [text e13035fe79046e41](#text-e13035fe79046e410c77dd7351fe859f8edd963f64ba66f6576276d43738a31b)
-
 ### kurbo 0.13.1
 
 - Declared: Apache-2.0 OR MIT
 - Upstream: https://github.com/linebender/kurbo
 - `LICENSE-APACHE` -> [text cfc7749b96f63bd3](#text-cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30)
 - `LICENSE-MIT` -> [text 23c23145f6eac25c](#text-23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e)
-
-### libc 0.2.189
-
-- Declared: MIT OR Apache-2.0
-- Upstream: https://github.com/rust-lang/libc
-- `LICENSE-APACHE` -> [text 62c7a1e35f564068](#text-62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a)
-- `LICENSE-MIT` -> [text 123a331b5dbf04c3](#text-123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e)
 
 ### libloading 0.8.9
 
@@ -819,13 +767,6 @@ be recorded. No complete release-bundle audit is claimed here.
 - Upstream: https://github.com/taiki-e/pin-project-lite
 - `LICENSE-APACHE` -> [text 0d542e0c8804e39a](#text-0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594)
 - `LICENSE-MIT` -> [text 23f18e03dc49df91](#text-23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3)
-
-### pkg-config 0.3.34
-
-- Declared: MIT OR Apache-2.0
-- Upstream: https://github.com/rust-lang/pkg-config-rs
-- `LICENSE-APACHE` -> [text a60eea8175145316](#text-a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2)
-- `LICENSE-MIT` -> [text 378f5840b258e277](#text-378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397)
 
 ### png 0.18.1
 
@@ -1068,14 +1009,6 @@ be recorded. No complete release-bundle audit is claimed here.
 - Upstream: https://github.com/mystor/synstructure
 - `LICENSE` -> [text 219920e865eee70b](#text-219920e865eee70b7dcfc948a86b099e7f4fe2de01bcca2ca9a20c0a033f2b59)
 
-### termcolor 1.4.1
-
-- Declared: Unlicense OR MIT
-- Upstream: https://github.com/BurntSushi/termcolor
-- `COPYING` -> [text 01c266bced4a434d](#text-01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f)
-- `LICENSE-MIT` -> [text 0f96a83840e146e4](#text-0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f)
-- `UNLICENSE` -> [text 7e12e5df4bae12cb](#text-7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c)
-
 ### thiserror 2.0.20
 
 - Declared: MIT OR Apache-2.0
@@ -1102,6 +1035,27 @@ be recorded. No complete release-bundle audit is claimed here.
 - Declared: Unicode-3.0
 - Upstream: https://github.com/unicode-org/icu4x
 - `LICENSE` -> [text f367c1b8e1aa2624](#text-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2)
+
+### toml_datetime 1.1.1+spec-1.1.0
+
+- Declared: MIT OR Apache-2.0
+- Upstream: https://github.com/toml-rs/toml
+- `LICENSE-APACHE` -> [text b40930bbcf80744c](#text-b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1)
+- `LICENSE-MIT` -> [text 6efb0476a1cc0850](#text-6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6)
+
+### toml_edit 0.25.15+spec-1.1.0
+
+- Declared: MIT OR Apache-2.0
+- Upstream: https://github.com/toml-rs/toml
+- `LICENSE-APACHE` -> [text b40930bbcf80744c](#text-b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1)
+- `LICENSE-MIT` -> [text 6efb0476a1cc0850](#text-6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6)
+
+### toml_parser 1.1.3+spec-1.1.0
+
+- Declared: MIT OR Apache-2.0
+- Upstream: https://github.com/toml-rs/toml
+- `LICENSE-APACHE` -> [text b40930bbcf80744c](#text-b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1)
+- `LICENSE-MIT` -> [text 6efb0476a1cc0850](#text-6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6)
 
 ### tracing 0.1.44
 
@@ -1274,14 +1228,6 @@ be recorded. No complete release-bundle audit is claimed here.
 - `LICENSE.APACHE` -> [text a6cba85bc92e0cff](#text-a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9)
 - `LICENSE.MIT` -> [text dc0d97139e820581](#text-dc0d97139e8205818c703741c7be7cb3b96888bd5917b8d6fc6133731e403c21)
 
-### winapi-util 0.1.11
-
-- Declared: Unlicense OR MIT
-- Upstream: https://github.com/BurntSushi/winapi-util
-- `COPYING` -> [text 01c266bced4a434d](#text-01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f)
-- `LICENSE-MIT` -> [text cb3c929a05e6cbc9](#text-cb3c929a05e6cbc9de9ab06a4c57eeb60ca8c724bef6c138c87d3a577e27aa14)
-- `UNLICENSE` -> [text 7e12e5df4bae12cb](#text-7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c)
-
 ### windows 0.62.2
 
 - Declared: MIT OR Apache-2.0
@@ -1366,13 +1312,6 @@ be recorded. No complete release-bundle audit is claimed here.
 - `license-apache-2.0` -> [text c16f8dcf1a368b83](#text-c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b)
 - `license-mit` -> [text c2cfccb812fe4821](#text-c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383)
 
-### windows-sys 0.61.2
-
-- Declared: MIT OR Apache-2.0
-- Upstream: https://github.com/microsoft/windows-rs
-- `license-apache-2.0` -> [text c16f8dcf1a368b83](#text-c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b)
-- `license-mit` -> [text c2cfccb812fe4821](#text-c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383)
-
 ### windows-targets 0.52.6
 
 - Declared: MIT OR Apache-2.0
@@ -1414,17 +1353,17 @@ be recorded. No complete release-bundle audit is claimed here.
 - Upstream: https://github.com/rust-windowing/winit
 - `LICENSE` -> [text a8ad31b1c3f40dca](#text-a8ad31b1c3f40dca5a84119351b8fa8ddc868edd77fad8a8ebf6d8f2d16fa4ae)
 
+### winnow 1.0.4
+
+- Declared: MIT
+- Upstream: https://github.com/winnow-rs/winnow
+- `LICENSE-MIT` -> [text cb5aedb296c5246d](#text-cb5aedb296c5246d1f22e9099f925a65146f9f0d6b4eebba97fd27a6cdbbab2d)
+
 ### writeable 0.6.4
 
 - Declared: Unicode-3.0
 - Upstream: https://github.com/unicode-org/icu4x
 - `LICENSE` -> [text f367c1b8e1aa2624](#text-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2)
-
-### xml-rs 0.8.29
-
-- Declared: MIT
-- Upstream: https://github.com/kornelski/xml-rs
-- `LICENSE` -> [text 0dc18d924dc0a5f4](#text-0dc18d924dc0a5f41172a393012843a5eaaef338e795b3645da9cc3b6068220b)
 
 ### yoke 0.8.3
 
@@ -2172,32 +2111,6 @@ DEALINGS IN THE SOFTWARE.
    END OF TERMS AND CONDITIONS
 ```
 
-### text 0dc18d924dc0a5f41172a393012843a5eaaef338e795b3645da9cc3b6068220b
-
-```text
-The MIT License (MIT)
-
-Copyright (c) 2014 Vladimir Matveev
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
 ### text 0e8a410375e1ee5c75c6198b08b534fec6e5edef766cf971bab4a404542636ab
 
 ```text
@@ -2316,69 +2229,6 @@ MIT OR Apache-2.0 licensing; the project license does not replace it.
 
 These changes affect files under src/dx12 and related graphics diagnostics.
 This notice accompanies the modified source and generated third-party notices.
-```
-
-### text 123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e
-
-```text
-Copyright (c) The Rust Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
-
-### text 1456e7661b742c74b3f9828779b2a271db287a7a2220c53c8ff4a17cb5e3ba66
-
-```text
-AUTOGENERATED FILE -- DO NOT EDIT -- SEE Makefile
-
-WebGL IDL definitions scraped from the Khronos specification:
-https://www.khronos.org/registry/webgl/specs/latest/
-Copyright (c) 2018 The Khronos Group Inc.
-
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and/or associated documentation files (the
-"Materials"), to deal in the Materials without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Materials, and to
-permit persons to whom the Materials are furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Materials.
-
-THE MATERIALS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-MATERIALS OR THE USE OR OTHER DEALINGS IN THE MATERIALS.
-Ideally the typedef below would use 'unsigned byte', but that doesn't currently exist in Web IDL.
-The power preference settings are documented in the WebGLContextAttributes
-section of the specification.
-EventInit is defined in the DOM4 specification.
 ```
 
 ### text 1520f0253bb05bbfc841b827fe6440172f0513b4a890f720c9de1665a07c21e8
@@ -3011,32 +2861,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-```
-
-### text 2a764db352cd095c69c69624928c9cbb329b688d81c0b81c8268c3eb806bd8cf
-
-```text
-Copyright (c) 2013-2018 The Khronos Group Inc.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-
-------------------------------------------------------------------------
-
-This file, glx.xml, is the GLX API Registry. The canonical version of the
-registry, together with documentation, schema, and Python generator scripts
-used to generate C header files for GLX, can always be found in the Khronos
-Registry at
-        https://github.com/KhronosGroup/OpenGL-Registry
 ```
 
 ### text 2f0015108d68627bd788d313f529c21ff4da2c2c42a5e1f3883acc83480f9002
@@ -3716,17 +3540,6 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-```
-
-### text 4ce88f0637f09c6028e279d14b309534637a41e157d485f216c03c84c882f78e
-
-```text
-Copyright 2018 The ANGLE Project Authors. All rights reserved.
-    Use of this source code is governed by a BSD-style license that can be
-    found in the LICENSE file.
-
-    gl_angle_ext.xml
-        Includes data used to auto-generate ANGLE classes.
 ```
 
 ### text 4da95ec4ecb65b738d470b7d762894ad9c97da93e6cbfb18b570fc2c96f4b871
@@ -6135,31 +5948,6 @@ DEALINGS IN THE SOFTWARE.
    limitations under the License.
 ```
 
-### text 9212f132e266e9530ee53c3b08e407adfdbc958716e4c729809dfeba2dc2d3cf
-
-```text
-Copyright (c) 2013-2017 The Khronos Group Inc.
-
-    Permission is hereby granted, free of charge, to any person obtaining a
-    copy of this software and/or associated documentation files (the
-    "Materials"), to deal in the Materials without restriction, including
-    without limitation the rights to use, copy, modify, merge, publish,
-    distribute, sublicense, and/or sell copies of the Materials, and to
-    permit persons to whom the Materials are furnished to do so, subject to
-    the following conditions:
-
-    The above copyright notice and this permission notice shall be included
-    in all copies or substantial portions of the Materials.
-
-    THE MATERIALS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-    EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-    MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-    IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-    CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-    TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-    MATERIALS OR THE USE OR OTHER DEALINGS IN THE MATERIALS.
-```
-
 ### text 95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c
 
 ```text
@@ -6214,34 +6002,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-```
-
-### text 9cdac79785d27e94138bcadf27578ffce3ffedea41c9dc9b404bf3cbb2a2be2a
-
-```text
-Copyright (c) 2013-2018 The Khronos Group Inc.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-
-------------------------------------------------------------------------
-
-This file, wgl.xml, is the WGL API Registry. The older ".spec" file
-format has been retired and will no longer be updated with new
-extensions and API versions. The canonical version of the registry,
-together with documentation, schema, and Python generator scripts used
-to generate C header files for WGL, can always be found in the Khronos
-Registry at
-        https://github.com/KhronosGroup/OpenGL-Registry
 ```
 
 ### text 9d0c385e6839429d1c0739b110abf9d5c91f4d42c7cb6351350fb18be74a7461
@@ -6340,238 +6100,6 @@ Copyright © 2017-2018 Arm Limited
 and labelled as such in comments in the individual source files. All
 have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
-```
-
-### text a09477db54103cef8f5c3bc9c6b4f64c746cd153c50160278f77c4a2a01bc681
-
-```text
-Copyright (c) 2013-2018 The Khronos Group Inc.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-
-------------------------------------------------------------------------
-
-This file, gl.xml, is the OpenGL and OpenGL API Registry. The canonical
-version of the registry, together with documentation, schema, and Python
-generator scripts used to generate C header files for OpenGL and OpenGL ES,
-can always be found in the Khronos Registry at
-        https://github.com/KhronosGroup/OpenGL-Registry
-```
-
-### text a4445427440043e8ce6fadf7a43fb906cb0d7f6c573a560a9f142cf9f9bf8ff4
-
-```text
-Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
-
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-   1. Definitions.
-
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
-
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
-
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
-
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
-
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
-
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
-
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
-
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
-
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
-
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
-
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
-
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
-
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
-
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
-
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
-
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
-
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
-
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
-
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
-
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
-
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
-
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
-
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
-
-   END OF TERMS AND CONDITIONS
-
-   APPENDIX: How to apply the Apache License to your work.
-
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "{}"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
-
-   Copyright 2022 Kirill Chibisov
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       http://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
 ```
 
 ### text a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
@@ -7711,26 +7239,6 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### text b3ec01ad0869c5c50937bc68780cd0bb44e235ad858dfa54a7a381dced9b115a
-
-```text
-This software is provided 'as-is', without any express or implied
-warranty.  In no event will the authors be held liable for any damages
-arising from the use of this software.
-
-Permission is granted to anyone to use this software for any purpose,
-including commercial applications, and to alter it and redistribute it
-freely, subject to the following restrictions:
-
-1. The origin of this software must not be misrepresented; you must not
-   claim that you wrote the original software. If you use this software
-   in a product, an acknowledgment in the product documentation would be
-   appreciated but is not required.
-2. Altered source versions must be plainly marked as such, and must not be
-   misrepresented as being the original software.
-3. This notice may not be removed or altered from any source distribution.
-```
-
 ### text b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1
 
 ```text
@@ -8184,17 +7692,6 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### text b8c8d843c95d984d861e8195a87136fb70ff2d6c407c0bb6d5d65ab9870e1473
-
-```text
-Copyright 2018 The ANGLE Project Authors. All rights reserved.
-    Use of this source code is governed by a BSD-style license that can be
-    found in the LICENSE file.
-
-    egl_angle_ext.xml
-        Includes data used to auto-generate ANGLE classes.
-```
-
 ### text b9d2c1d909aa149996fd4c91dcb92b2362a04431640c1d200959da94caf8cde1
 
 ```text
@@ -8269,43 +7766,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-```
-
-### text bf4da21bd20bcfb5b60b7ecc67fa864a79be049e21d6178076887f178dd6c71a
-
-```text
-// Copyright 2018 The ANGLE Project Authors.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions
-// are met:
-//
-//     Redistributions of source code must retain the above copyright
-//     notice, this list of conditions and the following disclaimer.
-//
-//     Redistributions in binary form must reproduce the above
-//     copyright notice, this list of conditions and the following
-//     disclaimer in the documentation and/or other materials provided
-//     with the distribution.
-//
-//     Neither the name of TransGaming Inc., Google Inc., 3DLabs Inc.
-//     Ltd., nor the names of their contributors may be used to endorse
-//     or promote products derived from this software without specific
-//     prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
-// FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
-// COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
-// INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
-// BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
-// LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
-// ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ### text c138726a726ac37bae09d0f8a48e74e8e3aa8a8952fcd10fae0fb224cc1c05f1
@@ -9058,30 +8518,27 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### text cb3c929a05e6cbc9de9ab06a4c57eeb60ca8c724bef6c138c87d3a577e27aa14
+### text cb5aedb296c5246d1f22e9099f925a65146f9f0d6b4eebba97fd27a6cdbbab2d
 
 ```text
-The MIT License (MIT)
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
 
-Copyright (c) 2017 Andrew Gallant
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ### text cc02a53316678ca2575cc69d12daa7b1833935d4b7742c31fbab7bd74a481077
@@ -9625,35 +9082,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-```
-
-### text e13035fe79046e410c77dd7351fe859f8edd963f64ba66f6576276d43738a31b
-
-```text
-AUTOGENERATED FILE -- DO NOT EDIT -- SEE Makefile
-
-WebGL IDL definitions scraped from the Khronos specification:
-https://www.khronos.org/registry/webgl/specs/latest/
-Copyright (c) 2018 The Khronos Group Inc.
-
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and/or associated documentation files (the
-"Materials"), to deal in the Materials without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Materials, and to
-permit persons to whom the Materials are furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Materials.
-
-THE MATERIALS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-MATERIALS OR THE USE OR OTHER DEALINGS IN THE MATERIALS.
 ```
 
 ### text e3ba223bb1423f0aad8c3dfce0fe3148db48926d41e6fbc3afbbf5ff9e1c89cb

@@ -277,8 +277,13 @@ impl Capabilities {
     }
     fn modes(&self) -> Result<u8, String> {
         use wgpu::{DownlevelFlags as D, TextureFormatFeatureFlags as F, TextureUsages as U};
-        if !matches!(self.backend, wgpu::Backend::Dx12 | wgpu::Backend::Vulkan) {
-            return Err("ordered Alpha implementation supports DX12 and Vulkan".into());
+        // Metal is admitted on the same terms: the capability, limit and
+        // mask self-test checks below decide, not the backend's name.
+        if !matches!(
+            self.backend,
+            wgpu::Backend::Dx12 | wgpu::Backend::Vulkan | wgpu::Backend::Metal
+        ) {
+            return Err("ordered Alpha implementation supports DX12, Vulkan and Metal".into());
         }
         let required = D::COMPUTE_SHADERS | D::FRAGMENT_STORAGE | D::FRAGMENT_WRITABLE_STORAGE;
         if !self.flags.contains(required) {

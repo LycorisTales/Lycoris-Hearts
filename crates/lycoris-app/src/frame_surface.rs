@@ -146,6 +146,12 @@ impl FrameSurface {
         let render = RenderState::create(&config, &instance, Some(&surface), options)
             .await
             .map_err(|error| format!("window.surface.device: {error}"))?;
+        // The DX12 compiler setting means nothing to another backend.
+        let compiler_policy = if render.adapter.get_info().backend == wgpu::Backend::Dx12 {
+            compiler_policy
+        } else {
+            "n/a".to_owned()
+        };
         let diagnostics = gpu_diagnostics::GpuDiagnostics::new(&render.adapter.get_info());
         diagnostics.install(&render.device);
         crate::scene_pass::ordered_alpha_admission::install(&render, compiler_policy);

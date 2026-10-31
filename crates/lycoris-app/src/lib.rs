@@ -139,6 +139,16 @@ pub mod game_assets;
 pub mod game_settings;
 
 /// Run the standalone gameplay host.
+///
+/// Output goes to the terminal the game was started from, or to a log file
+/// when there is none (an Explorer double-click). A panic that escapes the
+/// game ends it with a dialog naming that log; worker threads catch their own.
 pub fn run_game() -> ExitCode {
-    game::run()
+    lycoris_platform::console::init(concat!("Lycoris Tales ", env!("CARGO_PKG_VERSION")));
+    std::panic::catch_unwind(game::run).unwrap_or_else(|_| {
+        lycoris_platform::console::report_fatal(
+            "Lycoris Tales stopped because of an internal error.",
+        );
+        ExitCode::from(101)
+    })
 }

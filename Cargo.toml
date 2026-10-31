@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/lycoris-core", "crates/lycoris-formats", "crates/lycoris-movie", "crates/lycoris-mpeg2", "crates/lycoris-assets", "crates/lycoris-engine", "crates/lycoris-session-assets", "crates/lycoris-audio", "crates/lycoris-render", "crates/lycoris-app", "crates/lycoris-input-windows"]
+members = ["crates/lycoris-core", "crates/lycoris-formats", "crates/lycoris-movie", "crates/lycoris-mpeg2", "crates/lycoris-assets", "crates/lycoris-engine", "crates/lycoris-session-assets", "crates/lycoris-audio", "crates/lycoris-render", "crates/lycoris-app", "crates/lycoris-input-windows", "crates/lycoris-platform"]
 resolver = "3"
 
 [workspace.package]

@@ -541,11 +541,11 @@ impl Gpu {
         if !matches!(samples, 1 | 2 | 4 | 8)
             || !matches!(
                 device.adapter_info().backend,
-                wgpu::Backend::Dx12 | wgpu::Backend::Vulkan
+                wgpu::Backend::Dx12 | wgpu::Backend::Vulkan | wgpu::Backend::Metal
             )
         {
             return Err(error(
-                "ordered Alpha prototype requires a qualified DX12/Vulkan 1x/2x/4x/8x device",
+                "ordered Alpha prototype requires a qualified DX12/Vulkan/Metal 1x/2x/4x/8x device",
             ));
         }
         let limits = device.limits();
