@@ -443,7 +443,7 @@ impl SpeakerRoom {
         ];
         let live = [
             Some(LivePlacement {
-                root: crate::model_view::ModelTransform {
+                root: crate::inspection_camera::ModelTransform {
                     position: [0.0; 3],
                     rotation: [0.0; 3],
                 }
@@ -455,7 +455,7 @@ impl SpeakerRoom {
                 shadow_colour_rate: [1.0; 4],
             }),
             Some(LivePlacement {
-                root: crate::model_view::ModelTransform {
+                root: crate::inspection_camera::ModelTransform {
                     position: [0.0; 3],
                     rotation: [0.0; 3],
                 }

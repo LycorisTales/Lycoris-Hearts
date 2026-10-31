@@ -403,7 +403,7 @@ impl Preset {
     /// Whether this build offers the profile at all.
     #[must_use]
     pub fn shown(self) -> bool {
-        !matches!(self, Self::Debug) || crate::shell::DEBUG_UI
+        !matches!(self, Self::Debug) || crate::DEBUG_UI
     }
 }
 
@@ -589,7 +589,7 @@ pub fn stat_rows(profile: &GameProfile, character: u32) -> Vec<StatRow> {
 
 #[must_use]
 pub fn provenance(field: &PersonalField) -> String {
-    if crate::shell::DEBUG_UI {
+    if crate::DEBUG_UI {
         format!(
             " [{} · CPersonalData+{:#04x} · {}]",
             field.key, field.offset, field.evidence

@@ -55,3 +55,27 @@ pub fn matrices(
 #[cfg(test)]
 #[path = "../tests/unit/inspection_camera/tests.rs"]
 mod tests;
+
+/// A model's placement for inspection: a position and `(pitch, yaw, roll)`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ModelTransform {
+    pub position: [f32; 3],
+    /// Degrees, in the engine's own `(pitch, yaw, roll)` order.
+    pub rotation: [f32; 3],
+}
+impl ModelTransform {
+    pub fn root(self) -> std::io::Result<lycoris_assets::transform::NodeMatrices> {
+        lycoris_render::published::placement_matrix(lycoris_engine::placement::Placement {
+            position: lycoris_engine::placement::Vector3::new(
+                self.position[0],
+                self.position[1],
+                self.position[2],
+            ),
+            posture: lycoris_engine::placement::Posture {
+                pitch: self.rotation[0].to_radians(),
+                yaw: self.rotation[1].to_radians(),
+                roll: self.rotation[2].to_radians(),
+            },
+        })
+    }
+}

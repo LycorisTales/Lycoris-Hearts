@@ -443,8 +443,12 @@ fn movie_cycle_failure(smoke: bool, completion: &Result<bool, String>) -> Option
 }
 // Input wakes can arrive far faster than 60 Hz. They mark the UI dirty but do
 // not admit additional GPU submissions, including OS-generated RedrawRequested.
-fn redraw_due(admission: crate::RedrawAdmission, now: Instant, deadline: Instant) -> bool {
-    admission != crate::RedrawAdmission::Wait && now >= deadline
+fn redraw_due(
+    admission: crate::frame_pacing::RedrawAdmission,
+    now: Instant,
+    deadline: Instant,
+) -> bool {
+    admission != crate::frame_pacing::RedrawAdmission::Wait && now >= deadline
 }
 fn next_redraw_deadline(previous: Instant, now: Instant) -> Instant {
     let period = Duration::from_nanos(16_666_667);
@@ -599,7 +603,7 @@ struct Game {
     suppress_resume: bool,
     blocked_held: u16,
     persist_boot_source: bool,
-    present_pacer: crate::AudioPresentPacer,
+    present_pacer: crate::frame_pacing::AudioPresentPacer,
     ui_redraw_pending: bool,
     /// Windows runs its own message loop while the window is dragged or
     /// resized, so `about_to_wait` stops. Set by Moved/Resized and cleared by
@@ -896,7 +900,7 @@ impl Game {
             editor_keyboard: menu_input::KeyboardNavigation::default(),
             editor_held: 0,
             persist_boot_source: args.smoke_frames.is_none() && args.smoke_cycles.is_none(),
-            present_pacer: crate::AudioPresentPacer::default(),
+            present_pacer: crate::frame_pacing::AudioPresentPacer::default(),
             ui_redraw_pending: true,
             window_interacting: false,
             next_ui_paint: Instant::now(),
@@ -2258,22 +2262,22 @@ impl Game {
                     .is_some_and(|status| !status.picture_paint_pending())
             })
     }
-    fn redraw_admission(&self) -> crate::RedrawAdmission {
+    fn redraw_admission(&self) -> crate::frame_pacing::RedrawAdmission {
         if self.title_load_menu.is_some() {
-            return crate::RedrawAdmission::Ui;
+            return crate::frame_pacing::RedrawAdmission::Ui;
         }
         if self.movie_owns_picture() && self.present_pacer.enabled {
             if self.ui_redraw_pending || self.settings_session.is_some() || self.fade.is_some() {
-                return crate::RedrawAdmission::Ui;
+                return crate::frame_pacing::RedrawAdmission::Ui;
             }
             return if self
                 .movies
                 .picture_stamp()
                 .is_some_and(|stamp| Some(stamp) != self.last_movie_picture)
             {
-                crate::RedrawAdmission::Picture
+                crate::frame_pacing::RedrawAdmission::Picture
             } else {
-                crate::RedrawAdmission::Wait
+                crate::frame_pacing::RedrawAdmission::Wait
             };
         }
         let title_visible = self.runtime.is_some()
@@ -2285,7 +2289,12 @@ impl Game {
             .runtime
             .as_ref()
             .and_then(|runtime| runtime.presentation_status())
-            .map(|status| (status.epoch, crate::PacingPhase::from(status.phase)));
+            .map(|status| {
+                (
+                    status.epoch,
+                    crate::frame_pacing::PacingPhase::from(status.phase),
+                )
+            });
         let ready = self.runtime.as_ref().and_then(|runtime| {
             if self.presenter.has_staged_picture() {
                 self.presenter.staged_due_tick(runtime.slot())
@@ -2299,9 +2308,9 @@ impl Game {
         // acknowledgement can arrive before picture preparation completes.
         if ready.is_some_and(|(epoch, tick)| self.settings_refresh_picture == Some((epoch, tick.0)))
         {
-            return crate::RedrawAdmission::Ui;
+            return crate::frame_pacing::RedrawAdmission::Ui;
         }
-        crate::paced_redraw_admission(
+        crate::frame_pacing::paced_redraw_admission(
             self.present_pacer.enabled,
             self.ui_redraw_pending || self.settings_session.is_some() || self.fade.is_some(),
             title_visible,
@@ -2393,7 +2402,7 @@ impl Game {
                 let _ =
                     runtime.fail_native_picture(self.presenter.epoch(), tick, message.to_owned());
             }
-            if admission == crate::RedrawAdmission::Picture && !ready {
+            if admission == crate::frame_pacing::RedrawAdmission::Picture && !ready {
                 return Ok(());
             }
         } else if movie_owns_picture
@@ -3018,9 +3027,10 @@ impl ApplicationHandler for Game {
                 load_startup_splash()?,
                 egui::TextureOptions::LINEAR,
             ));
-            let requested_present_mode = crate::requested_present_mode()?;
-            let picture_samples = crate::picture_msaa_samples(self.playback_settings.anti_aliasing);
-            let msaa_samples = crate::window_msaa_samples(picture_samples);
+            let requested_present_mode = crate::frame_pacing::requested_present_mode()?;
+            let picture_samples =
+                crate::frame_pacing::picture_msaa_samples(self.playback_settings.anti_aliasing);
+            let msaa_samples = crate::frame_pacing::window_msaa_samples(picture_samples);
             // PS2 (Native) starts fresh sessions on the console draw target;
             // restored states keep the visual mode their media names.
             crate::playback::VisualRestoreMode::set_fresh_native(
@@ -3039,7 +3049,7 @@ impl ApplicationHandler for Game {
             );
             // The viewer's LYCORIS_DX12_DXC_PATH diagnostic, honoured here too.
             let dynamic_dxc_path =
-                crate::configured_dynamic_dxc_path().map_err(|e| e.to_string())?;
+                crate::dxc_override::configured_dynamic_dxc_path().map_err(|e| e.to_string())?;
             if let Some(path) = &dynamic_dxc_path {
                 eprintln!("game DX12 shader compiler: dynamic DXC from {path}");
             }
@@ -3048,7 +3058,7 @@ impl ApplicationHandler for Game {
                     let mut setup =
                         WgpuSetupCreateNew::from_display_handle(events.owned_display_handle());
                     setup.instance_descriptor.backends = backend.wgpu_backends();
-                    crate::apply_dynamic_dxc_override(
+                    crate::dxc_override::apply_dynamic_dxc_override(
                         &mut setup.instance_descriptor,
                         dynamic_dxc_path.as_deref(),
                     );
@@ -3198,7 +3208,7 @@ impl ApplicationHandler for Game {
             return;
         }
         let response = state.input.on_window_event(&state.window, &event);
-        if crate::request_redraw_from_event(response.repaint, &event) {
+        if crate::frame_pacing::request_redraw_from_event(response.repaint, &event) {
             self.ui_redraw_pending = true;
         }
         match event {
@@ -3370,7 +3380,7 @@ impl Game {
                 state.window.request_redraw();
             }
             events.set_control_flow(ControlFlow::WaitUntil(
-                Instant::now() + crate::AudioPresentPacer::POLL_INTERVAL,
+                Instant::now() + crate::frame_pacing::AudioPresentPacer::POLL_INTERVAL,
             ));
             return;
         }
@@ -4166,7 +4176,7 @@ impl Game {
             state.window.request_redraw();
         }
         events.set_control_flow(ControlFlow::WaitUntil(
-            now + crate::AudioPresentPacer::POLL_INTERVAL,
+            now + crate::frame_pacing::AudioPresentPacer::POLL_INTERVAL,
         ));
     }
 }

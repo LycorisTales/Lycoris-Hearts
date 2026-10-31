@@ -1,0 +1,353 @@
+//! Window pacing shared by the game and the viewer: when a redraw may acquire
+//! a surface image, the present mode and MSAA requests, and the audio-clock
+//! present pacer.
+
+use crate::{config, metrics, simulation_worker};
+use egui_wgpu::wgpu;
+use egui_winit::winit::event::WindowEvent;
+use std::time::{Duration, Instant};
+
+pub(crate) fn requested_present_mode() -> Result<Option<wgpu::PresentMode>, String> {
+    let Some(value) = std::env::var_os("LYCORIS_PRESENT_MODE") else {
+        return Ok(None);
+    };
+    let value = value
+        .to_str()
+        .ok_or("LYCORIS_PRESENT_MODE is not valid Unicode")?
+        .to_ascii_lowercase();
+    match value.as_str() {
+        "fifo" => Ok(Some(wgpu::PresentMode::Fifo)),
+        "mailbox" => Ok(Some(wgpu::PresentMode::Mailbox)),
+        "fifo-relaxed" => Ok(Some(wgpu::PresentMode::FifoRelaxed)),
+        _ => Err(format!(
+            "LYCORIS_PRESENT_MODE={value:?} is invalid; use fifo, mailbox, or fifo-relaxed"
+        )),
+    }
+}
+
+/// The live picture's requested MSAA sample count: the persisted
+/// Anti-Aliasing setting, unless `LYCORIS_MSAA` names 1, 2, 4 or 8.
+/// Diagnostics only; any other value is ignored and the setting stands. The
+/// adapter cap (`msaa_support`) applies once the device exists.
+pub(crate) fn picture_msaa_samples(setting: config::AntiAliasing) -> u32 {
+    std::env::var("LYCORIS_MSAA")
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|samples| matches!(samples, 1 | 2 | 4 | 8))
+        .unwrap_or_else(|| setting.samples())
+}
+
+/// The window surface's own MSAA, which covers only the UI and the picture
+/// quad: 4x whenever the picture is multisampled, as before, else none.
+pub(crate) fn window_msaa_samples(picture: u32) -> u32 {
+    if picture > 1 { 4 } else { 1 }
+}
+
+pub(crate) fn request_redraw_from_event(response_repaint: bool, event: &WindowEvent) -> bool {
+    // egui-winit describes RedrawRequested itself as repaint-worthy. Feeding
+    // that response back into request_redraw creates a self-sustaining redraw
+    // loop in every present mode. The completed redraw and about_to_wait own
+    // scheduling; input and system events still request their UI paint here.
+    response_repaint && !matches!(event, WindowEvent::RedrawRequested)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PacingPhase {
+    Idle,
+    Preparing,
+    Playing,
+    Paused,
+    Seeking,
+    Buffering,
+    Completed,
+    Stopped,
+    Failed,
+}
+
+impl From<simulation_worker::PresentationPhase> for PacingPhase {
+    fn from(phase: simulation_worker::PresentationPhase) -> Self {
+        match phase {
+            simulation_worker::PresentationPhase::Idle => Self::Idle,
+            simulation_worker::PresentationPhase::Preparing => Self::Preparing,
+            simulation_worker::PresentationPhase::Playing => Self::Playing,
+            simulation_worker::PresentationPhase::Paused => Self::Paused,
+            simulation_worker::PresentationPhase::Seeking => Self::Seeking,
+            simulation_worker::PresentationPhase::Buffering => Self::Buffering,
+            simulation_worker::PresentationPhase::Completed => Self::Completed,
+            simulation_worker::PresentationPhase::Stopped => Self::Stopped,
+            simulation_worker::PresentationPhase::Failed => Self::Failed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RedrawAdmission {
+    /// Ordinary UI/system work bypasses picture pacing.
+    Ui,
+    /// A canonical PacketSlot reading says a new picture is due.
+    Picture,
+    /// No work currently justifies acquiring and painting a surface image.
+    Wait,
+}
+
+pub(crate) fn configured_picture_policy(name: &str, value: Option<&str>) -> Result<bool, String> {
+    match value {
+        None | Some("1") => Ok(true),
+        Some("0") => Ok(false),
+        Some(value) => Err(format!("{name}={value:?} is invalid; use 0 or 1")),
+    }
+}
+
+pub(crate) fn retry_picture_before_acquire(
+    admission: RedrawAdmission,
+    preacquire_attempted: bool,
+    picture_ready: bool,
+) -> bool {
+    admission == RedrawAdmission::Picture && preacquire_attempted && !picture_ready
+}
+
+pub(crate) fn paced_redraw_admission(
+    enabled: bool,
+    ui_pending: bool,
+    cutscene_visible: bool,
+    preacquired_picture: bool,
+    status: Option<(u64, PacingPhase)>,
+    last_picture: Option<(u64, u64)>,
+    ready: Option<(u64, lycoris_core::Tick)>,
+) -> RedrawAdmission {
+    if ui_pending || !enabled || !cutscene_visible {
+        return RedrawAdmission::Ui;
+    }
+    if preacquired_picture {
+        return RedrawAdmission::Picture;
+    }
+    let Some((epoch, phase)) = status else {
+        return RedrawAdmission::Wait;
+    };
+    // Preparation and seek progress are UI states. They must remain visible
+    // even before the new epoch has a first picture to arm the pacer.
+    if matches!(
+        phase,
+        PacingPhase::Preparing | PacingPhase::Seeking | PacingPhase::Buffering
+    ) {
+        return RedrawAdmission::Ui;
+    }
+    let due = ready.is_some_and(|(ready_epoch, tick)| {
+        ready_epoch == epoch
+            && last_picture.is_none_or(|(last_epoch, last_tick)| {
+                last_epoch != ready_epoch || tick.0 > last_tick
+            })
+    });
+    if due
+        && matches!(
+            phase,
+            PacingPhase::Playing | PacingPhase::Completed | PacingPhase::Paused
+        )
+    {
+        // Paused accepts one due packet for Step and the destination of a
+        // completed seek. It then returns to Wait because the tick is no
+        // longer newer than last_picture.
+        return RedrawAdmission::Picture;
+    }
+    RedrawAdmission::Wait
+}
+
+pub(crate) fn presentation_work_state(
+    status: simulation_worker::PresentationStatus,
+    last_picture: Option<(u64, u64)>,
+    painted_step_target: Option<(u64, u64)>,
+) -> (bool, Option<(u64, u64)>) {
+    let painted_current =
+        last_picture.is_some_and(|(epoch, tick)| epoch == status.epoch && tick >= status.tick.0);
+    if status.preparation_pending
+        || status.first_picture_pending.is_some()
+        || status.capture_hold_pending.is_some()
+        || status.step_runs_pending > 0
+    {
+        return (true, painted_step_target);
+    }
+    if status.phase == simulation_worker::PresentationPhase::Completed && !painted_current {
+        return (true, painted_step_target);
+    }
+    let Some(target) = status.step_target_runs else {
+        return (false, painted_step_target);
+    };
+    let key = (status.epoch, target);
+    if painted_step_target == Some(key) {
+        return (false, painted_step_target);
+    }
+    if matches!(
+        status.phase,
+        simulation_worker::PresentationPhase::Stopped
+            | simulation_worker::PresentationPhase::Failed
+    ) {
+        return (false, Some(key));
+    }
+    if status.runs_executed < target
+        && status.phase != simulation_worker::PresentationPhase::Completed
+    {
+        return (true, painted_step_target);
+    }
+    if painted_current {
+        (false, Some(key))
+    } else {
+        (true, painted_step_target)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct AudioPresentPacer {
+    pub(crate) enabled: bool,
+    pub(crate) dwm_probe_enabled: bool,
+    pub(crate) last_picture: Option<(u64, u64)>,
+    pub(crate) last_refresh: Option<u64>,
+    pub(crate) first_sample: Option<(Instant, u64, Option<u64>)>,
+    pub(crate) samples: u32,
+    pub(crate) same_refresh: u32,
+    pub(crate) skipped_refreshes: u64,
+    pub(crate) skipped_ticks: u64,
+    pub(crate) unavailable_refresh: u32,
+    pub(crate) trace_rows: u32,
+}
+
+impl AudioPresentPacer {
+    pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(1);
+    pub(crate) const MAX_TRACE_ROWS: u32 = 1_024;
+
+    pub(crate) fn configure(
+        &mut self,
+        present_mode: Option<wgpu::PresentMode>,
+    ) -> Result<(), String> {
+        self.enabled = match std::env::var("LYCORIS_AUDIO_PRESENT_PACER") {
+            Err(std::env::VarError::NotPresent) => true,
+            Ok(value) => configured_picture_policy("LYCORIS_AUDIO_PRESENT_PACER", Some(&value))?,
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err("LYCORIS_AUDIO_PRESENT_PACER is not valid Unicode".to_owned());
+            }
+        };
+        if self.enabled
+            && !matches!(
+                present_mode,
+                None | Some(
+                    wgpu::PresentMode::AutoVsync
+                        | wgpu::PresentMode::Fifo
+                        | wgpu::PresentMode::Mailbox
+                )
+            )
+        {
+            return Err(
+                "Audio picture pacing requires AutoVsync, FIFO or Mailbox; use LYCORIS_AUDIO_PRESENT_PACER=0 for other diagnostic modes"
+                    .to_owned(),
+            );
+        }
+        self.dwm_probe_enabled = match std::env::var("LYCORIS_DWM_COMPOSITION_PROBE") {
+            Err(std::env::VarError::NotPresent) => false,
+            Ok(value) if value == "1" => true,
+            Ok(value) => {
+                return Err(format!(
+                    "LYCORIS_DWM_COMPOSITION_PROBE={value:?} is invalid; use 1 or leave it unset"
+                ));
+            }
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err("LYCORIS_DWM_COMPOSITION_PROBE is not valid Unicode".to_owned());
+            }
+        };
+        Ok(())
+    }
+
+    pub(crate) fn record(&mut self, frame: u32, epoch: u64, tick: u64, timing: Option<(u64, u64)>) {
+        if !self.enabled && !self.dwm_probe_enabled {
+            return;
+        }
+        let refresh = timing.map(|(refresh, _)| refresh);
+        if self
+            .last_picture
+            .is_some_and(|(last_epoch, last_tick)| epoch == last_epoch && tick <= last_tick)
+        {
+            return;
+        }
+        if let Some((last_epoch, last_tick)) = self.last_picture
+            && epoch == last_epoch
+        {
+            self.skipped_ticks = self
+                .skipped_ticks
+                .saturating_add(tick.saturating_sub(last_tick).saturating_sub(1));
+        }
+        if self.dwm_probe_enabled {
+            match (self.last_refresh, refresh) {
+                (Some(previous), Some(current)) if current <= previous => {
+                    self.same_refresh = self.same_refresh.saturating_add(1);
+                }
+                (Some(previous), Some(current)) => {
+                    self.skipped_refreshes = self
+                        .skipped_refreshes
+                        .saturating_add(current.saturating_sub(previous).saturating_sub(1));
+                }
+                (_, None) => {
+                    self.unavailable_refresh = self.unavailable_refresh.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+        if self.first_sample.is_none() {
+            self.first_sample = Some((Instant::now(), tick, refresh));
+        }
+        self.samples = self.samples.saturating_add(1);
+        self.last_picture = Some((epoch, tick));
+        self.last_refresh = refresh.or(self.last_refresh);
+        if self.dwm_probe_enabled
+            && self.trace_rows < Self::MAX_TRACE_ROWS
+            && metrics::cadence_probe::enabled()
+        {
+            metrics::cadence_probe::record(
+                "dwm",
+                &format!(
+                    "{frame},{epoch},{tick},{},{}",
+                    refresh.map_or_else(|| "unavailable".to_owned(), |value| value.to_string()),
+                    timing.map_or_else(|| "unavailable".to_owned(), |(_, qpc)| qpc.to_string())
+                ),
+            );
+            self.trace_rows += 1;
+        }
+    }
+
+    pub(crate) fn summary(&self) -> Option<String> {
+        (self.enabled || self.dwm_probe_enabled).then(|| {
+            let (elapsed, tick_span, refresh_span) = match (
+                self.first_sample,
+                self.last_picture,
+                self.last_refresh,
+            ) {
+                (Some((started, first_tick, first_refresh)), Some((_, last_tick)), last_refresh) => (
+                    started.elapsed().as_secs_f64(),
+                    last_tick.saturating_sub(first_tick),
+                    first_refresh.zip(last_refresh).map(|(first, last)| last.saturating_sub(first)),
+                ),
+                _ => (0.0, 0, None),
+            };
+            let mut result = format!(
+                "Audio-eligible picture pacer diagnostic: {} tick-tagged presentations over {:.3} s, tick span {} and {} event ticks skipped. The pacer displayed only canonically prepared, audio-eligible pictures; PacketSlot rechecked eligibility at collection or staged promotion.",
+                self.samples, elapsed, tick_span, self.skipped_ticks,
+            );
+            if self.dwm_probe_enabled {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    result,
+                    " Optional DWM observation: cRefresh counter-unit span {:?}, {} consecutive presentations with the same sampled cRefresh value, {} intervening cRefresh counter units and {} unavailable samples. cRefresh is not assumed to count physical monitor refreshes. The latest polled DwmGetCompositionTimingInfo sample can trail composition by several milliseconds and reports desktop composition timing, not proof of this surface's physical scanout.",
+                    refresh_span,
+                    self.same_refresh,
+                    self.skipped_refreshes,
+                    self.unavailable_refresh,
+                );
+            }
+            result
+        })
+    }
+}
+
+#[cfg(test)]
+include!("../tests/unit/frame_pacing/helpers.rs");
+
+#[cfg(test)]
+#[path = "../tests/unit/frame_pacing/tests.rs"]
+mod tests;

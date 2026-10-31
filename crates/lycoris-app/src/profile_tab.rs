@@ -479,7 +479,7 @@ pub fn describe(profile: &GameProfile) -> String {
 
 /// The engine provenance of one field, for a tooltip. Empty in a release build.
 fn field_provenance(field: &PersonalField) -> String {
-    if crate::shell::DEBUG_UI {
+    if crate::DEBUG_UI {
         format!(
             "\n{} · allowed range {}..={}",
             field.key, field.min, field.max
@@ -502,7 +502,7 @@ fn item_hover(tab: &ProfileTab, item: u16) -> String {
 
 /// A debug-only provenance clause for a tooltip. Empty in a release build.
 fn debug_note(text: &str) -> String {
-    if crate::shell::DEBUG_UI {
+    if crate::DEBUG_UI {
         format!("\n{text}")
     } else {
         String::new()

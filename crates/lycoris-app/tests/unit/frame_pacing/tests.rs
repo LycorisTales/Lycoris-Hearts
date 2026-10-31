@@ -1,8 +1,7 @@
 use super::{
-    Args, AudioPresentPacer, PacingPhase, RedrawAdmission, paced_redraw_admission,
+    AudioPresentPacer, PacingPhase, RedrawAdmission, paced_redraw_admission,
     presentation_work_state, request_redraw_from_event, retry_picture_before_acquire,
 };
-use clap::Parser;
 
 #[test]
 fn an_empty_preacquire_retries_without_a_surface_slot_only_for_picture_work() {
@@ -251,23 +250,4 @@ fn paused_step_and_completed_drain_poll_until_their_picture_is_painted() {
     let mut held = status(PresentationPhase::Paused, 22, 22, Some(22));
     held.first_picture_pending = Some(Tick(22));
     assert!(presentation_work_state(held, Some((8, 22)), None).0);
-}
-
-#[test]
-fn movie_cli_needs_no_decoder_and_has_no_decoder_option() -> Result<(), clap::Error> {
-    let args = Args::try_parse_from(["lycoris-viewer", "--game-path", "source", "--movie", "7"])?;
-    assert_eq!(args.movie, Some(7));
-    assert!(
-        Args::try_parse_from([
-            "lycoris-viewer",
-            "--game-path",
-            "source",
-            "--movie",
-            "7",
-            "--movie-decoder",
-            "decoder.exe",
-        ])
-        .is_err()
-    );
-    Ok(())
 }

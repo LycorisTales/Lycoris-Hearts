@@ -237,9 +237,9 @@ fn mouse_flood_and_picture_backlog_cannot_bypass_frame_deadline() {
     for microsecond in (0..1_000_000).step_by(125) {
         let now = start + std::time::Duration::from_micros(microsecond);
         let admission = if microsecond % 250 == 0 {
-            crate::RedrawAdmission::Ui
+            crate::frame_pacing::RedrawAdmission::Ui
         } else {
-            crate::RedrawAdmission::Picture
+            crate::frame_pacing::RedrawAdmission::Picture
         };
         if super::redraw_due(admission, now, deadline) {
             paints += 1;
@@ -251,7 +251,7 @@ fn mouse_flood_and_picture_backlog_cannot_bypass_frame_deadline() {
     let after_stall = deadline + std::time::Duration::from_secs(3);
     assert!(super::next_redraw_deadline(deadline, after_stall) > after_stall);
     assert!(!super::redraw_due(
-        crate::RedrawAdmission::Wait,
+        crate::frame_pacing::RedrawAdmission::Wait,
         deadline,
         deadline
     ));

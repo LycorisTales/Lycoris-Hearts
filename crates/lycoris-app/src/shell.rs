@@ -4,8 +4,9 @@ use crate::{
     config::RecentSources,
     cutscene_view::CutsceneState,
     effects_report::{self, GraphicsFacts, SceneFacts, SceneKind},
-    map_view::{self, CameraPreset, LoadState, MapViewState},
+    map_view::{self, CameraPreset},
     map_workspace,
+    maps_tab::{self, LoadState, MapViewState},
     movie_view::MovieWorkspace,
     viewport::{self, SceneRequest},
 };
@@ -14,17 +15,7 @@ use lycoris_assets::terrain_shadow::PreparedVolumeDraw;
 use lycoris_formats::catalog::{Category, PackageFacts};
 use std::{collections::HashMap, path::PathBuf};
 
-/// Whether the debug research tooling is compiled into this binary.
-///
-/// One predicate decides it everywhere — `any(debug_assertions, feature =
-/// "debug-ui")` — so a `debug` build always carries the tooling, an ordinary
-/// `--release` build carries none of it, and a release build that wants it asks
-/// for `--features debug-ui`. It is a `cfg`, not a runtime flag: the inspector,
-/// the diagnostics drawer and the per-picture placement/triangle/actor
-/// read-outs are **absent from the binary** in a release build, not merely
-/// hidden. This constant exists so a report and a test can state which build
-/// they are looking at; the panels themselves are gated with `#[cfg]`.
-pub const DEBUG_UI: bool = cfg!(any(debug_assertions, feature = "debug-ui"));
+pub use crate::DEBUG_UI;
 
 /// Width of the release side HUD panel.
 const RELEASE_HUD_WIDTH: f32 = 260.0;
@@ -302,14 +293,14 @@ pub struct Shell {
     pending_map: Option<u32>,
     /// The Models workspace's own clip list, transport, camera pan, model
     /// transform and node visibility. It holds no GPU resource:
-    /// `model_view::sync` does the uploading, as `map_view::sync` does for Maps.
+    /// `model_view::sync` does the uploading, as `maps_tab::sync` does for Maps.
     pub model_view: crate::model_view::ModelViewState,
 
     maps: Vec<MapRow>,
     map_by_id: HashMap<u32, usize>,
     map_selection: Option<usize>,
     /// The Maps workspace's own selection, environment and camera state. It
-    /// holds no GPU resource: `map_view::sync` does the uploading.
+    /// holds no GPU resource: `maps_tab::sync` does the uploading.
     pub map_view: MapViewState,
     /// The registered native texture of the map viewing area, with its label.
     pub map_preview: Option<(egui::TextureId, String)>,
@@ -319,7 +310,7 @@ pub struct Shell {
     /// The Cutscenes workspace's own selection, transport and inspector state,
     /// and the one permitted real-time playback session. It holds no GPU
     /// resource: `cutscene_view::sync` does the uploading, exactly as
-    /// `map_view::sync` does for Maps.
+    /// `maps_tab::sync` does for Maps.
     pub cutscenes: CutsceneState,
 
     _media_output: crate::media_output::MediaOutput,
@@ -2949,7 +2940,7 @@ impl Shell {
                 .map_preview
                 .as_ref()
                 .map(|(id, label)| (*id, label.as_str()));
-            map_view::show(ui, &mut self.map_view, preview);
+            maps_tab::show(ui, &mut self.map_view, preview);
             return;
         }
         if self.active == Workspace::Cutscenes {

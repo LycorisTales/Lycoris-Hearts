@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog;
 
 #[test]
 fn live_visibility_composes_entry_prefix_children_and_group_override() -> std::io::Result<()> {

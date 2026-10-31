@@ -806,7 +806,7 @@ fn build_presets(loaded: &LoadedInitializer) -> crate::profile_model::PresetProf
         .blank()
         .ok()
         .and_then(|seed| seed.ready().map(|ready| GameProfile::capture(&ready.state)));
-    if crate::shell::DEBUG_UI {
+    if crate::DEBUG_UI {
         presets.debug = loaded
             .assets
             .debug_r2_executed()
