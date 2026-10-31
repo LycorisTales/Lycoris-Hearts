@@ -56,7 +56,15 @@ impl InputManager {
         };
         // SAFETY: main-thread reads of the framework's current values.
         unsafe {
-            if !pad.controller.isAttachedToDevice() {
+            // Still connected: in the framework's list. (`isAttachedToDevice`
+            // means clipped onto an iPhone, not connected.)
+            let connected = GCController::controllers()
+                .to_vec()
+                .iter()
+                .any(|controller| {
+                    Retained::as_ptr(controller) == Retained::as_ptr(&pad.controller)
+                });
+            if !connected {
                 return RawInputState::default();
             }
             pad.controller

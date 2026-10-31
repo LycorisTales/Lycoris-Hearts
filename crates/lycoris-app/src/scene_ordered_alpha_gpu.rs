@@ -1,6 +1,9 @@
 //! Bounded ordered Alpha storage/mask engine. No scene scheduling or GPU waits.
 use egui_wgpu::wgpu::{self, util::DeviceExt};
-use std::io;
+use std::{
+    io,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 /// Acceptance mask render targets per batch. Each RGBA16Float target holds
 /// four exact 11-bit lanes; four targets are WebGPU's guaranteed 32 bytes of
@@ -487,6 +490,7 @@ fn pipeline_variant(depth_write: bool, cull_back: bool, ordinal: usize) -> usize
 
 struct Target {
     size: [u32; 2],
+    samples: u32,
     masks: Vec<wgpu::TextureView>,
     sources: wgpu::Buffer,
     colours: wgpu::Buffer,
@@ -525,8 +529,21 @@ pub(crate) struct Gpu {
     init: wgpu::ComputePipeline,
     blend: wgpu::ComputePipeline,
     commit: wgpu::RenderPipeline,
-    target: Option<Target>,
+    shared: SharedTargets,
+    target: Option<Arc<Target>>,
 }
+
+/// Targets kept per device, newest first: one per picture size in use (a
+/// resolution change adds one).
+const SHARED_TARGETS: usize = 2;
+
+/// The masks and accumulators of one target size, about 210 MB at 1440p,
+/// shared by every scene on the device. Each span initializes its region
+/// before reading it, and the queue orders spans, so a new map's first Alpha
+/// span reuses the title's. Allocated per scene, they cost a Mac 45 ms of CPU
+/// and two stalled GPU frames when a field's first bust-up faded.
+#[derive(Clone, Default)]
+pub(crate) struct SharedTargets(Arc<Mutex<Vec<Arc<Target>>>>);
 
 impl Gpu {
     pub(crate) fn new(
@@ -537,6 +554,7 @@ impl Gpu {
         samples: u32,
         front_face: wgpu::FrontFace,
         scene_source: &str,
+        shared: SharedTargets,
     ) -> io::Result<Self> {
         if !matches!(samples, 1 | 2 | 4 | 8)
             || !matches!(
@@ -611,6 +629,7 @@ impl Gpu {
             init: compute(device, INIT, samples, "initialize"),
             blend: compute(device, BLEND, samples, "blend"),
             commit,
+            shared,
             target: None,
         })
     }
@@ -643,11 +662,16 @@ impl Gpu {
                 "ordered Alpha target exceeds texture/accumulator binding limits",
             ));
         }
-        if self
-            .target
-            .as_ref()
-            .is_some_and(|target| target.size == size)
-        {
+        let fits = |target: &Target| target.size == size && target.samples == self.samples;
+        if self.target.as_deref().is_some_and(fits) {
+            return Ok(());
+        }
+        let shared = Arc::clone(&self.shared.0);
+        let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(index) = shared.iter().position(|target| fits(target)) {
+            let target = shared.remove(index);
+            shared.insert(0, Arc::clone(&target));
+            self.target = Some(target);
             return Ok(());
         }
         let pixels = u64::from(size[0]) * u64::from(size[1]);
@@ -679,8 +703,9 @@ impl Gpu {
                 mapped_at_creation: false,
             })
         };
-        self.target = Some(Target {
+        let target = Arc::new(Target {
             size,
+            samples: self.samples,
             masks,
             sources: create("ordered Alpha bounded source arena", SOURCE_BYTES),
             colours: create(
@@ -689,6 +714,9 @@ impl Gpu {
             ),
             touched: create("ordered Alpha touched sample bits", pixels * 4),
         });
+        shared.insert(0, Arc::clone(&target));
+        shared.truncate(SHARED_TARGETS);
+        self.target = Some(target);
         Ok(())
     }
 

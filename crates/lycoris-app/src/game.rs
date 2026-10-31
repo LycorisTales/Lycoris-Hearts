@@ -3076,6 +3076,7 @@ impl ApplicationHandler for Game {
                     );
                     setup.power_preference = egui_wgpu::wgpu::PowerPreference::HighPerformance;
                     crate::geometry_view::gpu_timing::configure(&mut setup);
+                    crate::scene_pass::request_framebuffer_fetch(&mut setup);
                     crate::msaa_support::configure(&mut setup);
 
                     if std::env::var_os("WGPU_DX12_USE_FRAME_LATENCY_WAITABLE_OBJECT").is_none() {

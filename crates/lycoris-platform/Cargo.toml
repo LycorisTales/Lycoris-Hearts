@@ -10,6 +10,8 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security"
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc = "0.2"
+# The game's own wgpu (its features come from lycoris-app).
+wgpu = { version = "30.0.1", default-features = false }
 
 [lints.rust]
 unsafe_code = "deny"

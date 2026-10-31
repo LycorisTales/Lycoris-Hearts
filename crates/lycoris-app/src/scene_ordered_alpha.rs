@@ -5,10 +5,31 @@ pub(super) mod gpu;
 
 #[derive(Clone, Copy)]
 struct Triangle {
+    /// The prepared submission that draws it, for a return to the layered path.
+    submission: usize,
     item: usize,
     index: u32,
     footprint: gpu::Footprint,
 }
+
+/// Rough GPU memory traffic of each exact Alpha path, in bytes, to pick the
+/// cheaper one per run. An ordered batch has a large fixed cost (initialise,
+/// collect, blend and commit passes and dispatches) and clears, writes and
+/// reads four RGBA16F mask lanes per region sample, plus its source arena
+/// twice. A layered pass costs a pass break and a destination snapshot of
+/// its layer's footprint. Fitted on a GTX 970 (DX12, 720p 4x): the title's
+/// few screen-sized triangles cost 3.4 ms of GPU layered against 17.6 ms
+/// ordered; `laggy_battle_new`'s 1,116 small chameleon triangles (~380
+/// layers in 7 batches) cost about the same either way.
+const ORDERED_BATCH_BYTES: u64 = 64 << 20;
+const ORDERED_SAMPLE_BYTES: u64 = 128;
+const LAYERED_PASS_BYTES: u64 = 1 << 20;
+const LAYERED_SAMPLE_BYTES: u64 = 8;
+/// Tile-based GPUs (Metal) load and store the whole colour and depth target
+/// at every pass break, and an ordered batch also stores its full-size
+/// masks. Estimated, not yet measured on a Mac.
+const TILE_PASS_SAMPLE_BYTES: u64 = 18;
+const TILE_BATCH_SAMPLE_BYTES: u64 = 60;
 struct AlphaRun {
     triangles: Vec<Triangle>,
     batches: Vec<gpu::BatchPlan>,
@@ -50,6 +71,15 @@ pub(super) struct OrderedAlpha {
     /// source arena.
     fallback_flags: usize,
     fallback_footprint: usize,
+    /// `LYCORIS_ORDERED_ALPHA_ROUTE=ordered` keeps every admitted run on
+    /// this engine, for measuring against the cost choice.
+    always_ordered: bool,
+    /// Metal: pass breaks cost whole-target loads and stores.
+    tile_based: bool,
+    /// Probe only: runs (and their triangles) the cost choice sent back to
+    /// the layered path.
+    layered_runs: usize,
+    layered_triangles: usize,
 }
 
 impl OrderedAlpha {
@@ -73,6 +103,7 @@ impl OrderedAlpha {
                 samples,
                 front_face(),
                 include_str!("scene_pass.wgsl"),
+                owner.targets(),
             )
             .map_err(|error| error.to_string())
         }) {
@@ -98,6 +129,11 @@ impl OrderedAlpha {
             max_source_bytes: 0,
             fallback_flags: 0,
             fallback_footprint: 0,
+            always_ordered: std::env::var_os("LYCORIS_ORDERED_ALPHA_ROUTE")
+                .is_some_and(|value| value == "ordered"),
+            tile_based: device.adapter_info().backend == wgpu::Backend::Metal,
+            layered_runs: 0,
+            layered_triangles: 0,
         }))
     }
 
@@ -129,14 +165,17 @@ impl OrderedAlpha {
             return Ok(false);
         }
         let size = target_size(target);
-        let gpu = self.gpu.as_mut().expect("admitted engine");
         let mut fallbacks = [0usize; 2];
         let mut units = plan(scene, state, target, ranges, size, &mut fallbacks)?;
         self.fallback_flags += fallbacks[0];
         self.fallback_footprint += fallbacks[1];
+        if !self.always_ordered {
+            units = self.route(scene, state, target, units)?;
+        }
         if !units.iter().any(|unit| matches!(unit, Unit::Alpha(_))) {
             return Ok(false);
         }
+        let gpu = self.gpu.as_mut().expect("admitted engine");
         // Prepare every immutable descriptor while the target still has its
         // original contents. This call has one size/resource generation; each
         // PreparedSpan also retains its own mask handle to make ownership explicit.
@@ -260,6 +299,82 @@ impl OrderedAlpha {
         Ok(true)
     }
 
+    /// Send each Alpha run down the cheaper of the two exact paths: few
+    /// dependency layers (a handful of screen-sized triangles) draw layered,
+    /// many (particles, a fading model) stay ordered. Both give the same
+    /// picture; only the GPU time differs.
+    fn route(
+        &mut self,
+        scene: &ScenePass,
+        state: &ClipState,
+        target: &SceneColourTarget<'_>,
+        units: Vec<Unit>,
+    ) -> io::Result<Vec<Unit>> {
+        let size = target_size(target);
+        let samples = u64::from(scene.sample_count);
+        let target_samples = u64::from(size[0]) * u64::from(size[1]) * samples;
+        let (tile_pass, tile_batch) = if self.tile_based {
+            (
+                target_samples * TILE_PASS_SAMPLE_BYTES,
+                target_samples * TILE_BATCH_SAMPLE_BYTES,
+            )
+        } else {
+            (0, 0)
+        };
+        let mut routed = Vec::with_capacity(units.len());
+        for unit in units {
+            match unit {
+                Unit::Legacy(ranges) => {
+                    for range in ranges {
+                        push_legacy(&mut routed, range);
+                    }
+                }
+                Unit::Alpha(run) => {
+                    let layers = layered_layers(scene, state, target, &run.triangles)?;
+                    let layered_bytes: u64 = layers
+                        .iter()
+                        .map(|&pixels| {
+                            LAYERED_PASS_BYTES + tile_pass + pixels * samples * LAYERED_SAMPLE_BYTES
+                        })
+                        .sum();
+                    let ordered_bytes: u64 = run
+                        .batches
+                        .iter()
+                        .map(|batch| {
+                            let region = u64::from(batch.region[2]) * u64::from(batch.region[3]);
+                            ORDERED_BATCH_BYTES
+                                + tile_batch
+                                + region * samples * ORDERED_SAMPLE_BYTES
+                                + 2 * batch.source_bytes
+                        })
+                        .sum();
+                    let layered = layered_bytes <= ordered_bytes;
+                    if self.probe {
+                        eprintln!(
+                            "ORDEREDALPHA run triangles={} batches={} layers={} layered_mib={} ordered_mib={} route={}",
+                            run.triangles.len(),
+                            run.batches.len(),
+                            layers.len(),
+                            layered_bytes >> 20,
+                            ordered_bytes >> 20,
+                            if layered { "layered" } else { "ordered" }
+                        );
+                    }
+                    if layered {
+                        self.layered_runs += 1;
+                        self.layered_triangles += run.triangles.len();
+                        for triangle in &run.triangles {
+                            push_legacy_triangle(&mut routed, triangle);
+                        }
+                    } else {
+                        routed.push(Unit::Alpha(run));
+                    }
+                }
+            }
+        }
+        Ok(routed)
+    }
+
     /// Whether this engine may draw on `target`: owner, engine and
     /// attachments qualify. Validates the target region when they do.
     fn admits(&mut self, scene: &ScenePass, target: &SceneColourTarget<'_>) -> io::Result<bool> {
@@ -303,14 +418,13 @@ impl OrderedAlpha {
         Ok(true)
     }
 
-    /// The engine for class110 projected shadows on `target`, with their
-    /// collectors built from `transform`; `None` keeps them on the layered
-    /// feedback path. A collector failure affects only projected shadows.
+    /// The engine for class110 projected shadows on `target`; `None` keeps
+    /// them on the layered feedback path. A collector failure affects only
+    /// projected shadows.
     pub(super) fn projected(
         &mut self,
         scene: &ScenePass,
         target: &SceneColourTarget<'_>,
-        transform: impl FnOnce(String) -> io::Result<String>,
     ) -> io::Result<Option<&gpu::Gpu>> {
         #[cfg(test)]
         if scene.feedback_reference_per_triangle {
@@ -329,21 +443,48 @@ impl OrderedAlpha {
                 .as_ref()
                 .is_some_and(|gpu| gpu.device().adapter_info().backend == wgpu::Backend::Dx12)
             || !self.admits(scene, target)?
+            || !self.build_projected()
         {
             return Ok(None);
         }
-        let gpu = self.gpu.as_mut().expect("admitted engine");
-        let device = gpu.device().clone();
+        Ok(self.gpu.as_ref())
+    }
+
+    /// Build the class110 collectors ahead of the first projected shadow,
+    /// where [`Self::projected`] would use them.
+    pub(super) fn prewarm_projected(&mut self) {
+        if !self
+            .gpu
+            .as_ref()
+            .is_some_and(|gpu| gpu.device().adapter_info().backend == wgpu::Backend::Dx12)
+        {
+            self.build_projected();
+        }
+    }
+
+    /// The class110 collectors, built once from the scene collector source;
+    /// false (and layered projected shadows from then on) if that fails.
+    fn build_projected(&mut self) -> bool {
+        if self.projected_failed {
+            return false;
+        }
+        let Some(engine) = self.gpu.as_mut() else {
+            return false;
+        };
+        let device = engine.device().clone();
         let built = super::ordered_alpha_admission::scoped_attempt(&device, || {
-            gpu.ensure_projected(transform)
+            engine
+                .ensure_projected(|source| {
+                    super::projected::projected_source(&source, gpu::PROJECTED_ROWS)
+                })
                 .map_err(|error| error.to_string())
         });
         if let Err(error) = built {
             self.projected_failed = true;
             eprintln!("ORDEREDALPHA projected shadows layered: collector creation failed: {error}");
-            return Ok(None);
+            return false;
         }
-        Ok(self.gpu.as_ref())
+        true
     }
 
     /// Prepare every projected span before any is encoded. `None` returns
@@ -405,15 +546,19 @@ impl OrderedAlpha {
         }
         self.pictures += 1;
         eprintln!(
-            "ORDEREDALPHA picture={} spans={} batches={} triangles={} max_source_bytes={} fallback_flags={} fallback_footprint={}",
+            "ORDEREDALPHA picture={} spans={} batches={} triangles={} max_source_bytes={} fallback_flags={} fallback_footprint={} layered_runs={} layered_triangles={}",
             self.pictures,
             self.spans,
             self.batches,
             self.triangles,
             self.max_source_bytes,
             self.fallback_flags,
-            self.fallback_footprint
+            self.fallback_footprint,
+            self.layered_runs,
+            self.layered_triangles
         );
+        self.layered_runs = 0;
+        self.layered_triangles = 0;
         self.fallback_flags = 0;
         self.fallback_footprint = 0;
         self.spans = 0;
@@ -475,6 +620,89 @@ fn flush_alpha(
     }));
     Ok(())
 }
+/// One triangle back on the layered path, extending the previous range when
+/// it is the next triangle of the same submission.
+fn push_legacy_triangle(units: &mut Vec<Unit>, triangle: &Triangle) {
+    let submission = triangle.submission..triangle.submission + 1;
+    if let Some(Unit::Legacy(ranges)) = units.last_mut()
+        && let Some(last) = ranges.last_mut()
+        && last.submissions == submission
+        && let Some(indices) = last.indices.as_mut()
+        && indices.end == triangle.index
+    {
+        indices.end += 3;
+        return;
+    }
+    push_legacy(
+        units,
+        ScenePassRange {
+            submissions: submission,
+            indices: Some(triangle.index..triangle.index + 3),
+        },
+    );
+}
+
+/// The passes the layered path would spend on `triangles`, as the pixel
+/// area each one snapshots: its dependency layers for each stretch of Alpha
+/// triangles, and one empty pass for each stretch of bridged Adds, which it
+/// draws apart. A footprint it cannot bound covers the whole target.
+fn layered_layers(
+    scene: &ScenePass,
+    state: &ClipState,
+    target: &SceneColourTarget<'_>,
+    triangles: &[Triangle],
+) -> io::Result<Vec<u64>> {
+    let size = target_size(target);
+    let whole = PixelBounds {
+        minimum: [0.0; 2],
+        maximum: [f64::from(size[0]), f64::from(size[1])],
+    };
+    let mut passes = Vec::new();
+    for stretch in triangles.chunk_by(|a, b| a.footprint.additive == b.footprint.additive) {
+        if stretch[0].footprint.additive {
+            passes.push(0);
+            continue;
+        }
+        let count = u32::try_from(stretch.len())
+            .ok()
+            .and_then(|n| n.checked_mul(3))
+            .ok_or_else(|| other("ordered Alpha run triangle count overflow"))?;
+        let mut bounds = vec![whole; stretch.len()];
+        let (layers, _) = layer_spatial_feedback_footprints(0, count, |index| {
+            let triangle = stretch[(index / 3) as usize];
+            let coverage =
+                scene.feedback_triangle_coverage(state, target, triangle.item, triangle.index);
+            if let Some(coverage) = &coverage {
+                bounds[(index / 3) as usize] = coverage.bounds;
+            }
+            coverage
+        })?;
+        for layer in layers {
+            let mut union: Option<PixelBounds> = None;
+            for index in layer.into_iter().flat_map(|range| range.step_by(3)) {
+                let next = bounds[(index / 3) as usize];
+                union = Some(union.map_or(next, |union| PixelBounds {
+                    minimum: [
+                        union.minimum[0].min(next.minimum[0]),
+                        union.minimum[1].min(next.minimum[1]),
+                    ],
+                    maximum: [
+                        union.maximum[0].max(next.maximum[0]),
+                        union.maximum[1].max(next.maximum[1]),
+                    ],
+                }));
+            }
+            let area = union.map_or(0.0, |union| {
+                let width = union.maximum[0].min(whole.maximum[0]) - union.minimum[0].max(0.0);
+                let height = union.maximum[1].min(whole.maximum[1]) - union.minimum[1].max(0.0);
+                width.max(0.0) * height.max(0.0)
+            });
+            passes.push(area as u64);
+        }
+    }
+    Ok(passes)
+}
+
 fn push_legacy(units: &mut Vec<Unit>, range: ScenePassRange) {
     if let Some(Unit::Legacy(ranges)) = units.last_mut() {
         ranges.push(range);
@@ -683,6 +911,7 @@ fn plan(
                     continue;
                 }
                 let triangle = Triangle {
+                    submission: unit.submissions.start,
                     item,
                     index,
                     footprint: gpu::Footprint {

@@ -1369,6 +1369,7 @@ dependencies = [
  "lycoris-platform",
  "lycoris-render",
  "lycoris-session-assets",
+ "naga",
  "png",
  "pollster",
  "raw-window-handle",
@@ -1449,6 +1450,7 @@ name = "lycoris-platform"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "wgpu",
  "windows",
 ]
 

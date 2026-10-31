@@ -34,6 +34,10 @@ struct Admission {
     device: wgpu::Device,
     queue: wgpu::Queue,
     modes: AtomicU8,
+    targets: super::ordered_alpha::gpu::SharedTargets,
+    /// Framebuffer-fetch Alpha per sample count: the qualified module, or
+    /// `None` once it failed (`fetch`).
+    fetch: std::sync::Mutex<Vec<(u32, Option<wgpu::ShaderModule>)>>,
 }
 impl Owner {
     pub(crate) fn device(&self) -> &wgpu::Device {
@@ -41,6 +45,30 @@ impl Owner {
     }
     pub(crate) fn queue(&self) -> &wgpu::Queue {
         &self.0.queue
+    }
+    /// The framebuffer-fetch module for `samples`, qualified once per device
+    /// by `qualify`.
+    #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+    pub(super) fn fetch_module(
+        &self,
+        samples: u32,
+        qualify: impl FnOnce() -> Option<wgpu::ShaderModule>,
+    ) -> Option<wgpu::ShaderModule> {
+        let mut known = self
+            .0
+            .fetch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, module)) = known.iter().find(|(count, _)| *count == samples) {
+            return module.clone();
+        }
+        let module = qualify();
+        known.push((samples, module.clone()));
+        module
+    }
+    /// The engine targets every scene on this device shares.
+    pub(super) fn targets(&self) -> super::ordered_alpha::gpu::SharedTargets {
+        self.0.targets.clone()
     }
     pub(crate) fn supports(&self, samples: u32) -> bool {
         let bit = mode(samples);
@@ -55,6 +83,8 @@ impl Owner {
             device: device.clone(),
             queue: queue.clone(),
             modes: AtomicU8::new(0),
+            targets: Default::default(),
+            fetch: Default::default(),
         }))
     }
 }
@@ -215,6 +245,8 @@ pub fn qualify(
         device: device.clone(),
         queue: queue.clone(),
         modes: AtomicU8::new(modes),
+        targets: Default::default(),
+        fetch: Default::default(),
     }))
 }
 

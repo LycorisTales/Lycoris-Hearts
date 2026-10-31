@@ -55,5 +55,13 @@ pollster = "0.4"
 png = "=0.18.1"
 zune-jpeg = "0.5.15"
 
+# Exact GS Alpha on Apple GPUs (`scene_fetch`): the naga wgpu itself uses
+# translates `fs_feedback` to Metal, for a framebuffer-fetch variant.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+naga = { version = "=30.0.1", default-features = false, features = ["wgsl-in", "msl-out"] }
+
+[dev-dependencies]
+naga = { version = "=30.0.1", default-features = false, features = ["wgsl-in", "msl-out"] }
+
 [lints]
 workspace = true

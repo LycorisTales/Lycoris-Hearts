@@ -31,6 +31,9 @@ mod ordered_alpha;
 #[path = "scene_ordered_alpha_admission.rs"]
 pub mod ordered_alpha_admission;
 
+#[cfg(any(target_vendor = "apple", test))]
+#[path = "scene_fetch.rs"]
+mod fetch;
 #[path = "scene_projected_shadow.rs"]
 mod projected;
 #[path = "scene_shadow_objects.rs"]
@@ -275,6 +278,10 @@ fn dx12_hal_attachment_probe() -> bool {
         })
     })
 }
+
+/// The Alpha entry that reads its destination through framebuffer fetch
+/// (`fetch`): Apple GPUs only.
+const FETCH_ENTRY: &str = "fs_fetch";
 
 fn scene_shader_source(samples: u32) -> std::borrow::Cow<'static, str> {
     scene_feedback::sample_frequency_source(include_str!("scene_pass.wgsl"), samples).into()
@@ -2303,6 +2310,9 @@ pub struct ScenePass {
     camera_layout: wgpu::BindGroupLayout,
     projected_pass: RefCell<Option<projected::ProjectedPass>>,
     pipelines: BTreeMap<PipelineKey, wgpu::RenderPipeline>,
+    /// Alpha keys drawn with framebuffer fetch, in the ordinary pass; `None`
+    /// keeps Alpha on the snapshot paths (layered or ordered).
+    fetch_pipelines: Option<BTreeMap<PipelineKey, wgpu::RenderPipeline>>,
     front_face: wgpu::FrontFace,
     camera_buffer: wgpu::Buffer,
     camera_bind: wgpu::BindGroup,
@@ -3140,9 +3150,12 @@ impl ScenePass {
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;
-        Ok(Self {
+        let fetch_pipelines =
+            fetch_pipelines(device, queue, admission, &layout, &shader, sample_count);
+        let scene = Self {
             lens_flares: lights.map_or_else(Vec::new, materials::LightBindings::lens_flare_sources),
             pipelines,
+            fetch_pipelines,
             front_face: front_face(),
             camera_buffer,
             camera_layout,
@@ -3210,7 +3223,12 @@ impl ScenePass {
             receiver_box: assembled.receiver_box,
             center: assembled.center,
             extent: assembled.extent,
-        })
+        };
+        // Projected shadows join the same finite prepared set.
+        if prepared.is_some() {
+            scene.prewarm_projected(device)?;
+        }
+        Ok(scene)
     }
 
     /// Whether [`Self::replace_scene_content`] can keep this scene's multipass
@@ -4803,7 +4821,10 @@ impl ScenePass {
                 .items
                 .get(item)
                 .ok_or_else(|| other("submission names no scene item"))?;
-            Ok(count != 0 && !item.shadow && item.key.blend == BlendMode::Alpha)
+            Ok(count != 0
+                && !item.shadow
+                && item.key.blend == BlendMode::Alpha
+                && self.fetch_pipelines.is_none())
         };
         let mut result = Vec::new();
         for range in ranges {
@@ -5090,7 +5111,8 @@ impl ScenePass {
         allow_sub_camera: bool,
         ranges: Vec<ScenePassRange>,
     ) -> io::Result<()> {
-        if let Some(ordered) = &self.ordered_alpha
+        if self.fetch_pipelines.is_none()
+            && let Some(ordered) = &self.ordered_alpha
             && ordered.borrow_mut().encode(
                 self,
                 encoder,
@@ -5177,7 +5199,8 @@ impl ScenePass {
                     );
                 }
             }
-            let feedback = group.first().is_some_and(|range| range.indices.is_some())
+            let feedback = self.fetch_pipelines.is_none()
+                && group.first().is_some_and(|range| range.indices.is_some())
                 && selected.first().is_some_and(|&(item, _, _)| {
                     self.items
                         .get(item)
@@ -5630,8 +5653,13 @@ impl ScenePass {
                 camera_is_sub = use_sub;
             }
             if current != Some(item.key) {
+                let fetched = self
+                    .fetch_pipelines
+                    .as_ref()
+                    .filter(|_| item.key.blend == BlendMode::Alpha);
                 pass.set_pipeline(
-                    self.pipelines
+                    fetched
+                        .unwrap_or(&self.pipelines)
                         .get(&item.key)
                         .ok_or_else(|| other("no pipeline for a submitted state"))?,
                 );
@@ -10412,6 +10440,19 @@ pub fn check_colour_arithmetic(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> io::Result<Vec<ColourCase>> {
+    check_colour_arithmetic_on(device, queue, 1, None)
+}
+
+/// [`check_colour_arithmetic`] on a `samples`-sample target, with Alpha drawn
+/// through `fetch`'s framebuffer-fetch entry instead of a destination
+/// snapshot when it is given. A multisampled target is resolved for
+/// readback; the full-coverage triangles give every sample the same bytes.
+pub(crate) fn check_colour_arithmetic_on(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    samples: u32,
+    fetch: Option<&wgpu::ShaderModule>,
+) -> io::Result<Vec<ColourCase>> {
     const SIZE: u32 = 64;
     let mut library = MaterialLibrary::new(device, queue, 4096)?;
     let texel = |rgba: [u8; 4]| lycoris_formats::fis::RgbaImage {
@@ -10501,7 +10542,7 @@ pub fn check_colour_arithmetic(
             resource: camera_buffer.as_entire_binding(),
         }],
     });
-    let feedback_layout = scene_feedback::layout(device, 1);
+    let feedback_layout = scene_feedback::layout(device, samples);
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("colour check"),
         bind_group_layouts: &[
@@ -10513,9 +10554,10 @@ pub fn check_colour_arithmetic(
     });
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("scene pass"),
-        source: wgpu::ShaderSource::Wgsl(scene_shader_source(1)),
+        source: wgpu::ShaderSource::Wgsl(scene_shader_source(samples)),
     });
     let mut pipelines: BTreeMap<PipelineKey, wgpu::RenderPipeline> = BTreeMap::new();
+    let fetched = |key: PipelineKey| fetch.filter(|_| key.blend == BlendMode::Alpha);
     let make = |key: PipelineKey| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("colour check"),
@@ -10534,8 +10576,12 @@ pub fn check_colour_arithmetic(
                 })],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(key.fragment_entry()),
+                module: fetched(key).unwrap_or(&shader),
+                entry_point: Some(if fetched(key).is_some() {
+                    FETCH_ENTRY
+                } else {
+                    key.fragment_entry()
+                }),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: COLOUR_FORMAT,
@@ -10548,7 +10594,10 @@ pub fn check_colour_arithmetic(
                 ..Default::default()
             },
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: samples,
+                ..Default::default()
+            },
             multiview_mask: None,
             cache: None,
         })
@@ -10562,16 +10611,35 @@ pub fn check_colour_arithmetic(
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
-        sample_count: 1,
+        sample_count: samples,
         dimension: wgpu::TextureDimension::D2,
         format: COLOUR_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::TEXTURE_BINDING,
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | if samples == 1 {
+                wgpu::TextureUsages::COPY_SRC
+            } else {
+                wgpu::TextureUsages::empty()
+            },
         view_formats: &[],
     });
     let view = target.create_view(&Default::default());
-    let snapshot = GsBlendSnapshot::new(device, &feedback_layout, [SIZE; 2], 1)?;
+    let resolved = (samples > 1).then(|| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("colour check resolve"),
+            size: target.size(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOUR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    });
+    let resolved_view = resolved
+        .as_ref()
+        .map(|texture| texture.create_view(&Default::default()));
+    let snapshot = GsBlendSnapshot::new(device, &feedback_layout, [SIZE; 2], samples)?;
     let snapshot_source = snapshot.source_bind(device, &view)?;
 
     let mut cases = vec![
@@ -10868,7 +10936,7 @@ pub fn check_colour_arithmetic(
         }
         // Read the stored destination left by the opaque triangle, just as
         // the live scene does at each Alpha primitive boundary.
-        if blend == BlendMode::Alpha {
+        if blend == BlendMode::Alpha && fetch.is_none() {
             snapshot.capture(&mut encoder, &snapshot_source, None)?;
         }
         {
@@ -10877,7 +10945,7 @@ pub fn check_colour_arithmetic(
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: resolved_view.as_ref(),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
@@ -10906,7 +10974,7 @@ pub fn check_colour_arithmetic(
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
-            target.as_image_copy(),
+            resolved.as_ref().unwrap_or(&target).as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &readback,
                 layout: wgpu::TexelCopyBufferLayout {
@@ -11190,6 +11258,61 @@ pub fn letterbox_clip(
     Ok(result)
 }
 
+/// Alpha pipelines that blend through framebuffer fetch, when this device
+/// qualified it for `samples` (`fetch`); otherwise Alpha keeps its snapshot
+/// paths.
+#[cfg_attr(not(target_vendor = "apple"), allow(unused_variables))]
+fn fetch_pipelines(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    admission: Option<&ordered_alpha_admission::Owner>,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    samples: u32,
+) -> Option<BTreeMap<PipelineKey, wgpu::RenderPipeline>> {
+    #[cfg(target_vendor = "apple")]
+    {
+        let module = admission?.fetch_module(samples, || fetch::qualify(device, queue, samples))?;
+        Some(
+            pipeline_keys()
+                .filter(|key| key.blend == BlendMode::Alpha)
+                .map(|key| {
+                    let pipeline = build_pipeline_with(
+                        device,
+                        layout,
+                        shader,
+                        (&module, FETCH_ENTRY),
+                        key,
+                        samples,
+                    );
+                    (key, pipeline)
+                })
+                .collect(),
+        )
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    None
+}
+
+/// Ask for the device feature framebuffer fetch needs (Metal only).
+pub(crate) fn request_framebuffer_fetch(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
+    if !cfg!(target_vendor = "apple") {
+        return;
+    }
+    let ordinary = std::sync::Arc::clone(&setup.device_descriptor);
+    setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let mut descriptor = ordinary(adapter);
+        if adapter.get_info().backend == wgpu::Backend::Metal
+            && adapter
+                .features()
+                .contains(wgpu::Features::PASSTHROUGH_SHADERS)
+        {
+            descriptor.required_features |= wgpu::Features::PASSTHROUGH_SHADERS;
+        }
+        descriptor
+    });
+}
+
 /// Front-face winding in the framebuffer's downward-pointing Y axis.
 /// [`blend::SCREEN_FRONT_FACE`] uses the same coordinate convention, so its
 /// winding needs no inversion. `LYCORIS_SCENE_FRONT_FACE=legacy` enables the
@@ -11211,6 +11334,25 @@ fn build_pipeline(
     key: PipelineKey,
     sample_count: u32,
 ) -> wgpu::RenderPipeline {
+    build_pipeline_with(
+        device,
+        layout,
+        shader,
+        (shader, key.fragment_entry()),
+        key,
+        sample_count,
+    )
+}
+
+/// [`build_pipeline`] with another fragment stage.
+fn build_pipeline_with(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    fragment: (&wgpu::ShaderModule, &str),
+    key: PipelineKey,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("scene record"),
         layout: Some(layout),
@@ -11228,8 +11370,8 @@ fn build_pipeline(
             })],
         },
         fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some(key.fragment_entry()),
+            module: fragment.0,
+            entry_point: Some(fragment.1),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: COLOUR_FORMAT,

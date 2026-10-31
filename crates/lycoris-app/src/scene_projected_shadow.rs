@@ -156,7 +156,7 @@ struct ProjectedBuffers {
 
 /// Class110's vertex flattening and FBA0 flags over one scene-shader source.
 /// `rows` names the light's four flatten rows in that source.
-fn projected_source(source: &str, rows: &str) -> io::Result<String> {
+pub(super) fn projected_source(source: &str, rows: &str) -> io::Result<String> {
     let position = "let v = vec4(point, 1.0);";
     let flags = "output.flags = flags;";
     if source.matches(position).count() != 1 || source.matches(flags).count() != 1 {
@@ -257,6 +257,36 @@ impl ProjectedPass {
 }
 
 impl ScenePass {
+    /// Compile what a class110 projected shadow draws with: its pass, every
+    /// scene key in both of its blend states, and the ordered-alpha
+    /// collectors. Built on first use instead, they stalled the picture that
+    /// first drew such a shadow (on Metal, a fading bust-up's).
+    pub(super) fn prewarm_projected(&self, device: &wgpu::Device) -> io::Result<()> {
+        let mut retained = self.projected_pass.borrow_mut();
+        if retained.is_none() {
+            *retained = Some(ProjectedPass::new(device, self)?);
+        }
+        let retained = retained.as_mut().unwrap();
+        for key in
+            pipeline_keys().filter(|key| matches!(key.blend, BlendMode::Alpha | BlendMode::Opaque))
+        {
+            if !retained.pipelines.contains_key(&key) {
+                let pipeline = build_pipeline(
+                    device,
+                    &retained.layout,
+                    &retained.shader,
+                    key,
+                    self.sample_count,
+                );
+                retained.pipelines.insert(key, pipeline);
+            }
+        }
+        if let Some(ordered) = &self.ordered_alpha {
+            ordered.borrow_mut().prewarm_projected();
+        }
+        Ok(())
+    }
+
     fn projected_vertex_bytes(
         &self,
         index: usize,
@@ -553,11 +583,7 @@ impl ScenePass {
             self.ordered_alpha.as_ref().map(RefCell::borrow_mut)
         };
         let engine = match ordered.as_mut() {
-            Some(engine) => engine
-                .projected(self, target, |source| {
-                    projected_source(&source, ordered_alpha::gpu::PROJECTED_ROWS)
-                })?
-                .is_some(),
+            Some(engine) => engine.projected(self, target)?.is_some(),
             None => false,
         };
         if !engine {

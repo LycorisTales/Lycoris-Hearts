@@ -72,12 +72,23 @@ naming that log. Run the script again after each update.
 bash platform/apple/macos/trace-macos.sh --game-path ~/Games/game.iso
 ```
 
-Same as a run, plus scene and preparation timings in the log, a
+Same as a run, plus scene, scene-build and preparation timings in the log, a
 `cadence-<date_time>.csv` beside it, and the Metal HUD (top right) showing GPU
-time per frame. Then the same with audio pacing off:
+time per frame. When the game closes, the log and CSV are copied to the
+checkout's `artifacts/apple/` (on the network share that's the PC's folder).
+Then the same with audio pacing off:
 
 ```sh
 PACER=0 bash platform/apple/macos/trace-macos.sh --game-path ~/Games/game.iso
+```
+
+Translucent PS2 blending uses the GPU's framebuffer fetch on Apple GPUs.
+The log says `GS Alpha: framebuffer fetch qualified at 1x` when the startup
+self-test passed, or why it is off. `LYCORIS_FRAMEBUFFER_FETCH=0` turns it
+off, for comparison:
+
+```sh
+LYCORIS_FRAMEBUFFER_FETCH=0 bash platform/apple/macos/trace-macos.sh --game-path ~/Games/game.iso
 ```
 
 ## Run the tests
