@@ -1449,6 +1449,13 @@ impl World {
             .animation
             .applied
             .scale_runtime_root(root);
+        // MakeMatrixEx 2A8BD0 remakes a dirty or unmade handler, so the
+        // later plain MakeMatrix readers of one no manager runs find this.
+        if let Some(entry) = self.actors.get_mut(actor)
+            && !entry.display_manager_runs()
+        {
+            entry.handler_made = Some(root);
+        }
         let name = match name {
             NodeName::None => return Ok(Some(root)),
             NodeName::Inline(name) | NodeName::Default(name) => name,
@@ -1474,6 +1481,75 @@ impl World {
                 tree.world(node)
             }
         }))
+    }
+
+    /// CCharacter+5C once a reader makes it, model-less or not: MakeMatrixEx
+    /// 2A8BD0 (`ex`, GetPosisionCode30_38 2CE380) remakes dirty ancestors
+    /// too, while its own MakeMatrix 1CEAF0 (Command_36 2CFA78) remakes only
+    /// the dirty handler, under its parent object as that was last made.
+    /// Both leave the handler made at its current PRS.
+    pub(super) fn handler_matrix(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        ex: bool,
+        ancestors: &mut Vec<ActorId>,
+    ) -> io::Result<Option<crate::dynamics::Matrix>> {
+        if ancestors.contains(&actor) || ancestors.len() >= crate::actors::ACTOR_SLOTS {
+            return Ok(None);
+        }
+        let Some(entry) = self.actors.get(actor) else {
+            return Ok(None);
+        };
+        if entry.data_attached && (ex || entry.display_manager_runs()) {
+            return self.position_character_matrix(assets, actor, NodeName::None, ancestors);
+        }
+        let local = crate::placement::Placement {
+            position: entry.local_position(),
+            posture: entry.local_posture(),
+        };
+        let world = entry.world_matrix();
+        let root = match entry.attachment {
+            Some(Attachment::CharacterBone {
+                parent,
+                bone,
+                transform,
+            }) if !transform.keep_world || transform.resolved => {
+                let node = if !ex {
+                    match self.attachment_parent_matrix(assets, parent, &bone)? {
+                        super::AttachNode::Resolved(node) => Some(node),
+                        super::AttachNode::NameAbsent | super::AttachNode::NotSearchable => None,
+                    }
+                } else if bone.iter().all(|byte| *byte == 0) {
+                    ancestors.push(actor);
+                    let node = self.handler_matrix(assets, parent, true, ancestors)?;
+                    ancestors.pop();
+                    node
+                } else {
+                    ancestors.push(actor);
+                    let node = self.position_character_matrix(
+                        assets,
+                        parent,
+                        NodeName::Inline(bone),
+                        ancestors,
+                    )?;
+                    ancestors.pop();
+                    node
+                };
+                node.map(|node| crate::dynamics::multiply(&node, &local.matrix()))
+            }
+            // A background parent's objects are made with the map every Run.
+            _ => Some(world),
+        };
+        let Some(root) = root else {
+            return Ok(None);
+        };
+        let Some(entry) = self.actors.get_mut(actor) else {
+            return Ok(None);
+        };
+        let root = entry.animation.applied.scale_runtime_root(root);
+        entry.handler_made = Some(root);
+        Ok(Some(root))
     }
 
     /// The handler's vtable+60 matrix update that CCharacter::AttachParent
@@ -1514,7 +1590,13 @@ impl World {
         query: actor_semantics::NodeQuery,
     ) -> io::Result<Option<[f32; 3]>> {
         use actor_semantics::NodeQuery;
-        let Some(entry) = self.actors.get(actor).filter(|entry| entry.data_attached) else {
+        // Command_36 2CF9E8..2CFA20: no name reads CCharacter+5C, which a
+        // model-less character has too; a name needs the model's SearchName.
+        let Some(entry) = self
+            .actors
+            .get(actor)
+            .filter(|entry| entry.data_attached || matches!(name, NodeName::None))
+        else {
             return Ok(None);
         };
         if matches!(name, NodeName::None) {
@@ -1532,8 +1614,27 @@ impl World {
                 _ => {}
             }
         }
-        let Some(matrix) = self.position_character_matrix(assets, actor, name, &mut Vec::new())?
-        else {
+        // 2CFA78 / 2CFAF0: the object's own MakeMatrix, not MakeMatrixEx. The
+        // handler remakes its dirty PRS; a node of a character no manager
+        // runs keeps the chain as it was last made.
+        let running = entry.display_manager_runs();
+        let matrix = if matches!(name, NodeName::None) {
+            self.handler_matrix(assets, actor, false, &mut Vec::new())?
+        } else if running {
+            self.position_character_matrix(assets, actor, name, &mut Vec::new())?
+        } else {
+            match self.attach_node_matrix_with_pivot(
+                assets,
+                actor,
+                &node_bytes(&name),
+                true,
+                true,
+            )? {
+                super::AttachNode::Resolved(node) => Some(node),
+                super::AttachNode::NameAbsent | super::AttachNode::NotSearchable => None,
+            }
+        };
+        let Some(matrix) = matrix else {
             return Ok(None);
         };
         match query {
@@ -1587,8 +1688,13 @@ impl World {
                 else {
                     return Ok(Vector3::new(0.0, 0.0, 0.0));
                 };
-                source_matrix =
-                    self.position_character_matrix(assets, actor, request.name, &mut Vec::new())?;
+                // 2CE218..2CE248: no name takes CCharacter+5C, model or not;
+                // MakeMatrixEx 2CE380 then remakes it.
+                source_matrix = if matches!(request.name, NodeName::None) {
+                    self.handler_matrix(assets, actor, true, &mut Vec::new())?
+                } else {
+                    self.position_character_matrix(assets, actor, request.name, &mut Vec::new())?
+                };
                 // A null root/node leaves the native zero-initialized point
                 // standing; unlike a missing character, this succeeds.
                 source_matrix.map_or(Vector3::new(0.0, 0.0, 0.0), |matrix| {

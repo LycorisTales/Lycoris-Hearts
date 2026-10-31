@@ -309,6 +309,12 @@ pub struct Actor {
     pub created_tick: u64,
 
     pub display_world: Option<Placement>,
+    /// CCharacter+5C's +0xD0 as its last MakeMatrix left it. Only a data
+    /// attached, drawn, unhalted character is remade every Run (the
+    /// CCharacterManager::Run 283500 masks); any other handler keeps this
+    /// until a reader makes it again. `None` while its +0x61 is still clear
+    /// from CHierarchicalObject 1CF024. The object outlives every model.
+    pub handler_made: Option<crate::dynamics::Matrix>,
 
     pub clone_of: Option<ActorId>,
 
@@ -546,6 +552,26 @@ impl Actor {
         } else if self.display_manager_runs() {
             // The handler's +0x90 carries the body slope (rotate Run 29F3A8).
             self.display_world = Some(self.presented_placement());
+            self.handler_made = Some(self.hierarchy_root());
+        } else if !self.render.no_render && self.display_world.is_none() {
+            // A halted model is still drawn but no manager remakes it.
+            // ViewFrustumCulling 1F40CC..1F40E4 makes a drawn object only
+            // while its +0x61 is clear, so the first draw is its last make.
+            self.display_world = Some(self.presented_placement());
+            self.handler_made.get_or_insert(self.hierarchy_root());
+        }
+    }
+
+    /// The root the renderer draws: the +0x90 CharacterRun remakes every Run,
+    /// or, for a halted model, the one it last made. Every
+    /// CCharacterManager::Run 283500 mask and CBtlCharacterManager's
+    /// 0x10000800 need +0x09 clear, and culling never remakes a made object.
+    pub fn drawn_placement(&self) -> crate::placement::Placement {
+        match self.display_world {
+            Some(made) if self.data_attached && !self.render.no_render && self.halt_mask != 0 => {
+                made
+            }
+            _ => self.presented_placement(),
         }
     }
 
@@ -1390,6 +1416,7 @@ impl ActorStore {
                     floor_regrounded: false,
                     created_tick: tick,
                     display_world: None,
+                    handler_made: None,
                     clone_of: None,
                     clone_next: None,
                     specified_camera: None,
@@ -1618,6 +1645,7 @@ impl ActorStore {
         actor.root_draw_flags_6c = 0;
         actor.root_visibility_200 = 1.0;
         actor.display_world = None;
+        actor.handler_made = None;
         slot.actor = Some(actor);
         self.live = self.live.saturating_add(1);
         self.creation_order

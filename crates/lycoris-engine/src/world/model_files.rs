@@ -604,6 +604,20 @@ impl World {
         self.faces.detach_model(id);
         self.object_registration.register_actor(id)?;
         self.install_package_facts(assets, id)?;
+        // The 757/2 console dump has hidden 1142's handler made at the PRS it
+        // held when its model attached, before its first move dirtied it.
+        // The make itself is not placed yet (hidden 3001 stays unmade); an
+        // already made handler keeps its matrix, since +5C outlives models.
+        if let Some(entry) = self.actors.get_mut(id)
+            && entry.handler_made.is_none()
+        {
+            entry.handler_made = Some(
+                entry
+                    .animation
+                    .applied
+                    .scale_runtime_root(entry.world_matrix()),
+            );
+        }
         self.tail_model_attached(assets, id)?;
         self.ensure_actor_particle_tree(assets, id)?;
         if shared {

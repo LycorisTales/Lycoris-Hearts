@@ -7505,7 +7505,7 @@ fn presentation(
             variant: actor.packed as u8,
             file: actor.file.map(|file| file.disk),
             modelling_selector: actor.modelling_selector,
-            placement: actor.presented_placement(),
+            placement: actor.drawn_placement(),
             rotate_target: actor.rotate_target,
             visible: actor.render.drawn(actor.data_attached),
 

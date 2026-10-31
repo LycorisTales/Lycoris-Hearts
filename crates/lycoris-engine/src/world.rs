@@ -8,6 +8,9 @@ mod animation_detach;
 pub mod application;
 pub mod application_reset;
 mod application_runtime;
+#[cfg(test)]
+#[path = "../tests/unit/world/attach_made_matrix_tests.rs"]
+mod attach_made_matrix_tests;
 pub mod audio;
 mod auto_rate_colour;
 mod auto_rate_scale;
@@ -14726,10 +14729,14 @@ impl World {
         if rebased {
             // AttachParent28A9A4 rebases the initial local pose through
             // target+90. Later inheritance still uses target+D0 above.
-            let render_node = match self.attach_node_matrix(assets, parent, &bone)? {
-                AttachNode::Resolved(node) => node,
-                AttachNode::NameAbsent | AttachNode::NotSearchable => return Ok(()),
-            };
+            // Its MakeMatrix 28A994 runs on the target itself: a bare handler
+            // remakes its dirty PRS, a named node keeps what was last made.
+            let named = bone.iter().any(|byte| *byte != 0);
+            let render_node =
+                match self.attach_node_matrix_with_pivot(assets, parent, &bone, true, named)? {
+                    AttachNode::Resolved(node) => node,
+                    AttachNode::NameAbsent | AttachNode::NotSearchable => return Ok(()),
+                };
             let inverse = crate::dynamics::inverse_rotate(&render_node);
             local = crate::placement::Placement::from_matrix(&crate::dynamics::multiply(
                 &inverse,
@@ -14772,7 +14779,7 @@ impl World {
         parent: ActorId,
         bone: &[u8; 16],
     ) -> io::Result<AttachNode> {
-        self.attach_node_matrix_with_pivot(assets, parent, bone, true)
+        self.attach_node_matrix_with_pivot(assets, parent, bone, true, false)
     }
 
     fn attachment_parent_matrix(
@@ -14783,7 +14790,43 @@ impl World {
     ) -> io::Result<AttachNode> {
         // CHierarchicalObject::MakeMatrix1CEB4C reads parent+D0, while
         // camera/node world readers retain the named object's own pivot+90.
-        self.attach_node_matrix_with_pivot(assets, parent, bone, false)
+        self.attach_node_matrix_with_pivot(assets, parent, bone, false, true)
+    }
+
+    /// The handler +0xD0 a plain MakeMatrix reader finds on a parent that no
+    /// manager remakes this Run, or `None` when one does. MakeMatrix 1CEAF0
+    /// remakes a parent only while its +0x61 is clear. Every
+    /// CCharacterManager::Run 283500 dispatch mask needs bit 30, which
+    /// 283644..283674 sets only for a model (+0x58) without no-render
+    /// (+0x0A bit 0), and bit 28 (+0x09 halt clear). So a model-less,
+    /// no-render or halted parent keeps what it last made, while
+    /// SetCharaPosition 28AE34 only dirties its PRS. A model-less handler is
+    /// made once, by the first child MakeMatrix that finds +0x61 clear
+    /// (1CEB0C..1CEB20), from the PRS it has then.
+    ///
+    /// The 757/2 console dump shows both: hidden 1142's handler has PRS
+    /// (-9636, 0, 1331) with +0x50 set and +0x90 still identity, so the
+    /// visible 4089 on its HandBox_R sits at (47.3, -73.0, -1.3); and the
+    /// model-less 1062 v1 / 1064 v0 / 1064 v1 are made (+0x61 set) only
+    /// because 4001 v1-v3 hang from them, at identity x (0, -100, 0), while
+    /// the model-less characters with no child keep +0x61 clear.
+    fn made_parent_root(&mut self, parent: ActorId) -> Option<crate::dynamics::Matrix> {
+        let actor = self.actors.get(parent)?;
+        if actor.display_manager_runs() {
+            return None;
+        }
+        if let Some(made) = actor.handler_made {
+            return Some(made);
+        }
+        let made = if actor.data_attached {
+            // A model gets its make when it attaches; one set up without
+            // that keeps the handler +0x90 `display_world` holds.
+            actor.hierarchy_root()
+        } else {
+            actor.world_matrix()
+        };
+        self.actors.get_mut(parent)?.handler_made = Some(made);
+        Some(made)
     }
 
     fn attach_node_matrix_with_pivot(
@@ -14792,19 +14835,39 @@ impl World {
         parent: ActorId,
         bone: &[u8; 16],
         include_pivot: bool,
+        made: bool,
     ) -> io::Result<AttachNode> {
         // MakeMatrixEx2A8BD0 refreshes dirty ancestors before reading the
         // node, even before this Run's later attached-placement fold.
         // SetCharaPosition28AE34 writes model PRS while hidden, too;
         // MakeMatrixEx2A8BD0 follows those dirty ancestors, not display_world.
-        let Some(root) = self.position_character_matrix(
-            assets,
-            parent,
-            crate::commands::actor_semantics::NodeName::None,
-            &mut Vec::new(),
-        )?
-        else {
-            return Ok(AttachNode::NotSearchable);
+        // A plain MakeMatrix reader (`made`) takes what a model-less or
+        // no-render parent last made instead. A model-less parent has no
+        // SSF to search (AttachParent 28A950), so only its bare handler links.
+        let named = bone.iter().any(|byte| *byte != 0);
+        let model_less = self
+            .actors
+            .get(parent)
+            .is_some_and(|actor| !actor.data_attached);
+        let made_root = if made && !(named && model_less) {
+            self.made_parent_root(parent)
+        } else {
+            None
+        };
+        let root = match made_root {
+            Some(root) => root,
+            None => {
+                let Some(root) = self.position_character_matrix(
+                    assets,
+                    parent,
+                    crate::commands::actor_semantics::NodeName::None,
+                    &mut Vec::new(),
+                )?
+                else {
+                    return Ok(AttachNode::NotSearchable);
+                };
+                root
+            }
         };
         if bone.iter().all(|byte| *byte == 0) {
             return Ok(AttachNode::Resolved(root));
@@ -14844,6 +14907,10 @@ impl World {
                     skeleton.world(node)
                 }
             });
+        // Later readers this Run pose the graph under their own root.
+        if made_root.is_some() {
+            self.attach_graphs[index].posed_this_run = false;
+        }
 
         // Host diagnostics only, like `LYCORIS_ANIMATION_PROBE`: read once and
         // never part of a Run's state, a report or a digest.
@@ -15328,6 +15395,12 @@ impl World {
         }) else {
             return Ok(None);
         };
+        // Its MakeMatrixEx 2A8BD0 remakes a handler no manager runs, too.
+        if let Some(entry) = self.actors.get_mut(actor)
+            && !entry.display_manager_runs()
+        {
+            entry.handler_made = Some(root);
+        }
         Ok(Some((index, node, root)))
     }
 
