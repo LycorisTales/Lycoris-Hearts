@@ -745,6 +745,13 @@ impl ControllerProfile {
         [x * scale, y * scale]
     }
 }
+/// Whether the game picks windowed or full screen. On macOS and iOS the OS
+/// owns it (the window's green button, Ctrl+Cmd+F; iOS is always full screen),
+/// so Settings shows no Display Mode row and the game never resizes the window.
+pub(crate) const WINDOW_MODE_SETTING: bool = !cfg!(target_vendor = "apple");
+/// DualSense HD haptics drive the pad's USB audio endpoint through WASAPI.
+/// Elsewhere a DualSense offers the same Vibration choices as any pad.
+pub(crate) const DUALSENSE_HD_HAPTICS: bool = cfg!(windows);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct GameSettings {
@@ -760,6 +767,8 @@ pub(crate) struct GameSettings {
     pub keyboard_mode: ControlsMode,
     pub keyboard_base: Option<Ps2Mapping>,
     pub aspect_ratio: AspectRatio,
+    /// Ignored, and its Display Mode row hidden, where the OS owns full
+    /// screen ([`WINDOW_MODE_SETTING`]).
     pub fullscreen: bool,
     /// With `fullscreen`: an exclusive display mode instead of borderless.
     pub exclusive_fullscreen: bool,

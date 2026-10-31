@@ -534,6 +534,34 @@ struct DisplaySnapshot {
     id: egui::TextureId,
 }
 
+impl DisplaySnapshot {
+    /// One snapshot texture of `size`, registered for the egui mesh.
+    fn new(render: &RenderState, size: [u32; 2], index: usize) -> Self {
+        let texture = render.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(["cutscene display snapshot A", "cutscene display snapshot B"][index & 1]),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: crate::scene_pass::COLOUR_FORMAT,
+            usage: wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let id = render.renderer.write().register_native_texture(
+            &render.device,
+            &texture.create_view(&Default::default()),
+            wgpu::FilterMode::Linear,
+        );
+        Self { texture, id }
+    }
+}
+
 #[derive(Clone)]
 struct DeferredPresentation {
     state: PresentationState,
@@ -2192,63 +2220,41 @@ impl Presenter {
             .view
             .as_ref()
             .ok_or_else(|| "no resolved picture exists to seed GPU lookahead".to_owned())?;
-        let make = |label| {
-            render.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: view.target.width,
-                    height: view.target.height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: crate::scene_pass::COLOUR_FORMAT,
-                usage: wgpu::TextureUsages::COPY_DST
-                    | wgpu::TextureUsages::COPY_SRC
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-        };
-        let first = make("cutscene display snapshot A");
-        let second = make("cutscene display snapshot B");
-        let register = |texture: &wgpu::Texture| {
-            render.renderer.write().register_native_texture(
-                &render.device,
-                &texture.create_view(&Default::default()),
-                wgpu::FilterMode::Linear,
-            )
-        };
-        let first_id = register(&first);
-        let second_id = register(&second);
+        let size = [view.target.width, view.target.height];
+        let first = DisplaySnapshot::new(render, size, 0);
+        let second = DisplaySnapshot::new(render, size, 1);
         // Preserve the exact picture currently referenced by the egui mesh
         // before the mutable GeometryView target is overwritten by lookahead.
         // Queue order places this copy ahead of the future picture's submits.
-        view.copy_resolved_to(&render.device, &render.queue, &first);
-        self.snapshots = Some([
-            DisplaySnapshot {
-                texture: first,
-                id: first_id,
-            },
-            DisplaySnapshot {
-                texture: second,
-                id: second_id,
-            },
-        ]);
+        view.copy_resolved_to(&render.device, &render.queue, &first.texture);
+        self.snapshots = Some([first, second]);
         self.display_snapshot = 0;
         Ok(())
     }
 
-    fn copy_work_to_snapshot(&self, render: &RenderState, snapshot: usize) -> Result<(), String> {
+    fn copy_work_to_snapshot(
+        &mut self,
+        render: &RenderState,
+        snapshot: usize,
+    ) -> Result<(), String> {
         let view = self
             .view
             .as_ref()
             .ok_or_else(|| "the lookahead work target was retired".to_owned())?;
         let target = self
             .snapshots
-            .as_ref()
-            .and_then(|snapshots| snapshots.get(snapshot))
+            .as_mut()
+            .and_then(|snapshots| snapshots.get_mut(snapshot))
             .ok_or_else(|| "the lookahead display snapshot was retired".to_owned())?;
+        // A Resolution or Anti-Aliasing change rebuilds the work target at a
+        // new size. The inactive snapshot is replaced at that size before the
+        // copy; the displayed one keeps its picture until its own turn.
+        let size = [view.target.width, view.target.height];
+        if [target.texture.width(), target.texture.height()] != size {
+            let replacement = DisplaySnapshot::new(render, size, snapshot);
+            render.renderer.write().free_texture(&target.id);
+            *target = replacement;
+        }
         view.copy_resolved_to(&render.device, &render.queue, &target.texture);
         Ok(())
     }

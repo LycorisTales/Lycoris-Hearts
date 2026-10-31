@@ -340,6 +340,9 @@ pub(crate) fn category_rows(
             OptionId::BlackBars,
         ]
         .into_iter()
+        .filter(|&option| {
+            option != OptionId::Fullscreen || crate::game_settings::WINDOW_MODE_SETTING
+        })
         .map(CategoryRow::option)
         .collect(),
         Category::Sound => [
@@ -358,7 +361,8 @@ pub(crate) fn category_rows(
         Category::Controls => {
             let game = &session.draft.game;
             let dualsense = selected_device(session, devices)
-                .is_some_and(|device| device.kind == lycoris_input_windows::DeviceKind::DualSense);
+                .is_some_and(|device| device.kind == lycoris_input_windows::DeviceKind::DualSense)
+                && crate::game_settings::DUALSENSE_HD_HAPTICS;
             let mut rows = vec![CategoryRow::option(OptionId::Vibration)];
             if dualsense
                 && game.vibration
@@ -860,7 +864,8 @@ pub(crate) fn option_window(
         }
         OptionId::Vibration => {
             let dualsense = selected_device(session, devices)
-                .is_some_and(|device| device.kind == lycoris_input_windows::DeviceKind::DualSense);
+                .is_some_and(|device| device.kind == lycoris_input_windows::DeviceKind::DualSense)
+                && crate::game_settings::DUALSENSE_HD_HAPTICS;
             let (mut rows, selected) = if dualsense {
                 let mut haptics = OptionRow::keyed("vibration.haptics");
                 if let Some(reason) = context.haptics_unavailable {
@@ -1102,7 +1107,8 @@ pub(crate) fn choose(
                 .selected_device
                 .as_ref()
                 .and_then(|id| devices.iter().find(|device| &device.id == id))
-                .is_some_and(|device| device.kind == lycoris_input_windows::DeviceKind::DualSense);
+                .is_some_and(|device| device.kind == lycoris_input_windows::DeviceKind::DualSense)
+                && crate::game_settings::DUALSENSE_HD_HAPTICS;
             if dualsense {
                 use crate::game_settings::DualSenseFeedback;
                 game.vibration = index < 2;

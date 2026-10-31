@@ -142,7 +142,7 @@ off_help = "Play sound."
 [output_device]
 title = "Output Device"
 default = "System Default"
-default_help = "Use the Windows default output. Applies at the next game session."
+default_help = "Use the system default output. Applies at the next game session."
 status_help = "{status} Applies at the next game session."
 device_help = "Play sound through this device. Applies at the next game session."
 missing_help = "This device is not connected. Its choice is kept until another is chosen."

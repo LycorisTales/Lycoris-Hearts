@@ -23,11 +23,22 @@ const MAX_PATH_CHARS: usize = 4096;
 const FILE_NAME: &str = "recent-sources.txt";
 const SETTINGS_FILE_NAME: &str = "settings.txt";
 
-/// `%APPDATA%\Lycoris Tales`, or the XDG/HOME equivalent elsewhere.
+/// `%APPDATA%\Lycoris Tales` on Windows, `~/Library/Application Support/
+/// Lycoris Tales` on macOS and iOS (where `HOME` is the app's container), or
+/// the XDG/HOME equivalent elsewhere.
 ///
 /// Returns `None` when no environment variable names a config location; the
 /// caller then keeps an in-memory list and says so.
 pub fn config_dir() -> Option<PathBuf> {
+    #[cfg(target_vendor = "apple")]
+    if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+        return Some(
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("Lycoris Tales"),
+        );
+    }
     for key in ["APPDATA", "XDG_CONFIG_HOME"] {
         if let Some(value) = std::env::var_os(key)
             && !value.is_empty()

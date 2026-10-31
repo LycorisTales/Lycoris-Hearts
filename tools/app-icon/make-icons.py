@@ -2,9 +2,11 @@
 """Build the platform icon files from the 1024 px app-icon master.
 
 Writes platform/windows/lycoris.ico: 16-96 px as 32-bit DIBs with an AND
-mask, 256 px as PNG, the layout Explorer and LoadImage expect. Downscaling
-is Lanczos on premultiplied alpha, so the transparent rounded corners leave
-no dark fringe. Requires Python 3.10+ and Pillow. The output is checked in;
+mask, 256 px as PNG, the layout Explorer and LoadImage expect. Also writes
+platform/icons/lycoris-icon-macos.png, the art on Apple's macOS icon grid,
+which bundle-macos.sh turns into AppIcon.icns on the Mac. Downscaling is
+Lanczos on premultiplied alpha, so the transparent rounded corners leave no
+dark fringe. Requires Python 3.10+ and Pillow. The output is checked in;
 rerun only when the art changes:
 
     python tools/app-icon/make-icons.py
@@ -16,11 +18,12 @@ import io
 import pathlib
 import struct
 
-from PIL import Image
+from PIL import Image, ImageFilter
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MASTER = ROOT / "platform" / "icons" / "lycoris-icon-rounded.png"
 ICO = ROOT / "platform" / "windows" / "lycoris.ico"
+MACOS = ROOT / "platform" / "icons" / "lycoris-icon-macos.png"
 SIZES = (256, 96, 64, 48, 40, 32, 24, 20, 16)
 
 
@@ -49,6 +52,19 @@ def dib(image: Image.Image) -> bytes:
     return header + colour + bytes(mask)
 
 
+def macos_grid(master: Image.Image) -> Image.Image:
+    """The art in an 824 px square centred on a transparent 1024 canvas, with
+    the template's soft shadow (10 px down, 30 % black), so it sits at the
+    same size as other Dock icons."""
+    art = scaled(master, 824)
+    shadow = Image.new("L", (1024, 1024), 0)
+    shadow.paste(art.getchannel("A").point(lambda alpha: alpha * 30 // 100), (100, 110))
+    canvas = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    canvas.putalpha(shadow.filter(ImageFilter.GaussianBlur(6)))
+    canvas.alpha_composite(art, (100, 100))
+    return canvas
+
+
 def png(image: Image.Image) -> bytes:
     out = io.BytesIO()
     image.save(out, format="PNG", optimize=True)
@@ -71,6 +87,8 @@ def main() -> None:
     ICO.parent.mkdir(parents=True, exist_ok=True)
     ICO.write_bytes(directory + data)
     print(f"{ICO.relative_to(ROOT)}: {len(images)} images, {ICO.stat().st_size} bytes")
+    MACOS.write_bytes(png(macos_grid(master)))
+    print(f"{MACOS.relative_to(ROOT)}: {MACOS.stat().st_size} bytes")
 
 
 if __name__ == "__main__":

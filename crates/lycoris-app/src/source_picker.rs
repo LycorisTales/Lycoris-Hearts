@@ -1,8 +1,10 @@
-//! Native Windows source picker, with no additional crate or unsafe code.
+//! Native source picker, with no additional crate or unsafe code: PowerShell
+//! on Windows, `osascript` on macOS.
 //!
 //! The fixed embedded script only shows the OS dialog. Paths are child-process
-//! environment data, never PowerShell code. The UI polls; a bounded pipe reader
-//! prevents either a long path or the modal dialog from blocking rendering.
+//! environment data or arguments, never script code. The UI polls; a bounded
+//! pipe reader prevents either a long path or the modal dialog from blocking
+//! rendering.
 use std::{
     io::{self, Read},
     path::{Path, PathBuf},
@@ -37,18 +39,15 @@ pub struct SourcePicker {
 
 impl SourcePicker {
     pub fn open(initial: &Path, kind: SourceKind) -> io::Result<Self> {
-        let mut child = command(initial)?
-            .env(
-                "LYCORIS_SOURCE_PICKER_KIND",
-                match kind {
-                    SourceKind::Iso => "iso",
-                    SourceKind::Folder => "folder",
-                    SourceKind::TitleSave => "title-save",
-                    SourceKind::MessageFont => "message-font",
-                    SourceKind::LycoStateSave => "lycostate-save",
-                    SourceKind::LycoStateLoad => "lycostate-load",
-                },
-            )
+        let kind = match kind {
+            SourceKind::Iso => "iso",
+            SourceKind::Folder => "folder",
+            SourceKind::TitleSave => "title-save",
+            SourceKind::MessageFont => "message-font",
+            SourceKind::LycoStateSave => "lycostate-save",
+            SourceKind::LycoStateLoad => "lycostate-load",
+        };
+        let mut child = command(initial, kind)?
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -105,11 +104,13 @@ impl SourcePicker {
             Ok(None) => None,
             Err(error) => Some(Err(error)),
             Ok(Some(status)) if !status.success() => Some(Err(io::Error::other(
-                "Windows could not open the source picker",
+                "the system could not open the source picker",
             ))),
             Ok(Some(_)) => self.received.take().map(|bytes| {
                 let path = String::from_utf8(bytes)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                // osascript ends its reply with a newline; no path does.
+                let path = path.strip_suffix('\n').unwrap_or(&path);
                 Ok((!path.is_empty()).then(|| PathBuf::from(path)))
             }),
         }
@@ -124,7 +125,7 @@ impl Drop for SourcePicker {
 }
 
 #[cfg(windows)]
-fn command(initial: &Path) -> io::Result<Command> {
+fn command(initial: &Path, kind: &str) -> io::Result<Command> {
     use std::os::windows::process::CommandExt;
     let system = std::env::var_os("SystemRoot")
         .ok_or_else(|| io::Error::other("Windows system directory is unavailable"))?;
@@ -142,14 +143,60 @@ fn command(initial: &Path) -> io::Result<Command> {
             "-Command",
         ])
         .arg(include_str!("source_picker.ps1"))
+        .env("LYCORIS_SOURCE_PICKER_KIND", kind)
         .env("LYCORIS_SOURCE_PICKER_PATH", initial);
     Ok(command)
 }
 
-#[cfg(not(windows))]
-fn command(_initial: &Path) -> io::Result<Command> {
+/// `osascript` with the dialog script; the kind, an existing starting folder
+/// and a suggested file name go in as arguments.
+#[cfg(target_os = "macos")]
+fn command(initial: &Path, kind: &str) -> io::Result<Command> {
+    let (folder, name) = macos_start(initial, std::env::var_os("HOME").map(PathBuf::from));
+    let mut command = Command::new("/usr/bin/osascript");
+    command
+        .arg("-e")
+        .arg(include_str!("source_picker.applescript"))
+        .arg(kind)
+        .arg(folder)
+        .arg(name);
+    Ok(command)
+}
+
+/// Where a macOS dialog opens, and the file name a save suggests: the
+/// `initial` folder, the folder holding `initial`, else the home folder.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn macos_start(initial: &Path, home: Option<PathBuf>) -> (PathBuf, String) {
+    let name = initial
+        .file_name()
+        .filter(|_| !initial.is_dir())
+        .map_or_else(
+            || "save.lycostate".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+    let folder = if initial.is_dir() {
+        Some(initial.to_path_buf())
+    } else {
+        initial
+            .parent()
+            .filter(|parent| parent.is_dir())
+            .map(Path::to_path_buf)
+    };
+    let folder = folder
+        .filter(|folder| folder.is_absolute())
+        .or(home.filter(|home| home.is_dir()))
+        .unwrap_or_else(|| PathBuf::from("/"));
+    (folder, name)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn command(_initial: &Path, _kind: &str) -> io::Result<Command> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "native source picker is available on Windows; use Recent or --game-path",
+        "a native source picker is not available here; use Recent or --game-path",
     ))
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/source_picker.rs"]
+mod tests;

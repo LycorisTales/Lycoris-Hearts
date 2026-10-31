@@ -37,14 +37,42 @@ fn title_reset_waits_for_the_exact_old_picture_and_actual_paint() {
 #[test]
 fn the_lycoris_splash_never_covers_a_native_title_reset() {
     // App launch: the splash covers Init and the deferred logo warm-up.
-    assert!(startup_splash_visible(false, BootState::Init, false));
-    assert!(startup_splash_visible(false, BootState::LogoFadeIn, true));
-    assert!(!startup_splash_visible(false, BootState::LogoFadeIn, false));
+    assert!(startup_splash_visible(false, false, BootState::Init, false));
+    assert!(startup_splash_visible(
+        false,
+        false,
+        BootState::LogoFadeIn,
+        true
+    ));
+    assert!(!startup_splash_visible(
+        false,
+        false,
+        BootState::LogoFadeIn,
+        false
+    ));
     // An event's GameMode 5 or a game over restarts the boot at Init, but the
     // reset's masked black display stays until the Enix logo.
-    assert!(!startup_splash_visible(true, BootState::Init, false));
-    assert!(!startup_splash_visible(true, BootState::Init, true));
-    assert!(!startup_splash_visible(true, BootState::LogoFadeIn, true));
+    assert!(!startup_splash_visible(false, true, BootState::Init, false));
+    assert!(!startup_splash_visible(false, true, BootState::Init, true));
+    assert!(!startup_splash_visible(
+        false,
+        true,
+        BootState::LogoFadeIn,
+        true
+    ));
+}
+
+#[test]
+fn the_lycoris_splash_covers_only_the_first_title_warm_up() {
+    // The title's idle loop (and any other return to Init) after that first
+    // warm-up stays black until the Enix logo, like a native reset.
+    assert!(!startup_splash_visible(true, false, BootState::Init, false));
+    assert!(!startup_splash_visible(
+        true,
+        false,
+        BootState::LogoFadeIn,
+        true
+    ));
 }
 
 #[test]

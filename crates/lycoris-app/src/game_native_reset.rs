@@ -21,14 +21,20 @@ pub(super) fn reset_picture_accepted(
         && !first_picture_pending
 }
 
-/// The Lycoris splash covers the app's first title warm-up only. A native
-/// Reset1 masks the display (CDB::SetDispMask) and stays black until its logo.
+/// The Lycoris splash covers the first title warm-up after a source is
+/// attached, and only that one. Every later boot back to Init (the title's
+/// idle loop to the Enix logo, a cancelled endpoint, Settings' return to
+/// title) has faded to black and stays black until the logo, as on console.
+/// A native Reset1 masks the display (CDB::SetDispMask) the same way.
 pub(super) fn startup_splash_visible(
+    title_warmed_up: bool,
     native_title_reset_boot: bool,
     boot: BootState,
     boot_picture_deferred: bool,
 ) -> bool {
-    !native_title_reset_boot && (boot == BootState::Init || boot_picture_deferred)
+    !title_warmed_up
+        && !native_title_reset_boot
+        && (boot == BootState::Init || boot_picture_deferred)
 }
 
 /// A Reset1 from play always starts the Enix logo from EnixLogoInit. Only a

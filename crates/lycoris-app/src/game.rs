@@ -363,6 +363,9 @@ fn title_initial_picture_ready(
 /// monitor's own size and its highest refresh rate. Changes the window only
 /// when its mode differs.
 pub(crate) fn apply_window_mode(window: &Window, settings: &crate::game_settings::GameSettings) {
+    if !crate::game_settings::WINDOW_MODE_SETTING {
+        return;
+    }
     let current = window.fullscreen();
     let matches = match (&current, settings.fullscreen, settings.exclusive_fullscreen) {
         (None, false, _) => true,
@@ -557,6 +560,9 @@ struct Game {
     fade: Option<(bool, u16, u16)>,
     black: f32,
     title_picture_epoch: Option<u64>,
+    /// The first title warm-up for this source has run; the Lycoris splash
+    /// covers that one only.
+    title_warmed_up: bool,
     native_title_reset_boot: bool,
     native_title_reset_consumed: Option<(u64, u64)>,
     native_title_reset_resume_start: bool,
@@ -857,6 +863,7 @@ impl Game {
             fade: None,
             black: 1.0,
             title_picture_epoch: None,
+            title_warmed_up: false,
             native_title_reset_boot: false,
             native_title_reset_consumed: None,
             native_title_reset_resume_start: false,
@@ -1006,6 +1013,7 @@ impl Game {
         self.fade = None;
         self.black = 1.0;
         self.title_picture_epoch = None;
+        self.title_warmed_up = false;
         self.native_title_reset_boot = false;
         self.native_title_reset_consumed = None;
         self.native_title_reset_resume_start = false;
@@ -1728,6 +1736,7 @@ impl Game {
         let previous = self.boot.state();
         let requests = if warming {
             self.next_tick = Instant::now();
+            self.title_warmed_up = true;
             std::mem::take(&mut self.deferred_boot_picture)
         } else {
             self.boot.tick(&self.pad, feedback)
@@ -2611,6 +2620,7 @@ impl Game {
                     ui.painter().rect_filled(picture, 0.0,
                         egui::Color32::from_black_alpha((self.black.clamp(0.0, 1.0) * 255.0) as u8));
                     if native_reset::startup_splash_visible(
+                        self.title_warmed_up,
                         self.native_title_reset_boot,
                         self.boot.state(),
                         !self.deferred_boot_picture.is_empty(),
@@ -3169,10 +3179,18 @@ impl ApplicationHandler for Game {
         })();
         match result {
             Ok(state) => {
-                if let Ok(handle) = state.window.window_handle()
-                    && let RawWindowHandle::Win32(handle) = handle.as_raw()
-                {
-                    match InputManager::new(handle.hwnd.get() as usize) {
+                // DirectInput needs the window; Apple's GameController needs none.
+                let window =
+                    state
+                        .window
+                        .window_handle()
+                        .ok()
+                        .and_then(|handle| match handle.as_raw() {
+                            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as usize),
+                            _ => None,
+                        });
+                if let Some(window) = window.or(cfg!(target_vendor = "apple").then_some(0)) {
+                    match InputManager::new(window) {
                         Ok(manager) => self.controllers = Some(manager),
                         Err(error) => self.controller_error = Some(error.to_string()),
                     }
@@ -4198,8 +4216,40 @@ fn fail(context: &str, error: impl std::fmt::Display) -> ExitCode {
     ));
     ExitCode::FAILURE
 }
+fn launch_args() -> Vec<std::ffi::OsString> {
+    launch_args_from(std::env::args_os(), cfg!(target_vendor = "apple"))
+}
+
+/// The command line, minus what macOS can add to an app it launches itself:
+/// a `-psn_…` process number and `-NS…`/`-Apple…` defaults with their values.
+/// None of the game's own options start with a single dash.
+fn launch_args_from(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+    apple: bool,
+) -> Vec<std::ffi::OsString> {
+    if !apple {
+        return args.into_iter().collect();
+    }
+    let mut kept = Vec::new();
+    let mut skip_value = false;
+    for arg in args {
+        if std::mem::take(&mut skip_value) {
+            continue;
+        }
+        let text = arg.to_string_lossy();
+        if text.starts_with("-psn_") {
+            continue;
+        }
+        if text.starts_with("-NS") || text.starts_with("-Apple") {
+            skip_value = true;
+            continue;
+        }
+        kept.push(arg);
+    }
+    kept
+}
 pub(crate) fn run() -> ExitCode {
-    let args = match Args::try_parse() {
+    let args = match Args::try_parse_from(launch_args()) {
         Ok(args) => args,
         Err(error) => {
             let _ = error.print();
@@ -4324,6 +4374,15 @@ impl Game {
             ApplicationAction::Pause => self.toggle_state_pause(),
             ApplicationAction::TogglePlaytest => self.toggle_playtest(),
             ApplicationAction::MarkPlaytestMoment => self.mark_playtest_issue(),
+            ApplicationAction::Fullscreen if !crate::game_settings::WINDOW_MODE_SETTING => {
+                // The OS's own full screen, as the window's green button.
+                if let Some(state) = &self.window {
+                    let full = state.window.fullscreen().is_some();
+                    state
+                        .window
+                        .set_fullscreen((!full).then_some(Fullscreen::Borderless(None)));
+                }
+            }
             ApplicationAction::Fullscreen => {
                 self.settings.fullscreen = !self.settings.fullscreen;
                 if let Some(service) = &mut self.settings_service {

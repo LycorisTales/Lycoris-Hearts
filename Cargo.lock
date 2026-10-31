@@ -1426,6 +1426,9 @@ dependencies = [
 name = "lycoris-input-windows"
 version = "0.1.0"
 dependencies = [
+ "objc2 0.6.4",
+ "objc2-foundation 0.3.2",
+ "objc2-game-controller",
  "windows",
 ]
 
@@ -1445,6 +1448,7 @@ version = "0.1.0"
 name = "lycoris-platform"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "windows",
 ]
 
@@ -1858,6 +1862,16 @@ dependencies = [
  "libc",
  "objc2 0.6.4",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-game-controller"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1962c1882c5abcedb18e5f01acffeaad7b3cbd0a9d4cd8f5ca259ba8a64cb9a3"
+dependencies = [
+ "objc2 0.6.4",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

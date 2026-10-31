@@ -1,11 +1,11 @@
 //! Where the game's text output goes.
 //!
-//! A normal launch (an Explorer double-click, a shortcut) shows no console
-//! window: the game binary is a GUI program, so [`init`] points stdout and
-//! stderr at a per-run log file and [`report_fatal`] shows a message box. A
-//! launch from a command line, a terminal, a batch file or cargo prints there
-//! as before, and a redirect the launcher set up (`2> file`, a pipe) is kept.
-//! Other hosts keep their standard streams unchanged for now.
+//! A normal launch (an Explorer double-click, a shortcut, Finder, the Dock)
+//! shows no console window, so [`init`] points stdout and stderr at a per-run
+//! log file and [`report_fatal`] shows a message box. A launch from a command
+//! line, a terminal, a batch file or cargo prints there as before, and a
+//! redirect the launcher set up (`2> file`, a pipe) is kept. iOS always logs
+//! to a file. Other hosts keep their standard streams unchanged for now.
 use std::{
     fs::{self, File, OpenOptions},
     io,
@@ -13,6 +13,9 @@ use std::{
     sync::OnceLock,
 };
 
+#[cfg(target_vendor = "apple")]
+#[allow(unsafe_code)]
+mod apple;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows;
@@ -63,6 +66,8 @@ pub fn report_fatal(message: &str) {
     }
     #[cfg(windows)]
     windows::message_box("Lycoris Tales", &text);
+    #[cfg(target_vendor = "apple")]
+    apple::alert("Lycoris Tales", &text);
 }
 
 #[cfg(windows)]
@@ -76,7 +81,18 @@ fn route(header: &str) -> Routing {
     Routing { output, log }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_vendor = "apple")]
+fn route(header: &str) -> Routing {
+    use std::io::Write as _;
+    let (output, log) = apple::route(|| {
+        let (mut file, path) = open_log(&apple::log_directory(), &apple::local_stamp()).ok()?;
+        let _ = writeln!(file, "{header}");
+        Some((file, path))
+    });
+    Routing { output, log }
+}
+
+#[cfg(not(any(windows, target_vendor = "apple")))]
 fn route(_header: &str) -> Routing {
     Routing {
         output: Output::Inherited,
@@ -86,7 +102,7 @@ fn route(_header: &str) -> Routing {
 
 /// A new `lycoris-<stamp>.log` in `directory`, after removing the oldest
 /// logs beyond [`KEPT_LOGS`].
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_vendor = "apple")), allow(dead_code))]
 fn open_log(directory: &Path, stamp: &str) -> io::Result<(File, PathBuf)> {
     fs::create_dir_all(directory)?;
     prune(directory, KEPT_LOGS - 1);
@@ -107,7 +123,7 @@ fn open_log(directory: &Path, stamp: &str) -> io::Result<(File, PathBuf)> {
 }
 
 /// Keep the newest `keep` game logs; other files are never touched.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_vendor = "apple")), allow(dead_code))]
 fn prune(directory: &Path, keep: usize) {
     let Ok(entries) = fs::read_dir(directory) else {
         return;

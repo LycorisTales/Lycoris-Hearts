@@ -45,6 +45,12 @@ const CHECKPOINT_BYTE_RESERVE: u64 = 64 * 1024 * 1024;
 const MAX_STATE_BYTES: u64 = 64 * 1024 * 1024;
 const STATE_BUDGET: u64 = 512 * 1024 * 1024;
 const EXECUTABLE_BUDGET: u64 = 256 * 1024 * 1024;
+/// The game binary's name inside `builds/<hash>/`.
+const ARCHIVED_EXECUTABLE: &str = if cfg!(windows) {
+    "lycoris-game.exe"
+} else {
+    "lycoris-game"
+};
 const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 const ISSUE_SETTLE: Duration = Duration::from_millis(250);
 const CAPTURE_RETRY: Duration = Duration::from_secs(30);
@@ -2835,7 +2841,7 @@ fn usable_evidence(root: &Path, evidence: &Evidence) -> bool {
     let Some(hash) = identity_hash(&evidence.application_identity) else {
         return false;
     };
-    let archive = root.join("builds").join(hash).join("lycoris-game.exe");
+    let archive = root.join("builds").join(hash).join(ARCHIVED_EXECUTABLE);
     ensure_directory(&root.join("builds")).is_ok()
         && ensure_directory(&root.join("builds").join(hash)).is_ok()
         && ordinary_file(&archive).is_ok_and(|metadata| metadata.len() <= EXECUTABLE_BUDGET)
@@ -2888,7 +2894,7 @@ fn archive_executable(root: &Path) -> ExecutableInfo {
         let build_dir = builds.join(&hash);
         fs::create_dir_all(&build_dir)?;
         ensure_directory(&build_dir)?;
-        let archive = build_dir.join("lycoris-game.exe");
+        let archive = build_dir.join(ARCHIVED_EXECUTABLE);
         if archive.exists() {
             if ordinary_file(&archive)?.len() > EXECUTABLE_BUDGET {
                 return Err(io::Error::other(
@@ -2958,7 +2964,7 @@ fn retained_bytes(root: &Path, executable: bool) -> io::Result<u64> {
             continue;
         }
         if executable {
-            if let Ok(metadata) = ordinary_file(&path.join("lycoris-game.exe")) {
+            if let Ok(metadata) = ordinary_file(&path.join(ARCHIVED_EXECUTABLE)) {
                 total = total.saturating_add(metadata.len());
             }
         } else {

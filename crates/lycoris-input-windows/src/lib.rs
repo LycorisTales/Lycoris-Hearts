@@ -1,5 +1,6 @@
-//! Native Windows controller discovery and polling, independent of engine types.
-//! All OS pointers and unsafe calls are confined to `native`.
+//! Native controller discovery and polling, independent of engine types:
+//! DirectInput/XInput on Windows (`native`), GameController on macOS and iOS
+//! (`apple`). All OS pointers and unsafe calls are confined to those modules.
 
 mod motors;
 pub use motors::{MotorCapability, MotorOutput};
@@ -250,10 +251,15 @@ mod discovery;
 mod native;
 #[cfg(windows)]
 pub use native::InputManager;
+#[cfg(target_vendor = "apple")]
+#[allow(unsafe_code)]
+mod apple;
+#[cfg(target_vendor = "apple")]
+pub use apple::InputManager;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_vendor = "apple")))]
 pub struct InputManager;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_vendor = "apple")))]
 impl InputManager {
     pub fn new(_: usize) -> Result<Self, InputError> {
         Err(InputError("Native controllers require Windows".into()))

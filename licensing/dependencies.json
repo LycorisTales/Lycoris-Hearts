@@ -2,7 +2,7 @@
   "schema": 1,
   "target": "x86_64-pc-windows-msvc",
   "scope": "locked workspace default-feature graph, including build and development dependencies",
-  "cargo_lock_sha256": "e62fc975061f2776c5cb8e218f77d526445f9f562cfe8cc18d52c26cc17f8cf8",
+  "cargo_lock_sha256": "e4424d841ae22bbccf40f6781a94db16c8e1cf66dbdd6a62fa8c3313b499d03c",
   "packages": [
     {
       "name": "ab_glyph",

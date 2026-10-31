@@ -371,3 +371,31 @@ fn hot_plug_follows_a_new_controller_or_the_one_left() {
     // Nothing left: the saved choice stays for its profile.
     assert_eq!(target(Some(&["xinput:0"]), &[], Some("xinput:0")), None);
 }
+
+#[test]
+fn macos_launcher_arguments_are_dropped_before_parsing() {
+    let args = |list: &[&str]| -> Vec<std::ffi::OsString> {
+        list.iter().map(std::ffi::OsString::from).collect()
+    };
+    let launched = args(&[
+        "/Applications/Lycoris Tales.app/Contents/MacOS/lycoris-game",
+        "-psn_0_12345",
+        "-NSDocumentRevisionsDebugMode",
+        "YES",
+        "--game-path",
+        "/Users/me/game.iso",
+        "-AppleLanguages",
+        "(en)",
+        "--playtest",
+    ]);
+    assert_eq!(
+        super::launch_args_from(launched.clone(), true),
+        args(&[
+            "/Applications/Lycoris Tales.app/Contents/MacOS/lycoris-game",
+            "--game-path",
+            "/Users/me/game.iso",
+            "--playtest",
+        ])
+    );
+    assert_eq!(super::launch_args_from(launched.clone(), false), launched);
+}
