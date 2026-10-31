@@ -1368,7 +1368,6 @@ dependencies = [
  "lycoris-mpeg2",
  "lycoris-render",
  "lycoris-session-assets",
- "lycoris-validation",
  "png",
  "pollster",
  "raw-window-handle",
@@ -1395,24 +1394,6 @@ dependencies = [
  "lycoris-core",
  "lycoris-engine",
  "lycoris-formats",
-]
-
-[[package]]
-name = "lycoris-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "lycoris-assets",
- "lycoris-audio",
- "lycoris-core",
- "lycoris-engine",
- "lycoris-formats",
- "lycoris-movie",
- "lycoris-mpeg2",
- "lycoris-render",
- "lycoris-session-assets",
- "lycoris-validation",
- "serde_json",
 ]
 
 [[package]]
@@ -1481,38 +1462,6 @@ dependencies = [
  "lycoris-core",
  "lycoris-engine",
  "lycoris-formats",
-]
-
-[[package]]
-name = "lycoris-validation"
-version = "0.1.0"
-dependencies = [
- "lycoris-core",
- "png",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "lycoris-viewer"
-version = "0.1.0"
-dependencies = [
- "clap",
- "egui",
- "egui-wgpu",
- "egui-winit",
- "lycoris-app",
- "lycoris-assets",
- "lycoris-audio",
- "lycoris-core",
- "lycoris-engine",
- "lycoris-formats",
- "lycoris-render",
- "lycoris-session-assets",
- "lycoris-validation",
- "pollster",
- "serde_json",
- "wgpu",
 ]
 
 [[package]]
