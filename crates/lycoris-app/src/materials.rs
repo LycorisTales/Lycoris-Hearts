@@ -491,6 +491,12 @@ pub(crate) struct MaterialTiming {
     pub upload: Duration,
     pub misses: usize,
     pub hits: usize,
+    /// Misses decoded here because the package had no loader preparation,
+    /// or one without this image (its budget ran out first).
+    pub cold_unprepared: usize,
+    /// Misses decoded here because a live texture animation set a
+    /// parameter the loader's authored decode cannot know.
+    pub cold_live: usize,
 }
 
 impl MaterialTiming {
@@ -501,6 +507,8 @@ impl MaterialTiming {
             upload: self.upload.saturating_sub(earlier.upload),
             misses: self.misses.saturating_sub(earlier.misses),
             hits: self.hits.saturating_sub(earlier.hits),
+            cold_unprepared: self.cold_unprepared.saturating_sub(earlier.cold_unprepared),
+            cold_live: self.cold_live.saturating_sub(earlier.cold_live),
         }
     }
 }
@@ -1633,7 +1641,8 @@ impl MaterialLibrary {
         // the right image only while nothing has written `anim+0x5C`; a live set
         // decodes here instead. `PreparedMaterials` is never re-prepared, so the
         // test is on the request and not on the cache.
-        let prepared = prepared.filter(|_| live_morph.is_empty() && record_morph.is_empty());
+        let live = !(live_morph.is_empty() && record_morph.is_empty());
+        let prepared = prepared.filter(|_| !live);
         let decoded = match prepared.and_then(|prepared| prepared.get(segment_index, reference)) {
             Some(decode::PreparedImage::Decoded(image))
                 if image.pixels.len() <= self.remaining_pixels =>
@@ -1641,7 +1650,14 @@ impl MaterialLibrary {
                 self.remaining_pixels -= image.pixels.len();
                 Ok(image)
             }
-            _ => {
+            found => {
+                if let Some(timing) = &mut self.timing {
+                    if live {
+                        timing.cold_live += 1;
+                    } else if found.is_none() {
+                        timing.cold_unprepared += 1;
+                    }
+                }
                 // Live pixel-budget refusal uses the ordinary decoder's exact
                 // diagnostic, including its ordering before malformed transfer
                 // validation. Cached failures are rechecked under this budget.

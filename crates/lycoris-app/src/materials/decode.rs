@@ -31,11 +31,17 @@ pub struct PredecodeLimits {
     pub max_references: usize,
 }
 
+/// The loader shares one budget across every package and map it holds,
+/// including the neighbouring maps it preloads (Jack's house alone names ~17,
+/// ~35 M pixels). At 16 M pixels the neighbours used it up at field entry, and
+/// the field's own textures, and maps entered later, were decoded on the
+/// presentation thread (37 ms on a GTX 970 PC, 55 ms on an M1). Retained bytes
+/// count toward the 512 MiB package cache, which still bounds the whole.
 impl Default for PredecodeLimits {
     fn default() -> Self {
         Self {
-            max_pixels: 16 * 1024 * 1024,
-            max_bytes: 64 * 1024 * 1024,
+            max_pixels: 64 * 1024 * 1024,
+            max_bytes: 256 * 1024 * 1024,
             max_references: 65536,
         }
     }

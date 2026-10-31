@@ -187,13 +187,15 @@ impl LayoutProbe {
                 let _ = write!(detail, " {name}={:.3}ms", elapsed.as_secs_f64() * 1000.0);
             }
             eprintln!(
-                "LAYOUTTIMING {kind} packages={packages} pipelines_added={pipelines} total={:.3}ms{detail} registration={:.3}ms decode={:.3}ms upload_enqueue={:.3}ms material_misses={} material_hits={}",
+                "LAYOUTTIMING {kind} packages={packages} pipelines_added={pipelines} total={:.3}ms{detail} registration={:.3}ms decode={:.3}ms upload_enqueue={:.3}ms material_misses={} material_hits={} cold_unprepared={} cold_live={}",
                 started.elapsed().as_secs_f64() * 1000.0,
                 materials.registration.as_secs_f64() * 1000.0,
                 materials.decode.as_secs_f64() * 1000.0,
                 materials.upload.as_secs_f64() * 1000.0,
                 materials.misses,
-                materials.hits
+                materials.hits,
+                materials.cold_unprepared,
+                materials.cold_live
             );
         }
     }

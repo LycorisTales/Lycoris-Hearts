@@ -1127,8 +1127,22 @@ impl LoadingService {
         if limits.max_bytes < PreparedMaterials::empty_retained_bytes() {
             return Ok(None);
         }
+        let kind = match source {
+            crate::materials::PreparedMaterialSource::Map(_) => "map",
+            crate::materials::PreparedMaterialSource::Entity(_) => "package",
+        };
         let prepared =
             PreparedMaterials::prepare(source, limits, || self.stop.load(Ordering::Acquire))?;
+        if std::env::var_os("LYCORIS_LAYOUT_PROBE").is_some() {
+            // What the shared budget left this preparation, and what it
+            // deferred to the presentation thread for want of it.
+            eprintln!(
+                "MATERIALPREP {kind} {:?} pixels_left={} bytes_left={}",
+                prepared.stats(),
+                limits.max_pixels,
+                limits.max_bytes
+            );
+        }
         Ok(Some(Arc::new(prepared)))
     }
 }
