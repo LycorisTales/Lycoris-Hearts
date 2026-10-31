@@ -29,7 +29,7 @@ pub(crate) mod encoder;
 mod ordered_alpha;
 
 #[path = "scene_ordered_alpha_admission.rs"]
-pub(crate) mod ordered_alpha_admission;
+pub mod ordered_alpha_admission;
 
 #[path = "scene_projected_shadow.rs"]
 mod projected;

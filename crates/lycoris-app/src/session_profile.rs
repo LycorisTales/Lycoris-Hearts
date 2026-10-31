@@ -399,7 +399,7 @@ impl SessionProfiles {
     ///
     /// Held behind the attach worker's lock, so this hands back a clone; the
     /// page pulls it once and keeps it rather than cloning a 994-row document
-    /// every frame ([`crate::profile_tab::ProfileTab::sync_presets`]).
+    /// every frame (the viewer's `ProfileTab::sync_presets`).
     pub fn presets(&self) -> crate::profile_model::PresetProfiles {
         self.presets
             .lock()

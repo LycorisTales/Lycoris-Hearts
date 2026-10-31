@@ -7,7 +7,7 @@ use egui_wgpu::wgpu;
 use egui_winit::winit::event::WindowEvent;
 use std::time::{Duration, Instant};
 
-pub(crate) fn requested_present_mode() -> Result<Option<wgpu::PresentMode>, String> {
+pub fn requested_present_mode() -> Result<Option<wgpu::PresentMode>, String> {
     let Some(value) = std::env::var_os("LYCORIS_PRESENT_MODE") else {
         return Ok(None);
     };
@@ -29,7 +29,7 @@ pub(crate) fn requested_present_mode() -> Result<Option<wgpu::PresentMode>, Stri
 /// Anti-Aliasing setting, unless `LYCORIS_MSAA` names 1, 2, 4 or 8.
 /// Diagnostics only; any other value is ignored and the setting stands. The
 /// adapter cap (`msaa_support`) applies once the device exists.
-pub(crate) fn picture_msaa_samples(setting: config::AntiAliasing) -> u32 {
+pub fn picture_msaa_samples(setting: config::AntiAliasing) -> u32 {
     std::env::var("LYCORIS_MSAA")
         .ok()
         .and_then(|value| value.trim().parse::<u32>().ok())
@@ -39,11 +39,11 @@ pub(crate) fn picture_msaa_samples(setting: config::AntiAliasing) -> u32 {
 
 /// The window surface's own MSAA, which covers only the UI and the picture
 /// quad: 4x whenever the picture is multisampled, as before, else none.
-pub(crate) fn window_msaa_samples(picture: u32) -> u32 {
+pub fn window_msaa_samples(picture: u32) -> u32 {
     if picture > 1 { 4 } else { 1 }
 }
 
-pub(crate) fn request_redraw_from_event(response_repaint: bool, event: &WindowEvent) -> bool {
+pub fn request_redraw_from_event(response_repaint: bool, event: &WindowEvent) -> bool {
     // egui-winit describes RedrawRequested itself as repaint-worthy. Feeding
     // that response back into request_redraw creates a self-sustaining redraw
     // loop in every present mode. The completed redraw and about_to_wait own
@@ -52,7 +52,7 @@ pub(crate) fn request_redraw_from_event(response_repaint: bool, event: &WindowEv
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PacingPhase {
+pub enum PacingPhase {
     Idle,
     Preparing,
     Playing,
@@ -81,7 +81,7 @@ impl From<simulation_worker::PresentationPhase> for PacingPhase {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RedrawAdmission {
+pub enum RedrawAdmission {
     /// Ordinary UI/system work bypasses picture pacing.
     Ui,
     /// A canonical PacketSlot reading says a new picture is due.
@@ -90,7 +90,7 @@ pub(crate) enum RedrawAdmission {
     Wait,
 }
 
-pub(crate) fn configured_picture_policy(name: &str, value: Option<&str>) -> Result<bool, String> {
+pub fn configured_picture_policy(name: &str, value: Option<&str>) -> Result<bool, String> {
     match value {
         None | Some("1") => Ok(true),
         Some("0") => Ok(false),
@@ -98,7 +98,7 @@ pub(crate) fn configured_picture_policy(name: &str, value: Option<&str>) -> Resu
     }
 }
 
-pub(crate) fn retry_picture_before_acquire(
+pub fn retry_picture_before_acquire(
     admission: RedrawAdmission,
     preacquire_attempted: bool,
     picture_ready: bool,
@@ -106,7 +106,7 @@ pub(crate) fn retry_picture_before_acquire(
     admission == RedrawAdmission::Picture && preacquire_attempted && !picture_ready
 }
 
-pub(crate) fn paced_redraw_admission(
+pub fn paced_redraw_admission(
     enabled: bool,
     ui_pending: bool,
     cutscene_visible: bool,
@@ -152,7 +152,7 @@ pub(crate) fn paced_redraw_admission(
     RedrawAdmission::Wait
 }
 
-pub(crate) fn presentation_work_state(
+pub fn presentation_work_state(
     status: simulation_worker::PresentationStatus,
     last_picture: Option<(u64, u64)>,
     painted_step_target: Option<(u64, u64)>,
@@ -196,10 +196,10 @@ pub(crate) fn presentation_work_state(
 }
 
 #[derive(Default)]
-pub(crate) struct AudioPresentPacer {
-    pub(crate) enabled: bool,
-    pub(crate) dwm_probe_enabled: bool,
-    pub(crate) last_picture: Option<(u64, u64)>,
+pub struct AudioPresentPacer {
+    pub enabled: bool,
+    pub dwm_probe_enabled: bool,
+    pub last_picture: Option<(u64, u64)>,
     pub(crate) last_refresh: Option<u64>,
     pub(crate) first_sample: Option<(Instant, u64, Option<u64>)>,
     pub(crate) samples: u32,
@@ -211,13 +211,10 @@ pub(crate) struct AudioPresentPacer {
 }
 
 impl AudioPresentPacer {
-    pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(1);
+    pub const POLL_INTERVAL: Duration = Duration::from_millis(1);
     pub(crate) const MAX_TRACE_ROWS: u32 = 1_024;
 
-    pub(crate) fn configure(
-        &mut self,
-        present_mode: Option<wgpu::PresentMode>,
-    ) -> Result<(), String> {
+    pub fn configure(&mut self, present_mode: Option<wgpu::PresentMode>) -> Result<(), String> {
         self.enabled = match std::env::var("LYCORIS_AUDIO_PRESENT_PACER") {
             Err(std::env::VarError::NotPresent) => true,
             Ok(value) => configured_picture_policy("LYCORIS_AUDIO_PRESENT_PACER", Some(&value))?,
@@ -255,7 +252,7 @@ impl AudioPresentPacer {
         Ok(())
     }
 
-    pub(crate) fn record(&mut self, frame: u32, epoch: u64, tick: u64, timing: Option<(u64, u64)>) {
+    pub fn record(&mut self, frame: u32, epoch: u64, tick: u64, timing: Option<(u64, u64)>) {
         if !self.enabled && !self.dwm_probe_enabled {
             return;
         }
@@ -311,7 +308,7 @@ impl AudioPresentPacer {
         }
     }
 
-    pub(crate) fn summary(&self) -> Option<String> {
+    pub fn summary(&self) -> Option<String> {
         (self.enabled || self.dwm_probe_enabled).then(|| {
             let (elapsed, tick_span, refresh_span) = match (
                 self.first_sample,

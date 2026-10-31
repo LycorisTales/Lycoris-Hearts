@@ -17,118 +17,107 @@
 //! `cfg`, so both builds share one source; this is the only place that is
 //! declared.
 #![cfg_attr(not(any(debug_assertions, feature = "debug-ui")), allow(dead_code))]
-mod accuracy_log;
-mod antialias_pass;
-mod audio_assets;
-mod audio_lane;
-mod audio_language;
-mod backend_selection;
-mod battle_in_pass;
-mod battle_results_draw;
-mod battle_tactics_draw;
-mod battle_window_draw;
-mod bgm_bridge;
-mod browser;
-mod camp_cursor_draw;
-mod camp_dynamic_draw;
-mod camp_items_draw;
-mod camp_menu_draw;
-mod camp_personal_draw;
-mod catalog;
-mod clock_window_draw;
-mod config;
-mod console_compare;
+pub mod accuracy_log;
+pub mod antialias_pass;
+pub mod audio_assets;
+pub mod audio_lane;
+pub mod audio_language;
+pub mod backend_selection;
+pub mod battle_in_pass;
+pub mod battle_results_draw;
+pub mod battle_tactics_draw;
+pub mod battle_window_draw;
+pub mod bgm_bridge;
+pub mod camp_cursor_draw;
+pub mod camp_dynamic_draw;
+pub mod camp_items_draw;
+pub mod camp_menu_draw;
+pub mod camp_personal_draw;
+pub mod catalog;
+pub mod clock_window_draw;
+pub mod config;
 #[allow(dead_code)]
-mod console_particles;
-mod cursor_orbit_draw;
-mod cutscene_view;
+pub mod console_particles;
+pub mod cursor_orbit_draw;
+pub mod cutscene_view;
 #[cfg(feature = "step2-debug")]
-mod debug_free_camera;
+pub mod debug_free_camera;
 #[cfg(feature = "step2-debug")]
-mod debug_menu;
-mod debug_text_draw;
-mod display_alpha;
-mod dissolve_pass;
-mod dof_enhanced;
-mod dof_pass;
-mod dxc_override;
-mod effects_report;
-mod embedded;
-mod field_item_get_draw;
-mod field_save_menu;
-mod frame_pacing;
-mod frame_surface;
-mod friend_dictionary_draw;
-mod geometry_view;
-mod host_aa_pass;
-mod hud;
-mod inspection_camera;
-mod item_window_draw;
-mod lens_flare_pass;
-mod light_flare_pass;
-mod link_camp_draw;
-mod live_actors;
-mod live_message;
-mod lottery_window_draw;
+pub mod debug_menu;
+pub mod debug_text_draw;
+pub mod display_alpha;
+pub mod dissolve_pass;
+pub mod dof_enhanced;
+pub mod dof_pass;
+pub mod dxc_override;
+pub mod effects_report;
+pub mod embedded;
+pub mod field_item_get_draw;
+pub mod field_save_menu;
+pub mod frame_pacing;
+pub mod frame_surface;
+pub mod friend_dictionary_draw;
+pub mod geometry_view;
+pub mod host_aa_pass;
+pub mod hud;
+pub mod inspection_camera;
+pub mod item_window_draw;
+pub mod lens_flare_pass;
+pub mod light_flare_pass;
+pub mod link_camp_draw;
+pub mod live_message;
+pub mod lottery_window_draw;
 pub mod lycostate;
-mod map_view;
-mod map_workspace;
-mod maps_tab;
-mod materials;
-mod media_output;
-mod metrics;
-mod mission_window_draw;
+pub mod map_view;
+pub mod materials;
+pub mod media_output;
+pub mod metrics;
+pub mod mission_window_draw;
 #[allow(dead_code)]
-mod model_view;
-mod movie_service;
-mod movie_view;
-mod msaa_support;
-mod myopia_pass;
-mod native_settings;
-mod native_visual;
-mod overlay_pass;
-mod party_window_decor;
-mod pause_draw;
-mod persistence_pass;
-mod picture_placement;
-mod picture_worker;
-mod playback;
-mod playtest_log;
-mod presentation;
-mod preview_recovery;
-mod profile_model;
-mod profile_tab;
-mod save_load_draw;
-mod save_load_fade;
-mod save_load_io;
-mod save_load_surface;
-mod save_load_text;
-mod scene_feedback;
-mod scene_pass;
-mod session_profile;
-mod settings_audio;
-mod settings_draw;
-mod settings_screens;
-mod settings_service;
-mod settings_text;
-mod shadow_gpu;
-mod shadow_native;
-mod shadow_pass;
-mod shadow_resolve;
-mod shadow_stencil;
-mod shadow_volume;
-mod shell;
-mod simulation_worker;
-mod source_picker;
-mod speaker_room;
-mod startup_screen;
-mod static_shadow_preview;
-mod title_load_menu;
-mod training_window_draw;
-mod viewer;
-mod viewport;
-mod warp_window_draw;
-mod wave_filter_pass;
+pub mod movie_service;
+pub mod movie_view;
+pub mod msaa_support;
+pub mod myopia_pass;
+pub mod native_settings;
+pub mod native_visual;
+pub mod overlay_pass;
+pub mod party_window_decor;
+pub mod pause_draw;
+pub mod persistence_pass;
+pub mod picture_placement;
+pub mod picture_worker;
+pub mod playback;
+pub mod playtest_log;
+pub mod presentation;
+pub mod preview_recovery;
+pub mod profile_model;
+pub mod save_load_draw;
+pub mod save_load_fade;
+pub mod save_load_io;
+pub mod save_load_surface;
+pub mod save_load_text;
+pub mod scene_feedback;
+pub mod scene_pass;
+pub mod session_profile;
+pub mod settings_audio;
+pub mod settings_draw;
+pub mod settings_screens;
+pub mod settings_service;
+pub mod settings_text;
+pub mod shadow_native;
+pub mod shadow_pass;
+pub mod shadow_resolve;
+pub mod shadow_stencil;
+pub mod shadow_volume;
+pub mod simulation_worker;
+pub mod source_picker;
+pub mod speaker_room;
+pub mod startup_screen;
+pub mod static_shadow_preview;
+pub mod title_load_menu;
+pub mod training_window_draw;
+pub mod warp_window_draw;
+pub mod wave_filter_pass;
 
 use std::process::ExitCode;
 
@@ -144,23 +133,10 @@ use std::process::ExitCode;
 /// they are looking at; the panels themselves are gated with `#[cfg]`.
 pub const DEBUG_UI: bool = cfg!(any(debug_assertions, feature = "debug-ui"));
 
-pub fn run_viewer() -> ExitCode {
-    let result = viewer::run();
-    // A run that ends before the capture filled still writes what it holds.
-    let _ = media_output::flush_audio_dump();
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("application_failed: {error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-mod game;
-mod game_actions;
-mod game_assets;
-mod game_settings;
+pub mod game;
+pub mod game_actions;
+pub mod game_assets;
+pub mod game_settings;
 
 /// Run the standalone gameplay host.
 pub fn run_game() -> ExitCode {

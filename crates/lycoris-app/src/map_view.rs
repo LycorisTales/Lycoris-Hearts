@@ -32,12 +32,12 @@ const ANIMATION_SLOT: usize = 4;
 
 /// The map scene's node/segment budget, the value every other map reader here
 /// already uses.
-pub(crate) const NODE_LIMIT: usize = 65536;
+pub const NODE_LIMIT: usize = 65536;
 
 /// The `model_index` a background map is drawn at. See [`map_package`].
 pub const MAP_MODEL_INDEX: u32 = 0;
 
-pub(crate) fn other(message: impl ToString) -> io::Error {
+pub fn other(message: impl ToString) -> io::Error {
     io::Error::other(message.to_string())
 }
 
@@ -1547,7 +1547,7 @@ pub fn clear_colour(background: BackgroundColour) -> wgpu::Color {
 /// The bindings come back with the view: [`prepare_shadows`] runs the manager
 /// walk again per caster and must see exactly the lights the records were
 /// shaded with, not a second decode of the same package.
-pub(crate) fn build_scene(
+pub fn build_scene(
     owner: &crate::scene_pass::ordered_alpha_admission::Owner,
     prepared: &PreparedMap,
     target: CaptureTarget,

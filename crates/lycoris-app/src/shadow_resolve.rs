@@ -1,6 +1,9 @@
 use egui_wgpu::wgpu;
 use wgpu::util::DeviceExt;
 
+/// The shared shadow-counter WGSL prelude.
+pub const SHADOW_COUNTER_WGSL: &str = include_str!("shadow_counter.wgsl");
+
 pub struct ShadowResolve {
     layout: wgpu::BindGroupLayout,
     copy: wgpu::RenderPipeline,
@@ -52,7 +55,7 @@ impl ShadowResolve {
             source: wgpu::ShaderSource::Wgsl(
                 format!(
                     "{}\n{}",
-                    include_str!("shadow_counter.wgsl"),
+                    SHADOW_COUNTER_WGSL,
                     sample_frequency_source(include_str!("shadow_resolve.wgsl"), samples)
                 )
                 .into(),

@@ -797,7 +797,7 @@ impl Presenter {
         self.uploaded_tick
     }
 
-    pub(crate) fn ready_tick(&self, slot: &PacketSlot) -> Option<(u64, lycoris_core::Tick)> {
+    pub fn ready_tick(&self, slot: &PacketSlot) -> Option<(u64, lycoris_core::Tick)> {
         self.native_waiting
             .as_ref()
             .and_then(|owner| owner.packet.as_ref())

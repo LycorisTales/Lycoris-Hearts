@@ -8,7 +8,7 @@ pub fn check_counter(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let source = format!(
         "{}\n{}",
-        include_str!("shadow_counter.wgsl"),
+        crate::shadow_resolve::SHADOW_COUNTER_WGSL,
         r#"
 @group(0) @binding(0) var<storage, read_write> results: array<u32>;
 @compute @workgroup_size(64)

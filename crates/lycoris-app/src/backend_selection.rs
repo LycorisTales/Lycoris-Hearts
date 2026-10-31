@@ -2,14 +2,14 @@ use clap::ValueEnum;
 use std::{error::Error, fmt};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum BackendRequest {
+pub enum BackendRequest {
     Auto,
     Dx12,
     Vulkan,
 }
 
 impl BackendRequest {
-    pub(crate) const fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Auto => "Auto",
             Self::Dx12 => "Dx12",
@@ -27,27 +27,27 @@ impl BackendRequest {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Backend {
+pub enum Backend {
     Dx12,
     Vulkan,
 }
 
 impl Backend {
-    pub(crate) const fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Dx12 => "Dx12",
             Self::Vulkan => "Vulkan",
         }
     }
 
-    pub(crate) const fn wgpu_backends(self) -> egui_wgpu::wgpu::Backends {
+    pub const fn wgpu_backends(self) -> egui_wgpu::wgpu::Backends {
         match self {
             Self::Dx12 => egui_wgpu::wgpu::Backends::DX12,
             Self::Vulkan => egui_wgpu::wgpu::Backends::VULKAN,
         }
     }
 
-    pub(crate) const fn wgpu_backend(self) -> egui_wgpu::wgpu::Backend {
+    pub const fn wgpu_backend(self) -> egui_wgpu::wgpu::Backend {
         match self {
             Self::Dx12 => egui_wgpu::wgpu::Backend::Dx12,
             Self::Vulkan => egui_wgpu::wgpu::Backend::Vulkan,
@@ -56,9 +56,9 @@ impl Backend {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct BackendSelection {
+pub struct BackendSelection {
     pub(crate) request: BackendRequest,
-    pub(crate) selected: Backend,
+    pub selected: Backend,
     /// The preferred DX12 attempt's error when automatic selection reached
     /// Vulkan. Explicit requests never populate this field.
     pub(crate) fallback_error: Option<String>,
@@ -67,7 +67,7 @@ pub(crate) struct BackendSelection {
 impl BackendSelection {
     /// Text retained in existing request/actual report fields. The actual
     /// backend and adapter remain independently queried from wgpu.
-    pub(crate) fn requested_report(&self) -> String {
+    pub fn requested_report(&self) -> String {
         match (self.request, self.fallback_error.as_deref()) {
             (BackendRequest::Auto, Some(error)) => format!(
                 "Auto (DX12 preferred; DX12 initialization failed: {error}; Vulkan fallback selected)"
@@ -79,7 +79,7 @@ impl BackendSelection {
         }
     }
 
-    pub(crate) fn summary(&self) -> String {
+    pub fn summary(&self) -> String {
         match self.fallback_error.as_deref() {
             Some(error) => format!(
                 "Backend selection: requested Auto; DX12 initialization failed ({error}); selected Vulkan before the first frame"
@@ -94,7 +94,7 @@ impl BackendSelection {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct BackendSelectionError {
+pub struct BackendSelectionError {
     request: BackendRequest,
     failures: Vec<(Backend, String)>,
 }
@@ -116,7 +116,7 @@ impl Error for BackendSelectionError {}
 /// The callback should finish all availability checks needed before the first
 /// frame or output. Once this returns success, callers retain `selected` and do
 /// not invoke this function again for runtime recovery.
-pub(crate) fn select<T, E>(
+pub fn select<T, E>(
     request: BackendRequest,
     mut attempt: impl FnMut(Backend) -> Result<T, E>,
 ) -> Result<(T, BackendSelection), BackendSelectionError>

@@ -6,7 +6,7 @@ use egui_wgpu::wgpu;
 /// Return the exact dynamic-DXC library requested for the DX12 compiler
 /// discriminator. The production default remains wgpu's `Auto`; setting this
 /// variable changes the compiler only and leaves every WGSL input untouched.
-pub(crate) fn configured_dynamic_dxc_path() -> Result<Option<String>, Box<dyn std::error::Error>> {
+pub fn configured_dynamic_dxc_path() -> Result<Option<String>, Box<dyn std::error::Error>> {
     let Some(raw_path) = std::env::var_os("LYCORIS_DX12_DXC_PATH") else {
         return Ok(None);
     };
@@ -47,7 +47,7 @@ pub(crate) fn configured_dynamic_dxc_path() -> Result<Option<String>, Box<dyn st
     ))
 }
 
-pub(crate) fn apply_dynamic_dxc_override(
+pub fn apply_dynamic_dxc_override(
     descriptor: &mut wgpu::InstanceDescriptor,
     dynamic_dxc_path: Option<&str>,
 ) {

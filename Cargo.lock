@@ -1494,6 +1494,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "lycoris-viewer"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "lycoris-app",
+ "lycoris-assets",
+ "lycoris-audio",
+ "lycoris-core",
+ "lycoris-engine",
+ "lycoris-formats",
+ "lycoris-render",
+ "lycoris-session-assets",
+ "lycoris-validation",
+ "pollster",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
 name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -15,7 +15,7 @@ use lycoris_assets::terrain_shadow::PreparedVolumeDraw;
 use lycoris_formats::catalog::{Category, PackageFacts};
 use std::{collections::HashMap, path::PathBuf};
 
-pub use crate::DEBUG_UI;
+pub use lycoris_app::DEBUG_UI;
 
 /// Width of the release side HUD panel.
 const RELEASE_HUD_WIDTH: f32 = 260.0;

@@ -35,7 +35,7 @@ pub(crate) struct SettingsBundle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum SettingsTab {
+pub enum SettingsTab {
     Screen,
     Sound,
     Controls,
@@ -65,7 +65,7 @@ impl SettingsTab {
 
 /// Stable IDs describe preferences, never rendering row indices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum SettingId {
+pub enum SettingId {
     AspectRatio,
     Fullscreen,
     TextureFilter,

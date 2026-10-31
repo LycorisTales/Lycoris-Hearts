@@ -29,7 +29,7 @@ const ARENA_BYTES: u64 = 64 * 1024 * 1024;
 /// The handles and qualification travel together. An owned scene constructor
 /// derives both handles from this context; it accepts no second Device/Queue.
 #[derive(Clone)]
-pub(crate) struct Owner(Arc<Admission>);
+pub struct Owner(Arc<Admission>);
 struct Admission {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -114,7 +114,7 @@ pub(crate) fn install(render: &RenderState, compiler_policy: String) {
 /// Clone the explicit renderer context without holding its lock during GPU work.
 /// A caller without startup registration gets a legacy owner, never a guessed
 /// receipt or a fresh qualification in the middle of a frame.
-pub(crate) fn for_render(render: &RenderState) -> Owner {
+pub fn for_render(render: &RenderState) -> Owner {
     render
         .renderer
         .read()
@@ -127,7 +127,7 @@ pub(crate) fn for_render(render: &RenderState) -> Owner {
 /// Headless owners and fixtures retain this same context alongside their work.
 /// Arguments must come from the single actual adapter.request_device result,
 /// as they do in FrameSurface and the explicit headless owner seams.
-pub(crate) fn qualify(
+pub fn qualify(
     adapter: &wgpu::Adapter,
     device: &wgpu::Device,
     queue: &wgpu::Queue,

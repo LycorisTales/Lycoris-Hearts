@@ -654,7 +654,7 @@ impl Default for Camera {
 /// The GPU validation paths deliberately require byte identity.  When that
 /// fails, retaining the count, bounds and channel maxima makes an intermittent
 /// failure actionable instead of reducing it to a boolean.
-pub(crate) fn pixel_diff_summary(before: &[u8], after: &[u8], width: u32) -> String {
+pub fn pixel_diff_summary(before: &[u8], after: &[u8], width: u32) -> String {
     if before.len() != after.len() || width == 0 {
         return format!(
             "different readback shapes: before {} bytes, after {} bytes, width {width}",
@@ -1212,7 +1212,7 @@ impl GeometryView {
         )
     }
 
-    pub(crate) fn new_with_scene_owned(
+    pub fn new_with_scene_owned(
         owner: &crate::scene_pass::ordered_alpha_admission::Owner,
         packages: &[crate::scene_pass::ScenePackage<'_>],
         target: CaptureTarget,
@@ -1222,7 +1222,7 @@ impl GeometryView {
         Self::new_with_scene_content_owned(owner, packages, &[], target, options, lights, None)
     }
 
-    pub(crate) fn new_with_live_scene_owned(
+    pub fn new_with_live_scene_owned(
         owner: &crate::scene_pass::ordered_alpha_admission::Owner,
         packages: &[crate::scene_pass::ScenePackage<'_>],
         live: &[Option<crate::scene_pass::LivePlacement<'_>>],

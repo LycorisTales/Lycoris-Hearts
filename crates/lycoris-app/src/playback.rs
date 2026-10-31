@@ -298,7 +298,7 @@ fn startup_random(seed: u32, explicit_fast: Option<u32>) -> (EngineRandom, u32) 
 /// reference renderer. Ordinary startup and host AA saves use progressive host
 /// presentation; this launch choice changes no native portable media schema.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum VisualRestoreMode {
+pub enum VisualRestoreMode {
     #[default]
     Host,
     NativeReference,

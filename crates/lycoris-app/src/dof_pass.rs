@@ -10,7 +10,7 @@ use std::{io, time::Instant};
 /// without the filter, which is what the wave's before/after numbers are;
 /// anything else leaves enhanced depth of field enabled.
 #[must_use]
-pub(crate) fn enabled_by_environment() -> bool {
+pub fn enabled_by_environment() -> bool {
     match std::env::var("LYCORIS_DEPTH_OF_FIELD") {
         Ok(value) => !matches!(
             value.trim().to_ascii_lowercase().as_str(),

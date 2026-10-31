@@ -662,7 +662,7 @@ impl AppSettings {
 
     /// Explicit CLI ownership also matters when its value equals the stored
     /// value: another editor may change that preference before this one saves.
-    pub(crate) fn mark_session_overrides_for(
+    pub fn mark_session_overrides_for(
         &mut self,
         ids: impl IntoIterator<Item = crate::settings_service::SettingId>,
     ) {
