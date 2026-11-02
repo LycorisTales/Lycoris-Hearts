@@ -13,6 +13,8 @@
 [menu]
 title = "Settings Menu"
 end = "@7" # End
+# Touch screens' way back from a deeper page, drawn where End is.
+back = "Back"
 display = "Display"
 sound = "@3"
 voices = "@4"

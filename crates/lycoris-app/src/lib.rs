@@ -104,6 +104,8 @@ pub mod settings_draw;
 pub mod settings_screens;
 pub mod settings_service;
 pub mod settings_text;
+#[cfg(any(target_vendor = "apple", test))]
+mod shadow_fetch;
 pub mod shadow_native;
 pub mod shadow_pass;
 pub mod shadow_resolve;
@@ -115,6 +117,7 @@ pub mod speaker_room;
 pub mod startup_screen;
 pub mod static_shadow_preview;
 pub mod title_load_menu;
+pub mod touch_overlay;
 pub mod training_window_draw;
 pub mod warp_window_draw;
 pub mod wave_filter_pass;
@@ -136,6 +139,7 @@ pub const DEBUG_UI: bool = cfg!(any(debug_assertions, feature = "debug-ui"));
 pub mod game;
 pub mod game_actions;
 pub mod game_assets;
+pub mod game_library;
 pub mod game_settings;
 
 /// Run the standalone gameplay host.

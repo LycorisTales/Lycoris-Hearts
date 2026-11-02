@@ -6,11 +6,16 @@ and `--target aarch64-apple-ios`); linking and running need a Mac.
 
 ## One-time Mac setup
 
-1. **Xcode** from the App Store, then its command-line tools in Terminal:
+1. **Xcode** from the App Store (the full app: iOS builds need its iPhoneOS
+   SDK, which the Command Line Tools alone don't have). Open it once so it
+   finishes installing, then point the build tools at it:
 
    ```sh
-   xcode-select --install
+   sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
+   sudo xcodebuild -license accept
    ```
+
+   `xcrun --sdk iphoneos --show-sdk-path` should then print a path.
 
 2. **Rust** (the checkout's `rust-toolchain.toml` picks the exact version on
    first use):
@@ -47,11 +52,12 @@ Mac, its GPU and the commit. Settings and saves live in
 `~/Library/Application Support/Lycoris Tales/`.
 
 Controllers go through Apple's GameController framework (Xbox, DualSense,
-DualShock 4, MFi); rumble is not ported yet. Load Game and the settings'
-file choices open macOS's own Open/Save dialogs, so `--game-path` is
-optional. Other game options work as on Windows, for example `--playtest`.
-Full screen is macOS's own: the window's green button. (The F-key hotkeys
-need fn, and macOS keeps fn+F11 for Show Desktop.)
+DualShock 4, MFi), rumble included (each handle's motor on pads that have
+two). Load Game and the settings' file choices open macOS's own Open/Save
+dialogs, so `--game-path` is optional. Other game options work as on
+Windows, for example `--playtest`. Full screen is macOS's own: the window's
+green button, or Ctrl+Cmd+F. Cmd+, opens Settings. (The F-key hotkeys need
+fn, and macOS keeps fn+F11 for Show Desktop.)
 
 ## Build the app
 
@@ -89,6 +95,53 @@ off, for comparison:
 
 ```sh
 LYCORIS_FRAMEBUFFER_FETCH=0 bash platform/apple/macos/trace-macos.sh --game-path ~/Games/game.iso
+```
+
+## iPhone and iPad (iOS 16 or later)
+
+### Build the IPA (on the Mac)
+
+```sh
+bash platform/apple/ios/build-ipa.sh
+```
+
+Builds an unsigned `Lycoris Tales.ipa` into `~/lycoris-target/ipa/` (and the
+checkout's `artifacts/apple/`). The first run downloads the iOS standard
+library for Rust. Send the IPA to the device (AirDrop, or Files over iCloud
+Drive), open it in Feather, and sign and install it there with your
+certificate. Reinstalling an update keeps your games and saves, as long as
+the bundle ID (`com.lycoristales.LycorisTales`) stays the same.
+
+### Add a game
+
+The startup screen lists the games copied into the app. **Add Game…** opens
+the system file picker: choose the ISO from Files, iCloud Drive, a USB drive
+or a server you added in Files. iOS copies it into the app (a 4.3 GB ISO
+takes a while) and the game starts. Next time, tap its name in the list;
+**✕** then **Sure?** removes the app's copy. You can also drop ISOs into the
+app's folder from the Files app (On My iPhone › Lycoris Tales) or from Finder
+on a Mac (the device's Files tab); they join the list the next time it opens.
+Games are kept out of iCloud backups.
+
+### Controls
+
+Without a controller, an on-screen PS2 pad covers the game: D-pad, face
+buttons, L1/L2/R1/R2, Select/Start, both sticks and L3/R3. The button at the
+top centre opens Settings. Connecting a controller (Xbox, DualSense,
+DualShock 4, MFi) hides the pad; disconnecting it brings the pad back. Sound
+follows the ring/silent switch.
+
+### Logs and options
+
+Every run writes `lycoris-<date_time>.log` into the app's `logs` folder
+(Files › On My iPhone › Lycoris Tales › logs). Playtests go into its
+`playtests` folder. An installed app has no command line, so options go into
+a text file `lycoris-args.txt` in that same top folder, one per line:
+
+```text
+--debug-menu
+--playtest
+LYCORIS_SCENE_TIMING=1
 ```
 
 ## Run the tests

@@ -399,3 +399,25 @@ fn macos_launcher_arguments_are_dropped_before_parsing() {
     );
     assert_eq!(super::launch_args_from(launched.clone(), false), launched);
 }
+
+#[test]
+fn mac_shortcuts_open_settings_and_toggle_full_screen() {
+    use super::{ApplicationAction, KeyCode, ModifiersState, apple_shortcut};
+    let command = ModifiersState::SUPER;
+    let control_command = ModifiersState::SUPER | ModifiersState::CONTROL;
+    assert_eq!(
+        apple_shortcut(true, command, KeyCode::Comma),
+        Some(ApplicationAction::Settings)
+    );
+    assert_eq!(
+        apple_shortcut(true, control_command, KeyCode::KeyF),
+        Some(ApplicationAction::Fullscreen)
+    );
+    // Plain or partly modified keys stay with the remappable bindings.
+    assert_eq!(
+        apple_shortcut(true, ModifiersState::empty(), KeyCode::Comma),
+        None
+    );
+    assert_eq!(apple_shortcut(true, command, KeyCode::KeyF), None);
+    assert_eq!(apple_shortcut(false, command, KeyCode::Comma), None);
+}

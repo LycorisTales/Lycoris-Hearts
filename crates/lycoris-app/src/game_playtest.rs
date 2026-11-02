@@ -88,7 +88,7 @@ impl PlaytestIo {
         mark_movie_frames.sort_unstable();
         mark_movie_frames.dedup();
         let root = root.unwrap_or_else(|| {
-            crate::config::config_dir()
+            crate::config::documents_dir()
                 .or_else(|| std::env::current_dir().ok())
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join("playtests")

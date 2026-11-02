@@ -2,7 +2,16 @@
 //! types. The workspace forbids unsafe code; this crate denies it except in
 //! the private per-OS modules, the same boundary `lycoris-input-windows` keeps.
 
+#[allow(unsafe_code)]
+pub mod audio_session;
 pub mod console;
+#[cfg(target_os = "ios")]
+#[allow(unsafe_code)]
+pub mod ios_files;
+#[cfg(target_os = "ios")]
+#[allow(unsafe_code)]
+pub mod ios_scene;
+pub mod launch;
 #[cfg(target_vendor = "apple")]
 #[allow(unsafe_code)]
 pub mod metal;

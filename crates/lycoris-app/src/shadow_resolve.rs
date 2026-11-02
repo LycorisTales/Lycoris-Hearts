@@ -4,6 +4,11 @@ use wgpu::util::DeviceExt;
 /// The shared shadow-counter WGSL prelude.
 pub const SHADOW_COUNTER_WGSL: &str = include_str!("shadow_counter.wgsl");
 
+/// `prime_stencil` reading its sample of the attachment (`shadow_fetch`).
+pub const PRIME_FETCH_ENTRY: &str = "prime_fetch";
+/// `shadow_colour` reading its sample of the attachment (`shadow_fetch`).
+pub const COLOUR_FETCH_ENTRY: &str = "colour_fetch";
+
 pub struct ShadowResolve {
     layout: wgpu::BindGroupLayout,
     copy: wgpu::RenderPipeline,
@@ -12,6 +17,72 @@ pub struct ShadowResolve {
     counter_alpha: wgpu::RenderPipeline,
     clear_alpha: wgpu::RenderPipeline,
     samples: u32,
+    /// The WGSL module, whose vertex and stencil-only stages the single-pass
+    /// pipelines share.
+    shader: wgpu::ShaderModule,
+    /// Every batch of a scene in one pass, reading colour through framebuffer
+    /// fetch, when this device qualified it (`shadow_fetch`).
+    fetch: Option<Fetch>,
+}
+
+/// The single-pass pipelines. None binds a colour texture, since the colour
+/// they read is the pass's own attachment.
+struct Fetch {
+    layout: wgpu::BindGroupLayout,
+    prime: wgpu::RenderPipeline,
+    counter_alpha: wgpu::RenderPipeline,
+    resolve: wgpu::RenderPipeline,
+    fill: wgpu::RenderPipeline,
+}
+
+/// The passthrough modules for [`PRIME_FETCH_ENTRY`] and
+/// [`COLOUR_FETCH_ENTRY`].
+#[derive(Clone)]
+pub struct FetchModules {
+    pub prime: wgpu::ShaderModule,
+    pub colour: wgpu::ShaderModule,
+}
+
+/// Where a batch's prime and resolve read the colour the previous batch left.
+#[derive(Clone, Copy)]
+pub enum Source<'a> {
+    /// The other ping-pong slot, as a texture ([`ShadowResolve::bind_fba`]).
+    Texture(&'a wgpu::BindGroup),
+    /// The pass's own attachment ([`ShadowResolve::bind_fetched`]).
+    Fetched(&'a wgpu::BindGroup),
+}
+
+/// Stencil Always, keep, writing nothing.
+fn always_state() -> wgpu::DepthStencilState {
+    let mut always = crate::shadow_stencil::resolve_state();
+    always.stencil.front.compare = wgpu::CompareFunction::Always;
+    always.stencil.back.compare = wgpu::CompareFunction::Always;
+    always
+}
+
+/// The publish: one nibble's reference, bit 4 included.
+fn matched_state() -> wgpu::DepthStencilState {
+    let mut matched = always_state();
+    matched.stencil.front.compare = wgpu::CompareFunction::Equal;
+    matched.stencil.back.compare = wgpu::CompareFunction::Equal;
+    matched.stencil.read_mask = 31;
+    matched
+}
+
+/// Replace the stencil's low five bits with the reference.
+fn prime_state() -> wgpu::DepthStencilState {
+    let mut always = always_state();
+    always.stencil.front.pass_op = wgpu::StencilOperation::Replace;
+    always.stencil.back.pass_op = wgpu::StencilOperation::Replace;
+    always.stencil.write_mask = 31;
+    always
+}
+
+/// Replace the whole stencil byte with the reference, as a clear writes it.
+fn fill_state() -> wgpu::DepthStencilState {
+    let mut fill = prime_state();
+    fill.stencil.write_mask = 0xFF;
+    fill
 }
 
 impl ShadowResolve {
@@ -91,9 +162,7 @@ impl ShadowResolve {
                 cache: None,
             })
         };
-        let mut always = crate::shadow_stencil::resolve_state();
-        always.stencil.front.compare = wgpu::CompareFunction::Always;
-        always.stencil.back.compare = wgpu::CompareFunction::Always;
+        let always = always_state();
         let copy = pipeline("copy_colour", always.clone(), false, wgpu::ColorWrites::ALL);
         let clear_alpha = {
             let empty_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -130,15 +199,18 @@ impl ShadowResolve {
                 cache: None,
             })
         };
-        let mut matched = always.clone();
-        matched.stencil.front.compare = wgpu::CompareFunction::Equal;
-        matched.stencil.back.compare = wgpu::CompareFunction::Equal;
-        matched.stencil.read_mask = 31;
-        let counter_alpha = pipeline("counter_alpha", matched, true, wgpu::ColorWrites::ALPHA);
-        always.stencil.front.pass_op = wgpu::StencilOperation::Replace;
-        always.stencil.back.pass_op = wgpu::StencilOperation::Replace;
-        always.stencil.write_mask = 31;
-        let prime = pipeline("prime_stencil", always, true, wgpu::ColorWrites::empty());
+        let counter_alpha = pipeline(
+            "counter_alpha",
+            matched_state(),
+            true,
+            wgpu::ColorWrites::ALPHA,
+        );
+        let prime = pipeline(
+            "prime_stencil",
+            prime_state(),
+            true,
+            wgpu::ColorWrites::empty(),
+        );
         let resolve = pipeline(
             "shadow_colour",
             crate::shadow_stencil::resolve_state(),
@@ -153,7 +225,116 @@ impl ShadowResolve {
             counter_alpha,
             clear_alpha,
             samples,
+            shader,
+            fetch: None,
         }
+    }
+
+    /// These pipelines, plus the single-pass ones whose prime and resolve
+    /// read colour through framebuffer fetch from `modules` (`shadow_fetch`).
+    #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+    pub(crate) fn with_fetch(mut self, device: &wgpu::Device, modules: &FetchModules) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fetched shadow colour parameters"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(16),
+                },
+                count: None,
+            }],
+        });
+        let parameters = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("fetched shadow colour"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let empty = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow stencil fill"),
+            bind_group_layouts: &[],
+            immediate_size: 0,
+        });
+        let pipeline = |label,
+                        layout: &wgpu::PipelineLayout,
+                        vertex,
+                        (module, entry): (&wgpu::ShaderModule, &str),
+                        depth_stencil,
+                        write_mask| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(depth_stencil),
+                multisample: wgpu::MultisampleState {
+                    count: self.samples,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let fetch = Fetch {
+            prime: pipeline(
+                "fetched prime_stencil",
+                &parameters,
+                "prime_vertex",
+                (&modules.prime, PRIME_FETCH_ENTRY),
+                prime_state(),
+                wgpu::ColorWrites::empty(),
+            ),
+            counter_alpha: pipeline(
+                "fetched counter_alpha",
+                &parameters,
+                "prime_vertex",
+                (&self.shader, "counter_alpha"),
+                matched_state(),
+                wgpu::ColorWrites::ALPHA,
+            ),
+            resolve: pipeline(
+                "fetched shadow_colour",
+                &parameters,
+                "fullscreen",
+                (&modules.colour, COLOUR_FETCH_ENTRY),
+                crate::shadow_stencil::resolve_state(),
+                wgpu::ColorWrites::ALL,
+            ),
+            fill: pipeline(
+                "shadow stencil fill",
+                &empty,
+                "fullscreen",
+                (&self.shader, "fill_stencil"),
+                fill_state(),
+                wgpu::ColorWrites::empty(),
+            ),
+            layout,
+        };
+        self.fetch = Some(fetch);
+        self
+    }
+
+    /// Whether [`Self::with_fetch`] gave this pass its single-pass pipelines.
+    #[must_use]
+    pub fn fetches(&self) -> bool {
+        self.fetch.is_some()
     }
 
     /// Sample count this pass's pipelines and bind-group layout were built for.
@@ -182,18 +363,7 @@ impl ShadowResolve {
         alpha: u8,
         framebuffer_alpha_msb: bool,
     ) -> std::io::Result<wgpu::BindGroup> {
-        lycoris_assets::shadow::resolve_rgb(rgb, [0; 3], alpha)?;
-        let bytes: Vec<u8> = rgb
-            .into_iter()
-            .map(u32::from)
-            .chain([u32::from(alpha) | (u32::from(framebuffer_alpha_msb) << 8)])
-            .flat_map(u32::to_le_bytes)
-            .collect();
-        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("shadow colour parameters"),
-            contents: &bytes,
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let uniform = parameters(device, rgb, alpha, framebuffer_alpha_msb)?;
         Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow colour submission"),
             layout: &self.layout,
@@ -216,13 +386,64 @@ impl ShadowResolve {
         pass.draw(0..3, 0..1);
     }
 
+    /// A batch's parameters for the single-pass pipelines, which bind no
+    /// colour texture. Only a pass [`Self::with_fetch`] built has them.
+    pub fn bind_fetched(
+        &self,
+        device: &wgpu::Device,
+        rgb: [u8; 3],
+        alpha: u8,
+        framebuffer_alpha_msb: bool,
+    ) -> std::io::Result<wgpu::BindGroup> {
+        let fetch = self
+            .fetch
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("this shadow pass has no fetched pipelines"))?;
+        let uniform = parameters(device, rgb, alpha, framebuffer_alpha_msb)?;
+        Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fetched shadow colour submission"),
+            layout: &fetch.layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 1,
+                resource: uniform.as_entire_binding(),
+            }],
+        }))
+    }
+
+    /// The pipeline `source` reads through, and its binding. A fetched source
+    /// is only ever bound by a pass that has the fetched pipelines.
+    fn select<'a>(
+        &'a self,
+        source: Source<'a>,
+        texture: &'a wgpu::RenderPipeline,
+        fetched: impl FnOnce(&'a Fetch) -> &'a wgpu::RenderPipeline,
+    ) -> Option<(&'a wgpu::RenderPipeline, &'a wgpu::BindGroup)> {
+        match source {
+            Source::Texture(binding) => Some((texture, binding)),
+            Source::Fetched(binding) => self.fetch.as_ref().map(|fetch| (fetched(fetch), binding)),
+        }
+    }
+
     pub fn prime(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         binding: &wgpu::BindGroup,
         setup: lycoris_assets::shadow::CounterSetup,
     ) {
-        pass.set_pipeline(&self.prime);
+        self.prime_from(pass, Source::Texture(binding), setup);
+    }
+
+    pub fn prime_from(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        source: Source<'_>,
+        setup: lycoris_assets::shadow::CounterSetup,
+    ) {
+        let Some((pipeline, binding)) = self.select(source, &self.prime, |fetch| &fetch.prime)
+        else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, binding, &[]);
         let flags =
             u32::from(setup.destination_alpha_test) * 512 + u32::from(setup.prime_seven) * 1024;
@@ -239,9 +460,35 @@ impl ShadowResolve {
         pass: &mut wgpu::RenderPass<'_>,
         binding: &wgpu::BindGroup,
     ) {
-        pass.set_pipeline(&self.counter_alpha);
+        self.publish_counter_alpha_where(pass, binding, |_| true);
+    }
+
+    /// [`Self::publish_counter_alpha`]'s draws for the nibbles `wanted` keeps.
+    /// A sample matches at most one nibble's reference, so the sixteen draws
+    /// can be split between scissors without changing a byte.
+    pub fn publish_counter_alpha_where(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        binding: &wgpu::BindGroup,
+        wanted: impl Fn(u32) -> bool,
+    ) {
+        self.publish_counter_alpha_from(pass, Source::Texture(binding), wanted);
+    }
+
+    pub fn publish_counter_alpha_from(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        source: Source<'_>,
+        wanted: impl Fn(u32) -> bool,
+    ) {
+        let Some((pipeline, binding)) =
+            self.select(source, &self.counter_alpha, |fetch| &fetch.counter_alpha)
+        else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, binding, &[]);
-        for nibble in 0..16 {
+        for nibble in (0..16).filter(|&nibble| wanted(nibble)) {
             pass.set_stencil_reference(16 | nibble);
             pass.draw(0..3, nibble..nibble + 1);
         }
@@ -255,11 +502,54 @@ impl ShadowResolve {
     }
 
     pub fn resolve(&self, pass: &mut wgpu::RenderPass<'_>, binding: &wgpu::BindGroup) {
-        pass.set_pipeline(&self.resolve);
+        self.resolve_from(pass, Source::Texture(binding));
+    }
+
+    pub fn resolve_from(&self, pass: &mut wgpu::RenderPass<'_>, source: Source<'_>) {
+        let Some((pipeline, binding)) = self.select(source, &self.resolve, |fetch| &fetch.resolve)
+        else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, binding, &[]);
         pass.set_stencil_reference(8);
         pass.draw(0..3, 0..1);
     }
+
+    /// Write `value` as the whole stencil byte under the current scissor, as
+    /// a batch's stencil clear does (single pass only).
+    pub fn fill_stencil(&self, pass: &mut wgpu::RenderPass<'_>, value: u32) {
+        let Some(fetch) = &self.fetch else {
+            return;
+        };
+        pass.set_pipeline(&fetch.fill);
+        pass.set_stencil_reference(value);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// A batch's immutable shadow colour, alpha and FBA bit, as the resolve reads
+/// them.
+fn parameters(
+    device: &wgpu::Device,
+    rgb: [u8; 3],
+    alpha: u8,
+    framebuffer_alpha_msb: bool,
+) -> std::io::Result<wgpu::Buffer> {
+    lycoris_assets::shadow::resolve_rgb(rgb, [0; 3], alpha)?;
+    let bytes: Vec<u8> = rgb
+        .into_iter()
+        .map(u32::from)
+        .chain([u32::from(alpha) | (u32::from(framebuffer_alpha_msb) << 8)])
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    Ok(
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("shadow colour parameters"),
+            contents: &bytes,
+            usage: wgpu::BufferUsages::UNIFORM,
+        }),
+    )
 }
 
 /// The low stencil nibble [`ShadowResolve::prime`] would write everywhere, when
@@ -293,6 +583,17 @@ pub fn constant_prime(setup: lycoris_assets::shadow::CounterSetup) -> Option<u32
         })
     });
     primes[usize::from(setup.destination_alpha_test) | (usize::from(setup.prime_seven) << 1)]
+}
+
+/// The stencil value [`ShadowResolve::prime`] leaves on a sample whose alpha
+/// is `alpha`: the primed counter nibble, and bit 4 when the prime wrote the
+/// alpha (`prime_stencil` in `shadow_resolve.wgsl`).
+#[must_use]
+pub fn primed_stencil(setup: lycoris_assets::shadow::CounterSetup, alpha: u8) -> u32 {
+    let date = setup.destination_alpha_test;
+    let seven = setup.prime_seven;
+    let written = (date && alpha & 0x80 == 0) || (seven && (!date || alpha & 0x80 != 0));
+    u32::from(setup.prime(alpha) >> 4) | if written { 16 } else { 0 }
 }
 
 /// Bind the three sample-count tokens `shadow_resolve.wgsl` leaves open.

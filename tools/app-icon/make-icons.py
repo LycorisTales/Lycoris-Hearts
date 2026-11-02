@@ -4,9 +4,12 @@
 Writes platform/windows/lycoris.ico: 16-96 px as 32-bit DIBs with an AND
 mask, 256 px as PNG, the layout Explorer and LoadImage expect. Also writes
 platform/icons/lycoris-icon-macos.png, the art on Apple's macOS icon grid,
-which bundle-macos.sh turns into AppIcon.icns on the Mac. Downscaling is
-Lanczos on premultiplied alpha, so the transparent rounded corners leave no
-dark fringe. Requires Python 3.10+ and Pillow. The output is checked in;
+which bundle-macos.sh turns into AppIcon.icns on the Mac, and the iOS icons
+in platform/apple/ios/icons from the opaque square master
+platform/icons/lycoris-icon-square.png (the PSD's full-bleed art on white):
+the PNG sizes Info.plist names. build-ipa.sh also compiles the master into
+an asset catalog with actool. Downscaling is Lanczos on premultiplied
+alpha, so the transparent rounded corners leave no dark fringe. Requires Python 3.10+ and Pillow. The output is checked in;
 rerun only when the art changes:
 
     python tools/app-icon/make-icons.py
@@ -24,6 +27,16 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 MASTER = ROOT / "platform" / "icons" / "lycoris-icon-rounded.png"
 ICO = ROOT / "platform" / "windows" / "lycoris.ico"
 MACOS = ROOT / "platform" / "icons" / "lycoris-icon-macos.png"
+SQUARE = ROOT / "platform" / "icons" / "lycoris-icon-square.png"
+IOS = ROOT / "platform" / "apple" / "ios"
+# Info.plist's CFBundleIconFiles names: iPhone 60 pt @2x/@3x, iPad 76 pt @2x,
+# iPad Pro 83.5 pt @2x.
+IOS_SIZES = (
+    ("AppIcon60x60@2x.png", 120),
+    ("AppIcon60x60@3x.png", 180),
+    ("AppIcon76x76@2x~ipad.png", 152),
+    ("AppIcon83.5x83.5@2x~ipad.png", 167),
+)
 SIZES = (256, 96, 64, 48, 40, 32, 24, 20, 16)
 
 
@@ -89,6 +102,19 @@ def main() -> None:
     print(f"{ICO.relative_to(ROOT)}: {len(images)} images, {ICO.stat().st_size} bytes")
     MACOS.write_bytes(png(macos_grid(master)))
     print(f"{MACOS.relative_to(ROOT)}: {MACOS.stat().st_size} bytes")
+    ios_icons()
+
+
+def ios_icons() -> None:
+    """iOS masks the corners itself; its icons must be opaque squares."""
+    square = Image.open(SQUARE).convert("RGB")
+    if square.size != (1024, 1024):
+        raise SystemExit(f"{SQUARE} must be 1024x1024, got {square.size}")
+    icons = IOS / "icons"
+    icons.mkdir(parents=True, exist_ok=True)
+    for name, size in IOS_SIZES:
+        square.resize((size, size), Image.Resampling.LANCZOS).save(icons / name, optimize=True)
+    print(f"{icons.relative_to(ROOT)}: {len(IOS_SIZES)} sizes")
 
 
 if __name__ == "__main__":

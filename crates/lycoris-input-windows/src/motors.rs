@@ -24,6 +24,8 @@ pub enum MotorCapability {
     DualShock4Usb,
     /// HID output report 0x02 over USB, compatible-vibration mode.
     DualSenseUsb,
+    /// Apple GameController haptics (CoreHaptics), one engine per handle.
+    GameControllerHaptics,
 }
 
 impl MotorCapability {
@@ -31,7 +33,10 @@ impl MotorCapability {
     pub fn rumble(self) -> bool {
         matches!(
             self,
-            Self::XInputTwoMotor | Self::DualShock4Usb | Self::DualSenseUsb
+            Self::XInputTwoMotor
+                | Self::DualShock4Usb
+                | Self::DualSenseUsb
+                | Self::GameControllerHaptics
         )
     }
 }

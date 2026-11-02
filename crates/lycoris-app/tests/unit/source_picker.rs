@@ -22,3 +22,16 @@ fn macos_dialogs_open_in_an_existing_folder_with_a_save_name() -> io::Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn a_failed_dialog_quotes_the_helpers_first_error_line() {
+    assert_eq!(
+        failure_message(""),
+        "the system could not open the source picker"
+    );
+    assert_eq!(
+        failure_message("\n0:12: execution error: No user interaction allowed. (-1713)\nmore\n"),
+        "the system could not open the source picker \
+         (0:12: execution error: No user interaction allowed. (-1713))"
+    );
+}

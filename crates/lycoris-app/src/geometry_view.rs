@@ -718,6 +718,27 @@ enum LightEffect {
     LensFlares,
 }
 
+/// The shadow pass for `samples`: on Metal, with one fetched pass per scene
+/// when this device qualified it (`shadow_fetch`).
+#[cfg_attr(not(target_vendor = "apple"), allow(unused_variables))]
+fn shadow_colour(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    admission: Option<&crate::scene_pass::ordered_alpha_admission::Owner>,
+    samples: u32,
+) -> crate::shadow_resolve::ShadowResolve {
+    let resolve = crate::shadow_resolve::ShadowResolve::new(device, samples);
+    #[cfg(target_vendor = "apple")]
+    if let Some(modules) = admission.and_then(|owner| {
+        owner.shadow_fetch(samples, || {
+            crate::shadow_fetch::qualify(device, queue, samples)
+        })
+    }) {
+        return resolve.with_fetch(device, &modules);
+    }
+    resolve
+}
+
 /// Pending effects as (draw position, effect), in paint order. An effect at
 /// position p is drawn before draw p; one at a span's end waits for the next
 /// span or the end of the scene, so it lands after shadows and persistence.
@@ -1411,7 +1432,7 @@ impl GeometryView {
             views,
             blend_snapshot,
             blend_sources,
-            shadow_colour: crate::shadow_resolve::ShadowResolve::new(device, target.sample_count),
+            shadow_colour: shadow_colour(device, queue, admission, target.sample_count),
             shadow_volume,
             shadow_bindings: std::cell::RefCell::default(),
             shadow_timing: std::cell::RefCell::default(),

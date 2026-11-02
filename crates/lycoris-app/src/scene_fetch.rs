@@ -82,9 +82,17 @@ fn fragment_resources() -> naga::back::msl::EntryPointResources {
 
 /// naga's MSL for `fs_fetch`, before the fetch is wired in.
 fn generated_msl(samples: u32) -> Result<String, String> {
-    let wgsl = fetch_wgsl(samples)?;
-    let module =
-        naga::front::wgsl::parse_str(&wgsl).map_err(|error| error.emit_to_string(&wgsl))?;
+    fragment_msl(&fetch_wgsl(samples)?, FETCH_ENTRY, fragment_resources())
+}
+
+/// naga's MSL for the fragment entry point `entry` of `wgsl`, with the
+/// options wgpu-hal passes it and `resources` as that entry's slots.
+pub(crate) fn fragment_msl(
+    wgsl: &str,
+    entry: &str,
+    resources: naga::back::msl::EntryPointResources,
+) -> Result<String, String> {
+    let module = naga::front::wgsl::parse_str(wgsl).map_err(|error| error.emit_to_string(wgsl))?;
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
@@ -98,9 +106,7 @@ fn generated_msl(samples: u32) -> Result<String, String> {
         inline_samplers: Default::default(),
         spirv_cross_compatibility: false,
         fake_missing_bindings: false,
-        per_entry_point_map: [(FETCH_ENTRY.to_owned(), fragment_resources())]
-            .into_iter()
-            .collect(),
+        per_entry_point_map: [(entry.to_owned(), resources)].into_iter().collect(),
         bounds_check_policies: naga::proc::BoundsCheckPolicies {
             index: restrict,
             buffer: restrict,
@@ -115,7 +121,7 @@ fn generated_msl(samples: u32) -> Result<String, String> {
         ray_query_initialization_tracking: true,
     };
     let pipeline = naga::back::msl::PipelineOptions {
-        entry_point: Some((naga::ShaderStage::Fragment, FETCH_ENTRY.to_owned())),
+        entry_point: Some((naga::ShaderStage::Fragment, entry.to_owned())),
         allow_and_force_point_size: false,
         vertex_pulling_transform: true,
         vertex_buffer_mappings: Vec::new(),
@@ -129,15 +135,21 @@ fn generated_msl(samples: u32) -> Result<String, String> {
 /// The MSL with the fetch wired in: `fs_fetch` takes its sample of colour
 /// attachment 0 as `gs_framebuffer`, and `gs_fetched` starts as that value.
 pub(super) fn fetch_msl(samples: u32) -> Result<String, String> {
-    let source = generated_msl(samples)?;
-    let signature = format!("fragment {FETCH_ENTRY}Output {FETCH_ENTRY}(");
+    wire_framebuffer(&generated_msl(samples)?, FETCH_ENTRY)
+}
+
+/// `source` (naga's MSL for the one fragment entry `entry`, which reads the
+/// private `gs_fetched`) with `entry` taking its sample of colour attachment
+/// 0 as `gs_framebuffer`, and `gs_fetched` starting as that value.
+pub(crate) fn wire_framebuffer(source: &str, entry: &str) -> Result<String, String> {
+    let signature = format!("fragment {entry}Output {entry}(");
     let start = source
         .find(&signature)
-        .ok_or("naga's fs_fetch signature changed")?;
+        .ok_or_else(|| format!("naga's {entry} signature changed"))?;
     let close = start
         + source[start..]
             .find("\n) {")
-            .ok_or("naga's fs_fetch argument list changed")?;
+            .ok_or_else(|| format!("naga's {entry} argument list changed"))?;
     let declaration = "metal::float4 gs_fetched = {};";
     if source.matches(declaration).count() != 1 {
         return Err("naga's gs_fetched declaration changed".to_owned());

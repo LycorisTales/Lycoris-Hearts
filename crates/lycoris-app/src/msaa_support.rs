@@ -64,6 +64,23 @@ fn effective_flags(
 /// format in [`PICTURE_FORMATS`] supports, with resolve where the path
 /// resolves and per-sample shading for any multisampled count. Assumes the
 /// device was created through [`configure`].
+/// The highest picture sample count this run's adapter supports, once the
+/// game has created its device; 8 until then. Settings offers no MSAA level
+/// above it (Apple GPUs stop at 4x).
+static SAMPLE_CEILING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(8);
+
+pub(crate) fn sample_ceiling() -> u32 {
+    SAMPLE_CEILING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Record [`sample_ceiling`] for the adapter the game draws with.
+pub(crate) fn record_sample_ceiling(adapter: &wgpu::Adapter) {
+    SAMPLE_CEILING.store(
+        supported_picture_samples(adapter, 8),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 pub(crate) fn supported_picture_samples(adapter: &wgpu::Adapter, requested: u32) -> u32 {
     let features = device_features(adapter);
     let shading = adapter

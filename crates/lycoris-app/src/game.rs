@@ -31,7 +31,7 @@ use egui_winit::winit::{
     dpi::LogicalSize,
     event::WindowEvent,
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    keyboard::PhysicalKey,
+    keyboard::{KeyCode, ModifiersState, PhysicalKey},
     window::{Fullscreen, Window, WindowId},
 };
 use lycoris_engine::{
@@ -494,6 +494,11 @@ struct Game {
     source: Option<PathBuf>,
     pending_source_setup: Option<(PathBuf, u64)>,
     picker: Option<source_picker::SourcePicker>,
+    /// The iOS game library as last read; `None` until read, or after an
+    /// import or removal.
+    library: Option<Vec<crate::game_library::LibraryEntry>>,
+    /// A library game whose Remove was tapped once.
+    library_remove: Option<PathBuf>,
     settings: GameSettings,
     controls_editor: ControlsEditor,
     settings_service: Option<SettingsService>,
@@ -540,6 +545,8 @@ struct Game {
     movies: movie_view::MovieWorkspace,
     runtime: Option<cutscene_view::PlaybackRuntime>,
     window_icon: window_icon::WindowIcon,
+    /// The iOS on-screen pad (`touch_overlay`).
+    touch_overlay: crate::touch_overlay::TouchOverlay,
     /// Installation identity survives transport tick resets and runtime replacement.
     runtime_generation: u64,
     state_io: states::StateIo,
@@ -569,6 +576,9 @@ struct Game {
     next_tick: Instant,
     focused: bool,
     paused: bool,
+    /// iOS put the app in the background: no simulation, sound or GPU work
+    /// until it returns (an app drawing there is stopped by the system).
+    suspended: bool,
     endpoint: Option<TitleEndpoint>,
     /// Battle Camera chosen in New Game's initial settings. Native writes the
     /// live config byte0 bits6..7 there; ResetAllConfig 0x2B47A0 keeps it.
@@ -591,6 +601,8 @@ struct Game {
     known_devices: Option<Vec<String>>,
     keyboard: u16,
     held_keys: Vec<String>,
+    /// Held modifier keys, for the macOS shortcuts ([`apple_shortcut`]).
+    modifiers: ModifiersState,
     input_context: InputContext,
     input_release_gate: game_actions::InputReleaseGate,
     controller_applications: Vec<ApplicationAction>,
@@ -723,10 +735,12 @@ impl Game {
                 });
         let settings = settings_service.effective().game.clone();
         let source = args.game_path.clone().or_else(|| {
-            settings
-                .remembered_boot_source()
-                .filter(|path| path.exists())
-                .map(std::path::Path::to_path_buf)
+            settings.remembered_boot_source().and_then(|path| {
+                // A reinstalled iOS app has a new container: the same game
+                // is found by name in today's library.
+                crate::game_library::relocate(path)
+                    .or_else(|| path.exists().then(|| path.to_path_buf()))
+            })
         });
         let playback_settings = settings_service.effective().app.clone();
         let mut presenter = game_presenter(settings.aspect_ratio);
@@ -779,9 +793,12 @@ impl Game {
             ctx: egui::Context::default(),
             window: None,
             window_icon: Default::default(),
+            touch_overlay: Default::default(),
             source,
             pending_source_setup: None,
             picker: None,
+            library: None,
+            library_remove: None,
             controls_editor: ControlsEditor::default(),
             settings_service: Some(settings_service),
             settings_session: None,
@@ -870,6 +887,7 @@ impl Game {
             next_tick: Instant::now(),
             focused: true,
             paused: false,
+            suspended: false,
             endpoint: None,
             new_game_battle_camera_homing: None,
             new_game_vibration: None,
@@ -889,6 +907,7 @@ impl Game {
             known_devices: None,
             keyboard: 0,
             held_keys: Vec::new(),
+            modifiers: ModifiersState::empty(),
             input_context: InputContext::default(),
             input_release_gate: game_actions::InputReleaseGate::default(),
             controller_applications: Vec::new(),
@@ -1524,7 +1543,7 @@ impl Game {
         );
     }
     fn pause_if_needed(&mut self) {
-        let paused = self.settings_session.is_some() || self.state_io.paused();
+        let paused = self.suspended || self.settings_session.is_some() || self.state_io.paused();
         // Only on the way into the pause: SetConfigVibration's 10-frame
         // PlayVibration (0x277580) keeps running inside the Config menu.
         if paused && !self.paused {
@@ -2485,7 +2504,7 @@ impl Game {
         } else {
             lycoris_render::view::DisplayMode::FourThree
         };
-        let window_pixels = state.window.inner_size();
+        let window_pixels = crate::frame_surface::window_size(&state.window);
         let ratio = f64::from(menu_display.display_aspect());
         let menu_canvas = [
             (f64::from(window_pixels.height) * ratio)
@@ -2528,10 +2547,20 @@ impl Game {
         let mut settings_actions = Vec::new();
         let mut open_application_settings = false;
         let mut choose = None;
+        let mut library_play = None;
+        let mut library_remove = None;
         let mut back_to_title = false;
         let mut startup_settings = false;
         let mut remember_changed = false;
         let mut input = state.input.take_egui_input(&state.window);
+        if cfg!(target_os = "ios") {
+            // egui-winit takes the safe area for the screen; the UI covers
+            // the whole drawable (`frame_surface::window_size`).
+            let size = crate::frame_surface::window_size(&state.window);
+            let points = egui::vec2(size.width as f32, size.height as f32)
+                / state.window.scale_factor() as f32;
+            input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, points));
+        }
         if self.settings_session.is_some() && !self.settings_pad.is_empty() {
             let sample = self
                 .settings_pad
@@ -2561,6 +2590,11 @@ impl Game {
             self.settings_scripted_held = held;
         }
         input.events.append(&mut self.editor_events);
+        // `touch_controls_visible`, by field: the window is borrowed here.
+        let touch_visible = crate::touch_overlay::TOUCH_CONTROLS
+            && self.source.is_some()
+            && self.settings_session.is_none()
+            && self.settings.selected_device.as_deref() == Some(crate::touch_overlay::DEVICE_ID);
         let mut output = self.ctx.run_ui(input, |root| {
             let ctx = root.ctx().clone();
             egui::CentralPanel::default()
@@ -2578,13 +2612,30 @@ impl Game {
                 );
                 let picture = egui::Rect::from_center_size(available.center(), size);
                 if self.source.is_none() {
+                    if self.library.is_none()
+                        && let Some(games) = crate::game_library::games_dir()
+                    {
+                        if let Some(documents) = games.parent() {
+                            crate::game_library::adopt_loose(documents, &games);
+                        }
+                        self.library = Some(crate::game_library::scan(&games));
+                    }
+                    let library = self.library.as_deref().map(|entries| {
+                        crate::startup_screen::LibraryView {
+                            entries,
+                            confirming: self.library_remove.as_deref(),
+                        }
+                    });
                     let actions = crate::startup_screen::show(
                         ui,
                         self.startup_splash.as_ref(),
                         Some(&mut self.settings.remember_boot_source),
                         self.picker.is_none() && !self.settings_session.is_some(),
+                        library,
                     );
                     if actions.load_game { choose = Some(source_picker::SourceKind::Iso); }
+                    library_play = actions.play;
+                    library_remove = actions.remove;
                     startup_settings = actions.settings;
                     remember_changed = actions.remember_changed;
                 } else {
@@ -2625,7 +2676,7 @@ impl Game {
                         self.boot.state(),
                         !self.deferred_boot_picture.is_empty(),
                     ) {
-                        crate::startup_screen::show(ui, self.startup_splash.as_ref(), None, false);
+                        crate::startup_screen::show(ui, self.startup_splash.as_ref(), None, false, None);
                     }
                     if let Some(texture) = field_save_texture.or(title_load_texture) {
                         ui.painter().image(texture,picture,egui::Rect::from_min_max(egui::pos2(0.0,0.0),egui::pos2(1.0,1.0)),egui::Color32::WHITE);
@@ -2716,6 +2767,13 @@ impl Game {
                 egui::Area::new(egui::Id::new("game-settings-access")).anchor(egui::Align2::RIGHT_TOP,egui::vec2(-12.0,12.0)).show(&ctx,|ui|{
                     if ui.button("Settings").clicked(){open_application_settings = true;}
                 });
+            }
+            if touch_visible {
+                let painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("touch controls"),
+                ));
+                self.touch_overlay.paint(&painter, 1.0 / ctx.pixels_per_point());
             }
             if self.battle_notice_visible {
                 egui::Area::new(egui::Id::new("battle-unavailable")).anchor(egui::Align2::LEFT_BOTTOM,egui::vec2(12.0,-12.0)).show(&ctx,|ui|{egui::Frame::popup(ui.style()).show(ui,|ui|{ui.horizontal(|ui|{ui.label("Combat is not available yet. The field is reloaded without a battle result.");if ui.small_button("Dismiss").clicked(){self.battle_notice_visible=false;}});});});
@@ -3016,6 +3074,20 @@ impl Game {
         for action in settings_actions {
             self.handle_settings_action(action);
         }
+        if let Some(path) = library_remove {
+            if self.library_remove.as_ref() == Some(&path) {
+                if let Err(error) = crate::game_library::remove(&path) {
+                    self.error = Some(format!("Could not remove the game: {error}"));
+                }
+                self.library = None;
+                self.library_remove = None;
+            } else {
+                self.library_remove = Some(path);
+            }
+        }
+        if let Some(path) = library_play {
+            self.attach(path);
+        }
         if let Some(kind) = choose
             && self.picker.is_none()
         {
@@ -3030,6 +3102,22 @@ impl Game {
 impl ApplicationHandler for Game {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.window.is_some() {
+            // Back from the background (iOS): continue where it paused, and
+            // read the library again (a game may have arrived through Files
+            // or "Open in" meanwhile).
+            if self.suspended {
+                self.suspended = false;
+                self.library = None;
+                // A call or Siri may have left the audio session inactive.
+                if let Err(error) = lycoris_platform::audio_session::activate() {
+                    eprintln!("game: the iOS audio session could not restart: {error}");
+                }
+                self.pause_if_needed();
+                self.ui_redraw_pending = true;
+                if let Some(state) = &self.window {
+                    state.window.request_redraw();
+                }
+            }
             return;
         }
         let result = (|| -> Result<WindowState, String> {
@@ -3059,6 +3147,23 @@ impl ApplicationHandler for Game {
                     .map_err(|e| e.to_string())?,
             );
             window_icon::show(&window, None);
+            // iOS: no home indicator over the picture, and a first swipe at
+            // any screen edge goes to the game (the on-screen pad's thumbs),
+            // a second to the system.
+            #[cfg(target_os = "ios")]
+            {
+                use egui_winit::winit::platform::ios::{ScreenEdge, WindowExtIOS};
+                // winit creates its window without a scene; place it in the
+                // app's scene so iOS shows it.
+                if let Ok(handle) = window.window_handle()
+                    && let RawWindowHandle::UiKit(handle) = handle.as_raw()
+                {
+                    lycoris_platform::ios_scene::adopt_window(handle.ui_view);
+                }
+                window.set_prefers_home_indicator_hidden(true);
+                window.set_preferred_screen_edges_deferring_system_gestures(ScreenEdge::ALL);
+                window.set_prefers_status_bar_hidden(true);
+            }
             // The viewer's LYCORIS_DX12_DXC_PATH diagnostic, honoured here too.
             let dynamic_dxc_path =
                 crate::dxc_override::configured_dynamic_dxc_path().map_err(|e| e.to_string())?;
@@ -3132,6 +3237,7 @@ impl ApplicationHandler for Game {
                 &surface.render_state().adapter,
                 picture_samples,
             );
+            crate::msaa_support::record_sample_ceiling(&surface.render_state().adapter);
             // PS2 (Native) keeps the host size for a later live switch.
             crate::geometry_view::set_picture_target(
                 self.playback_settings
@@ -3225,6 +3331,29 @@ impl ApplicationHandler for Game {
         }
     }
     fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // A touch that lands on the on-screen pad is the pad's alone.
+        if let WindowEvent::Touch(touch) = &event
+            && self.touch_controls_visible()
+        {
+            let phase = match touch.phase {
+                egui_winit::winit::event::TouchPhase::Started => {
+                    crate::touch_overlay::Phase::Started
+                }
+                egui_winit::winit::event::TouchPhase::Moved => crate::touch_overlay::Phase::Moved,
+                egui_winit::winit::event::TouchPhase::Ended
+                | egui_winit::winit::event::TouchPhase::Cancelled => {
+                    crate::touch_overlay::Phase::Ended
+                }
+            };
+            let position = [touch.location.x as f32, touch.location.y as f32];
+            if self.touch_overlay.touch(touch.id, phase, position) {
+                self.ui_redraw_pending = true;
+                if self.touch_overlay.take_settings_request() {
+                    self.perform_application_action(ApplicationAction::Settings);
+                }
+                return;
+            }
+        }
         let Some(state) = &mut self.window else {
             return;
         };
@@ -3241,6 +3370,16 @@ impl ApplicationHandler for Game {
                 events.exit();
             }
             WindowEvent::Resized(size) => {
+                if cfg!(target_os = "ios") {
+                    eprintln!(
+                        "ios window: resized {}x{}, inner {:?}, outer {:?}, scale {}",
+                        size.width,
+                        size.height,
+                        state.window.inner_size(),
+                        state.window.outer_size(),
+                        state.window.scale_factor()
+                    );
+                }
                 state.surface.resize(size.width, size.height);
                 self.window_interacting = true;
                 state.window.request_redraw();
@@ -3248,6 +3387,9 @@ impl ApplicationHandler for Game {
             WindowEvent::Moved(_) => {
                 self.window_interacting = true;
                 state.window.request_redraw();
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
             }
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
@@ -3322,6 +3464,13 @@ impl ApplicationHandler for Game {
                                     ),
                                 );
                             }
+                        } else if !event.repeat
+                            && self.focused
+                            && !self.settings_session.is_some()
+                            && let Some(action) =
+                                apple_shortcut(cfg!(target_os = "macos"), self.modifiers, code)
+                        {
+                            self.perform_application_action(action);
                         } else if !event.repeat && self.focused && !self.settings_session.is_some()
                         {
                             let resolved =
@@ -3335,6 +3484,7 @@ impl ApplicationHandler for Game {
                     }
                 }
             }
+            WindowEvent::RedrawRequested if self.suspended => {}
             WindowEvent::RedrawRequested => {
                 let frames = self.frames;
                 if let Err(error) = self.redraw() {
@@ -3365,14 +3515,34 @@ impl ApplicationHandler for Game {
         self.window_interacting = false;
         self.frame_work(events);
     }
+    fn suspended(&mut self, _events: &ActiveEventLoop) {
+        // iOS only: the app is leaving the foreground. Pause the game and its
+        // sound, stop the motors and leave what has been written on disk.
+        self.suspended = true;
+        self.stop_motor_output(false);
+        self.pause_if_needed();
+        crate::metrics::cadence_probe::flush();
+    }
+    fn memory_warning(&mut self, _events: &ActiveEventLoop) {
+        eprintln!("game: the system reported low memory");
+    }
     fn exiting(&mut self, _events: &ActiveEventLoop) {
         self.stop_motor_output(true);
+        // `run_app` never returns on iOS, so what `run` does after it
+        // happens here.
+        if cfg!(target_os = "ios") {
+            self.finish_playtest_on_exit();
+            crate::metrics::cadence_probe::flush();
+        }
     }
 }
 impl Game {
     /// One pass of the event loop's per-frame work: device check, picker,
     /// boot ticks, polls and redraw scheduling.
     fn frame_work(&mut self, events: &ActiveEventLoop) {
+        if self.suspended {
+            return;
+        }
         if let Some(state) = &self.window
             && let Err(error) = state.surface.check_device()
         {
@@ -3388,6 +3558,8 @@ impl Game {
             .and_then(source_picker::SourcePicker::poll)
         {
             self.picker = None;
+            // An import adds a game to the library.
+            self.library = None;
             match result {
                 Ok(Some(path)) => self.attach(path),
                 Ok(None) => {}
@@ -3565,7 +3737,26 @@ impl Game {
             return;
         }
         let mut follow = None;
+        // The on-screen pad (iOS) is a device too; its fingers lift while it
+        // is hidden.
+        let touch_visible = self.touch_controls_visible();
+        if crate::touch_overlay::TOUCH_CONTROLS {
+            if let Some(state) = &self.window {
+                let size = crate::frame_surface::window_size(&state.window);
+                self.touch_overlay
+                    .resize([size.width as f32, size.height as f32]);
+            }
+            if !touch_visible {
+                self.touch_overlay.release();
+            }
+        }
         if let Some(manager) = &mut self.controllers {
+            #[cfg(target_os = "ios")]
+            manager.set_touch_controls(Some((
+                crate::touch_overlay::DEVICE_ID,
+                crate::touch_overlay::DEVICE_NAME,
+                self.touch_overlay.state(),
+            )));
             let mut devices_refreshed = false;
             if now >= self.next_devices {
                 let refresh_started = Instant::now();
@@ -4217,8 +4408,33 @@ fn fail(context: &str, error: impl std::fmt::Display) -> ExitCode {
     ));
     ExitCode::FAILURE
 }
+/// macOS shortcuts beside the remappable keys, as in other Mac apps: Cmd+,
+/// opens Settings and Ctrl+Cmd+F toggles full screen. A Mac keyboard's F-keys
+/// need fn, and macOS keeps fn+F11 for Show Desktop.
+fn apple_shortcut(
+    mac: bool,
+    modifiers: ModifiersState,
+    code: KeyCode,
+) -> Option<ApplicationAction> {
+    if !mac {
+        return None;
+    }
+    match code {
+        KeyCode::Comma if modifiers == ModifiersState::SUPER => Some(ApplicationAction::Settings),
+        KeyCode::KeyF if modifiers == ModifiersState::SUPER | ModifiersState::CONTROL => {
+            Some(ApplicationAction::Fullscreen)
+        }
+        _ => None,
+    }
+}
+
 fn launch_args() -> Vec<std::ffi::OsString> {
-    launch_args_from(std::env::args_os(), cfg!(target_vendor = "apple"))
+    // An installed iOS app has no command line; Documents/lycoris-args.txt
+    // stands in for one (`lycoris_platform::launch`).
+    launch_args_from(
+        std::env::args_os().chain(lycoris_platform::launch::ios_arguments()),
+        cfg!(target_vendor = "apple"),
+    )
 }
 
 /// The command line, minus what macOS can add to an app it launches itself:
@@ -4263,6 +4479,11 @@ pub(crate) fn run() -> ExitCode {
             return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
         }
     };
+    // After the arguments: their file may set variables, which needs this
+    // process to be single-threaded still.
+    if let Err(error) = lycoris_platform::audio_session::activate() {
+        eprintln!("game: the iOS audio session could not start: {error}");
+    }
     if let Err(error) = lycoris_session_assets::preparation_service::Config::configure(
         args.map_preload.as_deref(),
         args.map_preload_budget_mib,
@@ -4299,6 +4520,10 @@ pub(crate) fn run() -> ExitCode {
             return fail("game capture directory", error);
         }
     }
+    // iOS 27 refuses apps without the scene life cycle; the delegate
+    // Info.plist names must exist before UIKit starts.
+    #[cfg(target_os = "ios")]
+    lycoris_platform::ios_scene::register();
     let result = EventLoop::new().and_then(|events| events.run_app(&mut game));
     game.stop_motor_output(true);
     game.finish_playtest_on_exit();
@@ -4361,6 +4586,14 @@ fn capture_phase_armed(field_verification: bool, field_session: bool) -> bool {
 mod tests;
 
 impl Game {
+    /// The on-screen pad shows on iOS while a game runs, no Settings page is
+    /// open and it is the selected controller.
+    fn touch_controls_visible(&self) -> bool {
+        crate::touch_overlay::TOUCH_CONTROLS
+            && self.source.is_some()
+            && self.settings_session.is_none()
+            && self.settings.selected_device.as_deref() == Some(crate::touch_overlay::DEVICE_ID)
+    }
     fn perform_application_action(&mut self, action: ApplicationAction) {
         match action {
             ApplicationAction::Settings => {

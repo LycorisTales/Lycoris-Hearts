@@ -9,12 +9,14 @@
 //!
 //! Framework objects stay on the event-loop (main) thread, where
 //! GameController delivers its updates; nothing here starts a thread.
-//! Rumble is not ported yet: the capability reads `Unsupported`.
+//! Rumble goes through CoreHaptics ([`rumble`]).
 use super::*;
 use objc2::rc::Retained;
 use objc2_game_controller::{
     GCController, GCControllerButtonInput, GCControllerDirectionPad, GCDevice, GCExtendedGamepad,
 };
+
+mod rumble;
 
 struct Pad {
     info: DeviceInfo,
@@ -24,6 +26,15 @@ struct Pad {
 pub struct InputManager {
     pads: Vec<Pad>,
     selected: Option<String>,
+    /// The selected pad's running haptics engines, with its ID.
+    rumble: Option<(String, rumble::Rumble)>,
+    /// A pad whose engines would not start; not retried every write.
+    rumble_refused: Option<String>,
+    /// Bumped when the motor target changes, as on Windows.
+    revision: u64,
+    /// The app's on-screen pad (iOS): its ID and name, listed after every
+    /// real controller, and its current state.
+    touch: Option<(DeviceInfo, RawInputState)>,
 }
 
 impl InputManager {
@@ -32,21 +43,74 @@ impl InputManager {
         Ok(Self {
             pads: Vec::new(),
             selected: None,
+            rumble: None,
+            rumble_refused: None,
+            revision: 0,
+            touch: None,
         })
+    }
+    /// Offer the app's on-screen pad as a device, `id` and `name`, filling
+    /// the DualShock 4 slots; `None` withdraws it.
+    pub fn set_touch_controls(&mut self, touch: Option<(&str, &str, RawInputState)>) {
+        self.touch = touch.map(|(id, name, state)| {
+            (
+                DeviceInfo {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    kind: DeviceKind::DualShock4,
+                    vendor_id: None,
+                    product_id: None,
+                    axis_count: 6,
+                    button_count: 12,
+                    hat_count: 1,
+                    available_axes: (0..6).collect(),
+                    available_buttons: (0..12).collect(),
+                    available_hats: vec![0],
+                },
+                state,
+            )
+        });
     }
     pub fn refresh_devices(&mut self) -> Result<Vec<DeviceInfo>, InputError> {
         self.pads = connected();
-        Ok(self.pads.iter().map(|pad| pad.info.clone()).collect())
+        if self
+            .rumble
+            .as_ref()
+            .is_some_and(|(id, _)| !self.pads.iter().any(|pad| pad.info.id == *id))
+        {
+            self.rumble = None;
+            self.revision += 1;
+        }
+        Ok(self
+            .pads
+            .iter()
+            .map(|pad| pad.info.clone())
+            .chain(self.touch.as_ref().map(|(info, _)| info.clone()))
+            .collect())
     }
     /// An absent ID is kept and reads neutral until it reconnects.
     pub fn select_device(&mut self, id: Option<String>) -> Result<(), InputError> {
+        if self.selected != id {
+            self.rumble = None;
+            self.rumble_refused = None;
+            self.revision += 1;
+        }
         self.selected = id;
         Ok(())
+    }
+    fn selected_pad(&self) -> Option<&Pad> {
+        let id = self.selected.as_deref()?;
+        self.pads.iter().find(|pad| pad.info.id == id)
     }
     pub fn selected_device(&self) -> Option<&str> {
         self.selected.as_deref()
     }
     pub fn poll(&mut self) -> RawInputState {
+        if let Some((info, state)) = &self.touch
+            && self.selected.as_deref() == Some(info.id.as_str())
+        {
+            return state.clone();
+        }
         let Some(pad) = self
             .selected
             .as_deref()
@@ -75,21 +139,48 @@ impl InputManager {
         }
     }
     pub fn motor_capability(&self) -> MotorCapability {
-        MotorCapability::Unsupported
-    }
-    pub fn motor_endpoint_revision(&self) -> u64 {
-        0
-    }
-    pub fn set_motors(&mut self, output: MotorOutput) -> Result<(), InputError> {
-        if output == MotorOutput::ZERO {
-            Ok(())
-        } else {
-            Err(InputError(
-                "controller rumble is not available on this platform yet".into(),
-            ))
+        match self.selected_pad() {
+            Some(pad) if rumble::Rumble::available(&pad.controller) => {
+                MotorCapability::GameControllerHaptics
+            }
+            _ => MotorCapability::Unsupported,
         }
     }
+    pub fn motor_endpoint_revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn set_motors(&mut self, output: MotorOutput) -> Result<(), InputError> {
+        let Some(pad) = self.selected_pad() else {
+            return Ok(());
+        };
+        let id = pad.info.id.clone();
+        if self.rumble.as_ref().is_none_or(|(held, _)| *held != id) {
+            if output == MotorOutput::ZERO || self.rumble_refused.as_ref() == Some(&id) {
+                self.rumble = None;
+                return Ok(());
+            }
+            match rumble::Rumble::start(&pad.controller) {
+                Some(started) => self.rumble = Some((id.clone(), started)),
+                None => {
+                    self.rumble_refused = Some(id);
+                    return Err(InputError(
+                        "the controller's haptics engine did not start".into(),
+                    ));
+                }
+            }
+        }
+        if let Some((_, rumble)) = &self.rumble
+            && !rumble.play(output)
+        {
+            // An engine stops when the app loses the device or goes to the
+            // background; the next write starts a fresh one.
+            self.rumble = None;
+            return Err(InputError("the controller's haptics engine stopped".into()));
+        }
+        Ok(())
+    }
     pub fn stop_motors(&mut self) -> Result<(), InputError> {
+        self.rumble = None;
         Ok(())
     }
     pub fn set_hid_rumble(&mut self, _: bool) {}

@@ -352,6 +352,9 @@ pub(crate) fn category_rows(
             OptionId::OutputDevice,
         ]
         .into_iter()
+        .filter(|&option| {
+            option != OptionId::OutputDevice || crate::game_settings::OUTPUT_DEVICE_SETTING
+        })
         .map(CategoryRow::option)
         .collect(),
         Category::Voices => vec![
@@ -501,6 +504,16 @@ const TEXTURE_QUALITY: [(
         ),
     ]
 };
+/// The anti-aliasing levels this GPU can draw, in menu order: MSAA levels
+/// above its picture sample ceiling are left out.
+fn anti_aliasing_choices() -> Vec<crate::config::AntiAliasing> {
+    let ceiling = crate::msaa_support::sample_ceiling();
+    crate::config::AntiAliasing::ALL
+        .into_iter()
+        .filter(|value| value.samples() <= ceiling)
+        .collect()
+}
+
 /// settings_text.toml keys in `Resolution::ALL` and `AntiAliasing::ALL` order.
 const RESOLUTIONS: [&str; 5] = [
     "resolution.ps2",
@@ -692,15 +705,32 @@ pub(crate) fn option_window(
                 .iter()
                 .position(|value| *value == app.resolution),
         ),
-        OptionId::AntiAliasing => (
-            ANTI_ALIASING
+        OptionId::AntiAliasing => {
+            let choices = anti_aliasing_choices();
+            // A saved level above this GPU's ceiling stays saved and shows
+            // as the level the picture actually uses.
+            let ceiling = crate::msaa_support::sample_ceiling();
+            let shown = choices
                 .iter()
-                .map(|key| OptionRow::keyed(key))
-                .collect(),
-            crate::config::AntiAliasing::ALL
-                .iter()
-                .position(|value| *value == app.anti_aliasing),
-        ),
+                .position(|value| *value == app.anti_aliasing)
+                .or_else(|| {
+                    choices
+                        .iter()
+                        .rposition(|value| value.samples() > 1 && value.samples() <= ceiling)
+                });
+            (
+                choices
+                    .iter()
+                    .filter_map(|value| {
+                        crate::config::AntiAliasing::ALL
+                            .iter()
+                            .position(|known| known == value)
+                            .map(|index| OptionRow::keyed(ANTI_ALIASING[index]))
+                    })
+                    .collect(),
+                shown,
+            )
+        }
         OptionId::TextureQuality => (
             TEXTURE_QUALITY
                 .iter()
@@ -1032,7 +1062,7 @@ pub(crate) fn choose(
             }
         }
         OptionId::AntiAliasing => {
-            if let Some(value) = crate::config::AntiAliasing::ALL.get(index) {
+            if let Some(value) = anti_aliasing_choices().get(index) {
                 app.anti_aliasing = *value;
                 edit(SettingId::AntiAliasing);
             }

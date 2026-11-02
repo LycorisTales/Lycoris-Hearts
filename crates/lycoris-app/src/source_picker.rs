@@ -1,19 +1,34 @@
 //! Native source picker, with no additional crate or unsafe code: PowerShell
-//! on Windows, `osascript` on macOS.
+//! on Windows, `osascript` on macOS. iOS, which runs no child processes,
+//! presents the system document picker and imports the copy it hands over
+//! (`source_picker_ios.rs`).
 //!
 //! The fixed embedded script only shows the OS dialog. Paths are child-process
 //! environment data or arguments, never script code. The UI polls; a bounded
 //! pipe reader prevents either a long path or the modal dialog from blocking
 //! rendering.
+use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "ios"))]
 use std::{
     io::{self, Read},
-    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
+    time::Duration,
 };
 
+#[cfg(target_os = "ios")]
+#[path = "source_picker_ios.rs"]
+mod ios;
+#[cfg(target_os = "ios")]
+pub use ios::SourcePicker;
+
+#[cfg(not(target_os = "ios"))]
 const MAX_REPLY_BYTES: u64 = 128 * 1024;
+/// How much of the helper's error output a failure quotes; the rest is read
+/// and dropped, so the helper never stalls on a full pipe.
+#[cfg(not(target_os = "ios"))]
+const MAX_COMPLAINT_BYTES: u64 = 4 * 1024;
 
 #[derive(Clone, Copy)]
 pub enum SourceKind {
@@ -31,12 +46,16 @@ pub enum SourceKind {
     LycoStateLoad,
 }
 
+#[cfg(not(target_os = "ios"))]
 pub struct SourcePicker {
     child: Child,
     reply: Receiver<io::Result<Vec<u8>>>,
     received: Option<Vec<u8>>,
+    /// The helper's error output, quoted when it fails.
+    complaint: Receiver<String>,
 }
 
+#[cfg(not(target_os = "ios"))]
 impl SourcePicker {
     pub fn open(initial: &Path, kind: SourceKind) -> io::Result<Self> {
         let kind = match kind {
@@ -50,14 +69,31 @@ impl SourcePicker {
         let mut child = command(initial, kind)?
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
         let (sender, reply) = mpsc::sync_channel(1);
-        let Some(stdout) = child.stdout.take() else {
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
             let _ = child.kill();
             let _ = child.wait();
             return Err(io::Error::other("source picker has no reply pipe"));
         };
+        let (complaint_sender, complaint) = mpsc::sync_channel(1);
+        if let Err(error) = thread::Builder::new()
+            .name("source-picker-complaint".into())
+            .spawn(move || {
+                let mut stderr = stderr;
+                let mut bytes = Vec::new();
+                let _ = (&mut stderr)
+                    .take(MAX_COMPLAINT_BYTES)
+                    .read_to_end(&mut bytes);
+                let _ = io::copy(&mut stderr, &mut io::sink());
+                let _ = complaint_sender.send(String::from_utf8_lossy(&bytes).into_owned());
+            })
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
         if let Err(error) = thread::Builder::new()
             .name("source-picker-reply".into())
             .spawn(move || {
@@ -83,6 +119,7 @@ impl SourcePicker {
             child,
             reply,
             received: None,
+            complaint,
         })
     }
 
@@ -103,9 +140,14 @@ impl SourcePicker {
         match self.child.try_wait() {
             Ok(None) => None,
             Err(error) => Some(Err(error)),
-            Ok(Some(status)) if !status.success() => Some(Err(io::Error::other(
-                "the system could not open the source picker",
-            ))),
+            Ok(Some(status)) if !status.success() => {
+                // The helper has exited, so its error output ends shortly.
+                let complaint = self
+                    .complaint
+                    .recv_timeout(Duration::from_millis(250))
+                    .unwrap_or_default();
+                Some(Err(io::Error::other(failure_message(&complaint))))
+            }
             Ok(Some(_)) => self.received.take().map(|bytes| {
                 let path = String::from_utf8(bytes)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -117,10 +159,26 @@ impl SourcePicker {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 impl Drop for SourcePicker {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// A failed helper's message, quoting the first line of its error output
+/// (osascript's `execution error: … (-number)`, say).
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+pub(crate) fn failure_message(complaint: &str) -> String {
+    const FAILED: &str = "the system could not open the source picker";
+    match complaint
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+    {
+        Some(line) => format!("{FAILED} ({})", line.chars().take(240).collect::<String>()),
+        None => FAILED.to_owned(),
     }
 }
 
@@ -189,7 +247,7 @@ pub(crate) fn macos_start(initial: &Path, home: Option<PathBuf>) -> (PathBuf, St
     (folder, name)
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
 fn command(_initial: &Path, _kind: &str) -> io::Result<Command> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

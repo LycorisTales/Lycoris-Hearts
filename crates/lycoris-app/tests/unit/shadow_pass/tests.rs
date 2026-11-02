@@ -216,3 +216,16 @@ fn the_sideways_branch_is_refused_rather_than_invented() {
     let result = source.plane(0, Light::Directional([1.0, 0.0, 0.0]), &caster, &parameters);
     assert!(result.is_err());
 }
+
+/// Trimmed copies and publishes draw the picture of whole-target batches,
+/// byte for byte, on this machine's adapter.
+#[test]
+fn trimmed_batches_draw_the_whole_target_picture() -> Result<(), Box<dyn std::error::Error>> {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    for samples in [1, 4] {
+        crate::shadow_stencil::check_carried_copy(&device, &queue, samples)?;
+    }
+    Ok(())
+}

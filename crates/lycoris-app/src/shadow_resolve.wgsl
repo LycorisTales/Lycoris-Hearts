@@ -41,6 +41,12 @@ struct PrimeVertex {
     return vec4(0., 0., 0., 128. / 255.);
 }
 
+// Colour writes are masked; the pipeline replaces the stencil with the
+// reference, as a batch's stencil clear would (`shadow_fetch`).
+@fragment fn fill_stencil() -> @location(0) vec4<f32> {
+    return vec4(0.);
+}
+
 @vertex fn fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     let points = array<vec2<f32>, 3>(vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.));
     return vec4(points[index], 0., 1.);

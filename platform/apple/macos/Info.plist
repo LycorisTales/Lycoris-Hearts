@@ -29,6 +29,8 @@
 	<string>11.0</string>
 	<key>LSSupportsGameMode</key>
 	<true/>
+	<key>GCSupportsGameMode</key>
+	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

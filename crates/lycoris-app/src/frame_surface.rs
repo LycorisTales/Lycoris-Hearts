@@ -7,6 +7,19 @@
 //! engine clock change, or extra presentation is involved.
 use egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration, wgpu};
 use egui_winit::winit::window::Window;
+
+/// The size the game draws at, in pixels. On iOS winit's `inner_size` is the
+/// safe area (the screen minus the notch and home-bar insets) while the view
+/// and its Metal layer cover the whole screen, so a surface or UI sized from
+/// it is stretched over the display; the whole screen is used there, and the
+/// game's own layout keeps clear of the insets.
+pub(crate) fn window_size(window: &Window) -> egui_winit::winit::dpi::PhysicalSize<u32> {
+    if cfg!(target_os = "ios") {
+        window.outer_size()
+    } else {
+        window.inner_size()
+    }
+}
 #[path = "gpu_diagnostics.rs"]
 mod gpu_diagnostics;
 use std::{
@@ -155,7 +168,7 @@ impl FrameSurface {
         let diagnostics = gpu_diagnostics::GpuDiagnostics::new(&render.adapter.get_info());
         diagnostics.install(&render.device);
         crate::scene_pass::ordered_alpha_admission::install(&render, compiler_policy);
-        let size = window.inner_size();
+        let size = window_size(&window);
         let capabilities = surface.get_capabilities(&render.adapter);
         let mut configuration = surface
             .get_default_config(&render.adapter, size.width.max(1), size.height.max(1))

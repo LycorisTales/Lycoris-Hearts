@@ -27,3 +27,21 @@ fn the_sample_count_selects_the_shader_variant() {
         }
     }
 }
+
+#[test]
+fn the_primed_stencil_agrees_with_the_constant_clear() {
+    let seven = lycoris_assets::shadow::CounterSetup {
+        destination_alpha_test: false,
+        prime_seven: true,
+    };
+    let clear = super::constant_prime(seven).map(|nibble| nibble | 16);
+    for alpha in 0..=u8::MAX {
+        assert_eq!(Some(super::primed_stencil(seven, alpha)), clear);
+    }
+    // A follow-on phase keeps the counter the seven phase published.
+    let follow = lycoris_assets::shadow::CounterSetup {
+        destination_alpha_test: false,
+        prime_seven: false,
+    };
+    assert_eq!(super::primed_stencil(follow, 0x70), 7);
+}

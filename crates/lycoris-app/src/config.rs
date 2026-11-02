@@ -50,6 +50,17 @@ pub fn config_dir() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".config").join("Lycoris Tales"))
 }
 
+/// Where files the player handles themselves go (playtests, states): on iOS
+/// the app's `Documents`, which the Files app and Finder show; elsewhere
+/// [`config_dir`].
+pub fn documents_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "ios") {
+        let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
+        return Some(PathBuf::from(home).join("Documents"));
+    }
+    config_dir()
+}
+
 /// Read a legacy preference only when the current file is absent. Saving
 /// always uses [`config_dir`]; this lookup never creates or moves files.
 pub(crate) fn read_config_path(name: &str) -> Option<PathBuf> {

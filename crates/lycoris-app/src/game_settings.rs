@@ -752,6 +752,9 @@ pub(crate) const WINDOW_MODE_SETTING: bool = !cfg!(target_vendor = "apple");
 /// DualSense HD haptics drive the pad's USB audio endpoint through WASAPI.
 /// Elsewhere a DualSense offers the same Vibration choices as any pad.
 pub(crate) const DUALSENSE_HD_HAPTICS: bool = cfg!(windows);
+/// iOS routes sound itself (Control Center, AirPlay, headphones), so Settings
+/// shows no Output Device row there; the stored choice is kept.
+pub(crate) const OUTPUT_DEVICE_SETTING: bool = !cfg!(target_os = "ios");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct GameSettings {

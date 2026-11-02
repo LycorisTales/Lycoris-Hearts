@@ -33,7 +33,7 @@ pub mod ordered_alpha_admission;
 
 #[cfg(any(target_vendor = "apple", test))]
 #[path = "scene_fetch.rs"]
-mod fetch;
+pub(crate) mod fetch;
 #[path = "scene_projected_shadow.rs"]
 mod projected;
 #[path = "scene_shadow_objects.rs"]

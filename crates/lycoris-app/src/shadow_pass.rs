@@ -281,7 +281,10 @@ pub struct SceneTargets<'a> {
     /// pair of colour views. `None` mints one binding per batch, which is what
     /// a one-shot fixture with its own textures wants.
     pub bindings: Option<&'a mut SceneBindCache>,
-    /// Copy the whole target in every batch instead of the carry rectangle.
+    /// Copy the whole target in every batch instead of the carry rectangle,
+    /// and publish every batch's counter alpha over the whole target instead
+    /// of over the rectangle a settled predecessor leaves out of date
+    /// ([`Settled`]).
     ///
     /// The two must draw the same picture, which is why this is a caller's
     /// choice and not something [`encode`] reads out of the environment:
@@ -329,6 +332,8 @@ pub fn encode_scene(
 pub struct SceneBindCache {
     views: Option<[wgpu::TextureView; 2]>,
     entries: Vec<(usize, [u8; 3], u8, bool, wgpu::BindGroup)>,
+    /// The single pass's (RGB, alpha, FBA) bindings (`encode_scene_fetched`).
+    fetched: Vec<([u8; 3], u8, bool, wgpu::BindGroup)>,
 }
 
 /// A retained render target may outlive many layouts and colour animations.
@@ -433,6 +438,27 @@ pub fn encode_scene_slots(
     if let Some(cache) = cache.as_deref_mut() {
         cache.for_views(slots);
     }
+    // On Metal one pass draws every batch (`shadow_fetch`). The measurement
+    // switches keep the ping-pong path they measure.
+    if colour.fetches() && viewport.is_some() && !whole_target_copy && probe() == Probe::default() {
+        return encode_scene_fetched(
+            device,
+            encoder,
+            colour,
+            volume,
+            SceneTargets {
+                scissor,
+                colour: slots,
+                resolved,
+                depth,
+                viewport,
+                samples,
+                bindings: cache,
+                whole_target_copy,
+            },
+            batches,
+        );
+    }
     // Validate and retain every immutable colour binding before recording any
     // passes, so invalid later input cannot leave a partial encoded sequence.
     let mut bindings = Vec::new();
@@ -456,6 +482,7 @@ pub fn encode_scene_slots(
     // only part of this batch's output slot that is out of date. `None` means
     // "not known", and the batch copies the whole target.
     let mut written: Option<[u32; 4]> = None;
+    let mut settled: Option<Settled> = None;
     for (index, (batch, binding)) in batches.iter().zip(&bindings).enumerate() {
         let last = index + 1 == batches.len();
         let slot = batch_output(index, batches.len(), samples);
@@ -463,7 +490,7 @@ pub fn encode_scene_slots(
             Some(slot) => (slots[slot], last.then_some(resolved)),
             None => (resolved, None),
         };
-        written = encode(
+        (written, settled) = encode(
             encoder,
             colour,
             volume,
@@ -477,6 +504,7 @@ pub fn encode_scene_slots(
                 } else {
                     carry_rect(index, slot, written)
                 },
+                settled: settled.filter(|_| !whole_target_copy),
                 scissor,
             },
             Batch {
@@ -546,6 +574,38 @@ pub struct Attachments<'a> {
     /// [`carry_rect`] derives it. `None` copies the whole target, which is what
     /// a caller with no size and the first batch of a pass both need.
     pub carry: Option<[u32; 4]>,
+    /// What the previous batch of this pass left settled, or `None` when it
+    /// left nothing (or this is the first batch), so the counter alpha is
+    /// published over the whole target.
+    pub settled: Option<Settled>,
+}
+
+/// The alpha a batch leaves outside its own volumes, when it is one value.
+///
+/// A batch whose prime is a constant clears the stencil to `16 | prime`
+/// everywhere, its counter draws change it only inside their scissors, and
+/// the sixteen publishing draws then write `prime << 4` as alpha wherever it
+/// is still the clear. Its resolve stays inside the same scissors when the
+/// prime is below eight. So within `limit` and outside `counted` its output
+/// alpha is `prime << 4`, whatever it was before.
+///
+/// Behind such a batch every pixel outside `counted` primes the same, so the
+/// next batch's prime is known there before it is drawn: the stencil clear
+/// writes it, and only `counted` needs the per-alpha prime draws. When that
+/// known value is one the publish leaves as `alpha` (or rewrites to it) and
+/// the resolve rejects, the next batch changes nothing outside its own
+/// volumes and `counted`, so its publish and resolve stay inside the two and
+/// it leaves `alpha` settled outside them in turn. Shadowed scenes run one
+/// batch per overlapping volume, and the whole-target prime and publish are
+/// forty-eight fullscreen draws per batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settled {
+    /// The alpha byte outside `counted`.
+    pub alpha: u8,
+    /// The scissor the batch drew under; a batch under another proves nothing.
+    pub limit: [u32; 4],
+    /// Where the batch's alpha may be something else, clipped to `limit`.
+    pub counted: [u32; 4],
 }
 
 pub struct Batch<'a> {
@@ -558,10 +618,11 @@ pub struct Batch<'a> {
     pub resolve_colour: bool,
 }
 
-/// Encode one batch, and report the rectangle its resolve may have written.
+/// Encode one batch, and report the rectangle of its output that may differ
+/// from its source, with what it left [`Settled`].
 ///
 /// `Some(rect)` is that rectangle in pixels — possibly empty, when the batch
-/// resolved nothing. `None` means the caller gave no attachment size, so nothing
+/// changed nothing. `None` means the caller gave no attachment size, so nothing
 /// was scissored and the whole target has to be treated as written.
 pub fn encode(
     encoder: &mut wgpu::CommandEncoder,
@@ -569,27 +630,24 @@ pub fn encode(
     volume: &crate::shadow_volume::ShadowVolume,
     attachments: Attachments<'_>,
     batch: Batch<'_>,
-) -> Option<[u32; 4]> {
+) -> (Option<[u32; 4]>, Option<Settled>) {
     let probe = probe();
     if probe.ablation == Ablation::Nothing {
-        return None;
+        return (None, None);
     }
-    // A setup whose priming cannot depend on the destination alpha writes one
-    // nibble everywhere, which is exactly what the stencil clear this pass
-    // already performs can write. `constant_prime` derives that from
-    // `CounterSetup::prime` over all 256 alphas; any other setup keeps the
-    // sixteen fullscreen draws.
-    let clear = crate::shadow_resolve::constant_prime(batch.setup);
-    let full = attachments
-        .viewport
-        .map(|[width, height]| [0, 0, width, height]);
+    let plan = Plan::new(
+        attachments.viewport,
+        attachments.scissor,
+        attachments.settled,
+        batch.setup,
+    );
     // What this batch has to copy out of its source colour. Legacy keeps the
     // whole-target copy the pass performed before the carry rectangle existed.
-    let copy = match (full, attachments.carry) {
+    let copy = match (plan.full, attachments.carry) {
         (Some(target), Some(carry)) => Some(clip_rect(carry, target)),
         (target, _) => target,
     };
-    let copies_everything = copy.is_none_or(|rect| Some(rect) == full);
+    let copies_everything = copy.is_none_or(|rect| Some(rect) == plan.full);
     let copy_empty = copy.is_some_and(empty_rect);
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("ordered shadow volume and colour batch"),
@@ -617,7 +675,9 @@ pub fn encode(
                 store: wgpu::StoreOp::Store,
             }),
             stencil_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(clear.map_or(0, |nibble| nibble | 16)),
+                // Every shadow batch clears the stencil, and nothing else
+                // tests it, so a value outside `draw_rect` is never read.
+                load: wgpu::LoadOp::Clear(plan.stencil()),
                 store: wgpu::StoreOp::Store,
             }),
         }),
@@ -629,66 +689,442 @@ pub fn encode(
         }
         colour.copy(&mut pass, batch.source);
     }
+    let drawn = draw_batch(
+        &mut pass,
+        colour,
+        volume,
+        &plan,
+        attachments.viewport,
+        Draw {
+            source: crate::shadow_resolve::Source::Texture(batch.source),
+            volumes: batch.volumes,
+            setup: batch.setup,
+            resolve_colour: batch.resolve_colour,
+        },
+    );
+    (drawn.written, drawn.left)
+}
+
+/// What a batch draws over, decided before its pass begins.
+#[derive(Clone, Copy)]
+struct Plan {
+    /// A setup whose priming cannot depend on the destination alpha writes
+    /// one nibble everywhere, which is exactly what the stencil clear this
+    /// pass already performs can write. `constant_prime` derives that from
+    /// `CounterSetup::prime` over all 256 alphas; any other setup keeps the
+    /// sixteen fullscreen draws.
+    clear: Option<u32>,
+    full: Option<[u32; 4]>,
+    draw_rect: Option<[u32; 4]>,
+    /// The previous batch's, when it drew under the same scissor.
+    settled: Option<Settled>,
+    /// The stencil outside the batch's volumes and the settled ones, when
+    /// one value: a constant prime's, or what the settled alpha primes to.
+    outside: Option<u32>,
+}
+
+impl Plan {
+    fn new(
+        viewport: Option<[u32; 2]>,
+        scissor: Option<[u32; 4]>,
+        settled: Option<Settled>,
+        setup: lycoris_assets::shadow::CounterSetup,
+    ) -> Self {
+        let clear = crate::shadow_resolve::constant_prime(setup);
+        let full = viewport.map(|[width, height]| [0, 0, width, height]);
+        let draw_rect = match (full, scissor) {
+            (Some(target), Some(rect)) => Some(clip_rect(rect, target)),
+            (target, _) => target,
+        };
+        // Behind a settled batch under the same scissor, every pixel outside
+        // its volumes primes the same (see `Settled`).
+        let settled = settled.filter(|settled| draw_rect == Some(settled.limit));
+        let outside = match (clear, settled) {
+            (Some(nibble), _) => Some(nibble | 16),
+            (None, Some(settled)) => {
+                Some(crate::shadow_resolve::primed_stencil(setup, settled.alpha))
+            }
+            (None, None) => None,
+        };
+        Self {
+            clear,
+            full,
+            draw_rect,
+            settled,
+            outside,
+        }
+    }
+
+    /// The stencil the batch starts from: what its clear writes.
+    fn stencil(&self) -> u32 {
+        self.outside.unwrap_or(0)
+    }
+}
+
+/// One batch's draws, wherever its colour comes from.
+struct Draw<'a> {
+    source: crate::shadow_resolve::Source<'a>,
+    volumes: &'a [&'a crate::shadow_volume::VolumeSubmission],
+    setup: lycoris_assets::shadow::CounterSetup,
+    resolve_colour: bool,
+}
+
+/// What a batch's draws left.
+struct Drawn {
+    /// The rectangle of the output that may differ from the source (see
+    /// [`encode`]).
+    written: Option<[u32; 4]>,
+    left: Option<Settled>,
+    /// Where the stencil may now differ from [`Plan::stencil`]; `None` is
+    /// anywhere.
+    stencil: Option<[u32; 4]>,
+}
+
+/// A batch's prime, counter, publish and resolve in `pass`, which starts with
+/// the stencil at [`Plan::stencil`] and holds the previous colour (copied in,
+/// or the attachment itself when the source is fetched).
+fn draw_batch(
+    pass: &mut wgpu::RenderPass<'_>,
+    colour: &crate::shadow_resolve::ShadowResolve,
+    volume: &crate::shadow_volume::ShadowVolume,
+    plan: &Plan,
+    viewport: Option<[u32; 2]>,
+    batch: Draw<'_>,
+) -> Drawn {
+    let probe = probe();
+    let Plan {
+        clear,
+        full,
+        draw_rect,
+        settled,
+        outside,
+    } = *plan;
     // Every draw below is either scissored to its own rectangle or meant to
     // cover the target, so the copy's rectangle must not survive it.
-    let draw_rect = match (full, attachments.scissor) {
-        (Some(target), Some(rect)) => Some(clip_rect(rect, target)),
-        (target, _) => target,
-    };
     if let Some([x, y, w, h]) = draw_rect {
         if w == 0 || h == 0 {
-            return full;
+            return Drawn {
+                written: full,
+                left: None,
+                stencil: Some([0, 0, 0, 0]),
+            };
         }
         pass.set_scissor_rect(x, y, w, h);
     }
     if clear.is_none() {
-        colour.prime(&mut pass, batch.source, batch.setup);
+        match settled {
+            // The clear already holds the prime outside these volumes.
+            Some(settled) if empty_rect(settled.counted) => {}
+            Some(settled) => {
+                let [x, y, w, h] = settled.counted;
+                pass.set_scissor_rect(x, y, w, h);
+                colour.prime_from(pass, batch.source, batch.setup);
+            }
+            None => colour.prime_from(pass, batch.source, batch.setup),
+        }
     }
     if probe.ablation != Ablation::CopyOnly {
         if clear.is_none() {
-            volume.mark_alpha_writes(&mut pass, batch.volumes, attachments.viewport, draw_rect);
+            volume.mark_alpha_writes(pass, batch.volumes, viewport, draw_rect);
         }
-        volume.draw_batch_scissored(&mut pass, batch.volumes, attachments.viewport, draw_rect);
+        volume.draw_batch_scissored(pass, batch.volumes, viewport, draw_rect);
     }
-    if let Some([x, y, w, h]) = draw_rect {
-        pass.set_scissor_rect(x, y, w, h);
+    // The counter draws changed the stencil only inside their own scissors.
+    let counted = viewport.zip(draw_rect).map(|([width, height], limit)| {
+        crate::shadow_volume::intersect_scissor(
+            resolve_scissor(batch.volumes, width, height),
+            limit,
+        )
+    });
+    // Where the stencil can be anything but `outside`: this batch's volumes,
+    // and the settled ones a per-alpha prime covered.
+    let varied = match (clear, settled, counted, viewport) {
+        (Some(_), _, Some(counted), _) => Some(counted),
+        (None, Some(settled), Some(counted), Some([width, height])) => Some(union_rect(
+            [Some(counted), Some(settled.counted)],
+            width,
+            height,
+        )),
+        _ => None,
+    };
+    let known = outside.zip(varied);
+    // Outside `varied` only the outside nibble's publish can pass, and it
+    // changes nothing there when that alpha is already the settled one —
+    // except inside the settled volumes, whose alpha can be anything.
+    let outside_nibble = outside.filter(|stencil| stencil & 16 != 0).map(|s| s & 15);
+    let keeps_outside = outside_nibble.is_none_or(|nibble| {
+        settled.is_some_and(|settled| u32::from(settled.alpha) == nibble << 4)
+    });
+    let refreshed = known.map(|(_, region)| match (settled, viewport) {
+        (Some(settled), Some([width, height])) => {
+            union_rect([Some(region), Some(settled.counted)], width, height)
+        }
+        _ => region,
+    });
+    let published = probe.ablation != Ablation::CopyOnly;
+    if published {
+        match (known.zip(refreshed), draw_rect) {
+            (Some(((_, region), refreshed)), Some(limit)) => {
+                if !empty_rect(region) {
+                    let [x, y, w, h] = region;
+                    pass.set_scissor_rect(x, y, w, h);
+                    colour.publish_counter_alpha_from(pass, batch.source, |nibble| {
+                        Some(nibble) != outside_nibble
+                    });
+                }
+                if let Some(nibble) = outside_nibble {
+                    let [x, y, w, h] = if keeps_outside { refreshed } else { limit };
+                    if w != 0 && h != 0 {
+                        pass.set_scissor_rect(x, y, w, h);
+                        colour.publish_counter_alpha_from(pass, batch.source, |wanted| {
+                            wanted == nibble
+                        });
+                    }
+                }
+            }
+            (_, Some([x, y, w, h])) => {
+                pass.set_scissor_rect(x, y, w, h);
+                colour.publish_counter_alpha_from(pass, batch.source, |_| true);
+            }
+            (_, None) => colour.publish_counter_alpha_from(pass, batch.source, |_| true),
+        }
     }
-    if probe.ablation != Ablation::CopyOnly {
-        colour.publish_counter_alpha(&mut pass, batch.source);
-    }
+    // The resolve's test fails on the outside nibble below eight, so it can
+    // only pass inside `varied`.
+    let resolve_region = known
+        .filter(|(stencil, _)| stencil & 15 < 8)
+        .map(|(_, region)| region);
+    // What the batch leaves outside `varied`: the outside nibble's alpha
+    // when the publish wrote it, else whatever was settled there.
+    let left = match (known, draw_rect) {
+        (Some((stencil, region)), Some(limit)) if published && resolve_region.is_some() => {
+            let alpha = if stencil & 16 != 0 {
+                u8::try_from((stencil & 15) << 4).ok()
+            } else {
+                settled.map(|settled| settled.alpha)
+            };
+            alpha.map(|alpha| Settled {
+                alpha,
+                limit,
+                counted: region,
+            })
+        }
+        _ => None,
+    };
     // The resolve is a fullscreen draw: restore the whole target before it, so
-    // a scissored counter draw cannot also shrink the resolve. When the primed
-    // nibble is a constant below the resolve reference, the test can only pass
-    // inside a volume this batch counted, so the union of their own scissors is
-    // the same set of written pixels and a smaller draw. Any other priming
-    // keeps the whole target, because a primed nibble at or above eight
-    // resolves where no volume was drawn at all.
+    // a scissored counter draw cannot also shrink the resolve. When the stencil
+    // outside `varied` is a known nibble below the resolve reference — a
+    // constant prime's, or what a settled batch's alpha primes to — the test
+    // can only pass inside it, so that is the same set of written pixels and
+    // a smaller draw. Any other priming keeps the whole target, because a
+    // primed nibble at or above eight resolves where no volume was drawn.
     let resolves =
         batch.resolve_colour && matches!(probe.ablation, Ablation::Full | Ablation::NoCopy);
-    let Some([width, height]) = attachments.viewport else {
+    let Some([width, height]) = viewport else {
         if resolves {
-            colour.resolve(&mut pass, batch.source);
+            colour.resolve_from(pass, batch.source);
         }
-        return None;
+        return Drawn {
+            written: None,
+            left: None,
+            stencil: None,
+        };
     };
-    let rect = match clear {
-        Some(nibble) if nibble < 8 => resolve_scissor(batch.volumes, width, height),
-        _ => [0, 0, width, height],
+    // Alpha priming touches the viewport; every subsequent phase must carry
+    // those bytes, including child-only phases and a clipped volume. A batch
+    // that kept the alpha outside `varied` and the settled volumes only has
+    // those to carry.
+    let written = refreshed
+        .filter(|_| published && keeps_outside && resolve_region.is_some())
+        .unwrap_or([0, 0, width, height]);
+    let drawn = Drawn {
+        written: Some(written),
+        left,
+        stencil: known.map(|(_, region)| region),
     };
+    let rect = resolve_region.unwrap_or([0, 0, width, height]);
     let rect = draw_rect.map_or(rect, |limit| {
         crate::shadow_volume::intersect_scissor(rect, limit)
     });
     if empty_rect(rect) {
         // A prime/counter can write alpha even when its RGB resolve is empty.
-        return Some([0, 0, width, height]);
+        return drawn;
     }
     if resolves {
         pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
-        colour.resolve(&mut pass, batch.source);
+        colour.resolve_from(pass, batch.source);
     }
-    // Alpha priming touches the viewport; every subsequent phase must carry
-    // those bytes, including child-only phases and a clipped volume.
-    Some([0, 0, width, height])
+    drawn
+}
+
+/// [`encode_scene_slots`] with every batch in one render pass, each reading
+/// the colour the previous one left through framebuffer fetch instead of from
+/// the other slot (`shadow_fetch`). At one sample the pass draws into
+/// `resolved`, starting from a copy of slot zero; at several it draws over
+/// slot zero and resolves into `resolved`, so slot zero is where colour ends.
+///
+/// Between batches only the stencil needs what a pass break gave it: the next
+/// batch's clear value, drawn back over the rectangle the batch before could
+/// have changed (the whole scissor when the value differs).
+fn encode_scene_fetched(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    colour: &crate::shadow_resolve::ShadowResolve,
+    volume: &crate::shadow_volume::ShadowVolume,
+    targets: SceneTargets<'_>,
+    batches: &[SceneBatch<'_>],
+) -> std::io::Result<usize> {
+    let SceneTargets {
+        colour: slots,
+        resolved,
+        depth,
+        viewport,
+        samples,
+        bindings: mut cache,
+        scissor,
+        ..
+    } = targets;
+    let Some(viewport) = viewport else {
+        return Err(std::io::Error::other(
+            "the fetched shadow pass needs the attachment size",
+        ));
+    };
+    let Some(first) = batches.first() else {
+        return Ok(0);
+    };
+    // Every immutable binding before the pass, as the ping-pong path does.
+    let copy = (samples <= 1)
+        .then(|| {
+            source_binding(
+                device,
+                colour,
+                cache.as_deref_mut(),
+                0,
+                slots[0],
+                first.rgb,
+                first.alpha,
+                first.phase.framebuffer_alpha_msb,
+            )
+        })
+        .transpose()?;
+    let mut bindings = Vec::new();
+    bindings
+        .try_reserve_exact(batches.len())
+        .map_err(std::io::Error::other)?;
+    for batch in batches {
+        bindings.push(fetched_binding(
+            device,
+            colour,
+            cache.as_deref_mut(),
+            batch.rgb,
+            batch.alpha,
+            batch.phase.framebuffer_alpha_msb,
+        )?);
+    }
+    let (output, resolve) = if copy.is_some() {
+        (resolved, None)
+    } else {
+        (slots[0], Some(resolved))
+    };
+    let opening = Plan::new(Some(viewport), scissor, None, first.setup);
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("fetched shadow volume and colour batches"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: output,
+            depth_slice: None,
+            resolve_target: resolve,
+            ops: wgpu::Operations {
+                // The copy overwrites every pixel of `resolved`.
+                load: if copy.is_some() {
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                } else {
+                    wgpu::LoadOp::Load
+                },
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(opening.stencil()),
+                store: wgpu::StoreOp::Store,
+            }),
+        }),
+        ..Default::default()
+    });
+    if let Some(binding) = &copy {
+        colour.copy(&mut pass, binding);
+    }
+    let mut settled = None;
+    // The stencil's value and where the last batch could have changed it.
+    let mut stencil: Option<(u32, Option<[u32; 4]>)> = None;
+    for (batch, binding) in batches.iter().zip(&bindings) {
+        let plan = Plan::new(Some(viewport), scissor, settled, batch.setup);
+        let wanted = plan.stencil();
+        if let (Some((value, changed)), Some(limit)) = (stencil, plan.draw_rect) {
+            let region = match changed {
+                Some(changed) if value == wanted => changed,
+                _ => limit,
+            };
+            let [x, y, w, h] = crate::shadow_volume::intersect_scissor(region, limit);
+            if w != 0 && h != 0 {
+                pass.set_scissor_rect(x, y, w, h);
+                colour.fill_stencil(&mut pass, wanted);
+            }
+        }
+        let drawn = draw_batch(
+            &mut pass,
+            colour,
+            volume,
+            &plan,
+            Some(viewport),
+            Draw {
+                source: crate::shadow_resolve::Source::Fetched(binding),
+                volumes: batch.volumes,
+                setup: batch.setup,
+                resolve_colour: batch.phase.resolve_colour,
+            },
+        );
+        settled = drawn.left;
+        stencil = Some((wanted, drawn.stencil));
+    }
+    Ok(0)
+}
+
+/// One batch's single-pass binding, from `cache` when it holds one. It binds
+/// no colour view, so it outlives a change of views.
+fn fetched_binding(
+    device: &wgpu::Device,
+    colour: &crate::shadow_resolve::ShadowResolve,
+    cache: Option<&mut SceneBindCache>,
+    rgb: [u8; 3],
+    alpha: u8,
+    framebuffer_alpha_msb: bool,
+) -> std::io::Result<wgpu::BindGroup> {
+    let Some(cache) = cache else {
+        return colour.bind_fetched(device, rgb, alpha, framebuffer_alpha_msb);
+    };
+    if let Some((_, _, _, binding)) = cache.fetched.iter().find(|(colours, value, fba, _)| {
+        *colours == rgb && *value == alpha && *fba == framebuffer_alpha_msb
+    }) {
+        return Ok(binding.clone());
+    }
+    let binding = colour.bind_fetched(device, rgb, alpha, framebuffer_alpha_msb)?;
+    if cache.fetched.len() >= MAX_SOURCE_BINDINGS {
+        cache.fetched.remove(0);
+    }
+    cache
+        .fetched
+        .try_reserve(1)
+        .map_err(std::io::Error::other)?;
+    cache
+        .fetched
+        .push((rgb, alpha, framebuffer_alpha_msb, binding.clone()));
+    Ok(binding)
 }
 
 /// `rect` clipped to `target`, which is always `[0, 0, width, height]` here.

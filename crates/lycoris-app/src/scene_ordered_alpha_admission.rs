@@ -38,6 +38,9 @@ struct Admission {
     /// Framebuffer-fetch Alpha per sample count: the qualified module, or
     /// `None` once it failed (`fetch`).
     fetch: std::sync::Mutex<Vec<(u32, Option<wgpu::ShaderModule>)>>,
+    /// The single shadow pass per sample count, the same way
+    /// (`shadow_fetch`).
+    shadow_fetch: std::sync::Mutex<Vec<(u32, Option<crate::shadow_resolve::FetchModules>)>>,
 }
 impl Owner {
     pub(crate) fn device(&self) -> &wgpu::Device {
@@ -66,6 +69,26 @@ impl Owner {
         known.push((samples, module.clone()));
         module
     }
+    /// The single shadow pass's modules for `samples`, qualified once per
+    /// device by `qualify`.
+    #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+    pub(crate) fn shadow_fetch(
+        &self,
+        samples: u32,
+        qualify: impl FnOnce() -> Option<crate::shadow_resolve::FetchModules>,
+    ) -> Option<crate::shadow_resolve::FetchModules> {
+        let mut known = self
+            .0
+            .shadow_fetch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, modules)) = known.iter().find(|(count, _)| *count == samples) {
+            return modules.clone();
+        }
+        let modules = qualify();
+        known.push((samples, modules.clone()));
+        modules
+    }
     /// The engine targets every scene on this device shares.
     pub(super) fn targets(&self) -> super::ordered_alpha::gpu::SharedTargets {
         self.0.targets.clone()
@@ -85,6 +108,7 @@ impl Owner {
             modes: AtomicU8::new(0),
             targets: Default::default(),
             fetch: Default::default(),
+            shadow_fetch: Default::default(),
         }))
     }
 }
@@ -247,12 +271,13 @@ pub fn qualify(
         modes: AtomicU8::new(modes),
         targets: Default::default(),
         fetch: Default::default(),
+        shadow_fetch: Default::default(),
     }))
 }
 
 /// Catch optional-pipeline validation on its creating thread. Device loss is
 /// still reported by the existing application callback and is never hidden.
-pub(super) fn scoped_attempt<T>(
+pub(crate) fn scoped_attempt<T>(
     device: &wgpu::Device,
     action: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {

@@ -1372,6 +1372,28 @@ impl NativeSettings {
         }
         was_armed
     }
+    /// Paint Back where the top page's End stands and report a tap on it.
+    /// End there comes from the native renderer: its place goes through the
+    /// same 16:9 squeeze as the rows, and its glyphs are larger than this
+    /// painter's at the rows' size, so position and size are matched to
+    /// End's ink.
+    fn touch_back(&mut self, ui: &mut egui::Ui, map: MenuMap) -> bool {
+        let label = words::text("menu.back");
+        let squeeze = if self.wide {
+            lycoris_render::view::DisplayMode::SixteenNine.overlay_horizontal_scale()
+        } else {
+            1.0
+        };
+        let at = [
+            320.0 + (screens::END_AT[0] - 320.0) * squeeze,
+            screens::END_AT[1] - 11.0,
+        ];
+        let painted = self.paint(ui, map, at, &label, 46.0, 130.0, 245);
+        // A finger-sized target around the word.
+        let target = painted.expand2(egui::vec2(map.width(16.0), map.height(12.0)));
+        ui.interact(target, ui.id().with("touch back"), egui::Sense::click())
+            .clicked()
+    }
     fn back(&mut self, actions: &mut Vec<NativeSettingsAction>) {
         if self.nested.pop().is_none() {
             actions.push(NativeSettingsAction::Close(CloseIntent::Back));
@@ -1469,6 +1491,15 @@ impl NativeSettings {
             self.paint_fade(ui);
             ui.ctx().request_repaint();
             return actions;
+        }
+        // A touch screen has neither Escape nor a right-click, and the
+        // on-screen pad hides in Settings: deeper pages show Back where the
+        // top page shows End, in the same ink, and a tap on it goes back.
+        if crate::touch_overlay::TOUCH_CONTROLS
+            && !self.nested.is_empty()
+            && self.closing_fade.is_none()
+        {
+            input.back |= self.touch_back(ui, map);
         }
         if input.back && self.room_held && self.room_shown() {
             self.room_held = false;

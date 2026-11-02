@@ -75,11 +75,28 @@ pub fn check(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), Box<dyn s
 /// the batches carry different colours and alphas, so the ping-pong order
 /// matters; and the volumes' rectangles are deliberately a mixture, so the
 /// carried rectangle is sometimes small, sometimes the whole target and
-/// sometimes empty.
+/// sometimes empty. The batches' setups and phases mix as a scene's do, so
+/// the prime, publish and resolve a settled batch trims
+/// (`shadow_pass::Settled`) are compared too.
 pub fn check_carried_copy(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     samples: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let colour_resolve = crate::shadow_resolve::ShadowResolve::new(device, samples);
+    check_carried_copy_with(device, queue, samples, &colour_resolve, true)
+}
+
+/// [`check_carried_copy`] with `colour_resolve` drawing both pictures. A pass
+/// with the fetched pipelines draws the carried one in its single pass
+/// (`shadow_fetch`), so this is what admits that pass on a device. `report`
+/// prints the counts and holds the volume draws to the fixture's own totals.
+pub fn check_carried_copy_with(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    samples: u32,
+    colour_resolve: &crate::shadow_resolve::ShadowResolve,
+    report: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     const SIDE: u32 = 64;
     let seed_source = r#"
@@ -169,7 +186,6 @@ pub fn check_carried_copy(
         outputs[0].create_view(&Default::default()),
         outputs[1].create_view(&Default::default()),
     ];
-    let colour_resolve = crate::shadow_resolve::ShadowResolve::new(device, samples);
     let volume_pass = crate::shadow_volume::ShadowVolume::new(device, samples);
     let reference_volume_pass = volume_pass.sliced_reference();
     // Volumes at four screen positions: two that overlap, one disjoint from
@@ -423,11 +439,41 @@ pub fn check_carried_copy(
         ([90, 40, 10], 64),
         ([15, 100, 120], 48),
     ];
+    // Scenes follow a seven-primed phase with phases that prime from the
+    // alpha it published, and some phases only count; a destination-alpha
+    // test primes to a value the settled trim must refuse. It comes early,
+    // and the whole-target volume (batch eight) only follows on, so no later
+    // phase rewrites every alpha and a stale byte reaches the readback.
+    let phase_of = |index: usize| {
+        let (setup, resolve_colour) = match index {
+            1 => (
+                lycoris_assets::shadow::CounterSetup {
+                    destination_alpha_test: true,
+                    prime_seven: false,
+                },
+                true,
+            ),
+            3 | 5 | 7 | 8 => (
+                lycoris_assets::shadow::CounterSetup {
+                    destination_alpha_test: false,
+                    prime_seven: false,
+                },
+                true,
+            ),
+            _ => (setup, index % 4 != 2),
+        };
+        let phase = crate::shadow_pass::ShadowPhase {
+            resolve_colour,
+            framebuffer_alpha_msb: false,
+        };
+        (setup, phase)
+    };
     let mut batches = Vec::new();
     batches.try_reserve_exact(members.len())?;
-    for (group, (rgb, alpha)) in members.iter().zip(colours) {
+    for (index, (group, (rgb, alpha))) in members.iter().zip(colours).enumerate() {
+        let (setup, phase) = phase_of(index);
         batches.push(crate::shadow_pass::SceneBatch {
-            phase: crate::shadow_pass::ShadowPhase::COLOUR,
+            phase,
             volumes: group.as_slice(),
             rgb,
             alpha,
@@ -437,12 +483,16 @@ pub fn check_carried_copy(
     let arena_batches: Vec<_> = arena_members
         .iter()
         .zip(colours)
-        .map(|(group, (rgb, alpha))| crate::shadow_pass::SceneBatch {
-            phase: crate::shadow_pass::ShadowPhase::COLOUR,
-            volumes: group.as_slice(),
-            rgb,
-            alpha,
-            setup,
+        .enumerate()
+        .map(|(index, (group, (rgb, alpha)))| {
+            let (setup, phase) = phase_of(index);
+            crate::shadow_pass::SceneBatch {
+                phase,
+                volumes: group.as_slice(),
+                rgb,
+                alpha,
+                setup,
+            }
         })
         .collect();
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -451,166 +501,206 @@ pub fn check_carried_copy(
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut pictures: Vec<Vec<u8>> = Vec::new();
-    pictures.try_reserve_exact(2)?;
-    for (index, whole_target_copy) in [false, true].into_iter().enumerate() {
-        let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            // The receiver: a per-pixel colour in slot zero and a depth the
-            // volumes' 0.25..0.75 span straddles, so every one of them counts.
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("carried copy fixture receiver"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &views[0],
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.5),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                }),
-                ..Default::default()
-            });
-            pass.set_pipeline(&seed);
-            pass.set_stencil_reference(0);
-            pass.draw(0..3, 0..1);
-        }
-        crate::shadow_pass::encode_scene_slots(
-            device,
-            &mut encoder,
-            &colour_resolve,
-            if whole_target_copy {
-                &reference_volume_pass
-            } else {
-                &volume_pass
-            },
-            crate::shadow_pass::SceneTargets {
-                scissor: None,
-                colour: [&views[0], &views[1]],
-                resolved: &output_views[index],
-                depth: &depth_view,
-                // The reference disables ALL scissors, so the comparison
-                // independently validates clipping rejection and bounds, as
-                // well as the carried-copy optimization.
-                viewport: (!whole_target_copy).then_some([SIDE, SIDE]),
-                samples,
-                bindings: None,
-                whole_target_copy,
-            },
-            if whole_target_copy {
-                &batches
-            } else {
-                &arena_batches
-            },
-            16,
-        )?;
-        let commands = if whole_target_copy {
-            reference_volume_pass.draw_stats()
-        } else {
-            volume_pass.draw_stats()
-        };
-        if whole_target_copy {
-            assert_eq!(commands.draw_calls, 15);
-            assert_eq!(commands.empty_scissors, 0);
-            assert_eq!(commands.pipeline_sets, commands.draw_calls);
-            assert_eq!(commands.transform_sets, commands.draw_calls);
-            assert_eq!(commands.vertex_sets, commands.draw_calls);
-        } else {
-            assert_eq!(commands.draw_calls, 12);
-            assert_eq!(commands.empty_scissors, 3);
-            assert_eq!(commands.pipeline_sets, 7);
-            assert_eq!(commands.transform_sets, 10);
-            assert_eq!(commands.vertex_sets, 10);
-        }
-        println!("Shadow volume commands reference={whole_target_copy}: {commands:?}");
-        encoder.copy_texture_to_buffer(
-            outputs[index].as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(SIDE * 4),
-                    rows_per_image: None,
-                },
-            },
-            outputs[index].size(),
-        );
-        queue.submit([encoder.finish()]);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        readback
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = sender.send(result);
-            });
-        device.poll(wgpu::PollType::wait_indefinitely())?;
-        receiver.recv()??;
-        let mapped = readback.slice(..).get_mapped_range()?;
-        let mut picture = Vec::new();
-        picture.try_reserve_exact(mapped.len())?;
-        picture.extend_from_slice(&mapped);
-        drop(mapped);
-        readback.unmap();
-        pictures.push(picture);
-    }
-    let [carried, whole] = pictures.as_slice() else {
-        return Err("carried copy fixture produced the wrong number of pictures".into());
+    // A batch that must rewrite every alpha, last, behind small volumes only:
+    // the layout above ends on whole-target volumes, which rewrite it anyway.
+    let small_members = [
+        [&submissions[0]],
+        [&submissions[2]],
+        [&submissions[4]],
+        [&submissions[1]],
+    ];
+    let follow = lycoris_assets::shadow::CounterSetup {
+        destination_alpha_test: false,
+        prime_seven: false,
     };
-    let differing = carried
-        .as_chunks::<4>()
-        .0
+    let tested = lycoris_assets::shadow::CounterSetup {
+        destination_alpha_test: true,
+        prime_seven: false,
+    };
+    let small: Vec<_> = small_members
         .iter()
-        .zip(whole.as_chunks::<4>().0)
-        .filter(|(a, b)| a != b)
-        .count();
-    if differing != 0 {
-        return Err(format!(
-            "the carried copy differs from a whole-target copy on {differing} of {} pixels at \
-             {samples}x",
-            SIDE * SIDE
+        .zip([setup, follow, setup, tested])
+        .zip(colours)
+        .map(
+            |((group, setup), (rgb, alpha))| crate::shadow_pass::SceneBatch {
+                phase: crate::shadow_pass::ShadowPhase::COLOUR,
+                volumes: group.as_slice(),
+                rgb,
+                alpha,
+                setup,
+            },
         )
-        .into());
+        .collect();
+    for (layout, (reference_batches, carried_batches)) in
+        [(&batches, &arena_batches), (&small, &small)]
+            .into_iter()
+            .enumerate()
+    {
+        let mut pictures: Vec<Vec<u8>> = Vec::new();
+        pictures.try_reserve_exact(2)?;
+        for (index, whole_target_copy) in [false, true].into_iter().enumerate() {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                // The receiver: a per-pixel colour in slot zero and a depth the
+                // volumes' 0.25..0.75 span straddles, so every one of them counts.
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("carried copy fixture receiver"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &views[0],
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0.5),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                    }),
+                    ..Default::default()
+                });
+                pass.set_pipeline(&seed);
+                pass.set_stencil_reference(0);
+                pass.draw(0..3, 0..1);
+            }
+            crate::shadow_pass::encode_scene_slots(
+                device,
+                &mut encoder,
+                &colour_resolve,
+                if whole_target_copy {
+                    &reference_volume_pass
+                } else {
+                    &volume_pass
+                },
+                crate::shadow_pass::SceneTargets {
+                    scissor: None,
+                    colour: [&views[0], &views[1]],
+                    resolved: &output_views[index],
+                    depth: &depth_view,
+                    // The reference disables ALL scissors, so the comparison
+                    // independently validates clipping rejection and bounds, as
+                    // well as the carried-copy optimization.
+                    viewport: (!whole_target_copy).then_some([SIDE, SIDE]),
+                    samples,
+                    bindings: None,
+                    whole_target_copy,
+                },
+                if whole_target_copy {
+                    reference_batches
+                } else {
+                    carried_batches
+                },
+                16,
+            )?;
+            let commands = if whole_target_copy {
+                reference_volume_pass.draw_stats()
+            } else {
+                volume_pass.draw_stats()
+            };
+            if layout != 0 || !report {
+            } else if whole_target_copy {
+                assert_eq!(commands.draw_calls, 15);
+                assert_eq!(commands.empty_scissors, 0);
+                assert_eq!(commands.pipeline_sets, commands.draw_calls);
+                assert_eq!(commands.transform_sets, commands.draw_calls);
+                assert_eq!(commands.vertex_sets, commands.draw_calls);
+            } else {
+                assert_eq!(commands.draw_calls, 12);
+                assert_eq!(commands.empty_scissors, 3);
+                assert_eq!(commands.pipeline_sets, 7);
+                assert_eq!(commands.transform_sets, 10);
+                assert_eq!(commands.vertex_sets, 10);
+            }
+            if report {
+                println!("Shadow volume commands reference={whole_target_copy}: {commands:?}");
+            }
+            encoder.copy_texture_to_buffer(
+                outputs[index].as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(SIDE * 4),
+                        rows_per_image: None,
+                    },
+                },
+                outputs[index].size(),
+            );
+            queue.submit([encoder.finish()]);
+            let (sender, receiver) = std::sync::mpsc::channel();
+            readback
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = sender.send(result);
+                });
+            device.poll(wgpu::PollType::wait_indefinitely())?;
+            receiver.recv()??;
+            let mapped = readback.slice(..).get_mapped_range()?;
+            let mut picture = Vec::new();
+            picture.try_reserve_exact(mapped.len())?;
+            picture.extend_from_slice(&mapped);
+            drop(mapped);
+            readback.unmap();
+            pictures.push(picture);
+        }
+        let [carried, whole] = pictures.as_slice() else {
+            return Err("carried copy fixture produced the wrong number of pictures".into());
+        };
+        let differing = carried
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(whole.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        if differing != 0 {
+            return Err(format!(
+                "the carried copy differs from a whole-target copy on {differing} of {} pixels at \
+                 {samples}x in layout {layout}",
+                SIDE * SIDE
+            )
+            .into());
+        }
+        // A fixture that darkened nothing would compare two copies of the receiver
+        // and prove nothing, so the shadow has to be visible in it.
+        let side = SIDE as usize;
+        let shadowed = carried
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(index, pixel)| {
+                let (x, y) = (index % side, index / side);
+                let seeded = [(x * 7) % 251, (y * 13) % 241, (x + y) % 199];
+                pixel[..3]
+                    .iter()
+                    .zip(seeded)
+                    .any(|(value, expected)| usize::from(*value) != expected)
+            })
+            .count();
+        if shadowed == 0 {
+            return Err(format!(
+                "the carried copy fixture darkened no pixel at {samples}x, so it compares nothing"
+            )
+            .into());
+        }
+        if report {
+            println!(
+                "Shadow carried copy at {samples}x, layout {layout}: {} batches, {shadowed} of \
+                 {} pixels darkened, 0 differing from unscissored whole-target rendering",
+                carried_batches.len(),
+                SIDE * SIDE
+            );
+        }
     }
-    // A fixture that darkened nothing would compare two copies of the receiver
-    // and prove nothing, so the shadow has to be visible in it.
-    let side = SIDE as usize;
-    let shadowed = carried
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .enumerate()
-        .filter(|(index, pixel)| {
-            let (x, y) = (index % side, index / side);
-            let seeded = [(x * 7) % 251, (y * 13) % 241, (x + y) % 199];
-            pixel[..3]
-                .iter()
-                .zip(seeded)
-                .any(|(value, expected)| usize::from(*value) != expected)
-        })
-        .count();
-    if shadowed == 0 {
-        return Err(format!(
-            "the carried copy fixture darkened no pixel at {samples}x, so it compares nothing"
-        )
-        .into());
-    }
-    println!(
-        "Shadow carried copy at {samples}x: {} batches over {} volumes, {shadowed} of {} pixels \
-         darkened, 0 differing from unscissored whole-target rendering",
-        batches.len(),
-        submissions.len(),
-        SIDE * SIDE
-    );
     Ok(())
 }
 
@@ -931,6 +1021,7 @@ pub fn check_at(
                     receiver_depth: &depth_view,
                     viewport: None,
                     carry: None,
+                    settled: None,
                 },
                 crate::shadow_pass::Batch {
                     resolve_colour: true,

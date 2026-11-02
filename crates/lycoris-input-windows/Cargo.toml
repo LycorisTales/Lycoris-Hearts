@@ -12,7 +12,8 @@ windows = { version = "0.62.2", features = ["Win32_Devices_FunctionDiscovery", "
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6.4"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString"] }
-objc2-game-controller = { version = "0.3.2", default-features = false, features = ["std", "GCController", "GCControllerAxisInput", "GCControllerButtonInput", "GCControllerDirectionPad", "GCControllerElement", "GCDevice", "GCExtendedGamepad", "GCPhysicalInputProfile"] }
+objc2-game-controller = { version = "0.3.2", default-features = false, features = ["std", "GCController", "GCControllerAxisInput", "GCControllerButtonInput", "GCControllerDirectionPad", "GCControllerElement", "GCDevice", "GCExtendedGamepad", "GCPhysicalInputProfile", "GCDeviceHaptics"] }
+objc2-core-haptics = { version = "0.3.2", default-features = false, features = ["std", "CHHapticEngine", "CHHapticPattern", "CHHapticEvent", "CHHapticParameter", "CHHapticPatternPlayer", "CHHapticDeviceCapability"] }
 
 [lints.rust]
 unsafe_code = "deny"
