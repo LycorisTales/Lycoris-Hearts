@@ -166,3 +166,42 @@ that's:
 mkdir -p "/Volumes/C/Users/ht/Desktop/Radiata Rust/artifacts/apple"
 cp ~/Library/Logs/Lycoris\ Tales/*.log "/Volumes/C/Users/ht/Desktop/Radiata Rust/artifacts/apple/"
 ```
+
+## Builds on GitHub
+
+`.github/workflows/build.yml` builds Windows, macOS and iOS from the pushed
+commits, only when started by hand: on GitHub, **Actions › Build › Run
+workflow**, pick the branch. A run takes two jobs side by side, Windows and
+"macOS and iOS", and leaves three downloads on the run's page for 7 days:
+
+- `lycoris-tales-windows-<run>`: `lycoris-game.exe`.
+- `lycoris-tales-macos-<run>`: `Lycoris Tales macOS.zip` holding the app,
+  ad-hoc signed like `bundle-macos.sh` makes it. A downloaded app is
+  quarantined, so macOS refuses to open it; clear that once after unzipping:
+  `xattr -dr com.apple.quarantine "Lycoris Tales.app"`.
+- `lycoris-tales-ios-<run>`: `Lycoris Tales.ipa`, unsigned, for Feather as
+  usual.
+
+The jobs run the same commands as the Mac scripts here (`bundle-macos.sh`,
+`build-ipa.sh`) and a plain `cargo build --release` on Windows.
+
+**Cost.** The repository is private, so Actions time comes out of the
+account's monthly included usage: $12 of runner time on GitHub Free, $18 on
+Pro (500 MB / 1 GB of artifact storage). Windows runners cost $0.010 a
+minute (2 cores), macOS $0.062 a minute (3-core M1), so macOS is where the
+money goes, and macOS and iOS share one job and one cache to pay for setup
+and shared build steps once. Estimates from a timed clean build on the PC
+(4.6 min on 12 threads, 388 crates, 26 of 35.5 compile-minutes in
+dependencies), scaled to the runners:
+
+| Run | Windows job | macOS and iOS job | Cost |
+|---|---|---|---|
+| First (nothing cached) | ~25–35 min | ~13–18 min | ~$1.05–1.45 |
+| Later (dependencies cached) | ~10–14 min | ~8–11 min | ~$0.60–0.80 |
+
+So about 8–11 first-time runs or 15–20 cached runs a month on Free. The
+cache (up to 10 GB a repository) doesn't count toward that, but GitHub drops
+it after 7 days unused, and a `Cargo.lock` change rebuilds the dependencies.
+Each run's downloads are about 55 MB. A public repository would run on free
+minutes. The real job times show on each run's page; check them after the
+first two runs.

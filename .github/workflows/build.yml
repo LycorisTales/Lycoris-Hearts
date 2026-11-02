@@ -1,0 +1,113 @@
+# Release builds of the game for Windows, macOS and iOS, started by hand:
+# Actions tab -> Build -> Run workflow. Nothing here runs on push or pull
+# request. Each run uploads three downloads, kept for 7 days:
+#
+#   lycoris-tales-windows-<run>  lycoris-game.exe
+#   lycoris-tales-macos-<run>    Lycoris Tales.app (zipped, ad-hoc signed)
+#   lycoris-tales-ios-<run>      Lycoris Tales.ipa (unsigned; sign with Feather)
+#
+# In a private repository every minute is billed against the account's
+# included Actions usage, and a macOS minute costs about six Windows minutes,
+# so macOS and iOS share one job and one Rust cache. See platform/apple/README.md.
+name: Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A second run of the same branch replaces one still in progress.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Cached dependencies are what make later runs quick; incremental state for
+  # the workspace's own crates would only grow the cache.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      # rust-toolchain.toml names the toolchain.
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-release
+
+      - name: Build
+        run: cargo build --release --locked -p lycoris-app --bin lycoris-game
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/lycoris-game.exe dist/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lycoris-tales-windows-${{ github.run_number }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  apple:
+    name: macOS and iOS
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      # The Mac scripts build here instead of ~/lycoris-target, so the cache
+      # below finds it.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-ios
+          rustc --version
+          xcodebuild -version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: apple-release
+
+      - name: macOS app
+        run: bash platform/apple/macos/bundle-macos.sh
+
+      - name: iOS IPA
+        run: bash platform/apple/ios/build-ipa.sh
+
+      # The artifact upload drops executable bits and symlinks, so the app
+      # travels inside a zip that keeps them (and its signature).
+      - name: Package
+        run: |
+          mkdir -p dist/macos dist/ios
+          ditto -c -k --keepParent "target/bundle/Lycoris Tales.app" "dist/macos/Lycoris Tales macOS.zip"
+          cp "target/ipa/Lycoris Tales.ipa" dist/ios/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lycoris-tales-macos-${{ github.run_number }}
+          path: dist/macos/
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lycoris-tales-ios-${{ github.run_number }}
+          path: dist/ios/
+          if-no-files-found: error
+          retention-days: 7
