@@ -47,7 +47,7 @@ fn japanese_personal_mapping_preserves_every_native_byte_and_both_inventory_bank
 }
 
 fn direct_digest(store: &PersonalStore) -> [u8; 32] {
-    let mut hasher = lycoris_core::sha256::Sha256::new();
+    let mut hasher = lycoris_core::digest::Digest::new();
     for person in store.iter() {
         hasher.update(&person.to_bytes());
     }

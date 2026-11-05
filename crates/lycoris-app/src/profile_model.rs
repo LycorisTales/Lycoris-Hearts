@@ -145,7 +145,7 @@ pub fn cache_dir() -> Option<PathBuf> {
 /// reuse across runs.
 #[must_use]
 pub fn source_identity(build: &str, source_revision: &str) -> String {
-    let mut hasher = lycoris_core::sha256::Sha256::new();
+    let mut hasher = lycoris_core::digest::Digest::new();
     hasher.update(build.as_bytes());
     hasher.update(b"\0");
     hasher.update(source_revision.as_bytes());

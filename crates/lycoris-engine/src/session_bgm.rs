@@ -759,7 +759,7 @@ impl PlaybackSession {
         if cut.cut.accepted_credit == self.bgm_last_run_credit {
             return run_digest;
         }
-        let mut hash = lycoris_core::sha256::Sha256::new();
+        let mut hash = lycoris_core::digest::Digest::new();
         hash.update(b"lycoris-held-bgm-cut-v79\0");
         hash.update(run_digest.as_bytes());
         hash.update(&self.bgm_last_run_credit.to_le_bytes());

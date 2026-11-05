@@ -1225,18 +1225,13 @@ fn native_transport_span(
     let identity = work::SourceIdentity {
         version: work::VERSION,
         bytes: 1024,
-        sha256: [0x51; 32],
-        table_hashes: [[0x11; 32], [0x22; 32], [0x33; 32]],
-        profile_hash: [0x44; 32],
         model_offset: 0x20,
         model_bytes: 0x10,
         first_frame: 0x40,
-        frame_count: 1,
         final_sequence: 0,
         final_samples: 1024,
         loop_sequence: u16::MAX,
         loop_samples: 0,
-        loop_cursor: None,
         joint_stereo: false,
     };
     let pcm: Arc<[[i16; 2]]> = (0..frames)
@@ -1267,7 +1262,6 @@ fn native_transport_span(
         ring_before,
         ring_after: ((ring_before as usize + frames * 4) % work::RING_BYTES) as u32,
         source_frame_start,
-        sha256: work::pcm_hash(&pcm),
         pcm,
         provenance: vec![work::PcmOrigin {
             origin: Some(work::FrameOrigin {
@@ -1355,7 +1349,6 @@ fn constant_native_transport_batch(
 ) -> io::Result<lycoris_engine::bgm_service::BgmCommittedBatch> {
     let mut span = native_transport_span(serial, tick, serial, 800)?;
     span.pcm = Arc::from(vec![[1200, -900]; 800]);
-    span.sha256 = lycoris_formats::sac::work::pcm_hash(&span.pcm);
     native_transport_batch(9, serial, tick, vec![span])
 }
 
@@ -1462,7 +1455,6 @@ fn controlled_bgm_sink() -> (ControlledBgmSink, SubmissionLog, Arc<AtomicU64>) {
 fn native_bgm_worker_slow_host_holds_preserve_constant_pcm_without_inserted_zero_blocks()
 -> io::Result<()> {
     use lycoris_audio::bgm_output::BgmDeliveryDisposition;
-    use lycoris_formats::sac::work;
     let (sender, source, link) = session_publication_channel(77);
     let (sink, pcm, consumed) = controlled_bgm_sink();
     let service = AudioPlaybackService::start(
@@ -1480,7 +1472,6 @@ fn native_bgm_worker_slow_host_holds_preserve_constant_pcm_without_inserted_zero
     control.set_host_hold(true);
     let mut first = native_transport_span(1, 0, 1, 800)?;
     first.pcm = Arc::from(vec![[1200, -900]; 800]);
-    first.sha256 = work::pcm_hash(&first.pcm);
     let expected = native_master_pcm(&first.pcm);
     sender.publish(&native_transport_publication(
         77,
@@ -1498,7 +1489,6 @@ fn native_bgm_worker_slow_host_holds_preserve_constant_pcm_without_inserted_zero
         assert_eq!(service.diagnostics().blocks_rendered, serial - 1);
         let mut span = native_transport_span(serial, 20, serial, 800)?;
         span.pcm = Arc::from(vec![[1200, -900]; 800]);
-        span.sha256 = work::pcm_hash(&span.pcm);
         let batch = native_transport_batch(9, serial, 20, vec![span])?;
         let receipt = sender
             .publish_bgm_service(&batch)?
@@ -1553,12 +1543,8 @@ fn startup_sound_transport_batch(
     use lycoris_engine::native_sound::{
         NativeSoundControl, NativeSoundPcm, NativeSoundProfile, RoomParameters,
     };
-    use lycoris_formats::sac::work;
     let mut batch = constant_native_transport_batch(serial, tick)?;
     batch.control.sound = Some(NativeSoundControl::new(NativeSoundProfile {
-        libsd_sha256: [0; 32],
-        driver_sha256: [[0; 32]; 3],
-        room_table_sha256: [0; 32],
         rooms: [RoomParameters {
             mode: 5,
             depth: 0x1fff,
@@ -1578,9 +1564,7 @@ fn startup_sound_transport_batch(
         service_serial: serial,
         ee_tick: tick,
         iop_frame: serial,
-        sha256: work::pcm_hash(&pcm),
         pcm,
-        alternate_sha256: None,
         alternate_pcm: None,
         speech_pcm: None,
         sounding_se: 1,

@@ -8,7 +8,7 @@ pub(super) fn digest(actors: &ActorStore, base: String) -> String {
     if actors.iter().next().is_none() {
         return base;
     }
-    let mut hash = lycoris_core::sha256::Sha256::new();
+    let mut hash = lycoris_core::digest::Digest::new();
     hash.update(b"lycoris-p10-head-eye-runtime-v1\0");
     hash.update(base.as_bytes());
     let mut word = |value: u32| hash.update(&value.to_le_bytes());

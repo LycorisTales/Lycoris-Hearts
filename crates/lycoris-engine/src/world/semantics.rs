@@ -574,7 +574,7 @@ impl World {
                 .sub
                 .running()
                 .is_some_and(|block| block.slot == slot);
-        if table_owned && !cached_sub && (mode == 0 || mode >= 3) {
+        if table_owned && (mode == 0 || mode >= 3) {
             let main = entry.anim.running().is_some_and(|block| block.slot == slot);
             if main {
                 if let Some(interpreter) = interpreter.as_deref_mut() {
@@ -598,24 +598,51 @@ impl World {
                 }
             }
 
-            let entry = self.actors.get(id).unwrap();
-            if entry
+            // 28E420..28E444 re-reads the sub after Main's stop, so a sub the
+            // stop callback started is stopped too. StopSubAnimation
+            // (28DB90..28DC2C) DeleteThis-es +0x304 unconditionally, and in
+            // mode 1/2 GetSafController (28C9B0..28C9CC, 28CA00..28CA1C) gave
+            // it this slot's own table row: the row is freed while the table
+            // still names it (PrecreatedRowState::Deleted).
+            let sub = self
+                .actors
+                .get(id)
+                .unwrap()
                 .animation
                 .sub
                 .running()
-                .is_some_and(|block| block.slot == slot)
-            {
-                if entry.animation.precreated_sources[usize::from(slot)].is_some() {
+                .filter(|block| block.slot == slot);
+            let mut freed_row = None;
+            if let Some(block) = sub {
+                self.animation.stop_sub_animation(&mut self.actors, id);
+                if self.actors.get(id).and_then(|entry| {
+                    entry
+                        .animation
+                        .precreated_row_state(slot, block.index as usize)
+                }) == Some(crate::animation_precreate::PrecreatedRowState::Deleted)
+                {
+                    freed_row = Some(block.index);
+                }
+            }
+            if mode == 0 {
+                // 28E480..28E4AC DeleteThis-es every nonnull row through its
+                // vtable +0x10. ~CSafController leaves CDeleteElement's vtable
+                // in the row just freed (22BF5C); nothing allocates before the
+                // loop, and the memory manager's free (12BDD0) rewrites only
+                // block headers. That slot is the zero word heading CElement's
+                // vtable (14E7F0): a jump to address 0 at 28E49C.
+                // A row freed by an earlier stop may since have been reused;
+                // that memory is unknowable, so the table is dropped below.
+                if let Some(index) = freed_row {
                     return Err(crate::accuracy::UnsupportedBehavior::new(
                         "AM05",
-                        "precreation cleanup activated a cached secondary controller",
+                        format!(
+                            "mode0 precreation deletes cached slot {slot} row {index}, which StopSubAnimation just freed: DeleteThis calls CDeleteElement's vtable +0x10, a jump to address 0 (28E49C)"
+                        ),
                         self.tick,
                     )
                     .into_error());
                 }
-                self.animation.stop_sub_animation(&mut self.actors, id);
-            }
-            if mode == 0 {
                 if self.actors.get(id).is_some_and(|entry| {
                     entry.anim.flags() & crate::complement::running_flags::SCRIPT_ACTIVE != 0
                         && entry.anim.running().is_some_and(|block| block.slot == slot)
@@ -630,7 +657,9 @@ impl World {
                     .animation
                     .precreated_sources[usize::from(slot)] = None;
             }
-            // Mode3 preserves table and mode after stopping playback.
+            // Mode 3 and above return after the stops (28E4D8..28E4DC): the
+            // table keeps its mode and any row freed above, which later
+            // readers meet as a Deleted row (RowAcquisition::Dangling).
             return Ok(true);
         }
         // PrecreateAnimationCtrl 28E3CC..28E3D8 returns -1 before any stop when
@@ -678,14 +707,15 @@ impl World {
                     .running()
                     .filter(|block| block.slot == slot)
             });
+            // StopSubAnimation frees a cached sub's own table row (28DB90),
+            // which the table still names; the mode change below meets it
+            // as a deleted row.
             if let Some(block) = sub {
                 self.animation.stop_sub_animation(&mut self.actors, id);
                 if let Some(table) = self.actors.get_mut(id).and_then(|entry| {
                     entry.animation.precreated_sources[usize::from(slot)].as_mut()
                 }) {
                     table.delete_cached_sub(block.index as usize)?;
-                    return Err(crate::accuracy::UnsupportedBehavior::new("AM05",
-                        format!("cached secondary controller in slot {slot} was deleted but its table pointer remains stale"), self.tick).into_error());
                 }
             }
             if mode == 1 {
@@ -772,15 +802,9 @@ impl World {
         if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
             let mut fault = crate::accuracy::UnsupportedBehavior::new(
                 "AM05",
-                if cached_sub {
-                    format!(
-                        "Command2B slot {slot} mode {mode} requires qualified cached secondary-controller deletion"
-                    )
-                } else {
-                    format!(
-                        "Command2B slot {slot} precreation mode {mode} requires native per-slot controller ownership"
-                    )
-                },
+                format!(
+                    "Command2B slot {slot} precreation mode {mode} requires native per-slot controller ownership"
+                ),
                 self.tick,
             );
             fault.opcode = Some(0x2b);
@@ -2511,6 +2535,10 @@ impl World {
                         let World {
                             actors, animation, ..
                         } = self;
+                        // Command_23 2D3D3C..2D3D50 clears the lasting request
+                        // and ignores SwitchMotionDirect's answer: a request
+                        // SetAnimation refuses (IsAnimOn among others) still
+                        // returns 0, and the script goes on.
                         if animation.park_direct(actors, id, block) {
                             self.stats.animation_switches =
                                 self.stats.animation_switches.saturating_add(1);
@@ -2660,7 +2688,6 @@ impl World {
                             local,
                             world: entry.placement,
                             resolved: false,
-                            local_written: false,
                             keep_world: flags & 1 != 0,
                         },
                     });
@@ -2690,7 +2717,6 @@ impl World {
                                 local: entry.placement,
                                 world: entry.placement,
                                 resolved: false,
-                                local_written: false,
                                 keep_world: flags & 1 != 0,
                             },
                         });

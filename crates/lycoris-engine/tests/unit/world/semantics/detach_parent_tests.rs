@@ -38,7 +38,6 @@ fn held_stick() -> io::Result<(World, ActorId)> {
             local,
             world: world_placement,
             resolved: true,
-            local_written: false,
             keep_world: false,
         },
     });

@@ -408,7 +408,7 @@ pub fn fresh_title_seed(
         SessionSeed,
     };
     use crate::world::clock::WorldClock;
-    use lycoris_core::sha256::Sha256;
+    use lycoris_core::digest::Digest;
 
     if !matches!(build, GameBuild::Usa | GameBuild::Debug | GameBuild::Japan) {
         return Err(io::Error::new(
@@ -534,8 +534,8 @@ pub fn fresh_title_seed(
             source,
             build,
             source_revision,
-            character_parameters_sha256: Some(Sha256::digest_hex(character_parameters)),
-            item_parameters_sha256: Sha256::digest_hex(&item_parameters),
+            character_parameters_sha256: Some(Digest::digest_hex(character_parameters)),
+            item_parameters_sha256: Digest::digest_hex(&item_parameters),
             imported_save_sha256: None,
         },
         state,

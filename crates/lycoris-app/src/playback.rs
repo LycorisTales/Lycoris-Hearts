@@ -294,64 +294,6 @@ fn startup_random(seed: u32, explicit_fast: Option<u32>) -> (EngineRandom, u32) 
     (random, explicit_fast.unwrap_or(startup_fast))
 }
 
-/// Only validated native S/H media opts a cold saved session into the console
-/// reference renderer. Ordinary startup and host AA saves use progressive host
-/// presentation; this launch choice changes no native portable media schema.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum VisualRestoreMode {
-    #[default]
-    Host,
-    NativeReference,
-    /// The console path in the game's own progressive-scan mode: whole
-    /// 448-line frames rather than alternating fields.
-    NativeProgressive,
-}
-/// Set from the Resolution setting at game start: PS2 (Native) starts fresh
-/// sessions on the console's own draw target and native copy.
-static FRESH_NATIVE_VISUAL: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-impl VisualRestoreMode {
-    /// The mode a fresh (not restored) session starts in.
-    pub(crate) fn fresh() -> Self {
-        if FRESH_NATIVE_VISUAL.load(std::sync::atomic::Ordering::Relaxed) {
-            Self::NativeProgressive
-        } else {
-            Self::Host
-        }
-    }
-    pub(crate) fn set_fresh_native(native: bool) {
-        FRESH_NATIVE_VISUAL.store(native, std::sync::atomic::Ordering::Relaxed);
-    }
-    pub(crate) fn from_native_media(
-        media: Option<&crate::native_visual::NativeMediaState>,
-        target: u64,
-    ) -> Result<Self, String> {
-        if let Some(media) = media {
-            media.validate()?;
-            if media.target_tick() != target {
-                return Err("native media cut does not name the saved prepared tick".into());
-            }
-            Ok(if media.progressive() {
-                Self::NativeProgressive
-            } else {
-                Self::NativeReference
-            })
-        } else {
-            Ok(Self::Host)
-        }
-    }
-
-    pub(crate) fn configure(self, session: &mut PlaybackSession) -> io::Result<()> {
-        match self {
-            Self::Host => Ok(()),
-            Self::NativeReference | Self::NativeProgressive => session.configure_native_visual(
-                lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS,
-                self == Self::NativeProgressive,
-            ),
-        }
-    }
-}
-
 /// Build a prepared event and start a session, on the thread that will own it.
 ///
 /// Discovery walks the entry script and every nested start it can resolve
@@ -1225,7 +1167,7 @@ pub enum MailboxRefusal {
 /// remaining value. A superseded lease is dropped, which releases the history
 /// entry for recycling; the snapshot itself remains in the session's bounded
 /// history and is still leasable by tick.
-/// Field and native-video playback require ordered retention instead: a full
+/// Field playback requires ordered retention instead: a full
 /// mailbox refuses publication, and the simulation checks capacity before Run.
 pub struct SnapshotMailbox {
     inner: Mutex<MailboxState>,
@@ -1242,7 +1184,6 @@ struct MailboxState {
     closed: bool,
     generation: SessionGeneration,
     epoch: u64,
-    native_fifo: bool,
     ordered: bool,
 }
 
@@ -1258,7 +1199,6 @@ impl SnapshotMailbox {
                 closed: false,
                 generation: SessionGeneration(0),
                 epoch: 0,
-                native_fifo: false,
                 ordered: false,
             }),
             signal: Condvar::new(),
@@ -1287,9 +1227,8 @@ impl SnapshotMailbox {
         if state.closed || state.epoch != epoch {
             return Err(MailboxRefusal::Closed);
         }
-        state.native_fifo |= lease.snapshot().global_visual.source_qualified_video();
         let capacity = self.capacity_for(&state);
-        if state.native_fifo || state.ordered {
+        if state.ordered {
             if state
                 .entries
                 .iter()
@@ -1326,7 +1265,7 @@ impl SnapshotMailbox {
         if state.epoch != epoch {
             return None;
         }
-        if state.native_fifo || state.ordered {
+        if state.ordered {
             if state
                 .entries
                 .front()
@@ -1379,7 +1318,7 @@ impl SnapshotMailbox {
         if state.epoch != epoch {
             return None;
         }
-        if state.native_fifo || state.ordered {
+        if state.ordered {
             if state
                 .entries
                 .front()
@@ -1420,13 +1359,9 @@ impl SnapshotMailbox {
         state.entries.back().map(|lease| lease.tick().0)
     }
 
-    pub fn native_fifo(&self) -> bool {
-        self.inner.lock().is_ok_and(|state| state.native_fifo)
-    }
-
     /// Field playback keeps every fade/map boundary without waiting for its
-    /// surface paint. Select this before Run and apply the same bounded FIFO
-    /// backpressure used by native video, including in preview rendering.
+    /// surface paint. Select this before Run and apply bounded FIFO
+    /// backpressure, including in preview rendering.
     pub fn require_ordered(&self, epoch: u64) {
         if let Ok(mut state) = self.inner.lock()
             && state.epoch == epoch
@@ -1436,9 +1371,7 @@ impl SnapshotMailbox {
     }
 
     pub fn ordered(&self) -> bool {
-        self.inner
-            .lock()
-            .is_ok_and(|state| state.native_fifo || state.ordered)
+        self.inner.lock().is_ok_and(|state| state.ordered)
     }
     pub fn has_capacity_in_epoch(&self, epoch: u64) -> bool {
         self.inner.lock().is_ok_and(|state| {
@@ -1485,7 +1418,6 @@ impl SnapshotMailbox {
         state.superseded = state.superseded.saturating_add(dropped);
         state.generation = generation;
         state.epoch = epoch;
-        state.native_fifo = false;
         state.ordered = false;
         drop(state);
         self.signal.notify_all();
@@ -2484,9 +2416,7 @@ impl PacketSlot {
         }
         let mut index = 0;
         while index < slot.packets.len() {
-            if (slot.packets[index].0.ordered_presentation
-                || slot.packets[index].0.global_visual.source_qualified_video())
-                && slot.packets[index].0.tick.0 <= tick.0
+            if slot.packets[index].0.ordered_presentation && slot.packets[index].0.tick.0 <= tick.0
             {
                 slot.packets[index].1 = Instant::now();
                 index += 1;
@@ -2520,9 +2450,6 @@ impl PacketSlot {
     /// surface. Keep every event paint hold intact, including a transition
     /// armed concurrently with this collection.
     pub fn discard_due_unheld_picture(&self) -> bool {
-        if self.native_fifo() {
-            return false;
-        }
         let Some(clock) = &self.clock else {
             let Some(packet) = self.take() else {
                 return false;
@@ -2599,7 +2526,7 @@ impl PacketSlot {
         // producer; actual collection keeps its ordinary authoritative lock.
         let slot = self.inner.try_lock().ok()?;
         if let Some((packet, due)) = slot.packets.front()
-            && (packet.ordered_presentation || packet.global_visual.source_qualified_video())
+            && packet.ordered_presentation
         {
             let eligible = match eligibility {
                 CollectionEligibility::Exact { epoch, tick } => {
@@ -2623,9 +2550,6 @@ impl PacketSlot {
     /// Paused playback and explicit first/capture holds retain the established
     /// synchronous path.
     pub fn take_next_for_stage(&self, after: Option<(u64, Tick)>) -> Option<AheadPacket> {
-        if self.native_fifo() {
-            return None;
-        }
         let clock = self.clock.as_ref()?;
         let status = clock.simulation.try_lock().ok()?;
         let epoch = status.epoch;
@@ -2719,6 +2643,18 @@ impl PacketSlot {
         let Some(epoch) = ahead.packet().map(|packet| packet.epoch) else {
             return;
         };
+        // Status before the mailbox, the order collection takes them in, so
+        // a hold cannot form between reading it and choosing what to retire.
+        let status = self.clock.as_ref().map(|clock| {
+            clock
+                .simulation
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+        });
+        let held = status
+            .as_deref()
+            .filter(|status| status.epoch == epoch)
+            .and_then(held_picture_admission_tick);
         let Ok(mut slot) = self.inner.lock() else {
             return;
         };
@@ -2729,16 +2665,39 @@ impl PacketSlot {
         let Some(packet) = ahead.take() else {
             return;
         };
+        // A first-picture or capture hold collects exactly its tick and
+        // supersedes every other packet of its epoch, as
+        // `refresh_for_held_picture` does for the producer. The returned
+        // packet is older than the hold, so it goes. Retiring the newest
+        // instead dropped the held picture itself, and a state save then
+        // waited for a picture that never came (fix log §139).
+        if let Some(tick) = held
+            && packet.tick != tick
+            && !packet.ordered_presentation
+        {
+            drop(slot);
+            drop(status);
+            self.discard(packet);
+            return;
+        }
         slot.packets.push_back((packet, due_at));
         slot.packets
             .make_contiguous()
             .sort_by_key(|(packet, _)| packet.tick.0);
         let retired = if slot.packets.len() > PENDING_PICTURES {
-            slot.packets.pop_back()
+            match held {
+                Some(tick) => slot
+                    .packets
+                    .iter()
+                    .position(|(packet, _)| packet.tick != tick)
+                    .and_then(|index| slot.packets.remove(index)),
+                None => slot.packets.pop_back(),
+            }
         } else {
             None
         };
         drop(slot);
+        drop(status);
         if let Some((packet, _)) = retired {
             self.discard(packet);
         }
@@ -2765,9 +2724,11 @@ impl PacketSlot {
 
     fn take_matching(&self, eligibility: CollectionEligibility) -> Option<FramePacket> {
         let mut slot = self.inner.lock().ok()?;
-        if slot.packets.front().is_some_and(|(packet, _)| {
-            packet.ordered_presentation || packet.global_visual.source_qualified_video()
-        }) {
+        if slot
+            .packets
+            .front()
+            .is_some_and(|(packet, _)| packet.ordered_presentation)
+        {
             let (packet, due) = slot.packets.front()?;
             let eligible = match eligibility {
                 CollectionEligibility::Exact { epoch, tick } => {
@@ -2821,14 +2782,6 @@ impl PacketSlot {
         let _ = self
             .collected
             .wait_timeout_while(slot, timeout, |slot| slot.packets.len() == PENDING_PICTURES);
-    }
-
-    pub fn native_fifo(&self) -> bool {
-        self.inner.lock().is_ok_and(|slot| {
-            slot.packets
-                .front()
-                .is_some_and(|(packet, _)| packet.global_visual.source_qualified_video())
-        })
     }
 
     /// Pictures prepared and superseded before the main thread collected them.

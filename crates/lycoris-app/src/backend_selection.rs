@@ -31,8 +31,15 @@ impl BackendRequest {
 
 /// Auto's startup order on this platform. An explicit request for a backend
 /// the platform lacks fails like any other unavailable backend.
+///
+/// Windows tries Vulkan first (2026-11-03): wgpu's DX12 command translation
+/// cost the GTX 970 machine's Archdemon battle 6.4 ms a picture at
+/// `finish` against Vulkan's 1.9 ms. It also takes the NVIDIA DX12 MSAA
+/// policy's one-triangle additive draws. That battle ran 15.6 ms frames
+/// (p50) on DX12 and 7.9 ms on Vulkan. DX12 stays the fallback when no
+/// Vulkan device starts.
 #[cfg(windows)]
-const AUTO: &[Backend] = &[Backend::Dx12, Backend::Vulkan];
+const AUTO: &[Backend] = &[Backend::Vulkan, Backend::Dx12];
 #[cfg(target_vendor = "apple")]
 const AUTO: &[Backend] = &[Backend::Metal];
 #[cfg(not(any(windows, target_vendor = "apple")))]
@@ -85,7 +92,7 @@ pub struct BackendSelection {
     pub(crate) request: BackendRequest,
     pub selected: Backend,
     /// The preferred backend's error when automatic selection reached a later
-    /// candidate (DX12 → Vulkan on Windows). Explicit requests never populate
+    /// candidate (Vulkan → DX12 on Windows). Explicit requests never populate
     /// this field.
     pub(crate) fallback_error: Option<String>,
 }

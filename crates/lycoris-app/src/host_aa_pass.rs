@@ -23,7 +23,6 @@ pub(crate) struct HostAaMediaState {
     schema: u32,
     pub dimensions: [u32; 2],
     pub pixels: Vec<u8>,
-    hash: [u8; 32],
 }
 
 impl HostAaMediaState {
@@ -35,18 +34,14 @@ impl HostAaMediaState {
         Ok(Self {
             schema: 1,
             dimensions,
-            hash: image_hash(dimensions, &pixels),
             pixels,
         })
     }
 
     pub fn validate(&self) -> Result<(), String> {
         let length = image_bytes(self.dimensions)?;
-        if self.schema != 1
-            || self.pixels.len() != length
-            || self.hash != image_hash(self.dimensions, &self.pixels)
-        {
-            return Err("host AA media schema, extent, or content hash is invalid".into());
+        if self.schema != 1 || self.pixels.len() != length {
+            return Err("host AA media schema or extent is invalid".into());
         }
         Ok(())
     }
@@ -513,16 +508,6 @@ fn image_bytes(dimensions: [u32; 2]) -> Result<usize, String> {
         return Err("host AA media exceeds the RGBA byte budget".into());
     }
     usize::try_from(length).map_err(|error| error.to_string())
-}
-
-fn image_hash(dimensions: [u32; 2], pixels: &[u8]) -> [u8; 32] {
-    let mut hash = lycoris_core::sha256::Sha256::new();
-    hash.update(b"Host AA raw output v1\0");
-    for dimension in dimensions {
-        hash.update(&dimension.to_le_bytes());
-    }
-    hash.update(pixels);
-    hash.finish()
 }
 
 fn read_pixels(render: &RenderState, texture: &wgpu::Texture) -> Result<Vec<u8>, String> {

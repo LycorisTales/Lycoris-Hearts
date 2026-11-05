@@ -123,6 +123,7 @@ fn unresolved_reference_keeps_ordinary_reason_and_cancellation_returns_no_cache(
         0usize,
         &palette_morph::LiveParameters::default(),
         &[],
+        None,
     )
     .err();
     let Some(PreparedImage::Unresolved(reason)) = cache.get(0, [999, 0]) else {

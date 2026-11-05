@@ -912,10 +912,7 @@ pub fn draw_camp_card(
         let Some(word) = primitive.page else {
             continue;
         };
-        let slot = word.texture_slot(
-            CAMP_SEQUENCE_PAGE_BASE,
-            u16::try_from(FALLBACK_TEXTURE_SLOT).unwrap_or(1),
-        );
+        let slot = word.texture_slot(CAMP_SEQUENCE_PAGE_BASE, FALLBACK_TEXTURE_SLOT as u16);
         let (_, named) = page.page_for(slot);
         let binding = word.binding(paf::PSMT8H);
         let reference = camp_page_reference(page, word, images)?;

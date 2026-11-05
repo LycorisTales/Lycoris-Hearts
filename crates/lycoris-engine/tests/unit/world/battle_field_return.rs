@@ -181,6 +181,29 @@ fn step0_routes_new_game_and_stops_where_an_unrouted_tag_hangs() -> io::Result<(
     Ok(())
 }
 
+/// Step0 state0 SetDefaultCameraPara (384F14 -> 27AF70) sizes the lens from
+/// DB+0x3C6C/+0x3C6E, the 576x416 draw buffer, even on the 640x224 display.
+#[test]
+fn battle_return_step0_sizes_the_camera_from_the_draw_buffer() -> io::Result<()> {
+    let mut world = step0_state1_world()?;
+    world
+        .global_visual
+        .install_persistence_main_loop(crate::world::global_visual::ORDINARY_USA_PERSISTENCE)?;
+    world.battle.tables = Some(std::sync::Arc::new(Default::default()));
+    world.battle.field_boot = Some(BattleFieldReturn {
+        stage: 0,
+        source_prepared: true,
+        event_route: false,
+    });
+    world.run_battle_field_return(&mut NoSources, &mut interpreter())?;
+    assert_eq!(world.battle.field_boot.unwrap().stage, 1);
+    assert_eq!(
+        *world.camera_system.system.lens(),
+        crate::camera_runtime::CameraLens::background_defaults(576, 416)
+    );
+    Ok(())
+}
+
 /// Step0 route4 runs the Radi+32C tail in its own Run (USA3852DC..385334):
 /// a list-1 result clears the placement's life flag, and the word resets
 /// unless Radi+30B bit7 locks the settings.

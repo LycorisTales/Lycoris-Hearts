@@ -10,7 +10,7 @@ use crate::{
     session_profile::{LoadedInitializer, decode_profile_for_restore, encode_profile},
 };
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
-use lycoris_core::{GameBuild, sha256::Sha256};
+use lycoris_core::{GameBuild, digest::Digest};
 use lycoris_engine::{
     accuracy::UnsupportedBehavior,
     game_state::{SeedSource, SessionSeed},
@@ -994,7 +994,9 @@ pub fn read(path: &Path) -> io::Result<LycoState> {
     }
     let compressed_len = take_u64(&bytes, &mut cursor)?;
     let json_len = take_u64(&bytes, &mut cursor)?;
-    let checksum = std::str::from_utf8(take(&bytes, &mut cursor, 64)?).map_err(io::Error::other)?;
+    // Reserved; it held a SHA-256 of the payload, which gzip's own CRC32 and
+    // length check already cover (fix log §139).
+    take(&bytes, &mut cursor, 64)?;
     let compressed = take(
         &bytes,
         &mut cursor,
@@ -1002,9 +1004,6 @@ pub fn read(path: &Path) -> io::Result<LycoState> {
     )?;
     if cursor != bytes.len() {
         return Err(invalid("lycostate has trailing container bytes"));
-    }
-    if Sha256::digest_hex(compressed) != checksum {
-        return Err(invalid("lycostate checksum mismatch"));
     }
     if json_len > MAX_JSON_BYTES {
         return Err(invalid("lycostate exceeds its decoded byte budget"));
@@ -1053,7 +1052,7 @@ pub fn write(path: &Path, state: &LycoState) -> io::Result<()> {
     bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     bytes.extend_from_slice(&(compressed.len() as u64).to_le_bytes());
     bytes.extend_from_slice(&(json.len() as u64).to_le_bytes());
-    bytes.extend_from_slice(Sha256::digest_hex(&compressed).as_bytes());
+    bytes.extend_from_slice(&[0; 64]);
     bytes.extend_from_slice(&compressed);
     atomic_write(path, &bytes)
 }
@@ -1063,7 +1062,7 @@ pub(crate) fn executable_identity() -> io::Result<String> {
     match IDENTITY.get_or_init(|| {
         let path = std::env::current_exe().map_err(|error| error.to_string())?;
         let mut file = File::open(path).map_err(|error| error.to_string())?;
-        let mut hasher = Sha256::new();
+        let mut hasher = Digest::new();
         let mut buffer = [0u8; 64 * 1024];
         loop {
             let count = file.read(&mut buffer).map_err(|error| error.to_string())?;

@@ -101,7 +101,7 @@ pub(crate) fn digest(runtimes: &BTreeMap<u64, Runtime>) -> Option<[u8; 32]> {
     if runtimes.is_empty() {
         return None;
     }
-    let mut hash = lycoris_core::sha256::Sha256::new();
+    let mut hash = lycoris_core::digest::Digest::new();
     let mut word = |value: u32| hash.update(&value.to_le_bytes());
     word(runtimes.len() as u32);
     for runtime in runtimes.values() {

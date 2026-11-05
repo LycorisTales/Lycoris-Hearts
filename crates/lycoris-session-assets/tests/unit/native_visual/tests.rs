@@ -36,7 +36,7 @@ impl AssetSource for Fixture {
 fn fixture_provider_without_open_does_not_supply_main_loop_proof() -> io::Result<()> {
     let assets = super::super::SourceAssets::new(Box::new(Fixture), GameBuild::Usa)?;
     assert_eq!(assets.persistence_main_loop_identity(), None);
-    assert_eq!(assets.native_video_main_loop_identity(), None);
+    assert_eq!(assets.host_aa_main_loop_identity(), None);
     Ok(())
 }
 
@@ -47,7 +47,7 @@ fn usa_and_japan_builds_share_the_fixed_main_loop_labels() -> io::Result<()> {
     for build in [GameBuild::Usa, GameBuild::Japan] {
         assert_eq!(
             qualify(path, &assets, build)?,
-            Some(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)
+            Some(lycoris_engine::world::global_visual::ORDINARY_USA_HOST_AA)
         );
         assert_eq!(
             qualify_persistence(path, &assets, build)?,

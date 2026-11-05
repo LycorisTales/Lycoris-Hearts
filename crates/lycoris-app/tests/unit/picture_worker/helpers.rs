@@ -44,6 +44,7 @@ pub(crate) fn map_scene_fixture(
             ambient: None,
             live_lights: None,
             pose: None,
+            billboards: Default::default(),
             report,
             blocked: None,
             unsupported: Vec::new(),

@@ -1,7 +1,7 @@
 //! Bounded host journal. Diagnostic producers only enqueue; the worker owns I/O.
 //! Counts are lower bounds from sparse reports, and states capture a later safe
 //! host boundary rather than claiming to reproduce the exact faulting Run.
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -666,7 +666,7 @@ struct Identity {
 
 impl Identity {
     fn fingerprint(&self) -> String {
-        let mut hasher = Sha256::new();
+        let mut hasher = Digest::new();
         // Length framing prevents ambiguities in user-facing semantic reasons.
         for component in [
             &self.finding,
@@ -783,9 +783,6 @@ struct KnownIssue {
 struct Catalog {
     schema_version: u32,
     issues: BTreeMap<String, KnownIssue>,
-    /// Immutable original v1 rows, including every evidence and resolution flag.
-    #[serde(default)]
-    legacy_issues: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -986,13 +983,7 @@ impl Journal {
         })?;
         // Corrupt/unsupported catalogs must remain intact for repair. Starting
         // an empty replacement would silently discard persistent deduplication.
-        let versioned_catalog = root.join("known-issues-v2.json");
-        let legacy_catalog = root.join("known-issues.json");
-        let catalog = load_catalog(if versioned_catalog.exists() {
-            &versioned_catalog
-        } else {
-            &legacy_catalog
-        })?;
+        let catalog = load_catalog(&root.join("known-issues-v2.json"))?;
         let sessions = root.join("sessions");
         fs::create_dir_all(&sessions)?;
         ensure_directory(&sessions)?;
@@ -1794,7 +1785,7 @@ impl Journal {
         Ok(ScreenshotEvidence {
             path: relative_path(&self.root, path),
             bytes: bytes.len() as u64,
-            sha256: Sha256::digest_hex(&bytes),
+            sha256: Digest::digest_hex(&bytes),
             width: image.width,
             height: image.height,
             presented_context: image.presented_context,
@@ -2452,7 +2443,6 @@ impl Journal {
             .map(|(id, issue)| (id.clone(), issue.report.clone()))
             .collect();
         atomic_json(&self.report.session_dir.join("session.json"), &self.report)?;
-        // The imported v1 catalog remains byte-for-byte at its original path.
         atomic_json(&self.root.join("known-issues-v2.json"), &self.catalog)?;
         self.dirty = false;
         Ok(())
@@ -2491,44 +2481,6 @@ fn parse_diagnostic(message: &str) -> Option<Diagnostic> {
             continuation: String::new(),
             count: None,
             raw_reason: reason.into(),
-        });
-    }
-    if let Some(recovery) = message.strip_prefix("mode=preview code=") {
-        let (finding, fields) = recovery.split_once(' ')?;
-        let operation = fields
-            .split_whitespace()
-            .find_map(|token| token.strip_prefix("operation="))?;
-        if operation != "battle-transition" {
-            return None;
-        }
-        let get = |name: &str| {
-            fields
-                .split_whitespace()
-                .find_map(|token| token.strip_prefix(name))
-        };
-        let continuation = fields
-            .split_once(" action=")
-            .map_or(fields, |(_, action)| action);
-        return Some(Diagnostic {
-            identity: Identity {
-                version: SCHEMA_VERSION,
-                finding: finding.into(),
-                opcode: None,
-                reason: "battle-transition native lifecycle owner is unavailable".into(),
-            },
-            context: Context {
-                mode: "preview".into(),
-                qualification: "preview-fallback-not-engine-accurate".into(),
-                tick: get("tick=").and_then(number),
-                map: get("map=").and_then(number),
-                offset: None,
-                slot: None,
-                script: None,
-                ..Context::default()
-            },
-            continuation: continuation.into(),
-            count: None,
-            raw_reason: "battle-transition native lifecycle owner is unavailable".into(),
         });
     }
     let preview = message.strip_prefix("accuracy limitation ")?;
@@ -2689,84 +2641,31 @@ fn load_catalog(path: &Path) -> io::Result<Catalog> {
         .take(MAX_JSON_BYTES + 1)
         .read_to_end(&mut bytes)?;
     let mut catalog: Catalog = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    if !matches!(catalog.schema_version, 1 | SCHEMA_VERSION)
-        || catalog.issues.len() > MAX_CATALOG
-        || catalog.legacy_issues.len() > MAX_CATALOG
-    {
+    if catalog.schema_version != SCHEMA_VERSION || catalog.issues.len() > MAX_CATALOG {
         return Err(io::Error::other(
             "known issue catalog version or capacity is unsupported",
         ));
     }
-    if catalog.issues.iter().any(|(id, issue)| {
-        issue.identity.version != catalog.schema_version || issue.identity.fingerprint() != *id
-    }) {
+    if catalog
+        .issues
+        .values()
+        .any(|issue| issue.identity.version != catalog.schema_version)
+    {
         return Err(io::Error::other(
-            "known issue catalog fingerprint disagrees with identity",
+            "known issue catalog identity version disagrees with its schema",
         ));
     }
+    // A key is only its identity's fingerprint, so it is derived here rather
+    // than stored and checked; the digest changed in fix log §139.
+    catalog.issues = std::mem::take(&mut catalog.issues)
+        .into_values()
+        .map(|issue| (issue.identity.fingerprint(), issue))
+        .collect();
     let root = path
         .parent()
         .ok_or_else(|| io::Error::other("known issue catalog has no evidence root"))?;
-    if catalog.schema_version == 1 {
-        let original: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        catalog.legacy_issues = original
-            .get("issues")
-            .and_then(serde_json::Value::as_object)
-            .ok_or_else(|| io::Error::other("legacy catalog issues are missing"))?
-            .iter()
-            .map(|(id, value)| (id.clone(), value.clone()))
-            .collect();
-        let mut merged: BTreeMap<String, KnownIssue> = BTreeMap::new();
-        for (raw_id, mut known) in catalog.issues {
-            let raw_reason = known.identity.reason.clone();
-            known.identity = Identity {
-                version: SCHEMA_VERSION,
-                finding: known.identity.finding.clone(),
-                opcode: known.identity.opcode,
-                reason: semantic_identity(&known.identity.finding, &raw_reason),
-            };
-            known.raw_issue_ids.push(raw_id.clone());
-            if known.resolved {
-                known.resolved_raw_issue_ids.push(raw_id.clone());
-            }
-            known.resolution_history.push_back(serde_json::json!({ "event": "imported_v1", "raw_issue_id": raw_id,
-                "resolved": known.resolved, "reopened_count": known.reopened_count, "first_session": known.first_session,
-                "last_session": known.last_session, "sessions_seen": known.sessions_seen }));
-            normalize_known_paths(root, &mut known);
-            let id = known.identity.fingerprint();
-            if let Some(existing) = merged.get_mut(&id) {
-                existing.resolved &= known.resolved;
-                existing.reopened_count =
-                    existing.reopened_count.saturating_add(known.reopened_count);
-                // Coalesced rows may have visited the same session. Summing
-                // their counts would invent sessions; retain raw counts above.
-                existing.sessions_seen = existing.sessions_seen.max(known.sessions_seen);
-                existing.raw_issue_ids.extend(known.raw_issue_ids);
-                existing
-                    .resolved_raw_issue_ids
-                    .extend(known.resolved_raw_issue_ids);
-                existing.resolution_history.extend(known.resolution_history);
-                for evidence in known.evidence.into_iter().chain(known.evidence_history) {
-                    if !existing
-                        .evidence
-                        .iter()
-                        .chain(existing.evidence_history.iter())
-                        .any(|old| same_evidence_receipt(old, &evidence))
-                    {
-                        existing.evidence_history.push(evidence);
-                    }
-                }
-            } else {
-                merged.insert(id, known);
-            }
-        }
-        catalog.issues = merged;
-        catalog.schema_version = SCHEMA_VERSION;
-    } else {
-        for known in catalog.issues.values_mut() {
-            normalize_known_paths(root, known);
-        }
+    for known in catalog.issues.values_mut() {
+        normalize_known_paths(root, known);
     }
     Ok(catalog)
 }
@@ -3030,7 +2929,7 @@ fn retained_screenshot_bytes(root: &Path) -> io::Result<u64> {
 fn hash_file(path: &Path) -> io::Result<String> {
     ordinary_file(path)?;
     let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
+    let mut hasher = Digest::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
         let count = file.read(&mut buffer)?;

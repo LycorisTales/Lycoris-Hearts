@@ -1,19 +1,34 @@
 //! Per-pixel depth of field driven by the game's camera optics.
 //!
-//! Full-resolution depth determines each pixel's circle of confusion. The
-//! half-resolution disc gather separates foreground coverage from background
-//! colour, then composites in linear light. Camera focus, aperture and
-//! per-side blur limits remain authoritative.
+//! Full-resolution depth determines each pixel's circle of confusion. A disc
+//! gather at a working resolution (half, or a quarter from 1440p) separates
+//! foreground coverage from background colour, then composites in linear
+//! light. Camera focus, aperture and per-side blur limits remain
+//! authoritative.
 //!
 //! Resources are built at scene admission and reused for every filtered frame.
 use crate::dof_pass::FrameFocus;
 use egui_wgpu::wgpu;
 
-/// `Lens`'s size in bytes: seven `vec4<f32>`.
-const UNIFORM_BYTES: usize = 7 * 16;
+/// `Lens`'s size in bytes: eight `vec4<f32>`.
+const UNIFORM_BYTES: usize = 8 * 16;
 
-/// Half-resolution texels per tile side; `TILE` in the shader.
+/// Working texels per tile side; `TILE` in the shader.
 const TILE: u32 = 16;
+
+/// Lines of the shortest target that gathers at a quarter of its resolution.
+/// The blur is a fraction of the frame's width, so at half of 1440p the
+/// gather has four times 720p's texels and twice its radius: it cost 5.4 ms
+/// of a GTX 970's frame against 0.65 ms at 720p (2026-11-03, a battle's
+/// results screen), and held the M1 at 50 fps there.
+const QUARTER_FROM_LINES: u32 = 1440;
+
+/// Full-resolution pixels per working texel for a target `height` lines
+/// high: 2, or 4 from [`QUARTER_FROM_LINES`].
+#[must_use]
+pub(crate) fn work_scale(height: u32) -> u32 {
+    if height >= QUARTER_FROM_LINES { 4 } else { 2 }
+}
 
 const WORK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -84,6 +99,7 @@ pub(crate) struct Lens {
     pub optics: [f32; 4],
     pub coc: [f32; 4],
     pub misc: [f32; 4],
+    pub visible: [f32; 4],
 }
 
 impl Lens {
@@ -97,6 +113,7 @@ impl Lens {
             self.optics,
             self.coc,
             self.misc,
+            self.visible,
         ]
         .iter()
         .enumerate()
@@ -159,12 +176,13 @@ fn lens(
     half: (u32, u32),
     tiles: (u32, u32),
     samples: u32,
+    work_scale: u32,
 ) -> Lens {
     let [x, y, width, height] = rect;
     let scale = pixels_per_unit(width as f32);
     let (far_cap, near_cap) = side_caps(focus);
-    // Largest CoC on either side, in half-resolution pixels.
-    let widest = far_cap.max(near_cap) * scale * 0.5;
+    // Largest CoC on either side, in working pixels.
+    let widest = far_cap.max(near_cap) * scale / work_scale as f32;
     let reach = (widest / TILE as f32).ceil() + 1.0;
     Lens {
         rect: [x as f32, y as f32, width as f32, height as f32],
@@ -189,27 +207,57 @@ fn lens(
             tolerance_pixels(focus, width as f32, focus_tolerance()),
             strength(),
         ],
+        visible: visible_rows(focus, height, half.1, work_scale),
     }
+}
+
+/// The working rows between the shown black bars, `[top, bottom)`; the whole
+/// picture without them.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "target axes this path never brings near 2^24"
+)]
+fn visible_rows(focus: &FrameFocus, height: u32, half: u32, work_scale: u32) -> [f32; 4] {
+    let covered = (focus.covered_rows.max(0.0) * height as f32
+        / focus.console_frame.1.max(1) as f32
+        / work_scale as f32)
+        .min(half as f32 / 2.0);
+    [covered, half as f32 - covered, 0.0, 0.0]
 }
 
 /// Textures, bind groups and pipelines for one target size.
 pub(crate) struct EnhancedPass {
     uniform: wgpu::Buffer,
-    prefiltered: wgpu::TextureView,
+    /// The prefilter's half-resolution output, then at a quarter scale the
+    /// reduced working texture the gather reads.
+    prefiltered: Vec<wgpu::TextureView>,
+    tiles: wgpu::TextureView,
+    tile_ping: wgpu::TextureView,
+    dilated: wgpu::TextureView,
     background: wgpu::TextureView,
     foreground: wgpu::TextureView,
     groups: Groups,
     prefilter_pipeline: wgpu::RenderPipeline,
+    reduce_pipeline: wgpu::RenderPipeline,
+    tile_pipeline: wgpu::RenderPipeline,
+    dilate_h_pipeline: wgpu::RenderPipeline,
+    dilate_v_pipeline: wgpu::RenderPipeline,
     gather_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
     composite_msaa_pipeline: Option<wgpu::RenderPipeline>,
-    /// Allocated half-resolution size, for the whole target.
+    /// Allocated working size, for the whole target.
     half: (u32, u32),
+    /// Full-resolution pixels per working texel ([`work_scale`]).
+    scale: u32,
     samples: u32,
 }
 
 struct Groups {
     prefilter: wgpu::BindGroup,
+    reduce: wgpu::BindGroup,
+    tile: wgpu::BindGroup,
+    dilate_h: wgpu::BindGroup,
+    dilate_v: wgpu::BindGroup,
     gather: wgpu::BindGroup,
     composite: wgpu::BindGroup,
 }
@@ -231,15 +279,18 @@ impl EnhancedPass {
         } else {
             "texture_depth_2d"
         };
+        let scale = work_scale(height);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("enhanced depth of field"),
             source: wgpu::ShaderSource::Wgsl(
                 include_str!("dof_enhanced.wgsl")
                     .replace("DEPTH_TEXTURE_TYPE", depth_kind)
+                    .replace("WORK_SCALE", &scale.to_string())
                     .into(),
             ),
         });
-        let half = (width.div_ceil(2).max(1), height.div_ceil(2).max(1));
+        let half = (width.div_ceil(scale).max(1), height.div_ceil(scale).max(1));
+        let tile_grid = (half.0.div_ceil(TILE).max(1), half.1.div_ceil(TILE).max(1));
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let make = |label, (w, h): (u32, u32)| {
             device
@@ -259,9 +310,19 @@ impl EnhancedPass {
                 })
                 .create_view(&Default::default())
         };
-        let prefiltered = make("enhanced dof prefilter", half);
+        let mut prefiltered = vec![make(
+            "enhanced dof prefilter",
+            (width.div_ceil(2).max(1), height.div_ceil(2).max(1)),
+        )];
+        if scale > 2 {
+            prefiltered.push(make("enhanced dof reduce", half));
+        }
+        let working = &prefiltered[prefiltered.len() - 1];
         let background = make("enhanced dof background", half);
         let foreground = make("enhanced dof foreground", half);
+        let tiles = make("enhanced dof tiles", tile_grid);
+        let tile_ping = make("enhanced dof tile ping", tile_grid);
+        let dilated = make("enhanced dof dilated tiles", tile_grid);
         let placeholder = make("enhanced dof placeholder", (1, 1));
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("enhanced dof lens"),
@@ -357,7 +418,11 @@ impl EnhancedPass {
         };
         let groups = Groups {
             prefilter: group("enhanced dof prefilter", &placeholder, &placeholder),
-            gather: group("enhanced dof gather", &prefiltered, &placeholder),
+            reduce: group("enhanced dof reduce", &prefiltered[0], &placeholder),
+            tile: group("enhanced dof tile max", working, &placeholder),
+            dilate_h: group("enhanced dof dilate h", &tiles, &placeholder),
+            dilate_v: group("enhanced dof dilate v", &tile_ping, &placeholder),
+            gather: group("enhanced dof gather", working, &dilated),
             composite: group("enhanced dof composite", &background, &foreground),
         };
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -403,6 +468,10 @@ impl EnhancedPass {
         })];
         Self {
             prefilter_pipeline: pipeline("enhanced dof prefilter", "prefilter", &work, 1),
+            reduce_pipeline: pipeline("enhanced dof reduce", "reduce", &work, 1),
+            tile_pipeline: pipeline("enhanced dof tile max", "tile_max", &work, 1),
+            dilate_h_pipeline: pipeline("enhanced dof dilate h", "dilate_h", &work, 1),
+            dilate_v_pipeline: pipeline("enhanced dof dilate v", "dilate_v", &work, 1),
             gather_pipeline: pipeline(
                 "enhanced dof gather",
                 "gather",
@@ -420,10 +489,14 @@ impl EnhancedPass {
             }),
             uniform,
             prefiltered,
+            tiles,
+            tile_ping,
+            dilated,
             background,
             foreground,
             groups,
             half,
+            scale,
             samples,
         }
     }
@@ -445,14 +518,14 @@ impl EnhancedPass {
     ) {
         let [x, y, width, height] = rect;
         let half = (
-            width.div_ceil(2).clamp(1, self.half.0),
-            height.div_ceil(2).clamp(1, self.half.1),
+            width.div_ceil(self.scale).clamp(1, self.half.0),
+            height.div_ceil(self.scale).clamp(1, self.half.1),
         );
         let tiles = (half.0.div_ceil(TILE).max(1), half.1.div_ceil(TILE).max(1));
         queue.write_buffer(
             &self.uniform,
             0,
-            &lens(focus, rect, half, tiles, self.samples).to_bytes(),
+            &lens(focus, rect, half, tiles, self.samples, self.scale).to_bytes(),
         );
         let mut draw = |label,
                         targets: &[&wgpu::TextureView],
@@ -488,10 +561,40 @@ impl EnhancedPass {
         };
         draw(
             "enhanced dof prefilter",
-            &[&self.prefiltered],
+            &[&self.prefiltered[0]],
             &self.prefilter_pipeline,
             &self.groups.prefilter,
-            half,
+            (width.div_ceil(2).max(1), height.div_ceil(2).max(1)),
+        );
+        if let Some(working) = self.prefiltered.get(1) {
+            draw(
+                "enhanced dof reduce",
+                &[working],
+                &self.reduce_pipeline,
+                &self.groups.reduce,
+                half,
+            );
+        }
+        draw(
+            "enhanced dof tile max",
+            &[&self.tiles],
+            &self.tile_pipeline,
+            &self.groups.tile,
+            tiles,
+        );
+        draw(
+            "enhanced dof dilate h",
+            &[&self.tile_ping],
+            &self.dilate_h_pipeline,
+            &self.groups.dilate_h,
+            tiles,
+        );
+        draw(
+            "enhanced dof dilate v",
+            &[&self.dilated],
+            &self.dilate_v_pipeline,
+            &self.groups.dilate_v,
+            tiles,
         );
         draw(
             "enhanced dof gather",

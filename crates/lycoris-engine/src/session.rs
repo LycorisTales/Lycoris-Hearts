@@ -1410,7 +1410,7 @@ impl PosePage {
                 scratch.extend_from_slice(&row.value.to_bits().to_le_bytes());
             }
         }
-        let mut hasher = lycoris_core::sha256::Sha256::new();
+        let mut hasher = lycoris_core::digest::Digest::new();
         hasher.update(scratch);
         Self {
             tracks,
@@ -2040,7 +2040,7 @@ impl TickSnapshot {
     /// order is the declaration order and every sequence is already in an
     /// explicit engine order, so the digest never depends on iteration order.
     pub fn digest(&self) -> String {
-        let mut hasher = lycoris_core::sha256::Sha256::new();
+        let mut hasher = lycoris_core::digest::Digest::new();
         let mut word = |value: u32| hasher.update(&value.to_le_bytes());
         word(self.tick.0 as u32);
         word((self.tick.0 >> 32) as u32);
@@ -4171,29 +4171,6 @@ impl PlaybackSession {
     pub fn native_title_reset(&self) -> Option<crate::world::application_reset::TitleResetReceipt> {
         self.world.native_title_reset()
     }
-    /// Install source-qualified ordinary virtual video before the first Run.
-    /// It changes no pad, audio, timer or physical host cadence input.
-    /// `progressive` is the game's own progressive-scan mode
-    /// (SetProgressive124150); otherwise interlaced 224-line fields.
-    pub fn configure_native_visual(
-        &mut self,
-        identity: [u8; 32],
-        progressive: bool,
-    ) -> io::Result<()> {
-        self.resolve_deferred_digest();
-        if self.interpreter.tick() != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "native visual qualification requires an unrun session",
-            ));
-        }
-        self.world.global_visual.install_virtual_gs(identity)?;
-        if progressive {
-            self.world.global_visual.set_progressive_pre_run()?;
-        }
-        self.refresh_initial_checkpoint();
-        Ok(())
-    }
     /// Install ordinary game playtime before the first Run; retained in replay.
     pub fn set_initial_playtime(&mut self, seconds: u32) -> io::Result<()> {
         self.resolve_deferred_digest();
@@ -5665,7 +5642,7 @@ impl PlaybackSession {
         self.commit_map_readiness(map_admissions)?;
         // The previous Run's published list was painted (USA208B48).
         self.world.global_visual.finish_persistence_painting();
-        if self.world.global_visual.source_qualified_aa() {
+        if self.world.global_visual.source_qualified_host_aa() {
             // Host source preparation can fail before a Run. Commit the
             // early native header only once those admissions succeed, still
             // before Sync/task callbacks and the published prepared list.

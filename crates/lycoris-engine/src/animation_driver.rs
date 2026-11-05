@@ -75,6 +75,41 @@ impl std::fmt::Display for ClipAddress {
     }
 }
 
+/// Whether `GetKodsAddress(source, member)` (USA 0x304DD0) answers -1: no
+/// Kods magic (304DD8..304DF4), a member at or past the count
+/// (304DF8..304E10), or the width's sentinel (304E40..304E58 for a word
+/// table, 304EA0..304EBC for a halfword one). Widths 2 and 3 answer the table
+/// pointer itself and an absolute table its raw entry, so neither is -1. A
+/// buffer cut short before the word asked for has no answer here; the console
+/// would read past the set, so that is not called absent.
+pub(crate) fn kods_member_absent(source: &[u8], member: u32) -> bool {
+    let read = |offset: usize, width: usize| {
+        source.get(offset..offset + width).map(|bytes| {
+            bytes
+                .iter()
+                .rev()
+                .fold(0u32, |word, &byte| (word << 8) | u32::from(byte))
+        })
+    };
+    match read(0, 4) {
+        Some(magic) if magic != u32::from_le_bytes(*b"Kods") => return true,
+        Some(_) => {}
+        None => return false,
+    }
+    let Some(control) = read(4, 4) else {
+        return false;
+    };
+    if member >= control & 0xffff {
+        return true;
+    }
+    let member = member as usize;
+    match (control >> 20) & 3 {
+        0 => read(8 + member * 4, 4) == Some(u32::MAX),
+        1 => read(8 + member * 2, 2) == Some(0xffff),
+        _ => false,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The Ez arm's resolution
 // ---------------------------------------------------------------------------
@@ -1803,7 +1838,7 @@ impl AnimationDiagnostic {
     pub fn message(&self) -> String {
         match self {
             Self::SlotUnset { actor, slot, index } => format!(
-                "opcode 0x23 names animation-set slot {slot} (animation number {index}) on actor slot {}, and no opcode 0x20 flags bit {} supplied a packed set id for it, so the clip has no address",
+                "animation-set slot {slot} (animation number {index}) on actor slot {} holds no set: nothing in this session loaded one (opcode 0x20 flags bit {} in this event or an earlier one, the hero's field load, or a person's map entry, CheckMapInOut 3BE118..3BE1B0), so the clip has no address. The console refuses the same request: SetAnimation 28E0D0 and SetSubAnimation 28DE78 ask IsAnimOn 28D760, whose GetKodsAddress 304DD0 answers -1 for a null set, so nothing plays there either. A session started cold in the middle of an event chain lacks the sets its predecessor loaded; the event's own debug block reloads them",
                 actor.index,
                 u32::from(*slot) + 2
             ),
@@ -1821,8 +1856,14 @@ impl AnimationDiagnostic {
                 actor.index
             ),
             Self::ParkRefused { actor, reason } => format!(
-                "SetAnimation refused the block for actor slot {}: {reason}",
-                actor.index
+                "SetAnimation refused the block for actor slot {}: {reason}. The console's SetAnimation returns -1 for the same reason (USA {}), so the request is dropped there too",
+                actor.index,
+                match reason {
+                    ParkError::SlotOutOfRange => "28E09C..28E0A8",
+                    ParkError::ZeroIndex => "28E0B0..28E0C4",
+                    ParkError::Duplicate => "28E0E8..28E154",
+                    ParkError::RingFull => "28E1B8..28E1D0",
+                }
             ),
             Self::EzUnresolved {
                 actor,
@@ -1830,7 +1871,7 @@ impl AnimationDiagnostic {
                 group,
                 kinds,
             } => format!(
-                "the Ez arm resolved no clip for request {request:#04x} group {group} on actor slot {}, whose opcode 0x20 loaded animation sets of kind(s) {kinds:?}: either get ez motion has no table row — requests of 0x42 and up assert in the engine — or no loaded set is of the processor's kind, so set ms active slot by type, which matches animId >> 10 against 1 (field) or 3 (battle), has no slot to make active. Kind 5 is the event set a cutscene's opcode 0x20 loads, and it carries no Ez motion table",
+                "the Ez arm resolved no clip for request {request:#04x} group {group} on actor slot {}, which holds animation sets of kind(s) {kinds:?}: either GetEzMotion 2BB820 has no table row (the debug build raises an error for requests of 0x42 and up; USA returns with its outputs unwritten) or no held set is of the row's kind, so SetMSActiveSlotByType 2BB8E0, which matches animId >> 10 against 1 (field) or 3 (battle), has no slot to make active. This session drops the request. The console zeroes the active slot and still records it (SwitchMotionEzLasting 2BB750..2BB770, SwitchMotionEz 2BB7DC..2BB7FC), and SetProcessor 2BB1B0 runs it only when slot 0's set is kind 1 or 3: kind 5, the event set a cutscene's opcode 0x20 loads, has no processor and no Ez motion table. In-battle scripts (disk 187) expect the battle's kind 3 set, and a session started cold lacks the sets a predecessor event loaded",
                 actor.index
             ),
             Self::EzTransitionRowUnknown { now, requested } => format!(
@@ -1845,7 +1886,7 @@ impl AnimationDiagnostic {
             Self::StageNotDriven(stage) => match stage {
                 AnimationStage::Move => "chara move manager has no producer in this session: opcode 0x28/0x29/0x2A are decoded and reported, so no character move is running and movement::character move::run is not called"
                     .to_owned(),
-                AnimationStage::Rotate => "chr rotate manager interpolates the opcode 0x2d rotate target; the operation table is transcribed only for entry 0, so the target is published and the posture is left alone"
+                AnimationStage::Rotate => "chr rotate manager runs in the World's rotate stage (world/stages.rs), not in this standalone driver, so no posture is rotated here"
                     .to_owned(),
                 AnimationStage::Collision => "chr collision manager needs a movement::GroundQuery over the displayed map's landscape, which this headless session does not load; the floor follow is not run"
                     .to_owned(),
@@ -1862,8 +1903,9 @@ impl AnimationDiagnostic {
                 actor.index
             ),
             Self::ClipRefusedAbsent { actor, address } => format!(
-                "set animation refuses {address} on actor slot {}: is anim on finds no Kods member {} in any candidate slot, so the request never enters the ring. The block is dropped rather than retried on every later Run",
+                "set animation refuses {address} on actor slot {}: slot {}'s set holds no Kods member {}, so IsAnimOn 28D760 fails (GetKodsAddress 304DD0 answers -1) and the console's SetAnimation 28E0D0 or SetSubAnimation 28DE78 returns -1 before the request reaches the ring; nothing plays there either. This session refuses a direct request the same way, before its ring and direct-count writes; a processor block, or one queued while its set was still loading, is dropped when its switch comes up rather than retried on every later Run",
                 actor.index,
+                address.slot,
                 address.index * 2
             ),
             Self::HeadLookCaptureUnavailable { actor } => format!(
@@ -2517,6 +2559,9 @@ impl AnimationDriver {
             .push(AnimationDiagnostic::StageNotDriven(stage));
     }
 
+    /// SwitchMotionDirect 2BB490. A request SetAnimation refuses changes
+    /// nothing past the +0x35C clear: 2BB50C..2BB518 return before
+    /// +0x36C/+0x371, and the refusal precedes every ring write.
     pub(crate) fn park_direct(
         &mut self,
         actors: &mut ActorStore,
@@ -2526,9 +2571,10 @@ impl AnimationDriver {
         let Some(actor) = actors.get_mut(id) else {
             return false;
         };
+        // 2BB4B8 clears +0x35C before SetAnimation can refuse.
         actor.animation.field_lasting = None;
         let was_empty = actor.anim.running().is_none() && actor.anim.next_parked().is_none();
-        if !self.park(actors, id, request) {
+        if self.direct_clip_refused(actors, id, request) || !self.park(actors, id, request) {
             return false;
         }
         if let Some(actor) = actors.get_mut(id) {
@@ -2545,6 +2591,84 @@ impl AnimationDriver {
             // touches +4, clearing it); each StartingProcess re-plans from
             // the running clip, so a stop held for the replaced clip is void.
             actor.animation.battle_pending_transition = None;
+        }
+        true
+    }
+
+    /// SetAnimation 28E0D0..28E0E4 asks IsAnimOn(slot, -1, index) 28D760
+    /// before its dedupe (28E0E8), its replace-clear (28E160) and its
+    /// ring-full check (28E1B8), and returns -1 on its -1. IsAnimOn answers
+    /// -1 for slot 8 (28D7A8..28D7B4), and through GetKodsAddress 304DD0 for
+    /// a null set pointer or a set without Kods member `index * 2`. A slot
+    /// whose set is still loading has no bytes here yet: its block parks and
+    /// the switch decides ([`Self::take_switch_prepared`]).
+    fn direct_clip_refused(
+        &mut self,
+        actors: &ActorStore,
+        id: ActorId,
+        request: AnimationRequest,
+    ) -> bool {
+        let Some(actor) = actors.get(id) else {
+            return false;
+        };
+        // 28E080..28E0C4 refuse a clone, a slot byte of 9 or more and a zero
+        // index before IsAnimOn; park reports those with their own reason.
+        if actor.animation.clone_source.is_some()
+            || request.slot >= crate::complement::MAX_SLOT
+            || request.index == 0
+        {
+            return false;
+        }
+        // 28E0B0..28E0B8 pass IsAnimOn the low 24 bits; 28D780 refuses zero.
+        let index = request.index & 0x00FF_FFFF;
+        let slot = usize::from(request.slot);
+        if index == 0 || slot >= crate::actors::ANIMATION_SLOTS {
+            return true;
+        }
+        let Some(set) = actor.animation_slot(request.slot) else {
+            // An actor without a character file is a gap in this session's
+            // entity lookup, not a console state: nothing loads its sets
+            // here, so its block parks as before (take_switch_prepared drops
+            // an empty slot's block only for an actor with a file, too).
+            if actor.file.is_none() {
+                return false;
+            }
+            self.note(AnimationDiagnostic::SlotUnset {
+                actor: id,
+                slot: request.slot,
+                index: request.index,
+            });
+            return true;
+        };
+        let Some(source) = actor
+            .animation
+            .loaded_sources
+            .get(slot)
+            .and_then(Option::as_ref)
+            .or_else(|| {
+                actor
+                    .animation
+                    .precreated_sources
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .map(|table| table.source())
+            })
+        else {
+            return false;
+        };
+        if !kods_member_absent(source, index * 2) {
+            return false;
+        }
+        if let Some(file) = actor.file {
+            self.note(AnimationDiagnostic::ClipRefusedAbsent {
+                actor: id,
+                address: ClipAddress {
+                    disk: file.disk,
+                    set,
+                    index: request.index,
+                    slot: request.slot,
+                },
+            });
         }
         true
     }
@@ -4281,17 +4405,19 @@ impl AnimationDriver {
             return Ok(false);
         };
         if resolution.processor == EzProcessor::Battle {
-            let pending = actor.animation.battle_pending_transition;
-            let plan = pending.map(|row| row.plan).or_else(|| {
-                crate::animation_request_scheduler::battle_motion_plan(
-                    now,
-                    now_group,
-                    resolution.motion,
-                    resolution.group,
-                    request.flags,
-                    finished,
-                )
-            });
+            // MotionSwitch_GetNext 2BB39C runs StartingProcess for the selected
+            // request every Run, and StartingProcess 2BD354..2BD474 rebuilds
+            // m_next from it. A stop held by an earlier request (flag 4,
+            // m_next+0xC) is not kept: only MotionFinished 2BCFA0 plays the
+            // m_next the latest Run left held.
+            let plan = crate::animation_request_scheduler::battle_motion_plan(
+                now,
+                now_group,
+                resolution.motion,
+                resolution.group,
+                request.flags,
+                finished,
+            );
             if let Some(actor) = actors.get_mut(id) {
                 if immediate {
                     if let Some((_, state)) = actor.animation.field_immediate.as_mut() {
@@ -4302,13 +4428,15 @@ impl AnimationDriver {
                 }
             }
             let Some(mut plan) = plan else {
+                if let Some(actor) = actors.get_mut(id) {
+                    actor.animation.battle_pending_transition = None;
+                }
                 return Ok(false);
             };
-            if pending.is_none() && request.flags & 1 != 0 {
+            if request.flags & 1 != 0 {
                 plan.row.blend_flags |= 8;
             }
-            if pending.is_none()
-                && !finished
+            if !finished
                 && let Some((bits, frames)) = lasting.pending_blend.and_then(pending_blend_flags)
             {
                 plan.row.blend_flags |= bits;
@@ -4528,6 +4656,10 @@ impl AnimationDriver {
         self.drive_field_lasting(actors, assets, id, false)
     }
 
+    /// The processor's CheckNoMotion_Move 2BC890 stand-in for a parked block
+    /// whose clip resolved nothing. A direct request only reaches it when it
+    /// was queued while its set was still loading: with the set's bytes on
+    /// hand, [`Self::direct_clip_refused`] already refused it at park.
     fn no_motion_move(
         &mut self,
         actors: &mut ActorStore,
@@ -5674,6 +5806,10 @@ pub(crate) struct TransitionSeek {
 #[cfg(test)]
 #[path = "../tests/unit/animation_driver/prepared_main_commit_tests.rs"]
 mod prepared_main_commit_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/animation_driver/direct_clip_gate_tests.rs"]
+mod direct_clip_gate_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/animation_driver/rotation_accumulation_tests.rs"]

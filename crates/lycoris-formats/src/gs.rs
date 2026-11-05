@@ -1,5 +1,5 @@
 //! GS page/block/column addresses; stride is explicit, not inferred from image width.
-use crate::gs_tables::{page_offset_4, page_offset_8, page_offset_32};
+use crate::gs_tables::{PAGE_POSITION_32, page_offset_4, page_offset_8, page_offset_32};
 use std::io;
 /// Texture alpha expansion state, supplied by the active GS environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,8 +109,15 @@ pub struct Surface {
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
-/// Replay a zero-origin PSMCT32 upload and read indices from the same memory.
-/// Strides must be supplied from preparation; unwritten memory is an error.
+/// The indices of a zero-origin PSMCT32 upload read back as PSMT8 or PSMT4:
+/// the engine stores some indexed textures pre-swizzled so they upload as
+/// 32-bit words and are sampled as 8 or 4 bits. This is that permutation
+/// computed directly per texel (the word its indexed address names, the upload
+/// pixel that wrote the word, and the byte or nibble in it); no GS memory is
+/// modelled (fix log §140). `max_vram_bytes` bounds the addresses the view
+/// reads. A texel whose word no upload pixel wrote is an error; where an
+/// aliasing pitch makes two pixels write one word, the later one counts, as
+/// the upload order would leave it.
 pub fn indexed_upload(
     data: &[u8],
     upload: Surface,
@@ -139,56 +146,65 @@ pub fn indexed_upload(
     if source_count.checked_mul(4) != Some(data.len()) {
         return Err(invalid("PSMCT32 upload byte count mismatch"));
     }
-    let mut words = 0usize;
-    for (surface, format, units) in [(upload, Layout::Psmct32, 1), (view, layout, units_per_word)] {
-        for y in 0..surface.height {
-            for x in 0..surface.width {
-                let at = format.address(x, y, surface.pages_across)? / units;
-                words = words.max(
-                    at.checked_add(1)
-                        .ok_or_else(|| invalid("VRAM size overflow"))?,
-                );
-            }
-        }
-    }
-    let bytes = words
-        .checked_mul(4)
-        .ok_or_else(|| invalid("VRAM byte size overflow"))?;
-    if bytes > max_vram_bytes {
-        return Err(invalid("VRAM byte budget exceeded"));
-    }
-    let mut memory = Vec::new();
-    memory.try_reserve_exact(bytes).map_err(io::Error::other)?;
-    memory.resize(bytes, 0u8);
-    let mut written = Vec::new();
-    written.try_reserve_exact(words).map_err(io::Error::other)?;
-    written.resize(words, false);
-    for y in 0..upload.height {
-        for x in 0..upload.width {
-            let word = Layout::Psmct32.address(x, y, upload.pages_across)?;
-            let source = (y * upload.width + x) * 4;
-            memory[word * 4..word * 4 + 4].copy_from_slice(&data[source..source + 4]);
-            written[word] = true;
-        }
-    }
     let mut output = Vec::new();
     output
         .try_reserve_exact(output_count)
         .map_err(io::Error::other)?;
+    let mut words = 0usize;
     for y in 0..view.height {
         for x in 0..view.width {
             let at = layout.address(x, y, view.pages_across)?;
-            if !written[at / units_per_word] {
-                return Err(invalid("indexed texel reads unwritten VRAM"));
-            }
+            let word = at / units_per_word;
+            words = words.max(word + 1);
+            let [ux, uy] = psmct32_writer(word, upload)
+                .ok_or_else(|| invalid("indexed texel reads unwritten VRAM"))?;
+            let pixel = (uy * upload.width + ux) * 4;
             output.push(if units_per_word == 4 {
-                memory[at]
+                data[pixel + at % 4]
             } else {
-                (memory[at / 2] >> ((at % 2) * 4)) & 15
+                (data[pixel + (at % 8) / 2] >> ((at % 2) * 4)) & 15
             });
         }
     }
+    if words
+        .checked_mul(4)
+        .is_none_or(|bytes| bytes > max_vram_bytes)
+    {
+        return Err(invalid("VRAM byte budget exceeded"));
+    }
     Ok(output)
+}
+
+/// The upload pixel whose PSMCT32 write leaves `word` as it is: the last in
+/// row order of those that address it, or none.
+fn psmct32_writer(word: usize, upload: Surface) -> Option<[usize; 2]> {
+    let page = word / 2048;
+    let [px, py] = PAGE_POSITION_32[word % 2048].map(usize::from);
+    if upload.pages_across == 0 {
+        // Every page row aliases the first; the lowest such row wins.
+        let ux = page * 64 + px;
+        if ux >= upload.width || py >= upload.height {
+            return None;
+        }
+        return Some([ux, py + (upload.height - 1 - py) / 32 * 32]);
+    }
+    let stride = upload.pages_across * 64;
+    let x = (page % upload.pages_across) * 64 + px;
+    let y = (page / upload.pages_across) * 32 + py;
+    // Pixels a stride further right and a page row higher address the same
+    // word. The first inside the surface has the highest row, so is written last.
+    let mut k = 0;
+    loop {
+        let ux = x + k * stride;
+        if ux >= upload.width || y < k * 32 {
+            return None;
+        }
+        let uy = y - k * 32;
+        if uy < upload.height {
+            return Some([ux, uy]);
+        }
+        k += 1;
+    }
 }
 impl Layout {
     /// Address units: words for PSMCT32, bytes for PSMT8, nibbles for PSMT4.

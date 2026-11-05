@@ -855,7 +855,7 @@ impl NativeSettings {
             Page::AdvancedGroups => {
                 let mut groups = Vec::new();
                 if game.controls_base().is_none() {
-                    groups.push(Row::command("Choose Base PS2 Preset", "Required for Simple", "This migrated profile has no base mapping. Create one explicitly while retaining all Advanced overrides.", RowAction::ChooseBasePreset));
+                    groups.push(Row::command("Choose Base PS2 Preset", "Required for Simple", "This profile has no base mapping. Create one explicitly while retaining all Advanced overrides.", RowAction::ChooseBasePreset));
                 }
                 if game.controls_base().is_some() {
                     groups.push(Row::page("Base PS2 Mapping", "Edit", "Edit the base PS2 mapping independently while Advanced stays active. Existing contextual overrides remain saved.", Page::SimpleBindings { details: true }));

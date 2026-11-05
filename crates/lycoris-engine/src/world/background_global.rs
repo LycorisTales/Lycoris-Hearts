@@ -327,7 +327,7 @@ impl PreparedRbad {
         }
         let byte_len =
             u32::try_from(raw.len()).map_err(|_| invalid("RBAD length exceeds native word"))?;
-        let mut sha = lycoris_core::sha256::Sha256::new();
+        let mut sha = lycoris_core::digest::Digest::new();
         sha.update(raw);
         Ok(Self::Present(Arc::new(RbadSource {
             sha256: sha.finish(),

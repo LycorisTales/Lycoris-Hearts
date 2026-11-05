@@ -1,8 +1,12 @@
 use super::*;
 
 fn fixture() -> io::Result<PreparedSource> {
-    // A real bounded container shape with an all-zero entropy frame; these
-    // synthetic tables are a portable digest fixture, not console audio proof.
+    fixture_with(|_| {})
+}
+
+fn fixture_with(header: impl FnOnce(&mut [u8])) -> io::Result<PreparedSource> {
+    // A real bounded container shape with one all-zero entropy frame
+    // (sequence 7, also the final one); synthetic tables, not console audio.
     let mut bytes = vec![0; 32];
     bytes[0..4].copy_from_slice(&32u32.to_le_bytes());
     bytes[12..14].copy_from_slice(&7u16.to_le_bytes());
@@ -12,6 +16,7 @@ fn fixture() -> io::Result<PreparedSource> {
     model[1] = 0x7f;
     bytes.extend_from_slice(&model);
     bytes.extend_from_slice(&[0xd9, 0x09, 4, 0, 7, 0, 0, 0, 0, 0, 0, 0]);
+    header(&mut bytes);
     let tables = QualifiedTables {
         tables: Arc::new(decoder::Tables {
             pass1: super::super::pass1::Tables {
@@ -26,23 +31,15 @@ fn fixture() -> io::Result<PreparedSource> {
                 synthesis: [[0; 4]; 8],
             },
         }),
-        hashes: [[0; 32]; 3],
     };
     PreparedSource::prepare(bytes.into(), &tables)
 }
 
-fn canonical_digest(checkpoint: &Checkpoint) -> [u8; 32] {
-    let mut sha = Sha256::new();
-    canonical_fold(checkpoint, &mut sha);
-    sha.finish()
-}
-
 #[test]
-fn cached_ring_keeps_canonical_receipts_across_every_lower_request() -> io::Result<()> {
+fn every_lower_request_writes_the_returned_block_to_the_ring() -> io::Result<()> {
     let source = fixture()?;
     let mut state = source.checkpoint();
     let initial = state.clone();
-    let initial_digest = canonical_digest(&initial);
     let requests = [
         WorkRequest::FillInput {
             bytes: source.identity.bytes,
@@ -69,26 +66,15 @@ fn cached_ring_keeps_canonical_receipts_across_every_lower_request() -> io::Resu
                 .ok_or_else(|| io::Error::other("fixture reconstruction produced no block"))?;
             Arc::make_mut(&mut block.pcm)[17] = [123, -456];
         }
-        let before = canonical_digest(&state);
-        let step = source.apply(&state, request)?;
-        assert_eq!(step.receipt.before, before);
-        assert_eq!(step.receipt.after, canonical_digest(&step.next));
-        assert_eq!(step.next.digest(), canonical_digest(&step.next));
-        assert!(Arc::ptr_eq(&step.next.ring, &step.next.ring_digest.bytes));
-        state = step.next;
-        assert_eq!(initial.digest(), initial_digest);
+        state = source.apply(&state, request)?.next;
     }
-    assert_ne!(state.digest(), initial_digest);
     assert!(!Arc::ptr_eq(&state.ring, &initial.ring));
-    assert_eq!(state.ring_digest.sha256, hash(&state.ring));
-    assert_eq!(initial.ring_digest.sha256, hash(&initial.ring));
+    assert!(initial.ring.iter().all(|byte| *byte == 0));
     // One accepted block does not fill a half. Admit a valid DMA state to
     // verify the exact nonzero planar bytes written by the real return path.
     state.first_on = true;
     state.ring_read = 0;
     let read = source.apply(&state, WorkRequest::DmaRead { frames: 800 })?;
-    assert_eq!(read.receipt.before, canonical_digest(&state));
-    assert_eq!(read.receipt.after, canonical_digest(&read.next));
     assert_eq!(
         read.output.first().and_then(|span| span.pcm.get(17)),
         Some(&[123, -456])
@@ -96,76 +82,78 @@ fn cached_ring_keeps_canonical_receipts_across_every_lower_request() -> io::Resu
     let producer = read.next.producer_checkpoint()?;
     let mut restored = read.next.clone();
     restored.restore_producer(&producer)?;
-    assert!(Arc::ptr_eq(&restored.ring, &restored.ring_digest.bytes));
-    assert_eq!(restored.digest(), canonical_digest(&restored));
+    assert!(Arc::ptr_eq(&restored.ring, &read.next.ring));
     Ok(())
 }
 
-fn canonical_fold(checkpoint: &Checkpoint, sha: &mut Sha256) {
-    sha.update(b"sac-work-checkpoint-v1\0");
-    checkpoint.identity.fold_digest(sha);
-    fold_producer(&checkpoint.producer, sha);
-    sha.update(&(checkpoint.cells.len() as u32).to_le_bytes());
-    for cell in &checkpoint.cells {
-        fold_cell(cell, sha);
-    }
-    for channel in &checkpoint.synthesis.channels {
-        for vector in channel {
-            for word in vector {
-                sha.update(&word.to_le_bytes());
-            }
-        }
-    }
-    sha.update(&[
-        checkpoint.arithmetic.signs,
-        checkpoint.arithmetic.lanes,
-        checkpoint.transfer_pending as u8,
-        checkpoint.return_submitted as u8,
-        checkpoint.first_on as u8,
-    ]);
-    sha.update(&pcm_hash(&checkpoint.partial));
-    fold_origins(&checkpoint.partial_origins, sha);
-    sha.update(&[checkpoint.pending_return.is_some() as u8]);
-    if let Some(block) = &checkpoint.pending_return {
-        sha.update(&pcm_hash(&block.pcm));
-        fold_origins(&block.origins, sha);
-    }
-    sha.update(&hash(&checkpoint.ring));
-    for value in [checkpoint.ring_write, checkpoint.ring_read] {
-        sha.update(&value.to_le_bytes());
-    }
-    sha.update(&[
-        checkpoint.half_ready[0] as u8,
-        checkpoint.half_ready[1] as u8,
-    ]);
-    for value in [
-        checkpoint.full_returns,
-        checkpoint.source_frames_read,
-        checkpoint.next_frame,
-        checkpoint.next_receipt,
+#[test]
+fn the_producer_loops_to_the_recorded_or_scanned_loop_frame() -> io::Result<()> {
+    // Loop sequence 7 is the fixture's only frame.
+    let looped = |bytes: &mut [u8]| bytes[8..10].copy_from_slice(&7u16.to_le_bytes());
+    let parameters = FrameParameters {
+        gain: 1,
+        pass1_entry_vf1: [[0; 4]; 2],
+        pass3_entry_vf2: [[0; 4]; 2],
+    };
+    let prepare = |source: &PreparedSource, state: &Checkpoint| {
+        source.apply(
+            state,
+            WorkRequest::Prepare {
+                parameters: parameters.clone(),
+            },
+        )
+    };
+    let source = fixture_with(looped)?;
+    let first = StreamCursor {
+        offset: source.identity.first_frame,
+        finished: false,
+    };
+    let mut state = source.checkpoint();
+    state = source
+        .apply(
+            &state,
+            WorkRequest::FillInput {
+                bytes: source.identity.bytes,
+            },
+        )?
+        .next;
+    // Playback passes the loop frame, records it, and reaches the end.
+    state = prepare(&source, &state)?.next;
+    assert!(state.producer.cursor.finished && !state.producer.eof);
+    let ended = state.clone();
+    state = prepare(&source, &state)?.next;
+    assert_eq!(state.producer.cursor, first);
+    assert_eq!(
+        (state.producer.loop_cycle, state.producer.loop_next),
+        (1, true)
+    );
+    // A fresh source restored at the end has seen no loop frame and scans.
+    let fresh = fixture_with(looped)?;
+    let scanned = prepare(&fresh, &ended)?.next;
+    assert_eq!(scanned.producer, state.producer);
+    // Without a loop sequence the end is final.
+    let once = fixture()?;
+    let mut state = once.checkpoint();
+    for request in [
+        WorkRequest::FillInput {
+            bytes: once.identity.bytes,
+        },
+        WorkRequest::Prepare {
+            parameters: parameters.clone(),
+        },
     ] {
-        sha.update(&value.to_le_bytes());
+        state = once.apply(&state, request)?.next;
     }
-    sha.update(&(checkpoint.ring_origins.len() as u32).to_le_bytes());
-    for write in &checkpoint.ring_origins {
-        sha.update(&write.offset.to_le_bytes());
-        fold_origins(&write.origins, sha);
-    }
+    assert!(state.producer.cursor.finished && state.producer.eof);
+    Ok(())
 }
 
 #[test]
 fn different_source_pop_restores_producer_and_keeps_live_synthesis_ring_and_receipts()
 -> io::Result<()> {
     let field = fixture()?;
-    let mut bytes = field.input().to_vec();
-    bytes[31] ^= 0x5a; // Unused header padding gives a separate prepared identity.
-    let battle = PreparedSource::prepare(
-        bytes.into(),
-        &QualifiedTables {
-            tables: field.tables.clone(),
-            hashes: field.identity.table_hashes,
-        },
-    )?;
+    // A different final-frame length gives a separate source identity.
+    let battle = fixture_with(|bytes| bytes[14..16].copy_from_slice(&1022u16.to_le_bytes()))?;
     assert_ne!(field.identity, battle.identity);
     let params = FrameParameters {
         gain: 127,
@@ -202,7 +190,6 @@ fn different_source_pop_restores_producer_and_keeps_live_synthesis_ring_and_rece
         lanes: 4,
     };
     live.ring = vec![0x5a; RING_BYTES].into();
-    live.ring_digest = RingDigest::new(live.ring.clone());
     live.ring_origins.push(RingWrite {
         offset: 0,
         origins: vec![PcmOrigin {
@@ -242,7 +229,6 @@ fn different_source_pop_restores_producer_and_keeps_live_synthesis_ring_and_rece
     assert_eq!(live.synthesis.channels, before.synthesis.channels);
     assert_eq!(live.arithmetic, before.arithmetic);
     assert!(Arc::ptr_eq(&live.ring, &before.ring));
-    assert!(Arc::ptr_eq(&live.ring, &live.ring_digest.bytes));
     assert_eq!(live.ring_origins, before.ring_origins);
     assert_eq!(live.next_receipt, before.next_receipt);
     assert_eq!(live.source_frames_read, before.source_frames_read);
@@ -252,8 +238,6 @@ fn different_source_pop_restores_producer_and_keeps_live_synthesis_ring_and_rece
     assert!(!live.transfer_pending && !live.return_submitted && !live.first_on);
     assert_eq!(live.half_ready, [false; 2]);
     assert_eq!((live.ring_write, live.ring_read), (0, 0x800));
-    assert_eq!(live.digest(), canonical_digest(&live));
-    assert_eq!(before.digest(), canonical_digest(&before));
 
     // An ordinary replacement shares those same live histories/ring, but
     // creates the requested producer at its initial compressed frame.
@@ -265,6 +249,5 @@ fn different_source_pop_restores_producer_and_keeps_live_synthesis_ring_and_rece
     assert_eq!(live.arithmetic, before.arithmetic);
     assert!(Arc::ptr_eq(&live.ring, &before.ring));
     assert_eq!(live.ring_origins, before.ring_origins);
-    assert_eq!(live.digest(), canonical_digest(&live));
     Ok(())
 }

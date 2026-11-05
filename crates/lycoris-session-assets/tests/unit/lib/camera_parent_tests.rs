@@ -82,3 +82,54 @@ fn selected_camera_parent_uses_detached_ssf_channels_and_native_scaled_base() ->
     assert_eq!(entries[0].position, Some([997.0, -203.0, 333.0]));
     Ok(())
 }
+
+/// GetCameraObject's SearchCamera (USA 27A8E8) looks at camera nodes and
+/// GetCameraTargetObject's SearchName (27A820) at every named node, so a
+/// target node no camera binds is still found.
+#[test]
+fn scene_camera_names_search_cameras_and_any_named_target() -> io::Result<()> {
+    let mut bytes = scene();
+    // The RMAC's +4 target node: 0 leaves AnimCam01 with no bound target.
+    let rmac = bytes
+        .windows(4)
+        .position(|window| window == b"RMAC")
+        .ok_or_else(|| io::Error::other("the fixture has no RMAC"))?;
+    bytes[rmac + 20..rmac + 24].copy_from_slice(&0u32.to_le_bytes());
+    let entries = SourceAssets::decode_scene_cameras(&bytes, None, false, 0.0)?;
+    assert!(!entries[0].has_target);
+    let table = SceneCameraTable {
+        environment_colour: None,
+        background_nodes: None,
+        entries: Arc::new(entries),
+        scene: Arc::from(bytes),
+        animation: None,
+    };
+    let name = |selector, cut, target| lycoris_engine::world::camera::SceneCameraName {
+        selector,
+        cut,
+        target,
+    };
+    assert_eq!(
+        SourceAssets::scene_camera_names(&table, name(0, 1, false))?,
+        Some(true)
+    );
+    assert_eq!(
+        SourceAssets::scene_camera_names(&table, name(0, 1, true))?,
+        Some(true)
+    );
+    // RailCam01 and RailCam01Target are not in this tree: both come back null.
+    assert_eq!(
+        SourceAssets::scene_camera_names(&table, name(1, 1, false))?,
+        Some(false)
+    );
+    assert_eq!(
+        SourceAssets::scene_camera_names(&table, name(1, 1, true))?,
+        Some(false)
+    );
+    // Cut 0 names the system's own object and never searches (27A8A4).
+    assert_eq!(
+        SourceAssets::scene_camera_names(&table, name(0, 0, false))?,
+        None
+    );
+    Ok(())
+}

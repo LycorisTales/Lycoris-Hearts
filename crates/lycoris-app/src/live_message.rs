@@ -531,7 +531,7 @@ fn shared_outline_atlas_key(
     request: &lycoris_render::font_glyphs::AtlasRequest,
     font_identity: &[u8; 32],
 ) -> io::Result<TextureKey> {
-    let mut digest = lycoris_core::sha256::Sha256::new();
+    let mut digest = lycoris_core::digest::Digest::new();
     digest.update(b"lycoris-shared-outline-atlas-v1\0");
     digest.update(font_identity);
     digest.update(&[tiles.page, tiles.half]);
@@ -3854,15 +3854,11 @@ impl OverlayAssets {
                     glyphs::GLYPH_CHARS.len(),
                     cut.map_or(1.0, glyphs::TektonCut::x_scale),
                     cut.map_or(0.0, glyphs::TektonCut::grow),
-                    if font.per_glyph_fit() {
-                        format!(
-                            "each glyph scaled and placed on the shipped art's own fill box \
-                             ({} measured rows)",
-                            glyphs::SHIPPED_FILL.len()
-                        )
-                    } else {
-                        "one placement rule for all 95 glyphs".to_owned()
-                    },
+                    format!(
+                        "each glyph scaled and placed on the shipped art's own fill box \
+                         ({} measured rows)",
+                        glyphs::SHIPPED_FILL.len()
+                    ),
                     self.cell_scale[0],
                     self.cell_scale[1],
                     match self.cell_format {

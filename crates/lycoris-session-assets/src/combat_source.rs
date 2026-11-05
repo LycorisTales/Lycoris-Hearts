@@ -8,7 +8,7 @@ use lycoris_assets::{
     combat_ai::{CombatAiLimits, PreparedCombatAi},
     combat_data::{CombatDataLimits, PreparedCombatData},
 };
-use lycoris_core::{DiskIndex, GameBuild, sha256::Sha256};
+use lycoris_core::{DiskIndex, GameBuild, digest::Digest};
 use lycoris_engine::combat::assets::BattleSourceTables;
 use lycoris_formats::{
     apc::ApcFile,
@@ -318,12 +318,12 @@ fn attack_slots(prepared: &PreparedAttackParameters) -> io::Result<Vec<Option<Ar
 /// Kods table, avoiding a reconstruction from parsed floats or invented IDs.
 struct ReadProof<'a> {
     source: &'a dyn AssetSource,
-    hash: RefCell<Sha256>,
+    hash: RefCell<Digest>,
 }
 
 impl<'a> ReadProof<'a> {
     fn new(source: &'a dyn AssetSource) -> Self {
-        let mut hash = Sha256::new();
+        let mut hash = Digest::new();
         hash.update(b"lycoris-usa-combat-source-v2\0");
         Self {
             source,

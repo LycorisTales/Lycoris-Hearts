@@ -1,6 +1,6 @@
 //! Source capability admission at the real seeded event entry boundary.
 use super::*;
-use crate::world::global_visual::{ORDINARY_USA_PERSISTENCE, ORDINARY_USA_VIRTUAL_GS};
+use crate::world::global_visual::{ORDINARY_USA_HOST_AA, ORDINARY_USA_PERSISTENCE};
 
 struct Assets {
     persistence: Option<[u8; 32]>,
@@ -12,7 +12,7 @@ impl EventAssets for Assets {
         self.persistence
     }
 
-    fn native_video_main_loop_identity(&self) -> Option<[u8; 32]> {
+    fn host_aa_main_loop_identity(&self) -> Option<[u8; 32]> {
         self.video
     }
 }
@@ -70,7 +70,7 @@ fn an_unseeded_event_admits_the_source_qualified_display() -> io::Result<()> {
             let session = start_route(
                 Assets {
                     persistence: Some(ORDINARY_USA_PERSISTENCE),
-                    video: Some(ORDINARY_USA_VIRTUAL_GS),
+                    video: Some(ORDINARY_USA_HOST_AA),
                 },
                 false,
             )?;
@@ -93,7 +93,7 @@ fn seeded_event_admits_only_source_qualified_visuals_without_starting_applicatio
                 (Some(ORDINARY_USA_PERSISTENCE), None, true, false),
                 (
                     Some(ORDINARY_USA_PERSISTENCE),
-                    Some(ORDINARY_USA_VIRTUAL_GS),
+                    Some(ORDINARY_USA_HOST_AA),
                     true,
                     true,
                 ),
@@ -105,9 +105,6 @@ fn seeded_event_admits_only_source_qualified_visuals_without_starting_applicatio
                     dimensions
                 );
                 assert_eq!(world.global_visual.source_qualified_host_aa(), host_aa);
-                assert!(!world.global_visual.source_qualified_video());
-                assert_eq!(world.global_visual.event_serial, 0);
-                assert_eq!(world.global_visual.copy_serial, 0);
                 assert_eq!(
                     world.application,
                     crate::world::application::ApplicationTasks::default()

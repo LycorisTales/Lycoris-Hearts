@@ -233,3 +233,127 @@ fn animation_load_retains_source_across_replacement_same_selector_and_restore() 
     );
     Ok(())
 }
+
+/// Slot 3 holds a mode1 table and the sub runs its row 1, as SetSubAnimation
+/// leaves it when GetSafController (28C9B0) hands +0x304 the table's own row.
+fn cached_sub_fixture() -> io::Result<(World, ActorId)> {
+    use crate::{animation_precreate::PrecreatedSourceTable, complement::SubAnimationData};
+    let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
+    world.slot_defaults = (7, 0);
+    let CreateOutcome::Created(id) = world.actors.create(7, 0, None, 0)? else {
+        unreachable!()
+    };
+    let mut bytes = b"Kods".to_vec();
+    bytes.extend_from_slice(&4u32.to_le_bytes());
+    for _ in 0..4 {
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+    }
+    bytes.extend_from_slice(b"FAS\0");
+    let source: std::sync::Arc<[u8]> = bytes.into();
+    let mut table = PrecreatedSourceTable::new(source.clone())?;
+    table.acquire(1, |_, _, _| Ok(true))?;
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.data_attached = true;
+    actor.anim.set_data_attached();
+    actor.set_animation_slot(3, 1025);
+    actor.animation.loaded_sources[3] = Some(source);
+    actor.animation.precreated_sources[3] = Some(table);
+    actor.animation.sub.set(
+        SubAnimationData {
+            slot: 3,
+            index: 1,
+            ..Default::default()
+        },
+        20.0,
+        true,
+    )?;
+    Ok((world, id))
+}
+
+fn command_2b(world: &mut World, slot: u32, mode: u8) -> io::Result<()> {
+    let command = DecodedCommand {
+        offset: 12,
+        header: 0,
+        opcode: 0x2b,
+        argument: mode << 6,
+        operand_count: 1,
+        keep_going: false,
+        operands: vec![slot],
+    };
+    world.actor_semantics_command_with_values(
+        &mut NoAssets,
+        RequestOrigin {
+            tick: 0,
+            slot: 0,
+            mode: 0,
+            script: 1,
+        },
+        &command,
+        None,
+    )
+}
+
+#[test]
+fn mode3_stops_cached_sub_and_keeps_its_freed_row() -> io::Result<()> {
+    use crate::animation_precreate::PrecreatedRowState;
+    let (mut world, id) = cached_sub_fixture()?;
+    // 28E440 StopSubAnimation frees the row; 28E4DC returns before any table
+    // work, so the slot keeps mode 1 and the table still names the row.
+    command_2b(&mut world, 3, 3)?;
+    let actor = world.actors.get(id).unwrap();
+    assert!(actor.animation.sub.running().is_none());
+    assert_eq!(actor.animation.precreated_mode(3), Some(1));
+    assert_eq!(
+        actor.animation.precreated_row_state(3, 1),
+        Some(PrecreatedRowState::Deleted)
+    );
+    assert_eq!(
+        actor.animation.precreated_row_state(3, 0),
+        Some(PrecreatedRowState::Bare)
+    );
+    assert!(actor.animation.loaded_sources[3].is_some());
+    let before = world.seeded_digest("mode3".into());
+    command_2b(&mut world, 3, 3)?;
+    assert_eq!(
+        world.seeded_digest("mode3".into()),
+        before,
+        "with nothing playing, mode 3 only stops"
+    );
+    Ok(())
+}
+
+#[test]
+fn mode0_deleting_the_cached_sub_row_it_just_freed_jumps_to_zero() -> io::Result<()> {
+    use crate::animation_precreate::PrecreatedRowState;
+    let (mut world, id) = cached_sub_fixture()?;
+    let error = command_2b(&mut world, 3, 0).unwrap_err();
+    let fault = error
+        .get_ref()
+        .and_then(|value| value.downcast_ref::<crate::accuracy::UnsupportedBehavior>())
+        .expect("accuracy stop");
+    assert_eq!(fault.finding, "AM05");
+    assert_eq!(fault.opcode, Some(0x2b));
+    assert!(fault.form.contains("address 0"), "{fault}");
+    let actor = world.actors.get(id).unwrap();
+    assert!(actor.animation.sub.running().is_none());
+    assert_eq!(
+        actor.animation.precreated_row_state(3, 1),
+        Some(PrecreatedRowState::Deleted)
+    );
+    Ok(())
+}
+
+#[test]
+fn mode0_drops_a_table_whose_row_an_earlier_stop_freed() -> io::Result<()> {
+    let (mut world, id) = cached_sub_fixture()?;
+    // The freed row's memory may be reused by the time a later mode0 runs.
+    let World {
+        actors, animation, ..
+    } = &mut world;
+    assert!(animation.stop_sub_animation(actors, id));
+    command_2b(&mut world, 3, 0)?;
+    let actor = world.actors.get(id).unwrap();
+    assert!(actor.animation.precreated_sources[3].is_none());
+    assert!(actor.animation.loaded_sources[3].is_some());
+    Ok(())
+}

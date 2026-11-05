@@ -4,18 +4,6 @@ pub const CLIP_HALF_WIDTH: f32 = 4090.0 / 2.0;
 
 pub const AUTO_NEAR_DIVISOR: f32 = 16.0;
 
-/// Eight `f32` ULPs. The legacy viewer's relative `risky` band.
-///
-/// `model_viewer._NEAR_GUARD_REL = 8.0 * float(np.finfo(np.float32).eps)`. Its
-/// note calls the band "a tripwire against a numpy or BLAS build that
-/// associates the per-item matrix-vector product differently, not a routine
-/// correction".
-pub const LEGACY_GUARD_REL: f32 = 8.0 * f32::EPSILON;
-
-/// `model_viewer._NEAR_GUARD_ABS`. Keeps the band open near `z = 0`, where the
-/// relative term closes.
-pub const LEGACY_GUARD_ABS: f32 = 1e-4;
-
 #[must_use]
 pub fn auto_near_plane(scale_278: f32) -> f32 {
     scale_278 / AUTO_NEAR_DIVISOR
@@ -26,49 +14,13 @@ pub fn band_coefficient(screen_scale: f32) -> f32 {
     (2.0 * screen_scale) / (2.0 * CLIP_HALF_WIDTH)
 }
 
-/// The legacy viewer's numerical tripwire: a vertex counts as `risky` when it
-/// sits within `rel * |z| + abs` of a boundary.
-///
-/// This is not engine behavior. It exists so a renderer that computes depth
-/// twice — once batched, once per item — can detect that the two associations
-/// disagreed. Both terms are unfused, as in `kernels.c`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Guard {
-    pub rel: f32,
-    pub abs: f32,
-}
-
-impl Guard {
-    /// [`LEGACY_GUARD_REL`] / [`LEGACY_GUARD_ABS`], the constants
-    /// `lycoris_native.near` is called with.
-    pub const LEGACY: Self = Self {
-        rel: LEGACY_GUARD_REL,
-        abs: LEGACY_GUARD_ABS,
-    };
-
-    fn is_valid(&self) -> bool {
-        self.rel.is_finite() && self.abs.is_finite() && self.rel >= 0. && self.abs >= 0.
-    }
-
-    /// `fabsf(value - edge) < rel*fabsf(scale) + abs`, in `kernels.c`'s order.
-    fn fires(&self, value: f32, edge: f32, scale: f32) -> bool {
-        (value - edge).abs() < self.rel * scale.abs() + self.abs
-    }
-}
-
-/// Which near-plane rule a run is scored under. Both reject whole triangles and
-/// never reorder survivors; they differ in what a vertex is tested against.
+/// The near-plane rule a run is scored under. It rejects whole triangles and
+/// never reorders survivors.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ClipPolicy {
-    /// `native/kernels.c::lycoris_near`, bit-for-bit. Near half-space only
-    /// (`z >= near_z`), plus the per-record `risky` tripwire. Legacy behavior
-    /// only — a regression reference, not an engine claim.
-    LegacyNearGuard { near_z: f32, guard: Guard },
-
     EngineFrustum {
         near_z: f32,
         screen_scales: Option<[f32; 2]>,
-        guard: Option<Guard>,
     },
 }
 
@@ -77,33 +29,20 @@ impl ClipPolicy {
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
-            Self::LegacyNearGuard { .. } => "LegacyNearGuard",
             Self::EngineFrustum { .. } => "EngineFrustum",
         }
     }
 
     #[must_use]
     pub fn near_z(&self) -> f32 {
-        match *self {
-            Self::LegacyNearGuard { near_z, .. } | Self::EngineFrustum { near_z, .. } => near_z,
-        }
-    }
-
-    fn guard(&self) -> Option<Guard> {
-        match *self {
-            Self::LegacyNearGuard { guard, .. } => Some(guard),
-            Self::EngineFrustum { guard, .. } => guard,
-        }
+        let Self::EngineFrustum { near_z, .. } = *self;
+        near_z
     }
 
     /// `[kx, ky]` when the side bands apply.
     fn bands(&self) -> Option<[f32; 2]> {
-        match *self {
-            Self::LegacyNearGuard { .. } => None,
-            Self::EngineFrustum { screen_scales, .. } => {
-                screen_scales.map(|s| s.map(band_coefficient))
-            }
-        }
+        let Self::EngineFrustum { screen_scales, .. } = *self;
+        screen_scales.map(|s| s.map(band_coefficient))
     }
 
     fn validate(&self) -> io::Result<()> {
@@ -111,8 +50,7 @@ impl ClipPolicy {
             Some(k) => k.into_iter().all(f32::is_finite),
             None => true,
         };
-        let guard_ok = self.guard().is_none_or(|g| g.is_valid());
-        if !self.near_z().is_finite() || !bands_ok || !guard_ok {
+        if !self.near_z().is_finite() || !bands_ok {
             return Err(invalid("nonfinite near-clip policy parameter"));
         }
         Ok(())
@@ -130,8 +68,8 @@ pub struct ClipRecord {
     pub vertex_count: usize,
     pub index_base: usize,
     pub index_count: usize,
-    /// `skip[i]`: leave this record alone. Its vertices are marked visible, its
-    /// indices are copied through unchanged and it is never `risky`.
+    /// `skip[i]`: leave this record alone. Its vertices are marked visible and
+    /// its indices are copied through unchanged.
     pub skip: bool,
     /// Rows 0, 1 and 2 of `view * model`. Row 2 is the depth row and is negated
     /// to give the engine's `z_view`. Rows 0 and 1 are read only by
@@ -158,10 +96,6 @@ impl Default for ClipRecord {
 pub struct RecordDiagnostic {
     pub kept_indices: usize,
     pub rejected_triangles: usize,
-    /// `risky[i]`: at least one of this record's vertices sat inside the guard
-    /// band. Always false for a skipped record, and always false when the
-    /// policy carries no guard.
-    pub risky: bool,
 }
 
 /// Reusable per-run buffers. Nothing here is allocated per triangle; the
@@ -341,10 +275,9 @@ pub fn clip_records(
 
     let near_z = policy.near_z();
     let bands = policy.bands();
-    let guard = policy.guard();
 
-    // Pass 1 — per-vertex visibility and the per-record risky flag, for every
-    // record, before any triangle is tested. Records may share vertices; the
+    // Pass 1 — per-vertex visibility, for every record, before any triangle is
+    // tested. Records may share vertices; the
     // reference resolves that the same way, by completing this pass first.
     for (record, diagnostic) in records.iter().zip(diagnostics.iter_mut()) {
         *diagnostic = RecordDiagnostic::default();
@@ -355,7 +288,6 @@ pub fn clip_records(
             }
             continue;
         }
-        let mut risky = false;
         for (position, visible) in positions[span.clone()]
             .iter()
             .zip(&mut scratch.visible[span])
@@ -366,17 +298,10 @@ pub fn clip_records(
                 for (row, k) in [(&record.rows[0], kx), (&record.rows[1], ky)] {
                     let offset = (ordered_row_dot(row, position) * k).abs();
                     ok &= offset <= z;
-                    if let Some(guard) = guard {
-                        risky |= guard.fires(offset, z, z);
-                    }
                 }
             }
             *visible = ok;
-            if let Some(guard) = guard {
-                risky |= guard.fires(z, near_z, z);
-            }
         }
-        diagnostic.risky = risky;
     }
 
     // Pass 2 — whole-triangle rejection, in input order, per record.

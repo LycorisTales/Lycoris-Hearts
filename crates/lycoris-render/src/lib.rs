@@ -1,5 +1,4 @@
 pub mod ambient;
-pub mod antialias_copy;
 pub mod blend;
 pub mod block_filter;
 pub mod bucket;

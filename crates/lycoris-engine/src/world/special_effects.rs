@@ -94,7 +94,7 @@ impl SpecialEffectCollection {
         }
         Ok(patches)
     }
-    pub(crate) fn fold_digest(&self, hasher: &mut lycoris_core::sha256::Sha256) {
+    pub(crate) fn fold_digest(&self, hasher: &mut lycoris_core::digest::Digest) {
         hasher.update(&[u8::from(self.equipment_owned)]);
         hasher.update(&[self.run_halt]);
         hasher.update(&self.hunter_count.to_le_bytes());

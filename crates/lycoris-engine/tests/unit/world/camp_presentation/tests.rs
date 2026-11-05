@@ -5,7 +5,7 @@ use crate::{
     personal::PersonalData,
     world::{PlaybackPolicy, World},
 };
-use lycoris_core::{GameBuild, sha256::Sha256};
+use lycoris_core::{GameBuild, digest::Digest};
 use std::{io, sync::Arc};
 
 fn put_i32(person: &mut PersonalData, offset: usize, value: i32) {
@@ -13,7 +13,7 @@ fn put_i32(person: &mut PersonalData, offset: usize, value: i32) {
 }
 
 fn projection_digest(camp: &CampPresentation) -> String {
-    let mut hasher = Sha256::new();
+    let mut hasher = Digest::new();
     camp.fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
     hasher.finish_hex()
 }

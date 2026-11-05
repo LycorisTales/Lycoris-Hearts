@@ -1,8 +1,8 @@
 use super::*;
 #[test]
-fn action_profile_migration_round_trip_and_section_reset() -> io::Result<()> {
+fn action_profile_round_trip_and_section_reset() -> io::Result<()> {
     let path = std::env::temp_dir().join(format!(
-        "lycoris-action-migration-{}.json",
+        "lycoris-action-profile-{}.json",
         std::process::id()
     ));
     let mut profile = ControllerProfile::built_in("custom-device".into(), true, false);
@@ -15,13 +15,13 @@ fn action_profile_migration_round_trip_and_section_reset() -> io::Result<()> {
     profile.axes[0].invert = true;
     profile.stick_deadzone = 0.31;
     profile.trigger_deadzone = 0.23;
-    let mut legacy_profile = serde_json::to_value(profile).map_err(io::Error::other)?;
-    legacy_profile.as_object_mut().unwrap().remove("actions");
-    let legacy = serde_json::json!({"selected_device":"custom-device","profiles":[legacy_profile]});
-    fs::write(
-        &path,
-        serde_json::to_vec(&legacy).map_err(io::Error::other)?,
-    )?;
+    profile.base_mapping = Ps2Mapping::from_legacy(&profile);
+    let saved = GameSettings {
+        selected_device: Some("custom-device".into()),
+        profiles: vec![profile],
+        ..GameSettings::default()
+    };
+    fs::write(&path, serde_json::to_vec(&saved).map_err(io::Error::other)?)?;
     let mut settings = GameSettings::read(&path)?;
     assert_eq!(settings.binding_version, 3);
     let profile = settings.selected_profile().unwrap();
@@ -877,54 +877,6 @@ fn group_and_mode_resets_preserve_the_other_mapping_layer() {
             .is_empty()
     );
     assert!(settings.controls_base().is_some());
-}
-#[test]
-fn legacy_custom_contexts_migrate_without_inventing_a_missing_base() {
-    let mut profile = ControllerProfile::unmapped("legacy".into());
-    profile.base_mapping = None;
-    profile.actions = Some(vec![ActionBinding {
-        action: "kick".into(),
-        bindings: vec![PhysicalBinding::Button(42)],
-    }]);
-    let old = serde_json::json!({"binding_version":2,"selected_device":"legacy","profiles":[profile],"keyboard_actions":game_actions::keyboard_defaults()});
-    let loaded = GameSettings::from_json_bytes(&serde_json::to_vec(&old).unwrap()).unwrap();
-    assert_eq!(loaded.controls_mode(), ControlsMode::Advanced);
-    assert!(loaded.controls_base().is_none());
-    assert_eq!(
-        loaded
-            .resolve_keyboard(InputContext::Overworld, &["KeyZ".into()])
-            .held,
-        Ps2Button::Cross.bit()
-    );
-    assert_eq!(
-        loaded
-            .resolve_keyboard(InputContext::Overworld, &["KeyJ".into()])
-            .sticks,
-        [0.0; 4]
-    );
-    let mut buttons = vec![false; 128];
-    buttons[42] = true;
-    assert_eq!(
-        loaded
-            .resolve_controller(InputContext::Overworld, &buttons, &[], &[])
-            .held,
-        Ps2Button::Cross.bit()
-    );
-    let mut draft = loaded.clone();
-    let mut editor = ControlsEditor::new();
-    let _rows = editor.advanced_rows(&draft, ActionGroup::Overworld, None);
-    assert_eq!(draft, loaded);
-    assert!(!editor.set_mode(&mut draft, ControlsMode::Simple));
-    assert_eq!(draft, loaded);
-    editor.choose_base_preset(&mut draft, None);
-    assert!(editor.set_mode(&mut draft, ControlsMode::Simple));
-    editor.set_mode(&mut draft, ControlsMode::Advanced);
-    assert_eq!(
-        draft
-            .resolve_controller(InputContext::Overworld, &buttons, &[], &[])
-            .held,
-        Ps2Button::Cross.bit()
-    );
 }
 #[test]
 fn current_mapping_layers_round_trip_and_keyboard_customization_is_profile_specific() {

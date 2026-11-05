@@ -19,7 +19,7 @@ pub use registers::{
     AiRegister, AiRegisterRef, AiSearchState, AiShelter, AiUtBank, ComThinkShared,
 };
 
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use lycoris_formats::bcb::BcbFile;
 use registers::truncate_i32;
 use std::{fmt, io, sync::Arc};
@@ -230,7 +230,7 @@ pub struct ComThinkEngine {
 
 impl ComThinkEngine {
     pub fn new(source: Arc<BcbFile>, actor: u32) -> Self {
-        let mut hash = Sha256::new();
+        let mut hash = Digest::new();
         hash.update(source.bytes());
         Self {
             source,

@@ -15,3 +15,8 @@ pub mod launch;
 #[cfg(target_vendor = "apple")]
 #[allow(unsafe_code)]
 pub mod metal;
+#[allow(unsafe_code)]
+pub mod thread_qos;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod touch_bar;

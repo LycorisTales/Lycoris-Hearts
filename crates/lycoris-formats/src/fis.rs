@@ -157,6 +157,50 @@ impl Image<'_> {
         max_pixels: usize,
         max_vram_bytes: usize,
     ) -> io::Result<RgbaImage> {
+        // The palette is checked first, as before the index read.
+        let palettes = self.palettes_from_upload(package, 16)?;
+        if palettes.get(variant).is_none() {
+            return Err(invalid(format!(
+                "FIS {:#x}: missing palette variant {variant}",
+                self.offset
+            )));
+        }
+        let indices = self.indices(package, max_pixels, max_vram_bytes)?;
+        self.rgba_from_indices(package, variant, &indices)
+    }
+
+    /// [`Self::indexed_rgba_with_storage`] over indices [`Self::indices`]
+    /// already read, so a palette change costs only the lookup.
+    pub fn indexed_rgba_from_indices(
+        &self,
+        package: &[u8],
+        storage: &[u8],
+        variant: usize,
+        indices: &[u8],
+    ) -> io::Result<RgbaImage> {
+        if storage.len() != self.palette_storage.len() {
+            return Err(invalid(
+                "substituted CLUT storage changes the stored length",
+            ));
+        }
+        let [w, h] = self.dimensions()?;
+        if indices.len() != w as usize * h as usize {
+            return Err(invalid("index plane does not cover the image"));
+        }
+        let replaced = Image {
+            palette_storage: storage,
+            pixels: self.pixels,
+            ..*self
+        };
+        replaced.rgba_from_indices(package, variant, indices)
+    }
+
+    fn rgba_from_indices(
+        &self,
+        package: &[u8],
+        variant: usize,
+        indices: &[u8],
+    ) -> io::Result<RgbaImage> {
         let palettes = self.palettes_from_upload(package, 16)?;
         let palette = palettes.get(variant).ok_or_else(|| {
             invalid(format!(
@@ -164,12 +208,11 @@ impl Image<'_> {
                 self.offset
             ))
         })?;
-        let indices = self.indices(package, max_pixels, max_vram_bytes)?;
         let mut pixels = Vec::new();
         pixels
             .try_reserve_exact(indices.len())
             .map_err(io::Error::other)?;
-        for index in indices {
+        for &index in indices {
             pixels.push(
                 *palette
                     .get(usize::from(index))

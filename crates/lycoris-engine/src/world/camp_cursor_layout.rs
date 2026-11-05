@@ -549,7 +549,7 @@ impl CampCursorLayout {
 }
 
 pub(super) fn cursor_layout_source_digest(archive: &PafArchive, domain: &[u8]) -> [u8; 32] {
-    let mut hash = lycoris_core::sha256::Sha256::new();
+    let mut hash = lycoris_core::digest::Digest::new();
     hash.update(domain);
     hash.update(&archive.id.to_le_bytes());
     hash.update(&archive.span.start.to_le_bytes());

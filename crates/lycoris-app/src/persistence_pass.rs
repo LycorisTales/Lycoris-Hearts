@@ -8,6 +8,24 @@ use std::{sync::mpsc, time::Duration};
 
 const HISTORY_BYTES: usize = HISTORY_WIDTH as usize * HISTORY_HEIGHT as usize * 4;
 
+/// Where one history stood before a Draw, so that Draw's advance can be
+/// undone. The two history images alternate, so the image before one advance
+/// is still intact; two advances, or an import, overwrite it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PersistenceCheckpoint {
+    owner: u64,
+    imports: u64,
+    advances: u64,
+    active: usize,
+    initialized: bool,
+    restarts: u32,
+}
+
+fn next_owner() -> u64 {
+    static OWNERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    OWNERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) struct PersistencePass {
     target: [u32; 2],
     samples: u32,
@@ -24,6 +42,11 @@ pub(crate) struct PersistencePass {
     /// The CPersistence restart count `initialized` belongs to. A later
     /// InitializePersist (USA 2B5A40) clears +97 (2B5ADC) again.
     restarts: u32,
+    /// This history's identity, its imports and its advances, for
+    /// [`PersistenceCheckpoint`].
+    owner: u64,
+    imports: u64,
+    advances: u64,
 }
 
 impl PersistencePass {
@@ -208,7 +231,38 @@ impl PersistencePass {
             active: 0,
             initialized: false,
             restarts: 0,
+            owner: next_owner(),
+            imports: 0,
+            advances: 0,
         })
+    }
+
+    pub(crate) fn checkpoint(&self) -> PersistenceCheckpoint {
+        PersistenceCheckpoint {
+            owner: self.owner,
+            imports: self.imports,
+            advances: self.advances,
+            active: self.active,
+            initialized: self.initialized,
+            restarts: self.restarts,
+        }
+    }
+
+    /// Undo the Draws since `checkpoint`: only when it is this history's, no
+    /// import replaced it, and at most one Draw advanced it since. Returns
+    /// whether it did.
+    pub(crate) fn rewind(&mut self, checkpoint: PersistenceCheckpoint) -> bool {
+        if checkpoint.owner != self.owner
+            || checkpoint.imports != self.imports
+            || self.advances > checkpoint.advances + 1
+        {
+            return false;
+        }
+        self.active = checkpoint.active;
+        self.initialized = checkpoint.initialized;
+        self.restarts = checkpoint.restarts;
+        self.advances = checkpoint.advances;
+        true
     }
 
     pub fn initialized(&self) -> bool {
@@ -233,6 +287,9 @@ impl PersistencePass {
             replacement.active = self.active;
             replacement.initialized = self.initialized;
             replacement.restarts = self.restarts;
+            replacement.owner = self.owner;
+            replacement.imports = self.imports;
+            replacement.advances = self.advances;
             *self = replacement;
         }
         Ok(())
@@ -410,6 +467,7 @@ impl PersistencePass {
         if advance {
             self.initialized = true;
             self.restarts = state.restarts;
+            self.advances += 1;
         }
         Ok(())
     }
@@ -421,6 +479,7 @@ impl PersistencePass {
         restarts: u32,
     ) -> Result<(), String> {
         self.restarts = restarts;
+        self.imports += 1;
         let Some(pixels) = pixels else {
             self.initialized = false;
             return Ok(());

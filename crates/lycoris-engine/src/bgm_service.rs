@@ -2221,7 +2221,7 @@ fn batch_retained_bytes(batch: &BgmCommittedBatch) -> usize {
 }
 
 fn descriptor_digest(descriptor: &crate::bgm_source::BgmSourceDescriptor) -> [u8; 32] {
-    let mut hash = lycoris_core::sha256::Sha256::new();
+    let mut hash = lycoris_core::digest::Digest::new();
     descriptor.fold_digest(&mut |word| hash.update(&word.to_le_bytes()));
     hash.finish()
 }
@@ -2229,11 +2229,6 @@ fn descriptor_digest(descriptor: &crate::bgm_source::BgmSourceDescriptor) -> [u8
 fn fold64(value: u64, word: &mut dyn FnMut(u32)) {
     word(value as u32);
     word((value >> 32) as u32);
-}
-fn fold_hash(hash: [u8; 32], word: &mut dyn FnMut(u32)) {
-    for bytes in hash.as_chunks::<4>().0 {
-        word(u32::from_le_bytes(*bytes));
-    }
 }
 fn fold_text(text: &str, word: &mut dyn FnMut(u32)) {
     word(text.len() as u32);
@@ -2374,7 +2369,7 @@ mod tests {
     }
 
     fn cut_digest(cut: &BgmFrozenCut) -> [u8; 32] {
-        let mut hash = lycoris_core::sha256::Sha256::new();
+        let mut hash = lycoris_core::digest::Digest::new();
         cut.fold_digest(&mut |word| hash.update(&word.to_le_bytes()));
         hash.finish()
     }
@@ -2682,8 +2677,6 @@ mod tests {
             fn new(mutate_during_advance: bool) -> Self {
                 Self {
                     profile: NativeSoundProfile {
-                        libsd_sha256: [0; 32],
-                        driver_sha256: [[0; 32]; 3],
                         rooms: [RoomParameters {
                             mode: 0,
                             depth: 0,
@@ -2691,7 +2684,6 @@ mod tests {
                             feedback: 0,
                             distance_curve: [1, 126, 100, 2500],
                         }; 8],
-                        room_table_sha256: [0; 32],
                     },
                     frame: 0,
                     folds: Arc::new(AtomicUsize::new(0)),
@@ -2747,11 +2739,9 @@ mod tests {
                     ee_tick: credit.ee_tick,
                     iop_frame: credit.iop_frame,
                     service_serial: credit.serial,
-                    sha256: lycoris_formats::sac::work::pcm_hash(&pcm),
                     pcm,
                     alternate_pcm: None,
                     speech_pcm: None,
-                    alternate_sha256: None,
                     sounding_se: 0,
                     sounding_voice: 0,
                     writes: Arc::from([]),

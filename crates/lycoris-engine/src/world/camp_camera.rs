@@ -43,7 +43,7 @@ impl CampCameraSnapshot {
     /// digest hashes its `Debug` form: float text round-trips exactly and keeps
     /// signed zero, but every NaN payload prints the same.
     pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
-        let mut hasher = lycoris_core::sha256::Sha256::new();
+        let mut hasher = lycoris_core::digest::Digest::new();
         hasher.update(format!("{:?}", self.saved).as_bytes());
         for chunk in hasher.finish().chunks_exact(4) {
             fold(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));

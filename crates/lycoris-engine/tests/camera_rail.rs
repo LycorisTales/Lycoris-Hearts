@@ -227,11 +227,7 @@ fn world_rail_switch_blends_and_checkpoint_restore_replays_the_same_phase() -> i
         return Err(io::Error::other("Jack disappeared"));
     };
     actor.placement.position = Vector3::new(0.0, 0.0, 0.0);
-    world
-        .camera_system
-        .system
-        .move_camera_rail(true, 0.0)
-        .unwrap();
+    world.camera_system.system.move_camera_rail(0.0).unwrap();
 
     world.run_camera(&mut assets, 1.0)?;
     assert_eq!(world.camera_system.rail_current, Some(0));
@@ -334,11 +330,7 @@ fn world_rail_landscape_priority_forces_a_persistent_timed_switch() -> io::Resul
         .get_mut(jack)
         .ok_or_else(|| io::Error::other("Jack disappeared"))?;
     actor.placement.position = Vector3::new(100.0, 0.0, 0.0);
-    world
-        .camera_system
-        .system
-        .move_camera_rail(true, 0.0)
-        .unwrap();
+    world.camera_system.system.move_camera_rail(0.0).unwrap();
 
     world.run_camera(&mut assets, 1.0)?;
     assert_eq!(world.camera_system.rail_current, Some(1));

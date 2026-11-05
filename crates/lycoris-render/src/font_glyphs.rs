@@ -73,14 +73,23 @@ impl BankPalette {
         fill_high: [FILL_GREY, FILL_GREY, FILL_GREY, OPAQUE_ALPHA],
     };
 
-    #[must_use]
-    pub fn from_clut(clut: &lycoris_formats::font::Clut, bank: usize) -> Self {
-        let entry = |index: usize, fallback: [u8; 4]| clut.entry(bank, index).unwrap_or(fallback);
-        Self {
-            outline: entry(Self::OUTLINE_INDEX, Self::DIALOGUE.outline),
-            fill_low: entry(Self::FILL_LOW_INDEX, Self::DIALOGUE.fill_low),
-            fill_high: entry(Self::FILL_HIGH_INDEX, Self::DIALOGUE.fill_high),
-        }
+    /// The requested bank's own three entries. A bank outside the table is
+    /// refused, exactly as [`TilePage::image`] refuses it for a shipped tile.
+    pub fn from_clut(clut: &lycoris_formats::font::Clut, bank: usize) -> io::Result<Self> {
+        let palette = clut
+            .bank(bank)
+            .ok_or_else(|| invalid(format!("CLUT bank {bank} is outside the 64-word table")))?;
+        let entry = |index: usize| {
+            palette
+                .get(index)
+                .copied()
+                .ok_or_else(|| invalid(format!("CLUT bank {bank} has no entry {index}")))
+        };
+        Ok(Self {
+            outline: entry(Self::OUTLINE_INDEX)?,
+            fill_low: entry(Self::FILL_LOW_INDEX)?,
+            fill_high: entry(Self::FILL_HIGH_INDEX)?,
+        })
     }
 }
 
@@ -386,19 +395,6 @@ pub const TEKTON_CUTS: [CutFit; 17] = [
     },
 ];
 
-/// Unreachable: [`TEKTON_CUTS`] carries every [`TektonCut`] in order, which
-/// `the_cut_table_is_complete_and_in_order` asserts. It exists so
-/// [`TektonCut::fit`] never indexes and never panics.
-const FALLBACK_FIT: CutFit = CutFit {
-    cut: TektonCut::Bold,
-    stem: "tektonpro-bold",
-    setting: "bold",
-    label: "Bold",
-    x_scale: 1.0,
-    grow: 0.0,
-    iou: 0.0,
-};
-
 /// The cut the fit picked: the highest fill IoU against `0026`.
 pub const DEFAULT_CUT: TektonCut = TektonCut::Bold;
 
@@ -427,10 +423,7 @@ impl TektonCut {
     /// asserted by `the_cut_table_is_complete_and_in_order`.
     #[must_use]
     pub fn fit(self) -> &'static CutFit {
-        match TEKTON_CUTS.get(self as usize) {
-            Some(row) => row,
-            None => &FALLBACK_FIT,
-        }
+        &TEKTON_CUTS[self as usize]
     }
 
     #[must_use]
@@ -1233,10 +1226,6 @@ pub struct GlyphFont {
     /// Cell units the outline is grown by to become the fill
     /// ([`CutFit::grow`]).
     grow: f32,
-    /// Whether [`SHIPPED_FILL`]'s per-glyph fit is used. On by default; off is
-    /// the one-rule-for-all-95 fallback, kept so the two can be compared in one
-    /// process without a revert build.
-    per_glyph: bool,
 
     cache: HashMap<(char, u32, u32, BankPalette, CellFormat), Option<Cell>>,
     atlases: Option<AtlasCache>,
@@ -1279,7 +1268,7 @@ impl GlyphFont {
 
     /// Calibrate an already-read font file.
     pub fn from_bytes(bytes: Vec<u8>, path: &Path, cut: Option<TektonCut>) -> io::Result<Self> {
-        let mut source_digest = lycoris_core::sha256::Sha256::new();
+        let mut source_digest = lycoris_core::digest::Digest::new();
         source_digest.update(&bytes);
         let source_identity = source_digest.finish();
         let font = FontVec::try_from_vec(bytes).map_err(|error| {
@@ -1313,7 +1302,6 @@ impl GlyphFont {
             cap_scale: probe / cap,
             x_scale,
             grow,
-            per_glyph: true,
             cache: HashMap::new(),
             atlases: Some(AtlasCache::default()),
             clamped: 0,
@@ -1321,34 +1309,16 @@ impl GlyphFont {
         })
     }
 
-    /// Draw with the one-rule-for-all-95 placement instead of [`SHIPPED_FILL`]'s
-    /// per-glyph fit.
-    ///
-    /// This exists so the two arms can be measured against each other **in one
-    /// process, from one binary**, which is what the wave's own rule asks for
-    /// in place of a revert build. It is not a setting and nothing in the
-    /// viewer reaches it.
-    #[must_use]
-    pub fn without_per_glyph_fit(mut self) -> Self {
-        self.per_glyph = false;
-        self.cache.clear();
-        if let Some(atlases) = &mut self.atlases {
-            atlases.clear();
-        }
-        self
-    }
-
     /// Pixel identity for shared atlas publication. A file path is not an
     /// identity: different bytes or fit rules must invalidate retained texels.
     #[must_use]
     pub fn pixel_identity(&self) -> [u8; 32] {
-        let mut digest = lycoris_core::sha256::Sha256::new();
+        let mut digest = lycoris_core::digest::Digest::new();
         digest.update(b"lycoris-outline-font-pixels-v1\0");
         digest.update(&self.source_identity);
         digest.update(&self.cap_scale.to_bits().to_le_bytes());
         digest.update(&self.x_scale.to_bits().to_le_bytes());
         digest.update(&self.grow.to_bits().to_le_bytes());
-        digest.update(&[u8::from(self.per_glyph)]);
         digest.update(&self.cut.map_or(0, |cut| cut as u32 + 1).to_le_bytes());
         digest.finish()
     }
@@ -1360,12 +1330,6 @@ impl GlyphFont {
     pub fn without_atlas_cache(mut self) -> Self {
         self.atlases = None;
         self
-    }
-
-    /// Whether [`SHIPPED_FILL`]'s per-glyph fit is in use.
-    #[must_use]
-    pub const fn per_glyph_fit(&self) -> bool {
-        self.per_glyph
     }
 
     #[must_use]
@@ -1383,16 +1347,12 @@ impl GlyphFont {
     pub fn summary(&self) -> String {
         format!(
             "{}: fill cap height {FILL_CAP_HEIGHT:.2} cell units, horizontal scale {:.4}, \
-             outline grown {:+.2} cell units, ring {OUTLINE_RING:.3} cell units, {}, {} cell(s) \
-             cached, {} glyph(s) squeezed to fit the cell (worst {:.3})",
+             outline grown {:+.2} cell units, ring {OUTLINE_RING:.3} cell units, each glyph \
+             scaled and placed on the shipped art's own fill box, {} cell(s) cached, {} \
+             glyph(s) squeezed to fit the cell (worst {:.3})",
             self.path.display(),
             self.x_scale,
             self.grow,
-            if self.per_glyph {
-                "each glyph scaled and placed on the shipped art's own fill box"
-            } else {
-                "one placement rule for all 95 glyphs"
-            },
             self.cache.len(),
             self.clamped,
             self.worst_clamp
@@ -1584,10 +1544,10 @@ impl GlyphFont {
     /// The default is the **per-glyph fit**: [`SHIPPED_FILL`] carries the
     /// shipped art's own fill box for this glyph, and the scales and offsets
     /// that put the cut's contour on it are solved here, from that box and the
-    /// cut's own contour. When the table does not name the glyph, or
-    /// [`GlyphFont::without_per_glyph_fit`] turned it off, the fallback is the
-    /// one-rule-for-all-95 placement: the global horizontal scale, one baseline
-    /// and [`PEN_ORIGIN`] plus the cut's own bearing.
+    /// cut's own contour. When the table does not name the glyph, or its box
+    /// is degenerate, the fallback is the one-rule placement: the global
+    /// horizontal scale, one baseline and [`PEN_ORIGIN`] plus the cut's own
+    /// bearing.
     fn placement(&self, ch: char, contour: [f32; 4]) -> Placement {
         let fallback = || Placement {
             horizontal: self.x_scale,
@@ -1596,9 +1556,6 @@ impl GlyphFont {
             ink_left: PEN_ORIGIN + self.grow + contour[0].max(0.0),
             ink_bottom: FILL_BOTTOM - self.grow - BASELINE_RISE + contour[3],
         };
-        if !self.per_glyph {
-            return fallback();
-        }
         let Some(row) = shipped_fill_for(ch) else {
             return fallback();
         };
@@ -2054,7 +2011,7 @@ fn assemble_font_page_atlas(
     let mut glyphs = glyphs;
     // The raster reproduces the *requested* bank's palette, exactly as the
     // shipped-tile arm below samples the requested bank's entries.
-    let palette = BankPalette::from_clut(clut, bank);
+    let palette = BankPalette::from_clut(clut, bank)?;
 
     for cell in 0..count {
         let index = first + cell;

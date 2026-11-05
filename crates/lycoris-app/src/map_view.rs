@@ -450,6 +450,8 @@ pub struct PreparedMap {
     pub animation: Option<Vec<u8>>,
 
     pub pose: Option<lycoris_render::map_pose::MapPose>,
+    /// The nodes that turn to the camera every Run.
+    pub billboards: lycoris_render::map_pose::MapBillboards,
     /// `map_scene::prepare`'s own counts, unchanged.
     pub report: map_scene::MapSceneReport,
     /// Why the scene pass cannot submit this chain, when it cannot. `None`
@@ -1119,6 +1121,14 @@ pub fn prepare(
         }
     };
 
+    let billboards = match lycoris_render::map_pose::MapBillboards::read(&bytes, NODE_LIMIT) {
+        Ok(billboards) => billboards,
+        Err(error) => {
+            unsupported.push(format!("map billboards: {error}"));
+            lycoris_render::map_pose::MapBillboards::default()
+        }
+    };
+
     let terrain_data = archive.decode_attachment(map_scene::TERRAIN_SLOT, limit)?;
     let scripts = archive.decode_attachment(map_scene::SCRIPT_SLOT, limit)?;
     let blocked = submission_blocker(&bytes)?;
@@ -1145,6 +1155,7 @@ pub fn prepare(
         scripts,
         animation,
         pose,
+        billboards,
         report: scene.report,
         blocked,
         unsupported,

@@ -212,16 +212,9 @@ fn the_screen_scales_feed_the_engine_frustum_side_bands() -> io::Result<()> {
     let ClipPolicy::EngineFrustum {
         near_z,
         screen_scales,
-        guard,
-    } = policy
-    else {
-        return Err(other(
-            "the game camera must produce an EngineFrustum policy",
-        ));
-    };
+    } = policy;
     assert_eq!(near_z, camera.near());
     assert_eq!(screen_scales, Some(camera.screen_scales()));
-    assert_eq!(guard, None, "the legacy guard band is not engine behavior");
 
     // Work in view space directly: rows of the identity model are the view rows
     // for a point already expressed in view coordinates.
@@ -280,7 +273,6 @@ fn the_screen_scales_feed_the_engine_frustum_side_bands() -> io::Result<()> {
     let near_only = ClipPolicy::EngineFrustum {
         near_z,
         screen_scales: None,
-        guard: None,
     };
     assert!(vertex_survives(
         &near_only,

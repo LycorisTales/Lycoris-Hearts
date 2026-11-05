@@ -71,11 +71,6 @@ impl AtlasCache {
         }
     }
 
-    pub(super) fn clear(&mut self) {
-        self.entries.clear();
-        self.retained_bytes = 0;
-    }
-
     pub(super) fn get(
         &mut self,
         tiles: &TilePage,

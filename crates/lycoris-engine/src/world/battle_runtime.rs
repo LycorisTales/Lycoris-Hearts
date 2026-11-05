@@ -475,7 +475,7 @@ impl World {
                     .get(key)
                     .is_some_and(|old| Arc::ptr_eq(old, source))
                 {
-                    let mut hash = lycoris_core::sha256::Sha256::new();
+                    let mut hash = lycoris_core::digest::Digest::new();
                     hash.update(source.bytes());
                     self.battle.algorithm_digests.insert(*key, hash.finish());
                 }

@@ -1,4 +1,4 @@
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use lycoris_formats::kods::Kods;
 use std::{io, sync::Arc};
 
@@ -195,7 +195,7 @@ impl PackingFiles {
                 "packing read length differs from source length",
             ));
         }
-        let mut hasher = Sha256::new();
+        let mut hasher = Digest::new();
         hasher.update(&bytes);
         let digest = hasher.finish();
         *slot = Row::Ready {

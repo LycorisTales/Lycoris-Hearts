@@ -2,10 +2,10 @@ use super::*;
 
 #[test]
 fn native_reset_retains_cpp_history_once_across_the_title_runtime() -> Result<(), String> {
-    let media = crate::native_visual::PersistenceMediaState::new(Some(vec![59; 128 * 256 * 4]))?;
+    let media = crate::picture_media::PersistenceMediaState::new(Some(vec![59; 128 * 256 * 4]))?;
     let mut presenter = Presenter {
         epoch: 7,
-        persistence_draw: Some(crate::native_visual::PreparedStamp {
+        persistence_draw: Some(crate::picture_media::PreparedStamp {
             tick: 900,
             identity: [17; 32],
         }),
@@ -38,18 +38,17 @@ fn native_reset_retains_cpp_history_once_across_the_title_runtime() -> Result<()
 
 #[test]
 fn ordinary_persistence_history_survives_preferences_but_not_a_new_epoch() -> Result<(), String> {
-    let prepared = crate::native_visual::PreparedStamp {
+    let prepared = crate::picture_media::PreparedStamp {
         tick: 72,
         identity: [9; 32],
     };
-    let media = crate::native_visual::PersistenceMediaState::new(Some(vec![35; 128 * 256 * 4]))?;
+    let media = crate::picture_media::PersistenceMediaState::new(Some(vec![35; 128 * 256 * 4]))?;
     let mut presenter = Presenter {
         epoch: 6,
         persistence_draw: Some(prepared),
         staged_persistence_media: Some(media.clone()),
         ..Default::default()
     };
-    assert!(presenter.native_video.is_none());
     presenter.set_texture_filter(crate::materials::TextureFilter::Nearest);
     presenter.enter_epoch(6, None);
     assert_eq!(presenter.persistence_draw, Some(prepared));
@@ -60,7 +59,7 @@ fn ordinary_persistence_history_survives_preferences_but_not_a_new_epoch() -> Re
 
     // A saved cut is staged before the restored runtime chooses its new host
     // epoch. Its portable owner must survive this cold attachment boundary.
-    let portable = crate::native_visual::PersistenceDrawMediaState {
+    let portable = crate::picture_media::PersistenceDrawMediaState {
         cut_tick: 72,
         prepared,
         pixels: media,
@@ -75,30 +74,6 @@ fn ordinary_persistence_history_survives_preferences_but_not_a_new_epoch() -> Re
     );
     assert_eq!(presenter.staged_persistence_draw.as_ref(), Some(&portable));
     Ok(())
-}
-
-fn native_wait_packet(
-    sets: &crate::playback::FrameBufferSets,
-    epoch: u64,
-    tick: u64,
-) -> Result<FramePacket, String> {
-    let mut packet = sets
-        .acquire()
-        .ok_or("native wait fixture has no free set")?;
-    packet.epoch = epoch;
-    packet.tick = lycoris_core::Tick(tick);
-    packet.prepared_identity = [tick.saturating_add(1) as u8; 32];
-    packet
-        .global_visual
-        .install_virtual_gs(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)
-        .map_err(|error| error.to_string())?;
-    for _ in 0..tick {
-        packet
-            .global_visual
-            .begin_main_loop(&mut 0)
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(packet)
 }
 
 #[test]
@@ -137,95 +112,6 @@ fn ordered_field_overlay_wait_keeps_the_predecessor_ready_until_text_arrives() -
         sets.release(packet);
     }
     assert_eq!(slot.dropped(), 0);
-    assert_eq!(sets.free_sets(), 3);
-    assert!(presenter.native_video.is_none());
-    Ok(())
-}
-
-#[test]
-fn native_overlay_wait_retains_predecessor_order_and_three_set_backpressure() -> Result<(), String>
-{
-    use crate::playback::{FrameBufferSets, RetainedPicture};
-    use std::sync::Arc;
-    let sets = Arc::new(FrameBufferSets::new(3));
-    let slot = PacketSlot::new(Arc::clone(&sets));
-    let previous = native_wait_packet(&sets, 2, 28)?;
-    let mut video = crate::native_visual::NativeVideo::new(
-        &previous.global_visual,
-        crate::native_visual::PreparedStamp {
-            tick: 28,
-            identity: previous.prepared_identity,
-        },
-    )?;
-    let receipt = video.draw_submitted(video.prepared)?;
-    video.finish(receipt)?;
-    video.startup_copy()?;
-    let mut presenter = Presenter {
-        epoch: 2,
-        native_video: Some(video),
-        native_prepared: Some(RetainedPicture::new(previous, Arc::clone(&sets))),
-        ..Default::default()
-    };
-    assert!(
-        slot.publish(native_wait_packet(&sets, 2, 29)?, Instant::now())
-            .is_none()
-    );
-    assert!(
-        slot.publish(native_wait_packet(&sets, 2, 30)?, Instant::now())
-            .is_none()
-    );
-    let predecessor = presenter
-        .take_for_presentation(&slot)
-        .ok_or("missing predecessor")?;
-    assert_eq!(predecessor.tick.0, 29);
-    presenter.wait_for_overlay(&slot, predecessor);
-    assert_eq!(
-        presenter.ready_tick(&slot),
-        Some((2, lycoris_core::Tick(29)))
-    );
-    assert_eq!(slot.newest_due_tick(), Some((2, lycoris_core::Tick(30))));
-    assert_eq!(sets.free_sets(), 0);
-    assert!(
-        sets.acquire().is_none(),
-        "pending overlay allocated a fourth set"
-    );
-    assert_eq!(
-        presenter
-            .native_video
-            .as_ref()
-            .ok_or("missing video")?
-            .cpu
-            .main_loop_serial,
-        28
-    );
-    // The source read can remain pending for multiple UI polls. No successor
-    // is collected and no CPU/video boundary is committed by those retries.
-    for _ in 0..3 {
-        let predecessor = presenter
-            .take_for_presentation(&slot)
-            .ok_or("wait owner disappeared")?;
-        assert_eq!(predecessor.tick.0, 29);
-        presenter.wait_for_overlay(&slot, predecessor);
-    }
-    for tick in [29, 30] {
-        let packet = presenter
-            .take_for_presentation(&slot)
-            .ok_or("native successor disappeared")?;
-        assert_eq!(packet.tick.0, tick);
-        let video = presenter.native_video.as_mut().ok_or("missing video")?;
-        video.main_loop(&packet.global_visual)?;
-        let receipt = video.draw_submitted(video.prepared)?;
-        video.finish(receipt)?;
-        video.prepared_and_half(crate::native_visual::PreparedStamp {
-            tick,
-            identity: packet.prepared_identity,
-        })?;
-        presenter.native_prepared = Some(RetainedPicture::new(packet, Arc::clone(&sets)));
-    }
-    assert!(slot.take().is_none());
-    assert_eq!(slot.dropped(), 0);
-    assert_eq!(sets.free_sets(), 2);
-    presenter.retire(None);
     assert_eq!(sets.free_sets(), 3);
     Ok(())
 }
@@ -647,11 +533,11 @@ fn a_new_runtime_hides_and_retires_the_old_picture_and_starts_fresh_reports() {
 #[test]
 fn host_aa_prepared_stamp_rejects_regressions_changed_duplicates_and_missing_identity()
 -> Result<(), String> {
-    let first = crate::native_visual::PreparedStamp {
+    let first = crate::picture_media::PreparedStamp {
         tick: 41,
         identity: [7; 32],
     };
-    let next = crate::native_visual::PreparedStamp {
+    let next = crate::picture_media::PreparedStamp {
         tick: 42,
         identity: [8; 32],
     };
@@ -664,7 +550,7 @@ fn host_aa_prepared_stamp_rejects_regressions_changed_duplicates_and_missing_ide
     assert!(
         host_aa_advance(
             Some(first),
-            crate::native_visual::PreparedStamp {
+            crate::picture_media::PreparedStamp {
                 identity: [9; 32],
                 ..first
             }
@@ -674,7 +560,7 @@ fn host_aa_prepared_stamp_rejects_regressions_changed_duplicates_and_missing_ide
     assert!(
         host_aa_advance(
             None,
-            crate::native_visual::PreparedStamp {
+            crate::picture_media::PreparedStamp {
                 identity: [0; 32],
                 ..first
             }

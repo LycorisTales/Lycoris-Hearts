@@ -1203,7 +1203,7 @@ pub(crate) fn decode(
             "CreateTree 0x00250AA0 map particle emitter budget exceeds 256",
         ));
     }
-    let content_digest = lycoris_core::sha256::Sha256::digest_hex(&package);
+    let content_digest = lycoris_core::digest::Digest::digest_hex(&package);
     let camera_hierarchy = emitters
         .iter()
         .any(|entry| entry.camera_frame_flags & 0x380 != 0)

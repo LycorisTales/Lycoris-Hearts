@@ -213,19 +213,6 @@ pub enum LookRef {
     Zero,
 }
 
-/// A source that answers positions only — what a session with a scene graph but
-/// no archive-side camera records has, and what every pre-lens caller was.
-pub struct PositionsOnly<F>(pub F);
-
-impl<F: FnMut(SceneCameraName) -> Option<[f32; 3]>> CameraSceneSource for PositionsOnly<F> {
-    fn object(&mut self, name: SceneCameraName) -> Option<[f32; 3]> {
-        (self.0)(name)
-    }
-    fn lens(&mut self, _: SceneCameraName) -> Option<AuthoredLens> {
-        None
-    }
-}
-
 pub struct CameraScene<'a> {
     pub source: &'a mut dyn CameraSceneSource,
     pub screen: [i16; 2],
@@ -937,12 +924,7 @@ impl SessionCamera {
     /// through `scene`, which answers the world position of a named camera or
     /// target object and the authored lens of a named camera, or `None` when
     /// the provider does not own it.
-    pub fn apply(
-        &mut self,
-        request: CameraRequest,
-        scene: &mut CameraScene<'_>,
-        rail_available: bool,
-    ) -> CameraOutcome {
+    pub fn apply(&mut self, request: CameraRequest, scene: &mut CameraScene<'_>) -> CameraOutcome {
         match request {
             CameraRequest::SelectCamera { selector, cut } => {
                 let name = SceneCameraName {
@@ -1142,34 +1124,24 @@ impl SessionCamera {
                 CameraOutcome::Applied
             }
             CameraRequest::MoveRail { restart, duration } => {
-                if self
-                    .system
-                    .move_camera_rail(rail_available, duration)
-                    .is_err()
-                {
+                if self.system.move_camera_rail(duration).is_err() {
                     return CameraOutcome::Unowned(
                         "native rail start has an unqualified nonfinite duration",
                     );
                 }
-                if rail_available {
-                    self.rail_current = None;
-                    self.rail_solve = None;
-                    self.rail_forced = None;
-                    self.rail_landscape_duration_pending = true;
-                    self.rail_transition = None;
-                    // Command_51 mode 3 passes argument bit 4 (2D7638..2D7644).
-                    self.rail_target = restart;
-                }
+                self.rail_current = None;
+                self.rail_solve = None;
+                self.rail_forced = None;
+                self.rail_landscape_duration_pending = true;
+                self.rail_transition = None;
+                // Command_51 mode 3 passes argument bit 4 (2D7638..2D7644).
+                self.rail_target = restart;
                 if restart {
                     self.rail_frame = 0.0;
                 }
                 self.rail_duration = duration;
                 self.rail_switch_duration = -1.0;
-                if rail_available {
-                    CameraOutcome::Applied
-                } else {
-                    CameraOutcome::Reported(CameraDiagnostic::RailPoseUnavailable)
-                }
+                CameraOutcome::Applied
             }
             CameraRequest::CharacterPositionMode => {
                 self.system.set_character_position_mode();

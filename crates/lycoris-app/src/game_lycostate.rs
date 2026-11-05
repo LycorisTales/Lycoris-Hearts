@@ -448,7 +448,7 @@ impl Game {
         }
         let media: MediaEnvelope =
             serde_json::from_value(host.media.clone()).map_err(|e| e.to_string())?;
-        let visual_mode = media.visual_restore_mode(transcript.target_tick)?;
+        media.validate_host_aa(transcript.target_tick)?;
         let boot = match host.boot.as_str() {
             "Init" => BootState::Init,
             "ReturnTitle" => BootState::ReturnTitle,
@@ -499,7 +499,6 @@ impl Game {
         }
         // Validate the media leaves before retiring the current session.
         let mut presenter = game_presenter(self.settings.aspect_ratio);
-        presenter.stage_native_media(media.native_visual.clone(), transcript.target_tick)?;
         presenter.stage_persistence_media(media.persistence.clone(), transcript.target_tick)?;
         presenter.stage_host_aa_media(media.host_aa.clone(), transcript.target_tick)?;
         presenter.set_texture_filter(self.playback_settings.texture_filter);
@@ -594,7 +593,6 @@ impl Game {
                     },
                 )
                 .collect(),
-            visual_mode,
         );
         self.presenter
             .set_overlay(Some(Arc::new(overlay)), Some(runtime.overlay_channel()));
@@ -613,9 +611,7 @@ impl Game {
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct MediaEnvelope {
     #[serde(default)]
-    native_visual: Option<crate::native_visual::NativeMediaState>,
-    #[serde(default)]
-    persistence: Option<crate::native_visual::PersistenceDrawMediaState>,
+    persistence: Option<crate::picture_media::PersistenceDrawMediaState>,
     #[serde(default)]
     host_aa: Option<presentation::HostAaDrawMediaState>,
     dissolve: Option<presentation::DissolveMediaState>,
@@ -626,17 +622,10 @@ struct MediaEnvelope {
     audio_holds: Vec<(u64, u64)>,
 }
 impl MediaEnvelope {
-    fn visual_restore_mode(
-        &self,
-        target: u64,
-    ) -> Result<crate::playback::VisualRestoreMode, String> {
-        if self.native_visual.is_some() && self.host_aa.is_some() {
-            return Err("saved picture has both host AA and native S/H media".into());
-        }
-        if let Some(host) = &self.host_aa {
-            host.validate(target)?;
-        }
-        crate::playback::VisualRestoreMode::from_native_media(self.native_visual.as_ref(), target)
+    fn validate_host_aa(&self, target: u64) -> Result<(), String> {
+        self.host_aa
+            .as_ref()
+            .map_or(Ok(()), |host| host.validate(target))
     }
 }
 
@@ -1125,7 +1114,7 @@ impl Game {
             return;
         };
         let target = transcript.target_tick;
-        if (!self.movies.script_picture_pending_or_owned() || self.presenter.native_video_active())
+        if !self.movies.script_picture_pending_or_owned()
             && self.presenter.uploaded_tick() != Some(target)
             && !self.native_reset_retained_cut(target)
         {
@@ -1152,6 +1141,13 @@ impl Game {
         {
             self.ui_redraw_pending = true;
             return;
+        }
+        // A picture rendered ahead of the cut has advanced the persistence
+        // history and the effect passes past it; return it so they are the
+        // cut's own.
+        if let (Some(runtime), Some(window)) = (&self.runtime, &self.window) {
+            self.presenter
+                .cancel_ahead(window.surface.render_state(), runtime.slot());
         }
         let result = (|| -> Result<serde_json::Value, String> {
             let window = self.window.as_ref().ok_or("No game window")?;
@@ -1184,9 +1180,6 @@ impl Game {
                 persistence: self
                     .presenter
                     .export_persistence_media(window.surface.render_state(), target)?,
-                native_visual: self
-                    .presenter
-                    .export_native_media(window.surface.render_state(), target)?,
                 dissolve,
                 battle_in,
                 movie,
@@ -1269,8 +1262,7 @@ impl Game {
                     self.ui_redraw_pending = true;
                     return;
                 }
-                if (!self.movies.script_picture_pending_or_owned()
-                    || self.presenter.native_video_active())
+                if !self.movies.script_picture_pending_or_owned()
                     && self.presenter.uploaded_tick() != Some(status.tick.0)
                 {
                     if let Some(error) = self.presenter.picture_failure(status.tick.0) {
@@ -1343,17 +1335,15 @@ impl Game {
 #[cfg(test)]
 mod visual_tests {
     use super::*;
-    use crate::playback::VisualRestoreMode;
 
     #[test]
-    fn host_and_native_media_roundtrip_select_distinct_launch_consumers() -> Result<(), String> {
-        let prepared = crate::native_visual::PreparedStamp {
-            tick: 0,
-            identity: [9; 32],
-        };
+    fn host_aa_media_roundtrips_and_validates_against_its_cut() -> Result<(), String> {
         let host = presentation::HostAaDrawMediaState {
             cut_tick: 0,
-            prepared,
+            prepared: crate::picture_media::PreparedStamp {
+                tick: 0,
+                identity: [9; 32],
+            },
             pixels: crate::host_aa_pass::HostAaMediaState::new(
                 [1280, 720],
                 vec![35; 1280 * 720 * 4],
@@ -1364,50 +1354,11 @@ mod visual_tests {
             ..Default::default()
         };
         let bytes = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
-        let host_restored: MediaEnvelope =
+        let restored: MediaEnvelope =
             serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        assert_eq!(
-            host_restored.visual_restore_mode(0)?,
-            VisualRestoreMode::Host
-        );
-        assert_eq!(host_restored.host_aa.as_ref(), Some(&host));
-        assert!(host_restored.visual_restore_mode(1).is_err());
-
-        let mut cpu = lycoris_engine::world::global_visual::GlobalVisualState::default();
-        cpu.install_virtual_gs(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)
-            .map_err(|error| error.to_string())?;
-        let mut video = crate::native_visual::NativeVideo::new(&cpu, prepared)?;
-        let draw = video.draw_submitted(prepared)?;
-        video.finish(draw)?;
-        video.startup_copy()?;
-        let native = video.export(
-            vec![0; 576 * 416 * 4],
-            vec![0; 640 * 224 * 4],
-            Default::default(),
-        )?;
-        let envelope = MediaEnvelope {
-            native_visual: Some(native.clone()),
-            ..Default::default()
-        };
-        let bytes = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
-        let native_restored: MediaEnvelope =
-            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        assert_eq!(
-            native_restored.visual_restore_mode(0)?,
-            VisualRestoreMode::NativeReference
-        );
-        assert_eq!(native_restored.native_visual.as_ref(), Some(&native));
-        assert!(native_restored.visual_restore_mode(1).is_err());
-        let mixed = MediaEnvelope {
-            native_visual: Some(native),
-            host_aa: Some(host),
-            ..Default::default()
-        };
-        assert!(mixed.visual_restore_mode(0).is_err());
-        assert_eq!(
-            MediaEnvelope::default().visual_restore_mode(0)?,
-            VisualRestoreMode::Host
-        );
-        Ok(())
+        restored.validate_host_aa(0)?;
+        assert_eq!(restored.host_aa.as_ref(), Some(&host));
+        assert!(restored.validate_host_aa(1).is_err());
+        MediaEnvelope::default().validate_host_aa(0)
     }
 }

@@ -1,6 +1,6 @@
 //! Immutable sound-bank admission used by the scene's CheckLoading(0x40).
 use lycoris_audio::bank::SeBank;
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use lycoris_engine::world::SoundBankAdmission;
 use lycoris_formats::{
     revision::SourceRevision,
@@ -70,7 +70,7 @@ impl Cache {
                 ));
             }
             let bytes = source.read_range(table.disk(), range.start, size)?;
-            let mut hash = Sha256::new();
+            let mut hash = Digest::new();
             hash.update(&bytes);
             let content_digest = hash.finish();
             let bank = Seqw::parse(&bytes)?.sequence_bank()?;

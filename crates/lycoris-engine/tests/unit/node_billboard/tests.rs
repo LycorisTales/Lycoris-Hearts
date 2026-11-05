@@ -52,3 +52,49 @@ fn disabled_axes_come_from_the_previous_local_quaternion() {
     restored.run(&dynamics::IDENTITY, &pose, &mut restored_overrides);
     assert_eq!(state, restored);
 }
+
+#[test]
+fn a_billboard_that_is_also_a_compensated_parent_keeps_the_compensation() {
+    // Character 1152's BillDummy01 (node 1, all axes) carries the orbs' discs
+    // (here node 2, X and Y) and is their compensated parent.
+    let dummy = *b"BillDummy01\0\0\0\0\0";
+    let mut state = NodeBillboardState::default();
+    state.install(
+        [
+            BillboardSource {
+                node: 1,
+                name: dummy,
+                attributes: BILLBOARD_AXES,
+                authored_rotation: [0.0, 0.0, 0.0, 1.0],
+                compensation_parent: None,
+            },
+            BillboardSource {
+                node: 2,
+                name: *b"obe01\0\0\0\0\0\0\0\0\0\0\0",
+                attributes: BILLBOARD_X | BILLBOARD_Y,
+                authored_rotation: [0.0, 0.0, 0.0, 1.0],
+                compensation_parent: Some((1, dummy)),
+            },
+        ],
+        0,
+    );
+    let root = dynamics::root_quaternion([0.0, 2.5, 0.0]);
+    state.compensate(root);
+    let camera = dynamics::quaternion_rows(dynamics::root_quaternion([0.3, 0.8, 0.0]), [0.0; 3]);
+    let mut overrides = NodeOverrides::default();
+    state.run(&camera, &ActorPose::default(), &mut overrides);
+    let inverse_root = [-root[0], -root[1], -root[2], root[3]];
+    let last_for_dummy = state
+        .rotations()
+        .filter(|node| node.node == 1)
+        .last()
+        .map(|node| node.rotation);
+    assert_eq!(last_for_dummy, Some(inverse_root));
+    let overridden = overrides
+        .rotation
+        .iter()
+        .rev()
+        .find(|(node, _)| *node == 1)
+        .map(|(_, rotation)| *rotation);
+    assert_eq!(overridden, Some(inverse_root));
+}

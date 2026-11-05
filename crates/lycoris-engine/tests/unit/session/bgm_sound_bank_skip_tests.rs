@@ -47,11 +47,9 @@ impl NativeSoundWork for SilentSoundWork {
                 ee_tick: credit.ee_tick,
                 iop_frame: credit.iop_frame,
                 service_serial: credit.serial,
-                sha256: lycoris_formats::sac::work::pcm_hash(&pcm),
                 pcm,
                 alternate_pcm: None,
                 speech_pcm: None,
-                alternate_sha256: None,
                 sounding_se: 0,
                 sounding_voice: 0,
                 writes: Arc::from([]),
@@ -93,8 +91,6 @@ impl EventAssets for Assets {
 fn session(accuracy: AccuracyPolicy) -> io::Result<PlaybackSession> {
     let sound = SilentSoundWork {
         profile: NativeSoundProfile {
-            libsd_sha256: [0; 32],
-            driver_sha256: [[0; 32]; 3],
             rooms: [RoomParameters {
                 mode: 0,
                 depth: 0,
@@ -102,7 +98,6 @@ fn session(accuracy: AccuracyPolicy) -> io::Result<PlaybackSession> {
                 feedback: 0,
                 distance_curve: [1, 126, 100, 2500],
             }; 8],
-            room_table_sha256: [0; 32],
         },
         frame: 0,
     };

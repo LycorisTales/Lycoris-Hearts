@@ -590,6 +590,8 @@ pub struct GeometryView {
     lens_flare_pass: std::cell::RefCell<Option<crate::lens_flare_pass::LensFlarePass>>,
     /// The active camera's `+0x244`, PrepareForRendering's axis distance.
     lens_flare_axis: std::cell::Cell<f32>,
+    /// Console rows each shown black bar covers, for the depth of field.
+    black_bar_rows: std::cell::Cell<f32>,
     myopia_pass: std::cell::RefCell<Option<crate::myopia_pass::MyopiaPass>>,
     persistence_state: std::cell::Cell<
         Option<lycoris_engine::world::global_visual::persistence::PersistenceState>,
@@ -784,6 +786,11 @@ impl GeometryView {
     pub(crate) fn set_lens_flare_axis(&self, distance: f32) {
         self.lens_flare_axis.set(distance);
     }
+    /// The console rows each black bar covers at the top and bottom of the
+    /// picture this frame: zero when they are hidden or down.
+    pub(crate) fn set_black_bar_rows(&self, rows: f32) {
+        self.black_bar_rows.set(rows);
+    }
     #[allow(clippy::too_many_arguments)]
     fn encode_light_events(
         &self,
@@ -866,14 +873,35 @@ impl GeometryView {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Result<crate::native_visual::PersistenceMediaState, String> {
+    ) -> Result<crate::picture_media::PersistenceMediaState, String> {
         match self.persistence_pass.borrow().as_ref() {
-            Some(pass) => crate::native_visual::PersistenceMediaState::from_pass(
+            Some(pass) => crate::picture_media::PersistenceMediaState::from_pass(
                 pass,
                 pass.read_history(device, queue)?,
             ),
-            None => crate::native_visual::PersistenceMediaState::new(None),
+            None => crate::picture_media::PersistenceMediaState::new(None),
         }
+    }
+
+    pub(crate) fn persistence_checkpoint(
+        &self,
+    ) -> Option<crate::persistence_pass::PersistenceCheckpoint> {
+        self.persistence_pass
+            .borrow()
+            .as_ref()
+            .map(crate::persistence_pass::PersistencePass::checkpoint)
+    }
+
+    /// Undo the persistence Draw since `checkpoint` (see
+    /// [`crate::persistence_pass::PersistencePass::rewind`]).
+    pub(crate) fn rewind_persistence(
+        &self,
+        checkpoint: crate::persistence_pass::PersistenceCheckpoint,
+    ) -> bool {
+        self.persistence_pass
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|pass| pass.rewind(checkpoint))
     }
 
     pub(crate) fn take_persistence_pass(&self) -> Option<crate::persistence_pass::PersistencePass> {
@@ -887,7 +915,7 @@ impl GeometryView {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        media: &crate::native_visual::PersistenceMediaState,
+        media: &crate::picture_media::PersistenceMediaState,
     ) -> Result<(), String> {
         media.validate()?;
         let mut retained = self.persistence_pass.borrow_mut();
@@ -1188,14 +1216,6 @@ impl GeometryView {
         Self::new_with_scene_content(device, queue, packages, live, target, options, lights, None)
     }
 
-    /// Whether a replacement can keep the scene's multipass targets.
-    pub fn multipass_layout_matches(
-        &self,
-        packages: &[crate::scene_pass::ScenePackage<'_>],
-    ) -> io::Result<bool> {
-        self.scene.multipass_layout_matches(packages)
-    }
-
     /// Replace topology while retaining targets, shadow pipelines, source
     /// bindings and the registered egui texture. Caster ordinals belong to the
     /// layout, so only their retained volume buffers are reset on success.
@@ -1447,6 +1467,7 @@ impl GeometryView {
             light_flare_pass: std::cell::RefCell::new(None),
             lens_flare_pass: std::cell::RefCell::new(None),
             lens_flare_axis: std::cell::Cell::new(0.0),
+            black_bar_rows: std::cell::Cell::new(0.0),
             myopia_pass: std::cell::RefCell::new(None),
             persistence_state: std::cell::Cell::new(None),
             persistence_pass: std::cell::RefCell::new(None),
@@ -2436,6 +2457,7 @@ impl GeometryView {
         // FrameRequest::camera names the native camera that supplied clip/view.
         // Every GameCamera shares GS Z; inspection matrices remain independent.
         focus.native_gs_depth = request.camera.is_some();
+        focus.covered_rows = self.black_bar_rows.get();
         if let Err(error) = self.prepare_depth_of_field(device) {
             if let Some(command) = preceding {
                 queue.submit([command]);

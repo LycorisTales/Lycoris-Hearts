@@ -17,17 +17,22 @@ const _: () = assert!(MASK_TARGETS == 4);
 /// The projected collector's per-primitive flatten rows: the largest uniform.
 pub(crate) const PROJECTED_UNIFORM_BYTES: usize = MAX_PRIMITIVES * 64;
 pub(crate) const SOURCE_BYTES: u64 = 64 * 1024 * 1024;
-/// One stored source sample: four 16-bit lanes. `shade_fragment` floors every
+/// One stored source pixel: four 16-bit lanes. `shade_fragment` floors every
 /// lane and caps it at 255, so each is a whole number that a 16-bit lane holds
 /// exactly; four f32 lanes (16 bytes) halved how many primitives one arena fill
-/// could take, and each extra batch repeats the mask clear and replay.
+/// could take, and each extra batch repeats the mask clear and replay. The
+/// collector shades once per pixel, as an ordinary multisampled draw does, so
+/// a pixel holds one record at any sample count; the masks stay per sample.
+/// Every sample of a pixel then replays the same sources, and a sample whose
+/// masks and starting colour repeat the previous sample's takes its result
+/// (fix log §140).
 pub(crate) const SOURCE_RECORD_BYTES: u64 = 8;
 /// Per-primitive flatten rows of the projected collector, by its instance
 /// ordinal. A grouped draw's primitives share one record and thus one light.
 pub(crate) const PROJECTED_ROWS: &str = "ordered_projected.rows[instance_ordinal]";
 const PROJECTED: &str = r#"
 struct OrderedProjected { rows: array<array<vec4<f32>, 4>, ORDERED_PRIMITIVES> }
-@group(3) @binding(2) var<uniform> ordered_projected: OrderedProjected;
+@group(3) @binding(3) var<uniform> ordered_projected: OrderedProjected;
 "#;
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -95,7 +100,6 @@ pub(crate) fn plan_batches(
         validate_rect(footprint.rect, size)?;
         let records = u64::from(footprint.rect[2])
             .checked_mul(u64::from(footprint.rect[3]))
-            .and_then(|n| n.checked_mul(u64::from(samples)))
             .ok_or_else(|| error("ordered Alpha footprint size overflow"))?;
         let bytes = records
             .checked_mul(SOURCE_RECORD_BYTES)
@@ -212,14 +216,16 @@ struct OrderedMask {
 }
 @group(3) @binding(0) var<storage, read_write> ordered_sources: array<vec2<u32>>;
 @group(3) @binding(1) var<uniform> ordered_batch: OrderedBatch;
-@fragment fn fs_ordered_collect(input: VertexOutput GS_SAMPLE_PARAM) -> OrderedMask {
+// Pixels this batch shaded; the replay skips the rest of its region.
+@group(3) @binding(2) var<storage, read_write> ordered_hits: array<u32>;
+@fragment fn fs_ordered_collect(input: VertexOutput) -> OrderedMask {
     let source = shade_fragment(input);
     let pixel = vec2<u32>(input.clip.xy);
+    ordered_hits[pixel.y * ordered_batch.size.x + pixel.x] = 1u;
     let ordinal = input.ordinal;
     let primitive = ordered_batch.primitives[ordinal];
     let relative = pixel - primitive.rect.xy;
-    let address = primitive.data.x + (relative.y * primitive.rect.z + relative.x)
-        * ordered_batch.size.z + u32(GS_SAMPLE_INDEX);
+    let address = primitive.data.x + relative.y * primitive.rect.z + relative.x;
     // Whole-number lanes (floor/min in shade_fragment): 16 bits hold them.
     let lanes = bitcast<vec4<u32>>(clamp(vec4<i32>(source), vec4(-32768), vec4(32767)))
         & vec4(0xFFFFu);
@@ -244,12 +250,14 @@ const INIT: &str = r#"
 @group(0) @binding(1) var<storage, read_write> colours: array<u32>;
 @group(0) @binding(2) var<storage, read_write> touched: array<u32>;
 @group(0) @binding(3) var<uniform> batch: Batch;
+@group(0) @binding(4) var<storage, read_write> hits: array<u32>;
 @compute @workgroup_size(8, 8)
 fn initialize(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= batch.region.zw) { return; }
     let pixel = id.xy + batch.region.xy;
     let address = pixel.y * batch.size.x + pixel.x;
     touched[address] = 0u;
+    hits[address] = 0u;
     for (var gs_sample = 0u; gs_sample < batch.size.z; gs_sample++) {
         colours[address * batch.size.z + gs_sample] =
             pack4x8unorm(textureLoad(initial, vec2<i32>(pixel), GS_SAMPLE_INDEX));
@@ -265,15 +273,25 @@ const BLEND: &str = r#"
 @group(0) @binding(5) var<storage, read_write> colours: array<u32>;
 @group(0) @binding(6) var<storage, read_write> touched: array<u32>;
 @group(0) @binding(7) var<uniform> batch: Batch;
+@group(0) @binding(8) var<storage, read_write> hits: array<u32>;
 @compute @workgroup_size(8, 8)
 fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= batch.region.zw) { return; }
     let pixel = id.xy + batch.region.xy;
     let pixel_address = pixel.y * batch.size.x + pixel.x;
+    // No collector fragment here: every mask is zero. Clear for the next batch.
+    if hits[pixel_address] == 0u { return; }
+    hits[pixel_address] = 0u;
     var written = touched[pixel_address];
     // Targets past the batch's last ordinal hold only the capture's zeros.
     let used = (batch.size.w + 43u) / 44u;
     // One invocation owns this pixel and all stored samples; no touch-bit race.
+    // The sources are per pixel, so equal masks over an equal start give the
+    // previous sample's result.
+    var repeat = false;
+    var repeat_masks = array<vec4<u32>, 4>();
+    var repeat_start = 0u;
+    var repeat_result = 0u;
     for (var gs_sample = 0u; gs_sample < batch.size.z; gs_sample++) {
         var masks = array<vec4<u32>, 4>();
         masks[0] = vec4<u32>(textureLoad(accepted0, vec2<i32>(pixel), GS_SAMPLE_INDEX));
@@ -288,7 +306,15 @@ fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         if all((masks[0] | masks[1] | masks[2] | masks[3]) == vec4<u32>(0u)) { continue; }
         let address = pixel_address * batch.size.z + gs_sample;
-        var previous = unpack4x8unorm(colours[address]);
+        let start = colours[address];
+        written |= 1u << gs_sample;
+        if repeat && start == repeat_start && all(masks[0] == repeat_masks[0])
+            && all(masks[1] == repeat_masks[1]) && all(masks[2] == repeat_masks[2])
+            && all(masks[3] == repeat_masks[3]) {
+            colours[address] = repeat_result;
+            continue;
+        }
+        var previous = unpack4x8unorm(start);
         // Ascending ordinals: target, then lane, then bit.
         for (var lane = 0u; lane < 16u; lane++) {
             var bits = masks[lane / 4u][lane % 4u];
@@ -297,8 +323,7 @@ fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
                 bits &= bits - 1u;
                 let primitive = batch.primitives[ordinal];
                 let relative = pixel - primitive.rect.xy;
-                let source_address = primitive.data.x + (relative.y * primitive.rect.z + relative.x)
-                    * batch.size.z + gs_sample;
+                let source_address = primitive.data.x + relative.y * primitive.rect.z + relative.x;
                 // Sign-extend the collector's four 16-bit lanes.
                 let packed = sources[source_address];
                 let source = vec4(bitcast<i32>(packed.x << 16u), bitcast<i32>(packed.x),
@@ -323,8 +348,12 @@ fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
                 previous = vec4(vec3<f32>(rgb) / 255.0, f32(alpha_byte) / 255.0);
             }
         }
-        colours[address] = pack4x8unorm(previous);
-        written |= 1u << gs_sample;
+        let result = pack4x8unorm(previous);
+        colours[address] = result;
+        repeat = true;
+        repeat_masks = masks;
+        repeat_start = start;
+        repeat_result = result;
     }
     touched[pixel_address] = written;
 }
@@ -415,10 +444,15 @@ fn collector(
             wgpu::ShaderStages::FRAGMENT,
             wgpu::BufferBindingType::Uniform,
         ),
+        buffer(
+            2,
+            wgpu::ShaderStages::FRAGMENT,
+            wgpu::BufferBindingType::Storage { read_only: false },
+        ),
     ];
     if projected {
         entries.push(buffer(
-            2,
+            3,
             wgpu::ShaderStages::VERTEX,
             wgpu::BufferBindingType::Uniform,
         ));
@@ -495,6 +529,7 @@ struct Target {
     sources: wgpu::Buffer,
     colours: wgpu::Buffer,
     touched: wgpu::Buffer,
+    hits: wgpu::Buffer,
 }
 pub(crate) struct PreparedBatch {
     gather: wgpu::BindGroup,
@@ -713,6 +748,7 @@ impl Gpu {
                 pixels * u64::from(self.samples) * 4,
             ),
             touched: create("ordered Alpha touched sample bits", pixels * 4),
+            hits: create("ordered Alpha collected pixels", pixels * 4),
         });
         shared.insert(0, Arc::clone(&target));
         shared.truncate(SHARED_TARGETS);
@@ -836,6 +872,7 @@ impl Gpu {
                 target.colours.as_entire_binding(),
                 target.touched.as_entire_binding(),
                 params.as_entire_binding(),
+                target.hits.as_entire_binding(),
             ],
         );
         let commit = make_bind(
@@ -874,6 +911,7 @@ impl Gpu {
                 let mut gather = vec![
                     target.sources.as_entire_binding(),
                     params.as_entire_binding(),
+                    target.hits.as_entire_binding(),
                 ];
                 gather.extend(flatten.as_ref().map(wgpu::Buffer::as_entire_binding));
                 PreparedBatch {
@@ -892,6 +930,7 @@ impl Gpu {
                             target.colours.as_entire_binding(),
                             target.touched.as_entire_binding(),
                             params.as_entire_binding(),
+                            target.hits.as_entire_binding(),
                         ],
                     ),
                 }

@@ -258,10 +258,6 @@ impl World {
             }
         }
         self.stage_ids = ids;
-        if only.is_none() {
-            self.animation
-                .note_stage(crate::animation_driver::AnimationStage::Rotate);
-        }
     }
 
     pub(super) fn resolve_rotate_target(&self, id: ActorId) -> Option<Posture> {
@@ -1563,7 +1559,9 @@ impl World {
         Ok(())
     }
 
-    /// `map_particle_pack` with the unsupported-tree policy applied.
+    /// `map_particle_pack`, except that a tree refused for a known renderer
+    /// with no runtime owner is noted and skipped whole so the session
+    /// continues.
     fn resolve_map_particle_pack(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -1580,16 +1578,11 @@ impl World {
                     return Err(error);
                 }
                 self.note_once_dynamic(
-                    format!("session.particles.unsupported_tree:{map:?}:{}", self.policy.particle_unsupported_tree_skip),
+                    format!("session.particles.unsupported_tree:{map:?}"),
                     "session.particles.unsupported_tree",
-                    format!("map {map:?}: PlaybackPolicy::particle_unsupported_tree_skip={} (default true): {error}; {}. No substitute renderer or partial tree is installed; source and malformed-data errors always propagate",
-                        self.policy.particle_unsupported_tree_skip,
-                        if self.policy.particle_unsupported_tree_skip { "continuing session with this entire tree refused" } else { "returning the typed refusal" }),
+                    format!("map {map:?}: {error}; continuing session with this entire tree refused. No substitute renderer or partial tree is installed; source and malformed-data errors always propagate"),
                     None,
                 );
-                if !self.policy.particle_unsupported_tree_skip {
-                    return Err(error);
-                }
                 Ok(None)
             }
         }

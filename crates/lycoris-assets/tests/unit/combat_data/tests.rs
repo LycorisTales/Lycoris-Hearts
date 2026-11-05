@@ -203,7 +203,7 @@ fn source() -> Source {
 }
 
 #[test]
-fn raw_snapshots_reuse_person_item_layouts_and_native_enemy_variant_fallback() -> io::Result<()> {
+fn raw_snapshots_reuse_person_and_item_layouts() -> io::Result<()> {
     let data = decoded();
     let original = data.person_parameters.clone();
     let prepared = PreparedCombatData::from_decoded(revision(), data, CombatDataLimits::default())?;
@@ -218,46 +218,6 @@ fn raw_snapshots_reuse_person_item_layouts_and_native_enemy_variant_fallback() -
     assert!(prepared.person_record(2).is_none());
     assert_eq!(prepared.item_table()?.record(1)?.kind(), 1);
     assert_eq!(prepared.item_table()?.record(1)?.special_effect(), 0x5123);
-    let enemy = prepared
-        .enemy_record(1001, 2)
-        .ok_or_else(|| io::Error::other("fixture enemy missing"))?;
-    assert_eq!(
-        (
-            enemy.character(),
-            enemy.variant(),
-            enemy.money(),
-            enemy.experience(),
-            enemy.normal_drop_rate()
-        ),
-        (1001, 2, 300, 400, 90)
-    );
-    assert_eq!(
-        enemy.drops()[0],
-        EnemyDrop {
-            item: 0x1234,
-            count: 7,
-            flags: 0xA5
-        }
-    );
-    assert_eq!(enemy.life_prefix().len(), 0x54);
-    assert_eq!(
-        prepared.enemy_record(1001, 3).map(|enemy| enemy.money()),
-        Some(30)
-    );
-    assert_eq!(
-        prepared
-            .enemy_record(1001, 0x82)
-            .map(|enemy| enemy.variant()),
-        Some(2)
-    );
-    assert_eq!(
-        prepared.enemy_record(1002, 0).map(|enemy| enemy.money()),
-        Some(50),
-        "the final nonzero row needs no artificial terminator"
-    );
-    assert!(prepared.enemy_record(999, 0).is_none());
-    assert!(prepared.enemy_record(1000, 0).is_none());
-    assert!(prepared.enemy_record(1003, 0).is_none());
     assert_eq!(prepared.growth(1, 1), Some([1, 2, 3, 4, 5]));
     assert_eq!(prepared.growth(1, 99), Some([6, 7, 8, 9, 10]));
     assert!(prepared.growth(1, 0).is_none());
@@ -288,7 +248,6 @@ fn prepares_real_directory_member_addresses_once_and_lookups_do_not_read() -> io
     let reads = source.reads.get();
     for _ in 0..32 {
         assert!(prepared.person_record(1).is_some());
-        assert!(prepared.enemy_record(1001, 2).is_some());
         prepared.item_table()?;
     }
     assert_eq!(source.reads.get(), reads);
@@ -413,7 +372,6 @@ fn usa_retail_battle_tables_from_configured_source() -> io::Result<()> {
     assert_eq!(prepared.enemy_parameters().len(), 206 * 0x6C);
     assert_eq!(prepared.skills().len(), 50);
     assert_eq!(prepared.thresholds()[0][2], 15);
-    assert!(prepared.enemy_record(1001, 0).is_some());
     assert!(prepared.person_record(1).is_some());
     assert_eq!(
         BattleSetFile::parse(

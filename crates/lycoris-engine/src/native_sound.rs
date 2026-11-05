@@ -7,7 +7,7 @@ use crate::{
     bgm_service::BgmClockCredit,
     world::audio::{SeParams, SpatialVolume},
 };
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use std::{fmt, io, sync::Arc};
 
 pub const SE_ADMIN_ROWS: usize = 60;
@@ -27,45 +27,13 @@ pub struct RoomParameters {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeSoundProfile {
-    pub libsd_sha256: [u8; 32],
-    /// Retail Csm_, Csd_, Csi_ witnesses, in load order.
-    pub driver_sha256: [[u8; 32]; 3],
     pub rooms: [RoomParameters; 8],
-    pub room_table_sha256: [u8; 32],
 }
-
-// Retail libsd/Csm_/Csd_/Csi_ source witnesses, in load order. These are
-// constants of the native driver this port implements (sizes 28661, 37605,
-// 30725 and 5717 bytes); they are folded into every sound digest and are
-// never re-derived from the disc, so a mod's IOP modules do not refuse it.
-const RETAIL_MODULE_HASHES: [[u8; 32]; 4] = [
-    [
-        0xd2, 0x6a, 0x8d, 0xcd, 0x12, 0x1f, 0xf4, 0xde, 0xd9, 0xc8, 0x19, 0xb7, 0x28, 0x64, 0xea,
-        0x7f, 0x4e, 0x72, 0x39, 0x32, 0xcc, 0x2e, 0xab, 0x1b, 0x4f, 0x0f, 0x1c, 0x93, 0xfa, 0xad,
-        0x43, 0xef,
-    ],
-    [
-        0x09, 0xd4, 0xda, 0xf8, 0x8a, 0x61, 0xd2, 0x75, 0x6a, 0x8f, 0x93, 0xcd, 0x2e, 0x1b, 0xe4,
-        0x93, 0x0f, 0x55, 0xd3, 0xba, 0x6d, 0x59, 0xd9, 0x2d, 0x52, 0xaa, 0x1a, 0x17, 0xdf, 0x48,
-        0x35, 0xa7,
-    ],
-    [
-        0x63, 0xbc, 0xcc, 0xc0, 0x75, 0xf4, 0x0b, 0x2a, 0xca, 0x48, 0x56, 0x35, 0x5f, 0x2f, 0xbf,
-        0xee, 0x7c, 0x7c, 0xcf, 0x4c, 0x41, 0x54, 0xf4, 0xbf, 0x10, 0x89, 0xda, 0xbb, 0x68, 0x21,
-        0xa5, 0x0c,
-    ],
-    [
-        0xda, 0x50, 0x85, 0x80, 0xb8, 0x9f, 0x62, 0xff, 0xee, 0x70, 0x37, 0xb2, 0x6e, 0x21, 0x08,
-        0x6e, 0x19, 0x44, 0xcf, 0x8a, 0xa4, 0x8f, 0x21, 0xcb, 0x80, 0xb7, 0x96, 0x58, 0x05, 0x03,
-        0xc2, 0xe5,
-    ],
-];
 
 impl NativeSoundProfile {
     /// The constant retail driver profile (USA and Japan share the same
     /// boot room table at 0x146960). Only the built-in room table is checked.
     pub fn retail(room_table: &[u8]) -> io::Result<Self> {
-        let expected_hashes = RETAIL_MODULE_HASHES;
         if room_table.len() != 128 {
             return Err(invalid(
                 "native sound requires the qualified 128-byte room table",
@@ -102,25 +70,10 @@ impl NativeSoundProfile {
                 distance_curve: [fields[4], fields[5], fields[6], fields[7]],
             };
         }
-        let mut sha = Sha256::new();
-        sha.update(room_table);
-        Ok(Self {
-            libsd_sha256: expected_hashes[0],
-            driver_sha256: [expected_hashes[1], expected_hashes[2], expected_hashes[3]],
-            rooms,
-            room_table_sha256: sha.finish(),
-        })
+        Ok(Self { rooms })
     }
 
     pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
-        for hash in [self.libsd_sha256, self.room_table_sha256]
-            .into_iter()
-            .chain(self.driver_sha256)
-        {
-            for part in hash.as_chunks::<4>().0 {
-                word(u32::from_le_bytes(*part));
-            }
-        }
         for room in self.rooms {
             for field in [room.mode, room.depth, room.delay, room.feedback]
                 .into_iter()
@@ -486,9 +439,7 @@ pub struct NativeSoundPcm {
     pub iop_frame: u64,
     pub service_serial: u64,
     pub pcm: Arc<[[i16; 2]]>,
-    pub sha256: [u8; 32],
     pub alternate_pcm: Option<Arc<[[i16; 2]]>>,
-    pub alternate_sha256: Option<[u8; 32]>,
     /// The dry share of `pcm` that speech voices contributed, for the
     /// listener's Voices gain; `None` when no speech sounded. Derived from the
     /// same voices as `pcm`, so it is outside the digest and identity.
@@ -506,7 +457,6 @@ impl NativeSoundPcm {
             || self.sounding_se.saturating_add(self.sounding_voice) > 48
             || self.writes.len() > 512
             || self.speech_pcm.as_ref().is_some_and(|pcm| pcm.len() != 800)
-            || self.sha256 != lycoris_formats::sac::work::pcm_hash(&self.pcm)
         {
             return Err(invalid(
                 "native sound output exceeds its exact source credit",
@@ -515,12 +465,7 @@ impl NativeSoundPcm {
         if self
             .alternate_pcm
             .as_ref()
-            .map(|pcm| lycoris_formats::sac::work::pcm_hash(pcm))
-            != self.alternate_sha256
-            || self
-                .alternate_pcm
-                .as_ref()
-                .is_some_and(|pcm| pcm.len() != 800)
+            .is_some_and(|pcm| pcm.len() != 800)
         {
             return Err(invalid(
                 "native alternate sound output lost its credited PCM identity",
@@ -552,15 +497,11 @@ impl NativeSoundPcm {
         for value in [self.ee_tick, self.iop_frame, self.service_serial] {
             fold64(value, word);
         }
-        for part in self.sha256.as_chunks::<4>().0 {
-            word(u32::from_le_bytes(*part));
-        }
+        crate::bgm_source::fold_pcm(&self.pcm, word);
         word(u32::from(self.sounding_se));
-        word(u32::from(self.alternate_sha256.is_some()));
-        if let Some(hash) = self.alternate_sha256 {
-            for part in hash.as_chunks::<4>().0 {
-                word(u32::from_le_bytes(*part));
-            }
+        word(u32::from(self.alternate_pcm.is_some()));
+        if let Some(pcm) = &self.alternate_pcm {
+            crate::bgm_source::fold_pcm(pcm, word);
         }
         word(u32::from(self.sounding_voice));
         word(self.writes.len() as u32);
@@ -1409,7 +1350,7 @@ fn fold_spatial(value: Option<SpatialVolume>, word: &mut dyn FnMut(u32)) {
 }
 fn fold_text(value: &str, word: &mut dyn FnMut(u32)) {
     word(value.len() as u32);
-    let mut sha = Sha256::new();
+    let mut sha = Digest::new();
     sha.update(value.as_bytes());
     for part in sha.finish().as_chunks::<4>().0 {
         word(u32::from_le_bytes(*part));

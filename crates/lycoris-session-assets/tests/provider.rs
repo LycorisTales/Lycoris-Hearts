@@ -427,6 +427,38 @@ fn provider() -> SourceAssets {
     }
 }
 
+/// SwitchMotionEzLasting (USA 2BB748..2BB770): with no set of the Ez row's
+/// kind the active slot becomes 0, and SetProcessor (2BB1B0) runs the motion
+/// on slot 0's own set if that is a field or battle set.
+#[test]
+fn an_ez_request_with_no_set_of_its_kind_falls_back_to_slot_zero() {
+    use lycoris_engine::animation_driver::EzProcessor;
+    let mut assets = provider();
+    let disk = DiskIndex(1000);
+    let field = (1 << 10) | 5;
+    // Request 0x1F is a battle row; only a field set is held, in slot 0.
+    let resolution = assets
+        .ez_motion(disk, 0x1f, 0, &[Some(field), None])
+        .ok()
+        .flatten()
+        .expect("slot 0's field set runs the request");
+    assert_eq!(resolution.slot, 0);
+    assert_eq!(resolution.set, field);
+    assert_eq!(resolution.processor, EzProcessor::Field);
+    assert_eq!(
+        resolution.index,
+        u32::from(resolution.group) * 30 + u32::from(resolution.motion)
+    );
+    // A slot 0 set of neither kind leaves no processor.
+    assert_eq!(
+        assets
+            .ez_motion(disk, 0x1f, 0, &[Some(5 << 10)])
+            .ok()
+            .flatten(),
+        None
+    );
+}
+
 #[test]
 fn every_hook_answers_over_a_source_that_holds_nothing() {
     let mut assets = provider();

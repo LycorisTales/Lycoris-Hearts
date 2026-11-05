@@ -390,7 +390,7 @@ fn append_node(
         .data
         .get(LIGHT_ENABLE)
         .is_some_and(|value| *value != 0);
-    let sphere = node_sphere(segment, &prepared, options.sphere);
+    let sphere = node_sphere(segment, options.sphere);
 
     for (record_index, record) in records.iter().enumerate() {
         let mesh = prepared
@@ -644,7 +644,6 @@ fn bound_blends(
             current = if record_abe(data, record.offset) {
                 match options.unnamed_alpha {
                     UnnamedAlphaPolicy::TreatAsAlpha => BlendMode::classify(alpha),
-                    UnnamedAlphaPolicy::Reject => BlendMode::classify_checked(alpha)?,
                 }
             } else {
                 BlendMode::Opaque
@@ -726,31 +725,12 @@ fn colour_sum(
     Ok(total)
 }
 
-fn node_sphere(
-    segment: &Segment<'_>,
-    prepared: &model::Prepared<'_>,
-    policy: SpherePolicy,
-) -> Option<BoundingSphere> {
+fn node_sphere(segment: &Segment<'_>, policy: SpherePolicy) -> Option<BoundingSphere> {
     match policy {
         SpherePolicy::AuthoredFpsSphere => {
             let center = fps::bounding_center(segment).ok()?;
             let radius = read_u32(segment.data, 0, BOUNDING_RADIUS).map(f32::from_bits)?;
             Some(BoundingSphere { center, radius })
-        }
-        SpherePolicy::LegacyNodeAabbFit => {
-            let mut minimum = [f32::INFINITY; 3];
-            let mut maximum = [f32::NEG_INFINITY; 3];
-            let mut any = false;
-            for mesh in &prepared.meshes {
-                for position in &mesh.geometry.positions {
-                    any = true;
-                    for axis in 0..3 {
-                        minimum[axis] = minimum[axis].min(position[axis]);
-                        maximum[axis] = maximum[axis].max(position[axis]);
-                    }
-                }
-            }
-            any.then(|| BoundingSphere::from_world_box(minimum, maximum))
         }
     }
 }

@@ -195,23 +195,15 @@ fn the_mailbox_hands_back_the_newest_eligible_tick_and_releases_the_rest() -> Re
 }
 
 #[test]
-fn native_mailbox_preserves_oldest_dependencies_capacity_and_exact_hold() -> Result<(), String> {
+fn ordered_mailbox_preserves_oldest_dependencies_capacity_and_exact_hold() -> Result<(), String> {
     let mut history = TickHistory::new(HistoryLimits::default());
     let mailbox = SnapshotMailbox::new(2);
-    let mut visual = lycoris_engine::world::global_visual::GlobalVisualState::default();
-    visual
-        .install_virtual_gs(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)
-        .map_err(|error| error.to_string())?;
+    mailbox.require_ordered(0);
     for tick in 1..=3 {
-        visual
-            .begin_main_loop(&mut 0)
-            .map_err(|error| error.to_string())?;
-        let mut frame = snapshot(tick);
-        frame.global_visual = visual.clone();
         history
-            .append(frame)
+            .append(snapshot(tick))
             .map_err(|error| format!("{error:?}"))?;
-        let lease = history.acquire_latest().ok_or("native lease missing")?;
+        let lease = history.acquire_latest().ok_or("ordered lease missing")?;
         if tick <= 2 {
             mailbox
                 .offer(lease, 0)
@@ -223,7 +215,7 @@ fn native_mailbox_preserves_oldest_dependencies_capacity_and_exact_hold() -> Res
             );
         }
     }
-    assert!(mailbox.native_fifo());
+    assert!(mailbox.ordered());
     assert!(!mailbox.has_capacity_in_epoch(0));
     assert!(!should_catch_up_after_preparation(
         &mailbox,
@@ -249,12 +241,12 @@ fn native_mailbox_preserves_oldest_dependencies_capacity_and_exact_hold() -> Res
     for tick in [2, 3] {
         let lease = mailbox
             .take_newest_in_epoch(Tick(99), 0)
-            .ok_or("native predecessor missing")?;
+            .ok_or("ordered predecessor missing")?;
         assert_eq!(lease.tick(), Tick(tick));
     }
     assert_eq!(mailbox.stats().superseded, 0);
     mailbox.retire(SessionGeneration(2), 8);
-    assert!(!mailbox.native_fifo());
+    assert!(!mailbox.ordered());
     Ok(())
 }
 
@@ -736,6 +728,62 @@ fn prepared_material_source_pin_is_internal_but_external_owners_block_eviction()
     assert_eq!(service.stats().active_bytes, 0);
     assert_eq!(service.stats().material_bytes, 0);
     assert_eq!(service.stats().evicted, 1);
+    Ok(())
+}
+
+/// A preparation the shared pre-decode budget cannot cover first evicts
+/// unreferenced entries holding pre-decoded materials, least recently used
+/// first; an entry something else still holds is never taken.
+#[test]
+fn predecode_reclaim_evicts_unreferenced_materials_least_recently_used_first() -> Result<(), String>
+{
+    use crate::materials::{PredecodeLimits, PreparedMaterialSource, PreparedMaterials};
+    let service = LoadingService::idle();
+    let empty = PreparedMaterials::empty_retained_bytes();
+    let key = |disk| PackageKey {
+        disk,
+        selector: Some(1),
+    };
+    let pinned = Arc::new(vec![0u8; 8]);
+    {
+        let mut state = service.state.lock().map_err(|_| "loader lock")?;
+        for disk in [1, 2, 3] {
+            let bytes = if disk == 3 {
+                Arc::clone(&pinned)
+            } else {
+                Arc::new(vec![0u8; 8])
+            };
+            let prepared = Arc::new(PreparedMaterials::empty(PreparedMaterialSource::Entity(
+                Arc::clone(&bytes),
+            )));
+            state.packages.insert(
+                key(disk),
+                PackageState::Ready {
+                    address: "fixture".to_owned(),
+                    bytes,
+                    prepared_materials: Some(prepared),
+                },
+            );
+        }
+    }
+    // Used in the order 3, 2, 1: disk 3 is the oldest, but held elsewhere.
+    for disk in [3, 2, 1] {
+        assert!(service.get(DiskIndex(disk), Some(1)).is_some());
+    }
+    let limits = PredecodeLimits {
+        max_pixels: usize::MAX,
+        max_bytes: 4 * empty,
+        max_references: 1,
+    };
+    let mut state = service.state.lock().map_err(|_| "loader lock")?;
+    // Three entries hold 3 * empty; room for 2 * empty takes one: disk 2.
+    assert_eq!(state.reclaim_predecode(limits, (0, 2 * empty)), (1, 0));
+    assert!(state.packages.contains_key(&key(1)));
+    assert!(!state.packages.contains_key(&key(2)));
+    // More than can ever fit takes every unreferenced entry, never disk 3.
+    assert_eq!(state.reclaim_predecode(limits, (0, 4 * empty)), (1, 0));
+    assert!(state.packages.contains_key(&key(3)));
+    assert_eq!(state.packages.len(), 1);
     Ok(())
 }
 

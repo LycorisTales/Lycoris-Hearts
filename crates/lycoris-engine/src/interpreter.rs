@@ -885,7 +885,7 @@ impl Interpreter {
         {
             return base;
         }
-        let mut hash = lycoris_core::sha256::Sha256::new();
+        let mut hash = lycoris_core::digest::Digest::new();
         hash.update(b"lycoris-script-signals-v1\0");
         hash.update(base.as_bytes());
         for slot in &self.slots {

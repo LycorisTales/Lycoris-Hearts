@@ -4,7 +4,6 @@ struct ConfigProfile {
     root: PathBuf,
     fixtures: PathBuf,
     current: PathBuf,
-    legacy: PathBuf,
 }
 
 impl ConfigProfile {
@@ -26,13 +25,10 @@ impl ConfigProfile {
         let root = fixtures.join(format!("{}-{unique}-{sequence}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let current = root.join("Lycoris Tales");
-        let legacy = root.join("lycoris-tales");
-        fs::create_dir(&legacy).unwrap();
         Self {
             root,
             fixtures,
             current,
-            legacy,
         }
     }
 }
@@ -46,128 +42,11 @@ impl Drop for ConfigProfile {
 }
 
 #[test]
-fn legacy_preferences_are_read_but_only_current_preferences_are_written() {
-    let profile = ConfigProfile::new();
-    let old_settings = b"audio_enabled = false\naudio_volume = 0.25\n";
-    let old_recent = b"older-source.iso\n";
-    let unknown_save = b"\0synthetic save\xff";
-    fs::write(profile.legacy.join(SETTINGS_FILE_NAME), old_settings).unwrap();
-    fs::write(profile.legacy.join(FILE_NAME), old_recent).unwrap();
-    fs::write(profile.legacy.join("game-settings.json"), b"{}").unwrap();
-    fs::write(profile.legacy.join("unknown-save.bin"), unknown_save).unwrap();
-
-    let mut settings = AppSettings::load_from_dir(Some(profile.current.clone()));
-    let mut recent = RecentSources::load_from_dir(Some(profile.current.clone()));
-    assert!(!settings.audio.enabled);
-    assert_eq!(settings.audio.volume, 0.25);
-    assert_eq!(recent.entries(), &["older-source.iso"]);
-    assert_eq!(
-        read_config_path_in(&profile.current, "game-settings.json"),
-        profile.legacy.join("game-settings.json")
-    );
-    assert!(
-        !profile.current.exists(),
-        "reading must not create a directory"
-    );
-
-    fs::create_dir(&profile.current).unwrap();
-    let current_save = profile.current.join("unknown-save.bin");
-    fs::write(&current_save, b"newer synthetic save").unwrap();
-    settings.audio.volume = 0.75;
-    settings.save();
-    recent.remember("newer-source.iso");
-
-    assert_eq!(
-        AppSettings::read(&profile.current.join(SETTINGS_FILE_NAME))
-            .unwrap()
-            .audio
-            .volume,
-        0.75
-    );
-    assert_eq!(
-        RecentSources::read(&profile.current.join(FILE_NAME)).unwrap(),
-        ["newer-source.iso", "older-source.iso"]
-    );
-    assert_eq!(
-        fs::read(profile.legacy.join(SETTINGS_FILE_NAME)).unwrap(),
-        old_settings
-    );
-    assert_eq!(
-        fs::read(profile.legacy.join(FILE_NAME)).unwrap(),
-        old_recent
-    );
-    assert_eq!(
-        fs::read(profile.legacy.join("unknown-save.bin")).unwrap(),
-        unknown_save
-    );
-    assert_eq!(fs::read(current_save).unwrap(), b"newer synthetic save");
-    assert_eq!(
-        fs::read(profile.legacy.join("game-settings.json")).unwrap(),
-        b"{}"
-    );
-    // The shared adapter stages both stores when migrating preferences. It
-    // creates the current game store while leaving its legacy source intact.
-    assert!(profile.current.join("game-settings.json").is_file());
-    assert_eq!(
-        crate::game_settings::GameSettings::read(&profile.current.join("game-settings.json"))
-            .unwrap()
-            .audio_device,
-        None
-    );
-}
-
-#[test]
-fn current_preferences_take_precedence_over_legacy_preferences() {
+fn unreadable_preferences_keep_the_defaults_and_say_so() {
     let profile = ConfigProfile::new();
     fs::create_dir(&profile.current).unwrap();
-    fs::write(
-        profile.legacy.join(SETTINGS_FILE_NAME),
-        b"audio_volume = 0.25",
-    )
-    .unwrap();
-    fs::write(
-        profile.current.join(SETTINGS_FILE_NAME),
-        b"audio_volume = 0.75",
-    )
-    .unwrap();
-    fs::write(profile.legacy.join(FILE_NAME), b"older-source.iso").unwrap();
-    fs::write(profile.current.join(FILE_NAME), b"newer-source.iso").unwrap();
-    fs::write(profile.legacy.join("game-settings.json"), b"{}").unwrap();
-    fs::write(
-        profile.current.join("game-settings.json"),
-        b"{\"fullscreen\":true}",
-    )
-    .unwrap();
-
-    assert_eq!(
-        AppSettings::load_from_dir(Some(profile.current.clone()))
-            .audio
-            .volume,
-        0.75
-    );
-    assert_eq!(
-        RecentSources::load_from_dir(Some(profile.current.clone())).entries(),
-        &["newer-source.iso"]
-    );
-    assert_eq!(
-        read_config_path_in(&profile.current, "game-settings.json"),
-        profile.current.join("game-settings.json")
-    );
-}
-
-#[test]
-fn unreadable_current_preferences_do_not_fall_back_to_legacy_preferences() {
-    let profile = ConfigProfile::new();
-    fs::create_dir(&profile.current).unwrap();
-    fs::write(
-        profile.legacy.join(SETTINGS_FILE_NAME),
-        b"audio_enabled = false",
-    )
-    .unwrap();
     fs::write(profile.current.join(SETTINGS_FILE_NAME), [0xff]).unwrap();
-    fs::write(profile.legacy.join(FILE_NAME), b"older-source.iso").unwrap();
     fs::create_dir(profile.current.join(FILE_NAME)).unwrap();
-    fs::write(profile.legacy.join("game-settings.json"), b"{}").unwrap();
     fs::write(profile.current.join("game-settings.json"), b"invalid").unwrap();
 
     let settings = AppSettings::load_from_dir(Some(profile.current.clone()));
@@ -176,10 +55,6 @@ fn unreadable_current_preferences_do_not_fall_back_to_legacy_preferences() {
     assert!(settings.status.starts_with("settings unreadable:"));
     assert!(recent.entries().is_empty());
     assert!(recent.status.starts_with("recent sources unreadable:"));
-    assert_eq!(
-        read_config_path_in(&profile.current, "game-settings.json"),
-        profile.current.join("game-settings.json")
-    );
 }
 
 #[test]
@@ -243,14 +118,15 @@ fn anti_aliasing_round_trips_its_setting_and_sample_count() {
         let text = format!("anti_aliasing = {}\n", mode.setting());
         assert_eq!(parse_app_settings(&text).anti_aliasing, mode);
     }
-    assert_eq!(AntiAliasing::default().samples(), 4);
+    assert_eq!(AntiAliasing::default(), AntiAliasing::Fxaa);
+    assert_eq!(AntiAliasing::default().samples(), 1);
     assert_eq!(AntiAliasing::parse("16x"), None);
     for size in Resolution::ALL {
         assert_eq!(Resolution::parse(size.setting()), Some(size));
         let text = format!("resolution = {}\n", size.setting());
         assert_eq!(parse_app_settings(&text).resolution, size);
     }
-    assert_eq!(Resolution::default().size(), Some([1280, 720]));
+    assert_eq!(Resolution::default().size(), [1280, 720]);
 }
 
 #[test]

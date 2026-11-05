@@ -6,7 +6,7 @@ use crate::{
     },
     bgm_service::BgmClockCredit,
 };
-use lycoris_core::{GameBuild, sha256::Sha256};
+use lycoris_core::{GameBuild, digest::Digest};
 use lycoris_formats::sac::work;
 use rapidhash::v3::{RapidSecrets, RapidStreamHasherV3};
 use std::{io, sync::Arc};
@@ -57,19 +57,6 @@ impl BgmBoundary {
     }
 }
 
-/// SHA-256 of the boot catalog binding (0x124c08, 20 bytes) followed by its
-/// setter (0x1312b0, 16 bytes): b27c6660..0570cb020. USA and Japan share these
-/// instructions; the port implements them, so this is a constant identity.
-pub const BGM_BINDING_SHA256: [u8; 32] = [
-    0xb2, 0x7c, 0x66, 0x60, 0x93, 0x71, 0xcb, 0xec, 0x81, 0xab, 0x8a, 0xc3, 0x6f, 0x9f, 0x00, 0x98,
-    0x5b, 0x89, 0x2a, 0x15, 0x04, 0x12, 0x83, 0x58, 0x71, 0x5c, 0x89, 0x70, 0x57, 0x0c, 0xb0, 0x20,
-];
-/// SHA-256 of the small-ring Init code (0x131308, 44 bytes): 9f2b882e..695f52e8.
-pub const BGM_NATIVE_INIT_SHA256: [u8; 32] = [
-    0x9f, 0x2b, 0x88, 0x2e, 0x81, 0xfc, 0x68, 0x9d, 0x73, 0x0b, 0xc9, 0x1f, 0x02, 0xa7, 0x66, 0xa1,
-    0x0a, 0xa1, 0xb2, 0xfd, 0x61, 0x73, 0xb7, 0x26, 0x77, 0x59, 0xf5, 0x85, 0x69, 0x5f, 0x52, 0xe8,
-];
-
 /// Catalog proof includes the actual selected retail entry, independently of
 /// the SAC body. A numeric music/disk mapping is never sufficient admission.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,11 +64,7 @@ pub struct BgmCatalogEntryIdentity {
     pub build: GameBuild,
     pub table_address: u32,
     pub table_bytes: u32,
-    pub table_sha256: [u8; 32],
     pub ordinal: u32,
-    pub entry_sha256: [u8; 32],
-    pub binding_sha256: [u8; 32],
-    pub native_init_sha256: [u8; 32],
     pub kind: u8,
     pub disk: u32,
     pub start_offset: u32,
@@ -116,18 +99,14 @@ impl BgmSourceDescriptor {
         word(build_tag(self.build));
         word(self.catalog.table_address);
         word(self.catalog.table_bytes);
-        fold_hash(self.catalog.table_sha256, word);
         word(self.catalog.ordinal);
-        fold_hash(self.catalog.entry_sha256, word);
-        fold_hash(self.catalog.binding_sha256, word);
-        fold_hash(self.catalog.native_init_sha256, word);
         word(self.catalog.kind as u32);
         word(self.catalog.disk);
         word(self.catalog.start_offset);
         word(self.disk);
         fold64(self.offset, word);
         fold64(self.bytes, word);
-        let mut sha = Sha256::new();
+        let mut sha = Digest::new();
         self.identity.fold_digest(&mut sha);
         fold_hash(sha.finish(), word);
     }
@@ -144,22 +123,13 @@ impl BgmSourceDescriptor {
             || self.bytes != u64::from(self.identity.bytes)
             || self.catalog.table_bytes != 134 * 4
             || self.catalog.table_address != 0x146740
-            || hex(self.catalog.table_sha256)
-                != "165dbc25dfb94348516dd58eda41513c293f71ad09b19b9a55ff708259e256fe"
-            || self.catalog.binding_sha256 != BGM_BINDING_SHA256
-            || self.catalog.native_init_sha256 != BGM_NATIVE_INIT_SHA256
         {
             return Err(invalid(
                 "BGM descriptor is outside the qualified retail kind0 zero-offset domain",
             ));
         }
-        // The pinned actual table is the contiguous kind0 disk42..175 table.
-        // Bind a selected row to that table rather than accepting a forged
-        // ordinal/body relation on a correct whole-table hash.
-        if self.disk != self.music + 41
-            || self.catalog.entry_sha256
-                != work::hash(&[0, 0, self.disk as u8, (self.disk >> 8) as u8])
-        {
+        // The built-in table is the contiguous kind0 disk42..175 table.
+        if self.disk != self.music + 41 {
             return Err(invalid(
                 "BGM descriptor selected catalog row identity mismatch",
             ));
@@ -197,16 +167,9 @@ pub struct BgmOutputSpan {
     pub ring_after: u32,
     pub source_frame_start: u64,
     pub pcm: Arc<[[i16; 2]]>,
-    pub sha256: [u8; 32],
     pub provenance: Vec<BgmPcmOrigin>,
 }
 impl BgmOutputSpan {
-    pub fn source_hash(&self) -> [u8; 32] {
-        self.source_identity.sha256
-    }
-    pub fn pcm_hash(&self) -> [u8; 32] {
-        self.sha256
-    }
     pub fn validate(&self) -> io::Result<()> {
         if self.source_rate != 48000
             || self.pcm.is_empty()
@@ -217,7 +180,6 @@ impl BgmOutputSpan {
             || self.ring_after % 4 != 0
             || (self.ring_before as usize + self.pcm.len() * 4) % work::RING_BYTES
                 != self.ring_after as usize
-            || work::pcm_hash(&self.pcm) != self.sha256
             || self.provenance.len() > 4
         {
             return Err(invalid(
@@ -238,7 +200,7 @@ impl BgmOutputSpan {
     }
     pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
         self.token.fold_digest(word);
-        let mut sha = Sha256::new();
+        let mut sha = Digest::new();
         self.source_identity.fold_digest(&mut sha);
         fold_hash(sha.finish(), word);
         for value in [
@@ -254,14 +216,14 @@ impl BgmOutputSpan {
         word(self.ring_before);
         word(self.ring_after);
         word(self.pcm.len() as u32);
-        fold_hash(self.sha256, word);
+        fold_pcm(&self.pcm, word);
         word(self.provenance.len() as u32);
         for origin in &self.provenance {
             word(origin.start as u32);
             word(origin.frames as u32);
             word(origin.origin.is_some() as u32);
             if let Some(frame) = &origin.origin {
-                let mut sha = Sha256::new();
+                let mut sha = Digest::new();
                 frame.identity.fold_digest(&mut sha);
                 fold_hash(sha.finish(), word);
                 fold64(frame.serial, word);
@@ -531,16 +493,7 @@ impl BgmWorkState {
                 return Err(invalid("native sound and SAC do not own the same IOP cut"));
             }
         }
-        // A private ring identity proof is bounded implementation storage,
-        // not additional source/PCM state. Physical retention still reports it.
-        // current's inline Option payload also includes one proof header,
-        // even when there is no active source owner.
-        let digest_cache_bytes = work::CHECKPOINT_DIGEST_CACHE_HEADER_BYTES
-            + self
-                .current
-                .as_ref()
-                .map_or(0, |owner| owner.checkpoint.digest_cache_retained_bytes());
-        if self.retained_bytes().saturating_sub(digest_cache_bytes)
+        if self.retained_bytes()
             > work::CHECKPOINT_LIMIT
                 + work::PRODUCER_LIMIT
                 + 16 * 1024
@@ -575,7 +528,7 @@ impl BgmWorkState {
     /// Fresh canonical SHA-256 for offline source/checkpoint evidence. Runtime
     /// ownership and publication use the separately typed fingerprint above.
     pub fn digest(&self) -> [u8; 32] {
-        let mut sha = Sha256::new();
+        let mut sha = Digest::new();
         // Keep the canonical fresh traversal, including every native sound
         // checkpoint word, while sending SHA complete blocks instead of one
         // four-byte update per word. The byte stream and its order are exact.
@@ -628,7 +581,7 @@ impl BgmWorkState {
         if let Some(saved) = &self.retained {
             saved.descriptor.fold_digest(word);
             saved.token.fold_digest(word);
-            let mut sha = Sha256::new();
+            let mut sha = Digest::new();
             saved.producer.fold_digest(&mut sha);
             fold_hash(sha.finish(), word);
         }
@@ -1082,7 +1035,6 @@ impl BgmWorkState {
                     ring_before: read.ring_before,
                     ring_after: read.ring_after,
                     source_frame_start: read.source_frame_start,
-                    sha256: work::pcm_hash(&read.pcm),
                     pcm: read.pcm,
                     provenance: read.origins,
                 };
@@ -1659,13 +1611,16 @@ fn fold64(value: u64, word: &mut dyn FnMut(u32)) {
     word(value as u32);
     word((value >> 32) as u32);
 }
+/// One word per stereo frame, left in the low half.
+pub(crate) fn fold_pcm(pcm: &[[i16; 2]], word: &mut dyn FnMut(u32)) {
+    for frame in pcm {
+        word(u32::from(frame[0] as u16) | (u32::from(frame[1] as u16) << 16));
+    }
+}
 fn fold_hash(value: [u8; 32], word: &mut dyn FnMut(u32)) {
     for bytes in value.as_chunks::<4>().0 {
         word(u32::from_le_bytes(*bytes));
     }
-}
-fn hex(value: [u8; 32]) -> String {
-    value.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[cfg(test)]

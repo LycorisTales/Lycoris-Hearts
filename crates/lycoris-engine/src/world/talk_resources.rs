@@ -1,4 +1,4 @@
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use std::sync::Arc;
 
 pub const SLOT_COUNT: usize = 4;
@@ -369,7 +369,7 @@ impl TalkResources {
 }
 
 fn ready_phase(bytes: Arc<[u8]>) -> SlotPhase {
-    let mut hasher = Sha256::new();
+    let mut hasher = Digest::new();
     hasher.update(&bytes);
     SlotPhase::Ready {
         bytes,

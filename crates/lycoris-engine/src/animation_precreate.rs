@@ -191,17 +191,18 @@ impl PrecreatedSourceTable {
         )
             -> io::Result<Option<(modifiers::PreparedNativeModifierRow, [u8; 2])>>,
     ) -> io::Result<()> {
-        if self.states.contains(&PrecreatedRowState::Deleted) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "cached controller table contains a deleted object",
-            ));
-        }
         let mut candidate = self.clone();
         for index in 0..candidate.offsets.len() {
             let Some(offset) = candidate.offsets[index] else {
                 continue;
             };
+            // A row a stopped cached sub freed (StopSubAnimation 28DB90) gets
+            // CreateControllers on the freed object (28E6A0), whose own
+            // allocations may land in that block: what it builds is
+            // unknowable, so the row stays deleted and the others are built.
+            if candidate.states[index] == PrecreatedRowState::Deleted {
+                continue;
+            }
             match create(index, offset, &candidate.source)? {
                 Some((row, flags)) => {
                     candidate.states[index] = PrecreatedRowState::ComponentsReady;
@@ -223,13 +224,11 @@ impl PrecreatedSourceTable {
         Ok(())
     }
 
+    /// Mode 2 -> 1 (28E5F8..28E624) calls CSafController::DeleteControllers
+    /// directly on every row. On a row a stopped cached sub freed,
+    /// ~CSafController zeroed +0x40 (22BEE0), so it returns at once
+    /// (229AB8..229ABC) and the row stays deleted.
     pub fn downgrade_to_mode1(&mut self) -> io::Result<()> {
-        if self.states.contains(&PrecreatedRowState::Deleted) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "cached controller table contains a deleted object",
-            ));
-        }
         self.states.iter_mut().for_each(|state| {
             if *state == PrecreatedRowState::ComponentsReady {
                 *state = PrecreatedRowState::Bare;
@@ -407,7 +406,7 @@ impl PrecreatedSourceTable {
     }
     pub(crate) fn fold_content_digest(
         &self,
-        hasher: &mut lycoris_core::sha256::Sha256,
+        hasher: &mut lycoris_core::digest::Digest,
         cache: &mut crate::immutable_digest::ImmutableDigestCache,
     ) {
         hasher.update(&(self.source.len() as u64).to_le_bytes());

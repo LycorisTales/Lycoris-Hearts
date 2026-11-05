@@ -118,7 +118,6 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
                 local,
                 world,
                 resolved: true,
-                local_written: false,
                 keep_world: false,
             },
         });

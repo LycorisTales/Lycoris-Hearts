@@ -101,3 +101,52 @@ fn setting_maps_two_tables_put_every_track_in_exactly_one_state() {
         );
     }
 }
+
+#[test]
+fn map_billboard_nodes_turn_to_the_camera_from_the_authored_rotation() -> io::Result<()> {
+    use lycoris_engine::{dynamics, node_billboard};
+    let authored = dynamics::root_quaternion([0.1, 0.2, 0.3]);
+    let billboards = MapBillboards {
+        tree_offset: 16,
+        node_count: 3,
+        nodes: vec![(2, 0x34, authored)],
+        compensated: Vec::new(),
+    };
+    let camera = dynamics::quaternion_rows(dynamics::root_quaternion([0.2, 0.7, 0.0]), [1.0; 3]);
+    let mut pose = ScenePose::stored();
+    billboards.apply(&mut pose, &camera)?;
+    let turned =
+        node_billboard::billboard_rotation(authored, node_billboard::camera_euler(&camera), 0x34);
+    assert_eq!(pose.node(2).rotation, Some(turned));
+    assert_ne!(Some(authored), Some(turned));
+    assert!(!pose.applies_to(32));
+    Ok(())
+}
+
+#[test]
+fn a_billboard_s_turned_parent_is_compensated_to_the_world_axes() -> io::Result<()> {
+    use lycoris_engine::dynamics;
+    let turn = dynamics::root_quaternion([0.0, 0.6, 0.0]);
+    let billboards = MapBillboards {
+        tree_offset: 16,
+        node_count: 3,
+        nodes: vec![(2, 0x70, [0.0, 0.0, 0.0, 1.0])],
+        compensated: vec![(1, vec![(0, turn)])],
+    };
+    let camera = dynamics::quaternion_rows(dynamics::root_quaternion([0.2, 0.7, 0.0]), [1.0; 3]);
+    let mut pose = ScenePose::stored();
+    billboards.apply(&mut pose, &camera)?;
+    let parent = pose.node(1).rotation.expect("the parent is compensated");
+    let (above, own) = (
+        dynamics::quaternion_rows(turn, [0.0; 3]),
+        dynamics::quaternion_rows(parent, [0.0; 3]),
+    );
+    for row in 0..3 {
+        for column in 0..3 {
+            let world: f32 = (0..3).map(|k| above[row][k] * own[k][column]).sum();
+            let identity = if row == column { 1.0 } else { 0.0 };
+            assert!((world - identity).abs() < 1e-5, "{row},{column}: {world}");
+        }
+    }
+    Ok(())
+}

@@ -224,7 +224,7 @@ pub struct FaceIcons {
 
 impl FaceIcons {
     pub(crate) fn content_digest(&self) -> [u8; 32] {
-        let mut hash = lycoris_core::sha256::Sha256::new();
+        let mut hash = lycoris_core::digest::Digest::new();
         hash.update(&self.archive);
         hash.finish()
     }

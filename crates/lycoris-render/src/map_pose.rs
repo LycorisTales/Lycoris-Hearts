@@ -719,6 +719,140 @@ pub fn pose_digest_parts(pose: &ScenePose) -> PoseDigestParts {
     PoseDigestParts { geometry, colour }
 }
 
+/// The billboard nodes of the map's first `FSS\0` tree, the one [`MapPose`]
+/// poses. CRendererObject::Run calls CHierarchicalObject::Run (USA 1CE5A0),
+/// which turns an object whose +0x6C has 0x80/0x100/0x200 set (node
+/// attributes 0x10/0x20/0x40) to the current camera every Run
+/// (gpCameraManager+0x94, 1CE5D4), map objects such as `WLD_moon01` among
+/// them. Every map keeps its billboards in that tree.
+///
+/// CBackGround::AttachData_Main (275958) also gives each billboard's parent
+/// that has a parent of its own a compensation (CAutoRateManager::
+/// CompensationBillBoard 26E050 → 26DED0, kind 9): CAutoRate::Run sets its
+/// posture to the inverse of its parent's world matrix (270E58..270EB4), so
+/// the billboard faces the camera in world space under a turned parent.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MapBillboards {
+    tree_offset: usize,
+    node_count: usize,
+    /// Node index, attributes and authored local rotation.
+    nodes: Vec<(usize, u32, [f32; 4])>,
+    /// Each compensated parent, and its ancestors from the root down with
+    /// their authored local rotations.
+    compensated: Vec<(usize, Vec<(usize, [f32; 4])>)>,
+}
+
+impl MapBillboards {
+    pub fn read(scene: &[u8], segment_limit: usize) -> io::Result<Self> {
+        let segments = chain::segments(scene, segment_limit)?;
+        let Some(tree_segment) = segments.iter().find(|segment| segment.magic == *b"FSS\0") else {
+            return Ok(Self::default());
+        };
+        let tree = ssf::parse(tree_segment, segment_limit, segment_limit)?;
+        let parents = tree.hierarchy()?.parents;
+        let parent = |index: usize| parents.get(index).copied().flatten();
+        let mut nodes = Vec::new();
+        let mut compensated: Vec<(usize, Vec<(usize, [f32; 4])>)> = Vec::new();
+        for (index, node) in tree.nodes.iter().enumerate() {
+            let attributes = node.attributes()?;
+            if attributes & lycoris_engine::node_billboard::BILLBOARD_AXES == 0 {
+                continue;
+            }
+            nodes.push((index, attributes, node.local_transform()?.rotation));
+            let Some(target) = parent(index).filter(|target| parent(*target).is_some()) else {
+                continue;
+            };
+            if compensated.iter().any(|(held, _)| *held == target) {
+                continue;
+            }
+            let mut ancestors = Vec::new();
+            let mut at = parent(target);
+            while let Some(ancestor) = at {
+                if ancestors.len() >= tree.nodes.len() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "map billboard parent chain loops",
+                    ));
+                }
+                let authored = tree
+                    .nodes
+                    .get(ancestor)
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "map billboard ancestor outside tree",
+                        )
+                    })?
+                    .local_transform()?
+                    .rotation;
+                ancestors.push((ancestor, authored));
+                at = parent(ancestor);
+            }
+            ancestors.reverse();
+            compensated.push((target, ancestors));
+        }
+        Ok(Self {
+            tree_offset: tree_segment.offset,
+            node_count: tree.nodes.len(),
+            nodes,
+            compensated,
+        })
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// Turn every billboard node to the camera whose world matrix is
+    /// `camera_world`. ToEuler reads the node's current rotation
+    /// (+0x30, 1CE608), the sampled one or else the authored one, and only
+    /// the axes the node names take the camera's angles.
+    pub fn apply(&self, pose: &mut ScenePose, camera_world: &[[f32; 4]; 4]) -> io::Result<()> {
+        let camera = lycoris_engine::node_billboard::camera_euler(camera_world);
+        for &(index, attributes, authored) in &self.nodes {
+            let current = pose.node(index).rotation.unwrap_or(authored);
+            let rotation =
+                lycoris_engine::node_billboard::billboard_rotation(current, camera, attributes);
+            pose.set_node_rotation(self.tree_offset, self.node_count, index, rotation)?;
+        }
+        // The compensation is the last write to its parent, as on the
+        // characters (`node_billboard`): the inverse of the ancestors' world
+        // rotation, composed parent first as `compose_node` does.
+        for (target, ancestors) in &self.compensated {
+            let mut world = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            for &(ancestor, authored) in ancestors {
+                let rotation = pose.node(ancestor).rotation.unwrap_or(authored);
+                let local = lycoris_engine::dynamics::quaternion_rows(rotation, [0.0; 3]);
+                world = std::array::from_fn(|row| {
+                    std::array::from_fn(|column| {
+                        (0..3).map(|k| world[row][k] * local[k][column]).sum()
+                    })
+                });
+            }
+            let mut inverse = [[0.0; 4]; 4];
+            for row in 0..3 {
+                for column in 0..3 {
+                    inverse[row][column] = world[column][row];
+                }
+            }
+            inverse[3][3] = 1.0;
+            let q = lycoris_engine::dynamics::quaternion_from_matrix(&inverse);
+            let length = q.iter().map(|lane| lane * lane).sum::<f32>().sqrt();
+            if !(length > 0.0) {
+                continue;
+            }
+            pose.set_node_rotation(
+                self.tree_offset,
+                self.node_count,
+                *target,
+                q.map(|lane| lane / length),
+            )?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/map_pose/tests.rs"]
 mod tests;

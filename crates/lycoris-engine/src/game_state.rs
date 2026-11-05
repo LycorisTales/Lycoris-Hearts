@@ -4,7 +4,7 @@ use crate::{
     personal::{PERSONAL_BYTES, PERSONAL_COUNT, PersonalStore},
     world::clock::WorldClock,
 };
-use lycoris_core::{GameBuild, sha256::Sha256};
+use lycoris_core::{GameBuild, digest::Digest};
 use lycoris_formats::save::SaveLayout;
 use std::{io, sync::Arc};
 
@@ -46,11 +46,11 @@ impl SeedProvenance {
     /// kilobytes long, so the live world caches this digest behind an equality
     /// guard rather than re-running safe-Rust SHA compression every Run.
     pub(crate) fn content_digest(&self) -> [u8; 32] {
-        fn string(hasher: &mut Sha256, value: &str) {
+        fn string(hasher: &mut Digest, value: &str) {
             hasher.update(&(value.len() as u64).to_le_bytes());
             hasher.update(value.as_bytes());
         }
-        fn optional_string(hasher: &mut Sha256, value: Option<&str>) {
+        fn optional_string(hasher: &mut Digest, value: Option<&str>) {
             match value {
                 Some(value) => {
                     hasher.update(&[1]);
@@ -60,7 +60,7 @@ impl SeedProvenance {
             }
         }
 
-        let mut hasher = Sha256::new();
+        let mut hasher = Digest::new();
         hasher.update(b"lycoris-seed-provenance-v1\0");
         hasher.update(&[self.source as u8]);
         hasher.update(&[match self.build {
@@ -703,7 +703,7 @@ impl PersistentGameState {
         self.config.bytes.len() + self.people.retained_bytes()
     }
 
-    pub fn fold_digest(&self, hasher: &mut Sha256) {
+    pub fn fold_digest(&self, hasher: &mut Digest) {
         hasher.update(self.config.bytes());
         // Personal data is 305 * 0x23c = 174,460 bytes and usually does not
         // change during a cutscene. Fold its cached content digest rather than
@@ -756,7 +756,7 @@ impl ReadySessionSeed {
             + self.initializer.note.capacity()
     }
 
-    pub fn fold_digest(&self, hasher: &mut Sha256) {
+    pub fn fold_digest(&self, hasher: &mut Digest) {
         let provenance_digest = self.provenance.content_digest();
         self.fold_digest_with_provenance_digest(hasher, &provenance_digest);
     }
@@ -766,7 +766,7 @@ impl ReadySessionSeed {
     /// persistent state stays live below this cached immutable prefix.
     pub(crate) fn fold_digest_with_provenance_digest(
         &self,
-        hasher: &mut Sha256,
+        hasher: &mut Digest,
         provenance_digest: &[u8; 32],
     ) {
         hasher.update(b"lycoris-session-seed-v2\0");
@@ -815,7 +815,7 @@ impl SessionSeed {
         item_parameters: Arc<[u8]>,
     ) -> io::Result<Self> {
         validate_item_parameters(&item_parameters)?;
-        let item_parameters_sha256 = Sha256::digest_hex(&item_parameters);
+        let item_parameters_sha256 = Digest::digest_hex(&item_parameters);
         Ok(Self::Ready(Box::new(ReadySessionSeed {
             provenance: SeedProvenance {
                 source: SeedSource::Blank,
@@ -885,7 +885,7 @@ impl SessionSeed {
                 build,
                 source_revision,
                 character_parameters_sha256: None,
-                item_parameters_sha256: Sha256::digest_hex(&item_parameters),
+                item_parameters_sha256: Digest::digest_hex(&item_parameters),
                 imported_save_sha256: None,
             },
             entry: SeedEntry {
@@ -912,7 +912,7 @@ impl SessionSeed {
         item_parameters: Arc<[u8]>,
     ) -> io::Result<Self> {
         validate_item_parameters(&item_parameters)?;
-        let item_parameters_sha256 = Sha256::digest_hex(&item_parameters);
+        let item_parameters_sha256 = Digest::digest_hex(&item_parameters);
         let state = PersistentGameState::from_decoded_title_save_for_build(decoded_save, build)?;
         let location = state.config.return_location();
         let (current_map, _) = state.config.field_map_and_stand();
@@ -923,7 +923,7 @@ impl SessionSeed {
                 source_revision,
                 character_parameters_sha256: None,
                 item_parameters_sha256,
-                imported_save_sha256: Some(Sha256::digest_hex(decoded_save)),
+                imported_save_sha256: Some(Digest::digest_hex(decoded_save)),
             },
             resources: SeedResources { item_parameters },
             entry: SeedEntry {
@@ -1039,8 +1039,8 @@ fn title_seed(
             source,
             build,
             source_revision,
-            character_parameters_sha256: Some(Sha256::digest_hex(character_parameters)),
-            item_parameters_sha256: Sha256::digest_hex(&item_parameters),
+            character_parameters_sha256: Some(Digest::digest_hex(character_parameters)),
+            item_parameters_sha256: Digest::digest_hex(&item_parameters),
             imported_save_sha256: None,
         },
         state,

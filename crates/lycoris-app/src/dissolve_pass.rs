@@ -12,7 +12,24 @@ pub(crate) struct DissolvePass {
     draw_bind: wgpu::BindGroup,
     draw_alpha_bind: wgpu::BindGroup,
     pub(crate) frozen: Option<u64>,
+    /// A copy of `snapshot` for [`Self::checkpoint`], made on first use.
+    backup: Option<wgpu::Texture>,
 }
+
+/// The pass as it stood before a picture rendered ahead drew it, put back
+/// when that picture is handed back instead of shown (fix log §139). The
+/// image is copied only when that Draw captures or imports one.
+pub(crate) struct DissolveCheckpoint {
+    frozen: Option<u64>,
+    image: bool,
+}
+
+const SNAPSHOT_SIZE: wgpu::Extent3d = wgpu::Extent3d {
+    width: 640,
+    height: 224,
+    depth_or_array_layers: 1,
+};
+
 impl DissolvePass {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -126,7 +143,65 @@ impl DissolvePass {
             draw_bind,
             draw_alpha_bind,
             frozen: None,
+            backup: None,
         }
+    }
+
+    pub(crate) fn checkpoint(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image: bool,
+    ) -> DissolveCheckpoint {
+        if image {
+            let backup = self.backup.get_or_insert_with(|| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("native dissolve checkpoint"),
+                    size: SNAPSHOT_SIZE,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: crate::scene_pass::COLOUR_FORMAT,
+                    usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                })
+            });
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("native dissolve checkpoint"),
+            });
+            encoder.copy_texture_to_texture(
+                self.snapshot.as_image_copy(),
+                backup.as_image_copy(),
+                SNAPSHOT_SIZE,
+            );
+            queue.submit([encoder.finish()]);
+        }
+        DissolveCheckpoint {
+            frozen: self.frozen,
+            image,
+        }
+    }
+
+    pub(crate) fn rewind(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        checkpoint: DissolveCheckpoint,
+    ) {
+        if checkpoint.image
+            && let Some(backup) = self.backup.as_ref()
+        {
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("native dissolve rewind"),
+            });
+            encoder.copy_texture_to_texture(
+                backup.as_image_copy(),
+                self.snapshot.as_image_copy(),
+                SNAPSHOT_SIZE,
+            );
+            queue.submit([encoder.finish()]);
+        }
+        self.frozen = checkpoint.frozen;
     }
     pub(crate) fn capture(
         &mut self,

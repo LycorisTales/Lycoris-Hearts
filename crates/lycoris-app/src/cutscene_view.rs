@@ -69,8 +69,6 @@ pub struct GameControlStatus {
     pub input_context: lycoris_engine::pad::InputContext,
     pub music_current: bool,
     pub battle_transition_sequence: u64,
-    pub battle_unavailable: bool,
-    pub(crate) preview_field_recovery: Option<Arc<crate::preview_recovery::PreviewFieldRecovery>>,
     pub title_flags: lycoris_engine::boot::TitleScriptFlags,
     pub title_field_task_readiness: Option<u8>,
     pub native_title_reset: Option<lycoris_engine::world::application_reset::TitleResetReceipt>,
@@ -171,7 +169,6 @@ impl PlaybackRuntime {
             media_output,
             None,
             Vec::new(),
-            crate::playback::VisualRestoreMode::Host,
             None,
         )
     }
@@ -194,7 +191,6 @@ impl PlaybackRuntime {
             media_output,
             None,
             Vec::new(),
-            crate::playback::VisualRestoreMode::Host,
             Some(audio),
         )
     }
@@ -208,7 +204,6 @@ impl PlaybackRuntime {
         media_output: crate::media_output::MediaOutputClient,
         transcript: ReplayTranscript,
         audio_holds: Vec<lycoris_audio::playback_service::HostAudioHold>,
-        visual_mode: crate::playback::VisualRestoreMode,
     ) -> Self {
         Self::start_with_admission(
             request,
@@ -219,7 +214,6 @@ impl PlaybackRuntime {
             media_output,
             Some(transcript),
             audio_holds,
-            visual_mode,
             None,
         )
     }
@@ -233,7 +227,6 @@ impl PlaybackRuntime {
         media_output: crate::media_output::MediaOutputClient,
         restore: Option<ReplayTranscript>,
         audio_holds: Vec<lycoris_audio::playback_service::HostAudioHold>,
-        visual_mode: crate::playback::VisualRestoreMode,
         retained_audio: Option<AudioLane>,
     ) -> Self {
         let started = Instant::now();
@@ -297,7 +290,6 @@ impl PlaybackRuntime {
                 movie,
                 Some(transcript),
                 audio_holds,
-                visual_mode,
                 loading.preparation.clone(),
             ),
             None => SimulationWorker::spawn_with_preparation(
@@ -309,7 +301,6 @@ impl PlaybackRuntime {
                 movie,
                 None,
                 Vec::new(),
-                crate::playback::VisualRestoreMode::fresh(),
                 loading.preparation.clone(),
             ),
         };
@@ -615,17 +606,6 @@ impl PlaybackRuntime {
             .map_err(|error| error.to_string())
     }
 
-    pub(crate) fn fail_native_picture(
-        &self,
-        epoch: u64,
-        tick: u64,
-        message: String,
-    ) -> Result<(), String> {
-        self.simulation
-            .fail_native_picture(epoch, Tick(tick), message)
-            .map_err(|error| error.to_string())
-    }
-
     pub fn status(&self) -> SimulationStatus {
         self.simulation.status()
     }
@@ -635,6 +615,13 @@ impl PlaybackRuntime {
         let handle = self.simulation.status_handle();
         let status = handle.lock().unwrap_or_else(|error| error.into_inner());
         status.controlled_face
+    }
+
+    /// The party, Volty, money and clock, for the macOS Touch Bar.
+    pub fn party_facts(&self) -> Option<crate::touch_bar_art::PartyFacts> {
+        let handle = self.simulation.status_handle();
+        let status = handle.lock().unwrap_or_else(|error| error.into_inner());
+        status.party.clone()
     }
 
     /// Small control-plane read for the game loop. Do not copy the viewer's
@@ -651,8 +638,6 @@ impl PlaybackRuntime {
             input_context: status.input_context,
             music_current: status.music_current,
             battle_transition_sequence: status.battle_transition_sequence,
-            battle_unavailable: status.battle_unavailable,
-            preview_field_recovery: status.preview_field_recovery.clone(),
             title_flags: status.title_flags,
             title_field_task_readiness: status.title_field_task_readiness,
             native_title_reset: status.native_title_reset,
@@ -1144,7 +1129,6 @@ fn playback_policy_json(policy: Option<&PlaybackPolicy>) -> serde_json::Value {
         "map_load_completes_immediately": policy.map_load_completes_immediately,
         "particle_fast_seed": policy.particle_fast_seed,
         "particle_authored_map_frames": policy.particle_authored_map_frames,
-        "particle_unsupported_tree_skip": policy.particle_unsupported_tree_skip,
         "knobs": PlaybackPolicy::knobs().iter().map(|knob| serde_json::json!({
             "name": knob.name, "reason": knob.reason, "default": knob.default,
         })).collect::<Vec<_>>(),
@@ -1180,13 +1164,7 @@ pub fn build_report(
 ) -> RunReport {
     let mut timings = presenter.timings.clone();
     // The engine's per-phase hooks fill the three per-Run rows exclusively.
-    // Only a status that carries no stage rows at all falls back to charging
-    // the whole Run to one row with `RUN_STAGE_NOTE` attached.
-    if !record_run_stages(&mut timings, simulation) {
-        for sample in simulation.run_samples.samples() {
-            timings.record(Stage::ScriptWorld, *sample);
-        }
-    }
+    record_run_stages(&mut timings, simulation);
     for sample in picture.samples.samples() {
         timings.record(Stage::PicturePreparation, *sample);
     }

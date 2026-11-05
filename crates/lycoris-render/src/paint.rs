@@ -32,24 +32,6 @@ impl BoundingSphere {
         center: [0.0, 0.0, 0.0],
         radius: 1.0e6,
     };
-
-    /// Fit a sphere to a world-space axis-aligned box the way the legacy viewer
-    /// did: centre at the box centre, radius to a corner.
-    ///
-    /// This is the **legacy** policy, kept for regression comparison only. The
-    /// engine does not fit a sphere from geometry; it reads the authored one.
-    pub fn from_world_box(minimum: [f32; 3], maximum: [f32; 3]) -> Self {
-        let center = std::array::from_fn(|i| (minimum[i] + maximum[i]) * 0.5);
-        let mut squared = 0.0f32;
-        for i in 0..3 {
-            let extent = maximum[i] - center[i];
-            squared += extent * extent;
-        }
-        Self {
-            center,
-            radius: squared.sqrt(),
-        }
-    }
 }
 
 /// Which sphere a scene build gives its objects.
@@ -60,11 +42,6 @@ pub enum SpherePolicy {
     /// [`BoundingSphere`].
     #[default]
     AuthoredFpsSphere,
-    /// A sphere fitted to the node's world AABB, as the legacy viewer did
-    /// because "the engine keeps its own sphere on the object and how it is
-    /// fitted is not established". Retained so the legacy order can be
-    /// reproduced deliberately, not because it is correct.
-    LegacyNodeAabbFit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -93,3 +93,49 @@ fn a_camera_without_front_layers_casts_no_near_blur() {
 }
 
 // ---------------------------------------------------------------- GPU probes
+
+#[test]
+fn taps_under_shown_black_bars_lie_outside_the_picture() {
+    let mut focus = fade_in(1280.0);
+    assert_eq!(visible_rows(&focus, 720, 360, 2), [0.0, 360.0, 0.0, 0.0]);
+    // 52 of the console's 416 rows are 90 of 720, 45 working rows at half
+    // and 22.5 at a quarter.
+    focus.covered_rows = 52.0;
+    assert_eq!(visible_rows(&focus, 720, 360, 2), [45.0, 315.0, 0.0, 0.0]);
+    assert_eq!(visible_rows(&focus, 1440, 360, 4), [45.0, 315.0, 0.0, 0.0]);
+    assert_eq!(visible_rows(&focus, 720, 180, 4), [22.5, 157.5, 0.0, 0.0]);
+}
+
+#[test]
+fn the_gather_drops_to_a_quarter_resolution_from_1440p() {
+    for (height, scale) in [(448, 2), (720, 2), (1080, 2), (1440, 4), (2160, 4)] {
+        assert_eq!(work_scale(height), scale, "{height} lines");
+    }
+}
+
+#[test]
+fn every_shader_variant_validates_and_translates_to_metal() {
+    use egui_wgpu::wgpu::naga;
+    for depth in ["texture_depth_2d", "texture_depth_multisampled_2d"] {
+        for scale in [2, 4] {
+            let source = include_str!("../../../src/dof_enhanced.wgsl")
+                .replace("DEPTH_TEXTURE_TYPE", depth)
+                .replace("WORK_SCALE", &scale.to_string());
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|error| panic!("{}", error.emit_to_string("dof_enhanced.wgsl")));
+            let info = naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|error| panic!("{depth} x{scale}: {error:?}"));
+            naga::back::msl::write_string(
+                &module,
+                &info,
+                &naga::back::msl::Options::default(),
+                &naga::back::msl::PipelineOptions::default(),
+            )
+            .unwrap_or_else(|error| panic!("{depth} x{scale} to Metal: {error:?}"));
+        }
+    }
+}

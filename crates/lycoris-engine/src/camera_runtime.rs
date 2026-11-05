@@ -3236,21 +3236,21 @@ impl CameraSystem {
         self.slots[1] = None;
     }
 
-    pub fn move_camera_rail(&mut self, started: bool, duration: f32) -> io::Result<()> {
+    /// MoveCameraRail 279D10. USA StartRailCam returns 1 on its only exit
+    /// (2C02C4), so the rail always starts.
+    pub fn move_camera_rail(&mut self, duration: f32) -> io::Result<()> {
         if !duration.is_finite() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "native rail start has an unqualified nonfinite duration",
             ));
         }
-        if started {
-            self.release_rail_interpolator();
-            self.rail_busy = duration != 0.0;
-            self.mode = CameraMode::Rail;
-            self.moving = 0;
-            self.slots[0] = None;
-            self.slots[1] = None;
-        }
+        self.release_rail_interpolator();
+        self.rail_busy = duration != 0.0;
+        self.mode = CameraMode::Rail;
+        self.moving = 0;
+        self.slots[0] = None;
+        self.slots[1] = None;
         Ok(())
     }
 

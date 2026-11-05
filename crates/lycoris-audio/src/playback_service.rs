@@ -61,7 +61,7 @@ use crate::transport::StereoFrame;
 use crate::voice_schedule::{
     PreparedVoice, ScheduledVoice, VoiceLibrary, VoiceProducerStamp, VoiceRequest,
 };
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use lycoris_engine::bgm_control::BgmControlSnapshot;
 use lycoris_engine::bgm_service::{BgmCommittedBatch, BgmDispatch};
 use lycoris_engine::world::audio::{
@@ -1846,12 +1846,30 @@ struct ClockCell {
     delay: AtomicU64,
     sample_rate: AtomicU64,
     playing: AtomicBool,
+    /// When the reading was published, in nanoseconds since [`clock_epoch`].
+    published_nanos: AtomicU64,
+    /// The furthest position [`AudioClockHandle::position_frames`] has handed
+    /// out, tagged with its generation's low 16 bits above 48 bits of frames,
+    /// so its extrapolation never goes backwards within a generation.
+    handed_out: AtomicU64,
+}
+
+/// The process-wide origin of [`ClockCell::published_nanos`].
+fn clock_epoch() -> std::time::Instant {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *EPOCH.get_or_init(std::time::Instant::now)
+}
+
+fn nanos_since_epoch() -> u64 {
+    u64::try_from(clock_epoch().elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
 impl ClockCell {
     fn publish(&self, reading: AudioClockReading) {
         let sequence = self.sequence.load(Ordering::Relaxed);
         self.sequence.store(sequence + 1, Ordering::Release);
+        self.published_nanos
+            .store(nanos_since_epoch(), Ordering::Relaxed);
         self.generation.store(reading.generation, Ordering::Relaxed);
         self.consumed
             .store(reading.consumed_sample, Ordering::Relaxed);
@@ -1883,11 +1901,17 @@ impl ClockCell {
     }
 
     fn read(&self) -> AudioClockReading {
+        self.read_timed().0
+    }
+
+    /// The reading and when it was published.
+    fn read_timed(&self) -> (AudioClockReading, u64) {
         for _ in 0..64 {
             let first = self.sequence.load(Ordering::Acquire);
             if !first.is_multiple_of(2) {
                 continue;
             }
+            let published = self.published_nanos.load(Ordering::Relaxed);
             let reading = AudioClockReading {
                 generation: self.generation.load(Ordering::Relaxed),
                 consumed_sample: self.consumed.load(Ordering::Relaxed),
@@ -1903,10 +1927,10 @@ impl ClockCell {
                 playing: self.playing.load(Ordering::Relaxed),
             };
             if self.sequence.load(Ordering::Acquire) == first {
-                return reading;
+                return (reading, published);
             }
         }
-        AudioClockReading::default()
+        (AudioClockReading::default(), 0)
     }
 }
 
@@ -1925,9 +1949,43 @@ impl AudioClockHandle {
     }
     /// The logical media frame the output is at, or `None` when nothing is
     /// playing. This is the shape the application's picture selection takes.
+    ///
+    /// The worker publishes when it services the device, which leaves gaps of
+    /// about 8 ms on the GTX 970 machine's WASAPI device. Between them the
+    /// position advances at the timeline rate from the published reading, by
+    /// at most its stated uncertainty (one device callback and one block), and
+    /// never falls below a position already handed out in this generation.
+    /// A picture due inside a gap is then due on time rather than at the next
+    /// publication (2026-11-04, fix log §135).
     pub fn position_frames(&self) -> Option<u64> {
-        let reading = self.cell.read();
-        reading.playing.then_some(reading.playback_sample)
+        let (reading, published) = self.cell.read_timed();
+        if !reading.playing {
+            return None;
+        }
+        let elapsed = u128::from(nanos_since_epoch().saturating_sub(published));
+        let ahead = elapsed * u128::from(reading.sample_rate) / 1_000_000_000;
+        let ahead = u64::try_from(ahead)
+            .unwrap_or(u64::MAX)
+            .min(reading.uncertainty_frames);
+        const FRAMES: u64 = (1 << 48) - 1;
+        let position = reading.playback_sample.saturating_add(ahead).min(FRAMES);
+        let tag = (reading.generation & 0xffff) << 48;
+        let mut held = self.cell.handed_out.load(Ordering::Relaxed);
+        loop {
+            if held & !FRAMES == tag && held & FRAMES >= position {
+                return Some(held & FRAMES);
+            }
+            // Another generation's mark is replaced, not compared.
+            match self.cell.handed_out.compare_exchange_weak(
+                held,
+                tag | position,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(position),
+                Err(current) => held = current,
+            }
+        }
     }
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
@@ -3888,7 +3946,7 @@ fn voice_service_future(
 ) -> [u8; 32] {
     use crate::voice::{fold_u64, fold_usize};
     use crate::voice_schedule::VoiceOperation;
-    let mut hash = Sha256::new();
+    let mut hash = Digest::new();
     // v2: the receipt count and byte total are no longer folded. No completion
     // is ever refused for capacity, and a history folded at the replay floor
     // describes the same future as one that was not.

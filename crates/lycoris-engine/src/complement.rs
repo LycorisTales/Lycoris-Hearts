@@ -195,7 +195,9 @@ impl ParkError {
         match self {
             Self::SlotOutOfRange => "animation-set slot byte is 9 or more",
             Self::ZeroIndex => "animation index 0 is not a clip",
-            Self::Duplicate => "behaviour bit 3 rejects a request for the running clip",
+            Self::Duplicate => {
+                "behaviour bit 3 rejects a request for the running clip or one already queued"
+            }
             Self::RingFull => "all eight ring slots are occupied",
         }
     }
@@ -610,10 +612,19 @@ impl CharacterAnim {
             return Err(ParkError::ZeroIndex);
         }
         let request = request.park_rule();
+        let same =
+            |other: &AnimationRequest| other.index == request.index && other.slot == request.slot;
+        // SetAnimation 28E0FC..28E144 compares word 0 with the queued blocks
+        // first: only while the read cursor is below the write cursor (a
+        // wrapped or full ring is not scanned), and the walk stops at the
+        // first empty entry. 28E148..28E154 then compares the running block.
+        let queued = self.read_cursor < self.write_cursor
+            && self.ring[self.read_cursor..self.write_cursor]
+                .iter()
+                .map_while(Option::as_ref)
+                .any(same);
         if request.behaviour & behaviour::DEDUPE != 0
-            && self.running.is_some_and(|block| {
-                block.request.index == request.index && block.request.slot == request.slot
-            })
+            && (queued || self.running.is_some_and(|block| same(&block.request)))
         {
             return Err(ParkError::Duplicate);
         }
@@ -1521,6 +1532,10 @@ pub const CHAIN_TRANSITION_BLEND: f32 = 0.0;
 #[cfg(test)]
 #[path = "../tests/unit/complement/main_phase_tests.rs"]
 mod main_phase_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/complement/set_animation_dedupe_tests.rs"]
+mod set_animation_dedupe_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/complement/helpers.rs"]

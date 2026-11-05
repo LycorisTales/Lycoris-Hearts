@@ -1,6 +1,6 @@
 #![cfg_attr(not(any(debug_assertions, feature = "debug-ui")), allow(dead_code))]
 
-use lycoris_core::{GameBuild, sha256::Sha256};
+use lycoris_core::{GameBuild, digest::Digest};
 use lycoris_engine::{
     flags::EventFlags,
     game_state::{
@@ -930,17 +930,15 @@ fn validate_profile_build(seed: &ReadySessionSeed, loaded: &LoadedInitializer) -
 }
 
 fn validate_profile_tables(seed: &ReadySessionSeed, loaded: &LoadedInitializer) -> io::Result<()> {
-    let item_hash = Sha256::digest_hex(loaded.assets.item_parameters());
-    if seed.provenance.item_parameters_sha256 != item_hash
-        || Sha256::digest_hex(&seed.resources.item_parameters) != item_hash
-    {
+    // The seed carries the table itself, so the bytes are compared directly.
+    if *seed.resources.item_parameters != *loaded.assets.item_parameters() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "viewer profile item table does not match this source",
         ));
     }
     if let Some(expected) = seed.provenance.character_parameters_sha256.as_deref()
-        && expected != Sha256::digest_hex(loaded.assets.character_parameters())
+        && expected != Digest::digest_hex(loaded.assets.character_parameters())
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1108,7 +1106,7 @@ pub(crate) fn encode_profile(seed: &ReadySessionSeed) -> io::Result<Vec<u8>> {
     // digest instead of serializing or truncating the entire listing.
     push_string(
         &mut out,
-        &Sha256::digest_hex(seed.provenance.source_revision.as_bytes()),
+        &Digest::digest_hex(seed.provenance.source_revision.as_bytes()),
     )?;
     push_optional_string(
         &mut out,
@@ -1206,8 +1204,7 @@ fn decode_profile_inner(
             "viewer profile magic mismatch",
         ));
     }
-    let schema = reader.u32()?;
-    if !matches!(schema, 1 | PROFILE_SCHEMA) {
+    if reader.u32()? != PROFILE_SCHEMA {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "viewer profile schema is unsupported",
@@ -1222,26 +1219,21 @@ fn decode_profile_inner(
     let source = decode_seed_source(reader.u8()?)?;
     let build = decode_build(reader.u8()?)?;
     let encoded_revision = reader.string()?;
-    let source_revision = if schema == 1 {
-        encoded_revision
-    } else {
-        if encoded_revision.len() != 64 || !encoded_revision.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "viewer profile source revision digest is invalid",
-            ));
-        }
-        if require_revision && encoded_revision != Sha256::digest_hex(loaded.revision.as_bytes()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "viewer profile source revision does not match the attached source; reinitialize it",
-            ));
-        }
-        // Restore always binds the original seed to the currently validated
-        // local source. Portable restore still checks build and table hashes.
-        loaded.revision.clone()
-    };
+    if encoded_revision.len() != 64 || !encoded_revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "viewer profile source revision digest is invalid",
+        ));
+    }
+    if require_revision && encoded_revision != Digest::digest_hex(loaded.revision.as_bytes()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "viewer profile source revision does not match the attached source; reinitialize it",
+        ));
+    }
+    // Restore always binds the original seed to the currently validated
+    // local source. Portable restore still checks build and table hashes.
+    let source_revision = loaded.revision.clone();
     let character_parameters_sha256 = reader.optional_string()?;
     let item_parameters_sha256 = reader.string()?;
     let imported_save_sha256 = reader.optional_string()?;

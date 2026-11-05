@@ -193,3 +193,74 @@ fn battle_waits_for_current_clip_then_replays_saved_stop_with_restore() -> io::R
     assert_eq!(outcomes[0], outcomes[1]);
     Ok(())
 }
+
+#[test]
+fn battle_drops_a_held_stop_when_the_next_run_requests_movement_again() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let CreateOutcome::Created(id) = world.actors.create(
+        1141,
+        0,
+        crate::placement::character_file(1141, GameBuild::Usa),
+        0,
+    )?
+    else {
+        panic!("actor create");
+    };
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.data_attached = true;
+    actor.anim.set_data_attached();
+    actor.set_animation_slot(3, (3 << 10) | 1);
+    actor.animation.motion_active_slot = 3;
+    actor.anim.set_animation(AnimationRequest {
+        index: 3,
+        slot: 3,
+        repeats: 0,
+        ..Default::default()
+    })?;
+    actor.anim.switch(
+        SwitchArm::NothingRunning,
+        &ClipFacts {
+            length: 10.0,
+            ..Default::default()
+        },
+        1.0,
+    )?;
+    let lasting = |motion| FieldLasting {
+        resolution: EzResolution {
+            processor: EzProcessor::Battle,
+            motion,
+            group: 0,
+            index: u32::from(motion),
+            set: (3 << 10) | 1,
+            slot: 3,
+        },
+        request: EzRequest {
+            request: 0x11,
+            flags: 6,
+            play_speed: 1.0,
+            pending_blend: None,
+        },
+        pending_blend: None,
+    };
+    actor.animation.field_lasting = Some(lasting(1));
+    world.run_actors(&mut FieldPresence, 0.0)?;
+    assert!(
+        world
+            .actors
+            .get(id)
+            .unwrap()
+            .animation
+            .battle_pending_transition
+            .is_some(),
+        "the idle request holds the stop for the run clip's end"
+    );
+    world.actors.get_mut(id).unwrap().animation.field_lasting = Some(lasting(2));
+    world.run_actors(&mut FieldPresence, 0.0)?;
+    world
+        .animation
+        .invoke_main_finish(&mut world.actors, &mut FieldPresence, id)?;
+    let actor = world.actors.get(id).unwrap();
+    // MotionFinished's table successor for run clip 3, not the stop 6.
+    assert_eq!(actor.anim.next_parked().map(|block| block.index), Some(4));
+    Ok(())
+}

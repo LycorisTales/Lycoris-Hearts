@@ -24,7 +24,7 @@ pub struct TextureDatabaseLayout {
 impl TextureDatabaseLayout {
     pub fn from_package(bytes: Arc<[u8]>) -> io::Result<Self> {
         let segments = chain::segments(&bytes, 65_536)?;
-        let digest = lycoris_core::sha256::Sha256::digest_hex(&bytes);
+        let digest = lycoris_core::digest::Digest::digest_hex(&bytes);
         let mut handlers = Vec::new();
         for segment in segments.iter().filter(|segment| segment.magic == *b"FSS\0") {
             let tree = ssf::parse(segment, 65_536, 65_536)?;

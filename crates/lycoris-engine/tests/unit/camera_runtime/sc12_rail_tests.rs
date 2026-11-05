@@ -18,7 +18,7 @@ fn sc12_native_motion_or_covers_animation_and_each_of_eight_slots() -> io::Resul
         assert!(system.is_movement_waiting(), "slot {index}");
     }
     let mut system = CameraSystem::new();
-    system.move_camera_rail(true, 60.0)?;
+    system.move_camera_rail(60.0)?;
     system.clear_mode();
     assert!(
         system.rail_busy(),

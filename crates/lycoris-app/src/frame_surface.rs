@@ -52,6 +52,8 @@ pub struct FrameSurface {
     manual_readback: Option<u64>,
     manual_readback_result: Option<(u64, Result<PresentedSurfaceImage, String>)>,
     last_presentation: Option<Instant>,
+    /// Consecutive acquisitions that returned no image, for the cadence probe.
+    skipped_acquires: u32,
     gpu_timing: crate::geometry_view::gpu_timing::GpuTiming,
 }
 
@@ -236,6 +238,7 @@ impl FrameSurface {
             manual_readback: None,
             manual_readback_result: None,
             last_presentation: None,
+            skipped_acquires: 0,
             gpu_timing: Default::default(),
         };
         result.prepare()?;
@@ -542,7 +545,9 @@ impl FrameSurface {
         if !self.prepare()? {
             return Ok(None);
         }
+        let started = Instant::now();
         let frame = self.surface.get_current_texture();
+        self.probe_acquire(&frame, started);
         self.diagnostics.check()?;
         match frame {
             wgpu::CurrentSurfaceTexture::Success(frame) => Ok(Some(frame)),
@@ -571,6 +576,50 @@ impl FrameSurface {
             wgpu::CurrentSurfaceTexture::Validation => {
                 Err("window.surface.acquire: validation failure".to_owned())
             }
+        }
+    }
+
+    /// `LYCORIS_CADENCE_PROBE` rows for acquisitions that skipped the frame or
+    /// waited: `surface_acquire,ms,outcome,acquire_ms,skipped_before`.
+    ///
+    /// The 2026-11-02 M1 trace froze three times for 1.0–1.7 s. The audio
+    /// device played throughout; the presenter stopped collecting, the full
+    /// mailbox held the simulation, and the held audio clock stood still at a
+    /// tick boundary, as designed. Once the presenter was blocked outright;
+    /// twice it kept polling with due pictures. On macOS wgpu answers
+    /// `Occluded` at once while the window reports itself not visible, and
+    /// otherwise waits in `nextDrawable` with no timeout, which the swap rows
+    /// alone cannot tell apart. A run of skipped attempts is one row where it
+    /// starts and one, with its length, where it ends; a wait is reported
+    /// past 20 ms, more than one 60 Hz refresh, so ordinary vsync
+    /// back-pressure stays out of the file.
+    fn probe_acquire(&mut self, frame: &wgpu::CurrentSurfaceTexture, started: Instant) {
+        if !crate::metrics::cadence_probe::enabled() {
+            return;
+        }
+        let waited = started.elapsed().as_secs_f64() * 1000.0;
+        let (outcome, acquired) = match frame {
+            wgpu::CurrentSurfaceTexture::Success(_) => ("success", true),
+            wgpu::CurrentSurfaceTexture::Suboptimal(_) => ("suboptimal", true),
+            wgpu::CurrentSurfaceTexture::Timeout => ("timeout", false),
+            wgpu::CurrentSurfaceTexture::Occluded => ("occluded", false),
+            wgpu::CurrentSurfaceTexture::Outdated => ("outdated", false),
+            wgpu::CurrentSurfaceTexture::Lost => ("lost", false),
+            wgpu::CurrentSurfaceTexture::Validation => ("validation", false),
+        };
+        let skipped = self.skipped_acquires;
+        self.skipped_acquires = if acquired {
+            0
+        } else {
+            skipped.saturating_add(1)
+        };
+        // The first skip of a run, or the acquisition that ends one.
+        let edge = acquired == (skipped > 0);
+        if waited > 20.0 || edge {
+            crate::metrics::cadence_probe::record(
+                "surface_acquire",
+                &format!("{outcome},{waited:.3},{skipped}"),
+            );
         }
     }
 

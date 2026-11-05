@@ -221,21 +221,34 @@ impl<'a> EncodedStream<'a> {
     }
 
     fn frame_input(&self) -> io::Result<(usize, &'a [u8])> {
-        let mut position = self.position;
-        loop {
-            let remaining = self.input.get(position..).ok_or_else(|| {
-                io::Error::new(ErrorKind::UnexpectedEof, "SAC chunk outside stream")
-            })?;
-            let chunk_end = (position / INPUT_CHUNK_BYTES + 1)
-                .checked_mul(INPUT_CHUNK_BYTES)
-                .ok_or_else(|| invalid("SAC chunk offset overflow"))?;
-            if remaining.get(..4) == Some(&[0xff; 4]) {
-                position = chunk_end;
-                continue;
-            }
-            let available = (chunk_end - position).min(remaining.len());
-            return Ok((position, &remaining[..available]));
+        frame_input_at(self.input, self.position)
+    }
+}
+
+/// The physical frame at `position`: where it starts once chunk padding is
+/// skipped, the parsed frame, and the position after it. The same step as
+/// [`EncodedStream::next_frame`], without a probability model, so playback
+/// can walk a stream as it plays instead of indexing it first.
+pub fn frame_at(input: &[u8], position: usize) -> io::Result<(usize, Frame<'_>, usize)> {
+    let (start, bytes) = frame_input_at(input, position)?;
+    let (frame, consumed) = Frame::parse(bytes)?;
+    Ok((start, frame, start + consumed))
+}
+
+fn frame_input_at(input: &[u8], mut position: usize) -> io::Result<(usize, &[u8])> {
+    loop {
+        let remaining = input
+            .get(position..)
+            .ok_or_else(|| io::Error::new(ErrorKind::UnexpectedEof, "SAC chunk outside stream"))?;
+        let chunk_end = (position / INPUT_CHUNK_BYTES + 1)
+            .checked_mul(INPUT_CHUNK_BYTES)
+            .ok_or_else(|| invalid("SAC chunk offset overflow"))?;
+        if remaining.get(..4) == Some(&[0xff; 4]) {
+            position = chunk_end;
+            continue;
         }
+        let available = (chunk_end - position).min(remaining.len());
+        return Ok((position, &remaining[..available]));
     }
 }
 

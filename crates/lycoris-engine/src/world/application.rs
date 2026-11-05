@@ -211,7 +211,7 @@ impl ApplicationTasks {
         if !self.paf_slot3_requested || archive.id != 2 {
             return false;
         }
-        let mut hash = lycoris_core::sha256::Sha256::new();
+        let mut hash = lycoris_core::digest::Digest::new();
         hash.update(&archive.bytes);
         self.paf_slot3 = Some(TaskPrimitive {
             id: archive.id,

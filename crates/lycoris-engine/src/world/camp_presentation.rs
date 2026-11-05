@@ -70,6 +70,12 @@ impl super::World {
         if !self.game_mode.menu.active || self.game_mode.menu.settings_child_active() {
             return None;
         }
+        self.party_presentation()
+    }
+
+    /// The camp's party, Volty, money and clock facts, read from the seed
+    /// whether or not the menu is open (the macOS Touch Bar shows them).
+    pub fn party_presentation(&self) -> Option<CampPresentation> {
         let seed = self.session_seed.as_ref()?;
         let current_character = seed.state.config.current_character();
         let leader_character = seed.state.config.party_words()[..4]
@@ -125,6 +131,28 @@ impl super::World {
                 .map_or(0, |person| person.prefix()[0x24]),
             clock: self.map.world_clock.current(),
         })
+    }
+
+    /// The camp Party page's info window facts for one party member, from
+    /// the same roster formulas; `experience_left` is -1 (the window's caller
+    /// owns the threshold table). None without a seed, a record or a
+    /// readable item table.
+    pub fn party_character_info(
+        &self,
+        character: u16,
+    ) -> Option<crate::message::camp_windows::PartyCharacterInfo> {
+        let seed = self.session_seed.as_ref()?;
+        let person = seed.state.people.get(u32::from(character))?;
+        let bytes = &seed.resources.item_parameters;
+        let items =
+            lycoris_formats::item_parameters::ItemParameters::parse(bytes, bytes.len() / 28)
+                .ok()?;
+        let skill = u32::from(person.prefix()[0x58]);
+        let skill_known = (1..=39).contains(&skill)
+            && (0..3).any(|flag| seed.state.flags.get(1800 + 3 * (skill - 1) + flag));
+        super::party_roster_entry(character, person, &items, None, None, true, skill_known)
+            .ok()
+            .map(|entry| entry.info)
     }
 }
 

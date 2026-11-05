@@ -20,6 +20,8 @@ mod playtest;
 mod settings_host;
 #[path = "game_lycostate.rs"]
 mod states;
+#[path = "game_touch_bar.rs"]
+mod touch_bar;
 #[path = "game_vibration.rs"]
 mod vibration;
 #[path = "game_window_icon.rs"]
@@ -53,7 +55,7 @@ use std::{
 #[derive(Parser)]
 #[command(version, about = "Lycoris Tales — game")]
 struct Args {
-    /// Graphics backend for this launch. Auto tries Direct3D 12, then Vulkan,
+    /// Graphics backend for this launch. Auto tries Vulkan, then Direct3D 12,
     /// on Windows, and Metal on macOS and iOS.
     #[arg(long, value_enum, default_value = "auto")]
     backend: crate::backend_selection::BackendRequest,
@@ -153,9 +155,6 @@ struct Args {
     capture_ticks: Vec<u64>,
     #[arg(long, requires = "capture_ticks")]
     capture_dir: Option<PathBuf>,
-    /// Verification: also save the source-qualified native H before paint.
-    #[arg(long, hide = true, requires = "capture_ticks")]
-    capture_native_history: bool,
     /// Verification: render the settings UI on the first requested capture picture.
     #[arg(long, hide = true, requires = "capture_ticks")]
     capture_settings: bool,
@@ -486,7 +485,6 @@ impl PadDelivery {
 struct Game {
     backend: crate::backend_selection::BackendRequest,
     captures: Vec<frame_surface::WindowCaptureRequest>,
-    native_history_captures: Vec<frame_surface::WindowCaptureRequest>,
     capture_settings: bool,
     capture_settings_group: game_actions::ActionGroup,
     ctx: egui::Context,
@@ -545,6 +543,7 @@ struct Game {
     movies: movie_view::MovieWorkspace,
     runtime: Option<cutscene_view::PlaybackRuntime>,
     window_icon: window_icon::WindowIcon,
+    touch_bar: touch_bar::TouchBar,
     /// The iOS on-screen pad (`touch_overlay`).
     touch_overlay: crate::touch_overlay::TouchOverlay,
     /// Installation identity survives transport tick resets and runtime replacement.
@@ -607,9 +606,6 @@ struct Game {
     input_release_gate: game_actions::InputReleaseGate,
     controller_applications: Vec<ApplicationAction>,
     controller_connected: bool,
-    battle_notice_sequence: u64,
-    battle_notice_visible: bool,
-    preview_recovery_needs_control: bool,
     controller_error: Option<String>,
     frames: u64,
     smoke_frames: Option<u64>,
@@ -764,24 +760,12 @@ impl Game {
                         .collect()
                 });
         let media = media_output::MediaOutput::default();
-        let native_history_captures = if args.capture_native_history {
-            captures
-                .iter()
-                .map(|request| frame_surface::WindowCaptureRequest {
-                    tick: request.tick,
-                    path: request.path.with_extension("native-h.png"),
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
         let mut movies = movie_view::MovieWorkspace::default();
         movies.set_media_output(media.client());
         movies.require_picture_paint_ack();
         Self {
             backend: args.backend,
             captures,
-            native_history_captures,
             capture_settings: args.capture_settings,
             capture_settings_group: match args.capture_settings_group.as_deref() {
                 Some("menus") => game_actions::ActionGroup::Menus,
@@ -793,6 +777,7 @@ impl Game {
             ctx: egui::Context::default(),
             window: None,
             window_icon: Default::default(),
+            touch_bar: Default::default(),
             touch_overlay: Default::default(),
             source,
             pending_source_setup: None,
@@ -912,9 +897,6 @@ impl Game {
             input_release_gate: game_actions::InputReleaseGate::default(),
             controller_applications: Vec::new(),
             controller_connected: false,
-            battle_notice_sequence: 0,
-            battle_notice_visible: false,
-            preview_recovery_needs_control: false,
             controller_error: None,
             frames: 0,
             smoke_frames: args.smoke_frames,
@@ -971,6 +953,7 @@ impl Game {
         self.stop_motor_output(true);
         self.window_icon
             .detach(self.window.as_ref().map(|state| state.window.as_ref()));
+        self.touch_bar.detach();
         if let Some(service) = &mut self.settings_service {
             service.detach_source();
             self.playback_settings.message_font.mode = service.effective().app.message_font.mode;
@@ -1098,6 +1081,7 @@ impl Game {
 
         self.movies.attach_source(path.clone());
         self.window_icon.attach(&path);
+        self.touch_bar.attach(&path, self.normal_save_build);
         self.next_tick = Instant::now();
         if self.error.is_none() && self.persist_boot_source && self.settings.remember_boot_source {
             self.settings.boot_source = Some(path);
@@ -1599,7 +1583,6 @@ impl Game {
         eprintln!("game: {source:?} field entry");
         crate::metrics::cadence_probe::record("field_entry", &format!("{source:?}"));
         self.field_generation = self.field_generation.saturating_add(1);
-        self.battle_notice_sequence = 0;
         eprintln!("verification.field.generation={}", self.field_generation);
         self.retire_field_save_menu();
         self.field_save_identity = None;
@@ -2150,20 +2133,9 @@ impl Game {
         }
     }
     fn poll_playback(&mut self) {
-        let mut preview_recovery = None;
         if let Some(runtime) = &mut self.runtime {
             runtime.poll(None);
             let status = runtime.game_status();
-            if status.input_context == InputContext::Overworld
-                && matches!(status.phase, PlaybackPhase::Playing)
-            {
-                self.preview_recovery_needs_control = false;
-            }
-            if status.battle_transition_sequence != self.battle_notice_sequence {
-                self.battle_notice_sequence = status.battle_transition_sequence;
-                self.battle_notice_visible = status.battle_unavailable;
-                preview_recovery = status.preview_field_recovery;
-            }
             if matches!(status.phase, PlaybackPhase::Completed)
                 && status.native_title_reset.is_none()
                 && retains_title_menu_audio(self.field_mode, status.title_flags, self.continue_slot)
@@ -2191,46 +2163,6 @@ impl Game {
             }
         }
         self.poll_native_title_reset();
-        if let Some(recovery) = preview_recovery {
-            let context = recovery.context();
-            let result = if self.preview_recovery_needs_control {
-                Err("the unsupported transition recurred before field control returned; automatic reconstruction would loop".to_owned())
-            } else {
-                recovery.state.clone()
-            };
-            match result {
-                Ok(save) => {
-                    crate::accuracy_log::record(&format!(
-                        "{context} action=reconstruct the current field from live persistent state; abandon the unsupported interaction without a battle result; no save file is written; this fallback is not console behavior"
-                    ));
-                    self.preview_recovery_needs_control = true;
-                    self.keyboard = 0;
-                    self.held_keys.clear();
-                    self.input_release_gate.block();
-                    self.pad = Ps2PadState::default();
-                    self.pad_delivery = PadDelivery::default();
-                    self.enter_loaded_save(save);
-                    if let Some(error) = &self.error {
-                        crate::accuracy_log::record(&format!(
-                            "{context} fatal field reconstruction failed: {error}"
-                        ));
-                        if let Some(runtime) = &self.runtime {
-                            let _ = runtime.send(TransportCommand::Pause);
-                        }
-                    }
-                }
-                Err(error) => {
-                    let message =
-                        format!("{context} fatal field reconstruction unavailable: {error}");
-                    crate::accuracy_log::record(&message);
-                    self.error = Some(message);
-                    if let Some(runtime) = &self.runtime {
-                        let _ = runtime.send(TransportCommand::Pause);
-                    }
-                }
-            }
-            self.ui_redraw_pending = true;
-        }
         self.movies.poll();
         let presentation_status = self
             .runtime
@@ -2424,33 +2356,8 @@ impl Game {
                     id,
                 });
             }
-            if runtime.slot().native_fifo()
-                && let Some((tick, message)) = self.presenter.native_picture_failure()
-                && !matches!(runtime.game_status().phase, PlaybackPhase::Failed { .. })
-            {
-                let _ =
-                    runtime.fail_native_picture(self.presenter.epoch(), tick, message.to_owned());
-            }
             if admission == crate::frame_pacing::RedrawAdmission::Picture && !ready {
                 return Ok(());
-            }
-        } else if movie_owns_picture
-            && let Some(runtime) = &self.runtime
-            && (self.presenter.native_video_active() || runtime.slot().native_fifo())
-        {
-            // Native OnPaint dependencies still execute while the movie owns
-            // the GUI. Discarding these packets would lose retained S history.
-            self.presenter.present(
-                state.surface.render_state(),
-                runtime.slot(),
-                runtime.epoch(),
-            );
-            self.presenter.hide_native_picture();
-            if let Some((tick, message)) = self.presenter.native_picture_failure()
-                && !matches!(runtime.game_status().phase, PlaybackPhase::Failed { .. })
-            {
-                let _ =
-                    runtime.fail_native_picture(self.presenter.epoch(), tick, message.to_owned());
             }
         }
         if !self.deferred_boot_picture.is_empty()
@@ -2775,9 +2682,6 @@ impl Game {
                 ));
                 self.touch_overlay.paint(&painter, 1.0 / ctx.pixels_per_point());
             }
-            if self.battle_notice_visible {
-                egui::Area::new(egui::Id::new("battle-unavailable")).anchor(egui::Align2::LEFT_BOTTOM,egui::vec2(12.0,-12.0)).show(&ctx,|ui|{egui::Frame::popup(ui.style()).show(ui,|ui|{ui.horizontal(|ui|{ui.label("Combat is not available yet. The field is reloaded without a battle result.");if ui.small_button("Dismiss").clicked(){self.battle_notice_visible=false;}});});});
-            }
         });
         state
             .input
@@ -2843,36 +2747,6 @@ impl Game {
                 .includes_picture(&primitives, output.pixels_per_point, texture)
         });
         let saved_before = state.surface.saved_capture_ticks().len();
-        // The window PNG includes egui scaling and application chrome. This
-        // opt-in witness reads the same retained native H before the ensuing
-        // paint can admit VSync; it never prepares or recopies a picture.
-        if included
-            && capture_armed
-            && !settings_first_paint
-            && menu_picture.is_none()
-            && self.settings_session.is_none()
-            && field_save_texture.is_none()
-            && !movie_owns_picture
-            && self.presenter.native_video_active()
-            && let Some(tick) = self.presenter.uploaded_tick()
-            && let Some(index) = self
-                .native_history_captures
-                .iter()
-                .position(|request| request.tick == tick)
-        {
-            let request = self.native_history_captures.remove(index);
-            let epoch = self.presenter.epoch();
-            eprintln!(
-                "verification.native-history tick={tick} epoch={epoch} packet_dropped={}",
-                self.runtime
-                    .as_ref()
-                    .map_or(0, |runtime| runtime.slot().dropped())
-            );
-            self.presenter.capture = Some((tick, request.path));
-            self.presenter.capture_after_epoch = Some(epoch);
-            self.presenter
-                .capture_tick(state.surface.render_state(), epoch, tick);
-        }
         let paint_result = state.surface.paint(
             frame,
             output.pixels_per_point,
@@ -2977,7 +2851,9 @@ impl Game {
                 );
             }
         }
-        if self.cadence_rows < 24_000 && crate::metrics::cadence_probe::enabled() {
+        // About two hours at 60 fps: a long playtest trace keeps its acquire
+        // and render rows (24,000 ended them after 6.7 minutes).
+        if self.cadence_rows < 432_000 && crate::metrics::cadence_probe::enabled() {
             crate::metrics::cadence_probe::record(
                 "game_swap",
                 &format!(
@@ -3130,11 +3006,6 @@ impl ApplicationHandler for Game {
             let picture_samples =
                 crate::frame_pacing::picture_msaa_samples(self.playback_settings.anti_aliasing);
             let msaa_samples = crate::frame_pacing::window_msaa_samples(picture_samples);
-            // PS2 (Native) starts fresh sessions on the console draw target;
-            // restored states keep the visual mode their media names.
-            crate::playback::VisualRestoreMode::set_fresh_native(
-                self.playback_settings.resolution.size().is_none(),
-            );
             crate::host_aa_pass::set_fxaa(self.playback_settings.anti_aliasing.fxaa());
             let window = Arc::new(
                 events
@@ -3147,6 +3018,7 @@ impl ApplicationHandler for Game {
                     .map_err(|e| e.to_string())?,
             );
             window_icon::show(&window, None);
+            touch_bar::TouchBar::install(&window);
             // iOS: no home indicator over the picture, and a first swipe at
             // any screen edge goes to the game (the on-screen pad's thumbs),
             // a second to the system.
@@ -3238,12 +3110,8 @@ impl ApplicationHandler for Game {
                 picture_samples,
             );
             crate::msaa_support::record_sample_ceiling(&surface.render_state().adapter);
-            // PS2 (Native) keeps the host size for a later live switch.
             crate::geometry_view::set_picture_target(
-                self.playback_settings
-                    .resolution
-                    .size()
-                    .unwrap_or([1280, 720]),
+                self.playback_settings.resolution.size(),
                 picture_samples,
             );
             eprintln!(
@@ -3590,6 +3458,11 @@ impl Game {
                 .and_then(cutscene_view::PlaybackRuntime::controlled_face);
             self.window_icon.sync(&state.window, face);
         }
+        let party = self
+            .runtime
+            .as_ref()
+            .and_then(cutscene_view::PlaybackRuntime::party_facts);
+        self.touch_bar.sync(party.as_ref());
         self.poll_state_io();
         self.poll_normal_save();
         self.pause_if_needed();
@@ -4384,6 +4257,19 @@ impl Game {
         }
         self.recover_failed_startup();
         self.sync_motor_output();
+        // Render ahead: submit the next picture offscreen while this one is
+        // on screen; the redraw then only promotes it through the same audio
+        // gate. A render that runs long no longer lands on the due refresh
+        // (fix log §135). `LYCORIS_GPU_AHEAD=0` draws each picture when due.
+        if self.present_pacer.enabled
+            && std::env::var_os("LYCORIS_GPU_AHEAD").is_none_or(|value| value != "0")
+            && !self.movie_owns_picture()
+            && let (Some(state), Some(runtime)) = (&self.window, &self.runtime)
+            && self.presenter.epoch() == runtime.epoch()
+        {
+            self.presenter
+                .stage_ahead(state.surface.render_state(), runtime.slot());
+        }
         let admission = self.redraw_admission();
         if redraw_due(admission, now, self.next_ui_paint)
             && let Some(state) = &self.window
@@ -4496,12 +4382,7 @@ pub(crate) fn run() -> ExitCode {
     if game.scripted_cross.is_some_and(|(start, end)| end <= start) {
         return fail("game", "--cross-release-tick must exceed --cross-tick");
     }
-    for capture in game
-        .captures
-        .iter()
-        .chain(game.settings_captures.iter())
-        .chain(game.native_history_captures.iter())
-    {
+    for capture in game.captures.iter().chain(game.settings_captures.iter()) {
         if (capture.tick == 0 && game.captures.iter().any(|item| item.path == capture.path))
             || capture.path.exists()
             || capture.path.with_extension("json").exists()

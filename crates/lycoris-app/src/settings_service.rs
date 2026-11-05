@@ -1690,7 +1690,7 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         ),
         SettingId::Resolution => (
             "AppSettings.resolution",
-            "PS2 (Native) / 720p / 1080p / 1440p / 4K",
+            "720p / 1080p / 1440p / 4K",
             "720p",
         ),
         SettingId::AudioEnabled => ("AppSettings.audio.enabled", "On / Off", "On"),
@@ -1880,9 +1880,7 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::AntiAliasing => {
             "Picture sample count (capped to the adapter) and window surface at startup; LYCORIS_MSAA overrides"
         }
-        SettingId::Resolution => {
-            "Picture target size, live; PS2 starts new sessions on the console draw target"
-        }
+        SettingId::Resolution => "Picture target size, live",
         SettingId::AudioEnabled | SettingId::AudioMute | SettingId::AudioVolume => {
             "MediaOutputClient::set_live_settings; output gate/gain preserves playback timeline"
         }
@@ -2233,14 +2231,7 @@ fn persist_bundle_locked(dir: &Path, bundle: &SettingsBundle) -> io::Result<()> 
 
 fn read_preferences_recovered(dir: &Path) -> io::Result<(SettingsBundle, Vec<String>)> {
     if !dir.exists() {
-        let legacy = dir.parent().map(|parent| parent.join("lycoris-tales"));
-        let game = legacy
-            .as_ref()
-            .map_or_else(|| dir.join(GAME_FILE), |legacy| legacy.join(GAME_FILE));
-        let app = legacy
-            .as_ref()
-            .map_or_else(|| dir.join(APP_FILE), |legacy| legacy.join(APP_FILE));
-        return read_preferences_paths(&game, &app);
+        return read_preferences(dir);
     }
     with_preferences_lock(dir, false, || {
         recover_locked(dir)?;
@@ -2260,9 +2251,7 @@ pub(crate) fn load_app_snapshot(dir: &Path) -> io::Result<AppSettings> {
 }
 
 fn read_preferences(dir: &Path) -> io::Result<(SettingsBundle, Vec<String>)> {
-    let game_path = config::read_config_path_in(dir, GAME_FILE);
-    let app_path = config::read_config_path_in(dir, APP_FILE);
-    read_preferences_paths(&game_path, &app_path)
+    read_preferences_paths(&dir.join(GAME_FILE), &dir.join(APP_FILE))
 }
 
 fn read_preferences_paths(
@@ -2556,7 +2545,7 @@ fn read_bounded(path: &Path, maximum: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 fn digest(bytes: &[u8]) -> String {
-    lycoris_core::sha256::Sha256::digest_hex(bytes)
+    lycoris_core::digest::Digest::digest_hex(bytes)
 }
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create(path)?;

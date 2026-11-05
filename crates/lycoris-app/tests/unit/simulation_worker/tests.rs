@@ -382,7 +382,6 @@ fn preparing_worker_with_payload(
         runs_measured: 0,
         restore_transcript: None,
         restore_audio_holds: Vec::new(),
-        restore_visual_mode: crate::playback::VisualRestoreMode::Host,
         preparation: None,
     })
 }
@@ -681,74 +680,6 @@ fn first_picture_wait_preserves_tick_digest_and_rejects_stale_acknowledgements()
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     assert_eq!(held.last_digest, direct.last_digest);
     assert_eq!(held.runs_executed, direct.runs_executed);
-    Ok(())
-}
-
-#[test]
-fn native_picture_failure_is_epoch_qualified_retains_session_and_cannot_resume()
--> std::io::Result<()> {
-    let mut unqualified = preparing_worker(7)?;
-    unqualified.fail_native_picture(7, Tick(0), "unqualified GPU error".into());
-    assert!(!unqualified.halted);
-    let mut worker = preparing_worker(7)?;
-    worker
-        .session
-        .as_mut()
-        .ok_or_else(|| io::Error::other("fixture session missing"))?
-        .configure_native_visual(
-            lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS,
-            false,
-        )?;
-    worker.finish_preparation(7, Ok(()));
-    worker.awaiting_first_picture = Some((7, Tick(0)));
-    worker.first_picture_started = Some(Instant::now());
-    worker.awaiting_capture = Some((7, Tick(0)));
-    worker.capture_hold_started = Some(Instant::now());
-    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
-    worker.pending_normal_save_reply = Some(reply);
-    worker.step_budget = 3;
-    worker.fail_native_picture(6, Tick(0), "stale epoch".into());
-    worker.fail_native_picture(7, Tick(1), "unreached future".into());
-    assert!(worker.playing && !worker.halted);
-    assert!(worker.awaiting_first_picture.is_some());
-    worker.fail_native_picture(7, Tick(0), "required overlay refused".into());
-    assert!(!worker.playing && worker.halted && worker.bgm_frozen_for_host);
-    assert_eq!(worker.step_budget, 0);
-    assert!(worker.awaiting_first_picture.is_none() && worker.awaiting_capture.is_none());
-    assert_eq!(
-        worker.session.as_ref().map(PlaybackSession::tick),
-        Some(Tick(0))
-    );
-    assert!(
-        receiver
-            .recv_timeout(Duration::from_secs(1))
-            .map_err(io::Error::other)?
-            .is_err()
-    );
-    let active = worker.clock.active_nanos();
-    for command in [
-        TransportCommand::Play,
-        TransportCommand::Step(1),
-        TransportCommand::Seek(Tick(0)),
-    ] {
-        assert!(worker.apply(command));
-        assert!(!worker.execute_one());
-    }
-    worker.finish_first_picture(7, Tick(0), Ok(()));
-    assert_eq!(worker.clock.active_nanos(), active);
-    assert_eq!(
-        worker.session.as_ref().map(PlaybackSession::tick),
-        Some(Tick(0))
-    );
-    let status = worker
-        .status
-        .lock()
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    assert!(
-        matches!(&status.phase, PlaybackPhase::Failed { message } if message == "required overlay refused")
-    );
-    assert_eq!(status.publication_refusals, 1);
-    assert!(status.first_picture_pending.is_none() && status.capture_hold_pending.is_none());
     Ok(())
 }
 
@@ -1128,30 +1059,5 @@ fn reset_title_transport_refuses_a_world_without_a_native_receipt() -> io::Resul
         worker.status.lock().unwrap().phase,
         PlaybackPhase::Failed { .. }
     ));
-    Ok(())
-}
-
-#[test]
-fn validated_native_restore_mode_is_applied_before_any_replayed_run() -> std::io::Result<()> {
-    use crate::playback::VisualRestoreMode;
-    let mut worker = preparing_worker(3)?;
-    let session = worker
-        .session
-        .as_mut()
-        .ok_or_else(|| std::io::Error::other("missing restore session"))?;
-    VisualRestoreMode::Host.configure(session)?;
-    assert!(!session.world().global_visual.source_qualified_video());
-    VisualRestoreMode::NativeReference.configure(session)?;
-    assert!(session.world().global_visual.source_qualified_video());
-    assert_eq!(session.tick(), Tick(0));
-    assert_eq!(session.world().global_visual.main_loop_serial, 0);
-    session.run()?;
-    let before = session.world().global_visual.clone();
-    assert!(
-        VisualRestoreMode::NativeReference
-            .configure(session)
-            .is_err()
-    );
-    assert_eq!(session.world().global_visual, before);
     Ok(())
 }

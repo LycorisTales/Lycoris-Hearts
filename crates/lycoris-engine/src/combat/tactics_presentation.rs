@@ -473,6 +473,32 @@ enum MenuSlot {
     HitCounter,
 }
 
+/// GetQueerIconInfo: the ailment icon's source U/V and RGB from the bounded
+/// 0x84-byte table at USA 3F3140 in `native` (the battle overlay's window
+/// tables from 3F2CC0), or `None` for an ailment the table does not list.
+pub fn ailment_icon(native: &[u8], ailment: u8) -> io::Result<Option<([u16; 2], u32)>> {
+    let offset = 0x3f3140 - 0x3f2cc0;
+    let table = native
+        .get(offset..offset + 0x84)
+        .ok_or_else(|| invalid("ailment icon has no prepared native table"))?;
+    for record in table.as_chunks::<12>().0 {
+        let id = u32::from_le_bytes([record[0], record[1], record[2], record[3]]);
+        if id == u32::MAX {
+            break;
+        }
+        if id == u32::from(ailment) {
+            return Ok(Some((
+                [
+                    u16::from_le_bytes([record[4], record[5]]),
+                    u16::from_le_bytes([record[6], record[7]]),
+                ],
+                u32::from_le_bytes([record[8], record[9], record[10], record[11]]),
+            )));
+        }
+    }
+    Ok(None)
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -1495,34 +1521,18 @@ impl TacticsWindowManager {
         window: &mut BattlePafWindow,
         ailment: u8,
     ) -> io::Result<()> {
-        // GetQueerIconInfo copies the bounded 0x84-byte table at USA3F3140.
-        let offset = 0x3f3140 - 0x3f2cc0;
-        let table = native
-            .get(offset..offset + 0x84)
-            .ok_or_else(|| invalid("ailment icon has no prepared native table"))?;
+        let icon = ailment_icon(native, ailment)?;
         let primitive = window
             .primitive_mut(1)
             .ok_or_else(|| invalid("ailment PAF lacks icon object"))?;
         set_hidden(primitive, true);
-        for record in table.as_chunks::<12>().0 {
-            let id = u32::from_le_bytes([record[0], record[1], record[2], record[3]]);
-            if id == u32::MAX {
-                break;
-            }
-            if id != u32::from(ailment) {
-                continue;
-            }
-            primitive.source_uv = Some([
-                u16::from_le_bytes([record[4], record[5]]),
-                u16::from_le_bytes([record[6], record[7]]),
-            ]);
-            let rgb = u32::from_le_bytes([record[8], record[9], record[10], record[11]]);
+        if let Some((uv, rgb)) = icon {
+            primitive.source_uv = Some(uv);
             let alpha = primitive
                 .colours
                 .map_or(0, |colours| colours[0] & 0xff00_0000);
             primitive.colours = Some([alpha | rgb; 4]);
             set_hidden(primitive, false);
-            break;
         }
         Ok(())
     }

@@ -13,7 +13,6 @@ use std::{io, sync::Arc};
 struct RailSource {
     table: Option<Arc<RailTable>>,
     refuse_sample: bool,
-    fallback: bool,
     reads: usize,
 }
 impl RailSource {
@@ -30,7 +29,6 @@ impl RailSource {
                 }],
             })),
             refuse_sample: false,
-            fallback: false,
             reads: 0,
         }
     }
@@ -78,13 +76,6 @@ impl EventAssets for RailSource {
             target: [10.0, 0.0, 0.0],
         }))
     }
-    fn camera_rail_pose(&mut self, _map: Option<u32>, _frame: f32) -> io::Result<Option<PosePair>> {
-        self.reads += 1;
-        Ok(self.fallback.then_some(PosePair {
-            camera: [30.0, 4.0, 20.0],
-            target: [30.0, 0.0, 0.0],
-        }))
-    }
     fn camera_scene_object(
         &mut self,
         _map: Option<u32>,
@@ -122,10 +113,7 @@ fn world(with_actor: bool) -> io::Result<World> {
     Ok(world)
 }
 fn arm(world: &mut World, duration: f32) -> io::Result<()> {
-    world
-        .camera_system
-        .system
-        .move_camera_rail(true, duration)?;
+    world.camera_system.system.move_camera_rail(duration)?;
     world.camera_system.rail_current = None;
     world.camera_system.rail_solve = None;
     world.camera_system.rail_transition = None;

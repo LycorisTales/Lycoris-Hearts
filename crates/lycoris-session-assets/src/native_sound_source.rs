@@ -57,12 +57,6 @@ mod tests {
     #[test]
     fn constant_profile_matches_the_embedded_room_table_and_libsd_dsp() {
         let profile = NativeSoundProfile::retail(&crate::embedded::BGM_ROOM_TABLE).unwrap();
-        let libsd: String = profile
-            .libsd_sha256
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        assert_eq!(libsd, lycoris_audio::reverb::USA_LIBSD_SHA256);
         assert!(lycoris_audio::native_sound::NativeSoundDriver::new(profile, false).is_ok());
     }
 }

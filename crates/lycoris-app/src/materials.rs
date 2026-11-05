@@ -890,6 +890,15 @@ impl MaterialLibrary {
         Ok(())
     }
 
+    /// Forget a multipass context the next layout no longer declares. Its
+    /// slots stop being live, so the following [`Self::retain_packages`]
+    /// frees them, and an `MlPs` reference to it resolves as unresolved, as
+    /// in a scene built without that context.
+    pub fn unregister_multipass_target(&mut self, one_based_index: u32) {
+        self.multipass_targets
+            .retain(|&(index, _), _| index != one_based_index);
+    }
+
     /// The FilterTexture slot, reserved on the neutral bind until the frame
     /// owner registers its capture, so plan material indices never move.
     fn filter_texture_slot(&mut self) -> io::Result<usize> {
@@ -1441,6 +1450,7 @@ impl MaterialLibrary {
                 (request.package, request.segment_index),
                 &live_morph,
                 &record_morph,
+                None,
             )
             .map_err(io::Error::other)?
         };
@@ -1641,7 +1651,19 @@ impl MaterialLibrary {
         // the right image only while nothing has written `anim+0x5C`; a live set
         // decodes here instead. `PreparedMaterials` is never re-prepared, so the
         // test is on the request and not on the cache.
-        let live = !(live_morph.is_empty() && record_morph.is_empty());
+        // Only an indexed image whose slot opens a morph record decodes
+        // differently under a live set; any other texture of the same actor
+        // keeps its prepared pixels (fix log §140).
+        let live = !(live_morph.is_empty() && record_morph.is_empty())
+            && decode::morph_affects(
+                package,
+                segment,
+                entries,
+                reference,
+                &mut self.morph,
+                (owner, segment_index),
+            );
+        let planes = prepared.and_then(|prepared| prepared.indices(segment_index, reference));
         let prepared = prepared.filter(|_| !live);
         let decoded = match prepared.and_then(|prepared| prepared.get(segment_index, reference)) {
             Some(decode::PreparedImage::Decoded(image))
@@ -1671,6 +1693,7 @@ impl MaterialLibrary {
                     reference,
                     &live_morph,
                     &record_morph,
+                    planes,
                 );
                 cold.as_ref().map_err(Clone::clone)
             }
@@ -1861,6 +1884,7 @@ impl MaterialLibrary {
         reference: [u32; 2],
         live_morph: &palette_morph::LiveParameters,
         record_morph: &[palette_morph::RecordLiveValue],
+        planes: Option<&[u8]>,
     ) -> Result<fis::RgbaImage, String> {
         let image = decode::decode_image(
             package,
@@ -1872,6 +1896,7 @@ impl MaterialLibrary {
             (owner, segment_index),
             live_morph,
             record_morph,
+            planes,
         )?;
         self.remaining_pixels = self
             .remaining_pixels

@@ -288,26 +288,6 @@ fn native_import_uses_the_matching_regional_layout_and_rejects_other_sources() -
 }
 
 #[test]
-fn profile_legacy_literal_revision_remains_readable() -> io::Result<()> {
-    let loaded = initializer("legacy-revision")?;
-    let seed = dispatch_initializer(InitializerChoice::FreshDefaults, &loaded.assets)?;
-    let mut bytes = encode_profile(seed.ready().unwrap())?;
-    let mut reader = ProfileReader::new(&bytes);
-    reader.take(PROFILE_MAGIC.len() + 4)?;
-    reader.string()?;
-    reader.take(2)?;
-    let revision_start = reader.at;
-    // Schema1 uses the same binary layout, with the literal revision here.
-    let mut legacy_revision = Vec::new();
-    push_string(&mut legacy_revision, &loaded.revision)?;
-    bytes.splice(revision_start..revision_start + 4 + 64, legacy_revision);
-    bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
-    assert_eq!(decode_profile(&bytes, &loaded)?, seed);
-    assert!(decode_profile(&bytes, &initializer("changed")?).is_err());
-    Ok(())
-}
-
-#[test]
 fn profile_round_trip_is_schema_build_and_revision_qualified() -> io::Result<()> {
     let loaded = initializer("revision-a")?;
     let seed = dispatch_initializer(InitializerChoice::FreshDefaults, &loaded.assets)?;

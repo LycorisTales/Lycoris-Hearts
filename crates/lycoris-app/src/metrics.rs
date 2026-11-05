@@ -1776,16 +1776,26 @@ pub mod cadence_probe {
     use std::fs::File;
     use std::io::{BufWriter, Write};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{Mutex, OnceLock, mpsc};
     use std::time::Instant;
 
     /// Rows buffered before the writer is flushed. A run killed at the ceiling
     /// loses at most this many rows, which is under a second of frames.
     const FLUSH_ROWS: u64 = 256;
 
+    /// A row, or a request to flush and reply.
+    enum Message {
+        Row(String),
+        Flush(mpsc::SyncSender<()>),
+    }
+
+    /// Rows go to a writer thread: a disk write that stalls must not stall the
+    /// frame that recorded the row. Flushing on the recording thread put the
+    /// Archdemon battle's slowest pictures at the same row count, and so the
+    /// same ticks, in every probed run (fix log §135).
     struct Probe {
         origin: Instant,
-        writer: Mutex<(BufWriter<File>, u64)>,
+        sender: Mutex<mpsc::Sender<Message>>,
     }
 
     static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -1798,7 +1808,9 @@ pub mod cadence_probe {
         if enabled()
             && PREPARATION_ROWS
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |rows| {
-                    (rows < 8192).then_some(rows + 1)
+                    // A long playtest trace keeps its upload rows, which name the
+                    // map (8,192 ended them after two minutes).
+                    (rows < 432_000).then_some(rows + 1)
                 })
                 .is_ok()
         {
@@ -1824,11 +1836,36 @@ pub mod cadence_probe {
                           # clk,ms,runs_executed,audio_tick,drift_ticks,playing,position_frames\n",
                     )
                     .ok()?;
+                let (sender, receiver) = mpsc::channel::<Message>();
+                std::thread::Builder::new()
+                    .name("lycoris-cadence-probe".to_owned())
+                    .spawn(move || {
+                        let mut rows = 0u64;
+                        for message in receiver {
+                            match message {
+                                Message::Row(row) => {
+                                    if writer.write_all(row.as_bytes()).is_err() {
+                                        continue;
+                                    }
+                                    rows += 1;
+                                    if rows.is_multiple_of(FLUSH_ROWS) {
+                                        let _ = writer.flush();
+                                    }
+                                }
+                                Message::Flush(reply) => {
+                                    let _ = writer.flush();
+                                    let _ = reply.send(());
+                                }
+                            }
+                        }
+                        let _ = writer.flush();
+                    })
+                    .ok()?;
                 ENABLED.store(true, Ordering::Release);
                 eprintln!("cadence probe: writing {}", path.to_string_lossy());
                 Some(Probe {
                     origin: Instant::now(),
-                    writer: Mutex::new((writer, 0)),
+                    sender: Mutex::new(sender),
                 })
             })
             .as_ref()
@@ -1851,25 +1888,24 @@ pub mod cadence_probe {
             return;
         };
         let ms = probe.origin.elapsed().as_secs_f64() * 1000.0;
-        let Ok(mut held) = probe.writer.lock() else {
-            return;
-        };
-        let (writer, rows) = &mut *held;
-        if writeln!(writer, "{kind},{ms:.3},{fields}").is_err() {
-            return;
-        }
-        *rows += 1;
-        if rows.is_multiple_of(FLUSH_ROWS) {
-            let _ = writer.flush();
+        if let Ok(sender) = probe.sender.lock() {
+            let _ = sender.send(Message::Row(format!("{kind},{ms:.3},{fields}\n")));
         }
     }
 
-    /// Preserve the bounded final trace batch when the application exits.
+    /// Preserve the bounded final trace batch when the application exits:
+    /// every row sent before this call is on disk when it returns.
     pub fn flush() {
-        if let Some(probe) = probe()
-            && let Ok(mut held) = probe.writer.lock()
-        {
-            let _ = held.0.flush();
+        let Some(probe) = probe() else {
+            return;
+        };
+        let (reply, done) = mpsc::sync_channel(1);
+        let sent = probe
+            .sender
+            .lock()
+            .is_ok_and(|sender| sender.send(Message::Flush(reply)).is_ok());
+        if sent {
+            let _ = done.recv_timeout(std::time::Duration::from_secs(5));
         }
     }
 }

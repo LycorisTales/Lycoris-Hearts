@@ -944,18 +944,25 @@ pub fn sample_vector_channel_fog_profile(
     Ok(value)
 }
 
-/// Full native quad for the finite day-driven, cyclic vector-Hermite
-/// ambient reader. GetValueDirect21E4B8..21E4C4 operates on XYZW: the
-/// key's W is its time and each tangent contributes its authored fourth lane.
+/// Full native quad for the finite day-driven vector-Hermite ambient reader
+/// with clamp or cycle out-of-range modes. GetValueDirect21E4B8..21E4C4
+/// operates on XYZW: the key's W is its time and each tangent contributes its
+/// authored fourth lane. A clamped side returns its boundary key's whole quad
+/// (CHermiteController::GetValue 1D2368/1D23B0 `lq 0(key)`), so W is that
+/// key's time; inside the keys clamp takes the same AdjustNowRegion segment,
+/// and only a cycle side substitutes key 0 at the far end (1D2450..1D24C8).
 /// RGB follows the existing source-qualified fog arithmetic profile. Other
 /// controller/wrap/domain combinations remain explicitly unqualified here.
 pub fn sample_vector_channel_ambient_quad_profile(
     channel: &Channel<'_>,
     frame: f32,
 ) -> Result<[f32; 4], SampleError> {
+    let before = WrapMode::from_nibble(channel.out_of_range_before().nibble());
+    let after = WrapMode::from_nibble(channel.out_of_range_after().nibble());
+    let admitted = |mode: WrapMode| matches!(mode, WrapMode::Clamp | WrapMode::Cycle);
     if channel.class != Some(ControllerClass::VectorHermite)
-        || channel.out_of_range_before().nibble() != 2
-        || channel.out_of_range_after().nibble() != 2
+        || !admitted(before)
+        || !admitted(after)
     {
         return Err(Refusal::FogProfileDomain.into());
     }
@@ -963,7 +970,7 @@ pub fn sample_vector_channel_ambient_quad_profile(
     let Keys::Vector(keys) = &channel.keys else {
         return Err(Refusal::NonNumeric.into());
     };
-    let w = match fog_profile_vector_place(keys, WrapMode::Cycle, WrapMode::Cycle, frame)? {
+    let w = match fog_profile_vector_place(keys, before, after, frame)? {
         Placement::Key(index) => keys[index].time,
         Placement::Segment {
             a,

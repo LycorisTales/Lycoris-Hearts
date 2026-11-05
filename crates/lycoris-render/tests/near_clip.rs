@@ -2,9 +2,8 @@
 //! exercise boundaries, restore unclipped indices and reject malformed inputs.
 
 use lycoris_render::near_clip::{
-    CLIP_HALF_WIDTH, ClipOutput, ClipPolicy, ClipRecord, ClipScratch, Guard, LEGACY_GUARD_ABS,
-    LEGACY_GUARD_REL, RecordDiagnostic, band_coefficient, clip_and_compact, clip_records,
-    vertex_survives,
+    CLIP_HALF_WIDTH, ClipOutput, ClipPolicy, ClipRecord, ClipScratch, RecordDiagnostic,
+    band_coefficient, clip_and_compact, clip_records,
 };
 use std::io;
 
@@ -12,18 +11,10 @@ use std::io;
 /// the vertex's own z. Rows 0/1 pass x and y through unchanged.
 const IDENTITY_ROWS: [[f32; 4]; 3] = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., -1., 0.]];
 
-fn legacy(near_z: f32) -> ClipPolicy {
-    ClipPolicy::LegacyNearGuard {
-        near_z,
-        guard: Guard::LEGACY,
-    }
-}
-
 fn engine(near_z: f32, screen_scales: Option<[f32; 2]>) -> ClipPolicy {
     ClipPolicy::EngineFrustum {
         near_z,
         screen_scales,
-        guard: None,
     }
 }
 
@@ -86,12 +77,8 @@ fn reference(
     records: &[ClipRecord],
 ) -> Vec<Vec<u32>> {
     let near_z = policy.near_z();
-    let bands = match *policy {
-        ClipPolicy::LegacyNearGuard { .. } => None,
-        ClipPolicy::EngineFrustum { screen_scales, .. } => {
-            screen_scales.map(|s| s.map(band_coefficient))
-        }
-    };
+    let ClipPolicy::EngineFrustum { screen_scales, .. } = *policy;
+    let bands = screen_scales.map(|s| s.map(band_coefficient));
     let mut visible = vec![false; positions.len()];
     for record in records {
         for v in record.vertex_base..record.vertex_base + record.vertex_count {
@@ -139,40 +126,15 @@ fn a_vertex_exactly_at_the_near_plane_survives_and_one_ulp_nearer_does_not() -> 
     let indices = [0u32, 1, 2];
 
     let at = [[0., 0., near], [1., 0., 200.], [0., 1., 300.]];
-    let result = run(&legacy(near), &at, &indices, &records)?;
+    let result = run(&engine(near, None), &at, &indices, &records)?;
     assert_eq!(result.kept(&records[0], 0), &indices[..]);
 
     let inside = [[0., 0., near.next_down()], [1., 0., 200.], [0., 1., 300.]];
-    let result = run(&legacy(near), &inside, &indices, &records)?;
+    let result = run(&engine(near, None), &inside, &indices, &records)?;
     assert_eq!(result.kept(&records[0], 0), &[] as &[u32]);
     assert_eq!(result.diagnostics[0].rejected_triangles, 1);
     // The pristine copy of the range survives under the compacted head.
     assert_eq!(result.output, indices);
-    Ok(())
-}
-
-#[test]
-fn the_guard_band_is_eight_ulps_relative_plus_one_ten_thousandth() -> io::Result<()> {
-    let near = 100.0_f32;
-    let records = one_record(1, 0);
-    // Half-width of the band at |z| ~ 100: 8*eps*100 + 1e-4 = 1.9537e-4.
-    let half = LEGACY_GUARD_REL * 100.0 + LEGACY_GUARD_ABS;
-    assert!((half - 1.9537e-4).abs() < 1e-8, "{half}");
-    let cases = [
-        // (z, visible, risky)
-        (100.0_f32, true, true), // exactly on the plane
-        (100.0001, true, true),  // just inside the band, beyond the plane
-        (99.9999, false, true),  // just inside the band, nearer than the plane
-        (100.0005, true, false), // just outside the band, beyond the plane
-        (99.9, false, false),    // outside the band, nearer than the plane
-    ];
-    for (z, visible, risky) in cases {
-        let positions = [[0., 0., z]];
-        let result = run(&legacy(near), &positions, &[], &records)?;
-        assert_eq!(result.diagnostics[0].risky, risky, "risky at z={z}");
-        let survived = vertex_survives(&legacy(near), &IDENTITY_ROWS, &positions[0]);
-        assert_eq!(survived, visible, "visible at z={z}");
-    }
     Ok(())
 }
 
@@ -190,7 +152,7 @@ fn one_vertex_nearer_than_the_plane_kills_the_whole_triangle() -> io::Result<()>
         [4., 0., 40.], // two inside
         [5., 0., 30.], // three inside
     ];
-    let result = run(&legacy(near), &positions, &indices, &records)?;
+    let result = run(&engine(near, None), &positions, &indices, &records)?;
     assert_eq!(result.kept(&records[0], 0), &[0, 1, 2]);
     assert_eq!(result.diagnostics[0].rejected_triangles, 3);
     assert_eq!(result.diagnostics[0].kept_indices, 3);
@@ -238,13 +200,12 @@ fn a_rejected_layout_writes_nothing() {
         RecordDiagnostic {
             kept_indices: 7,
             rejected_triangles: 7,
-            risky: true,
         };
         1
     ];
     assert!(
         clip_records(
-            &legacy(1.0),
+            &engine(1.0, None),
             &positions,
             &[0, 1, 2],
             &records,
@@ -297,7 +258,7 @@ fn clip_and_compact_produces_one_contiguous_run_per_record() -> io::Result<()> {
     let mut diagnostics = vec![RecordDiagnostic::default(); records.len()];
     let mut starts = [0usize; 2];
     let kept = clip_and_compact(
-        &legacy(1.0),
+        &engine(1.0, None),
         &positions,
         &indices,
         &records,
@@ -393,11 +354,10 @@ fn scene(rng: &mut XorShift32) -> Scene {
     scene
 }
 
-fn policies() -> [ClipPolicy; 4] {
+fn policies() -> [ClipPolicy; 3] {
     [
-        legacy(1.0),
-        legacy(0.0),
         engine(1.0, None),
+        engine(0.0, None),
         engine(1.0, Some([CLIP_HALF_WIDTH, 0.5 * CLIP_HALF_WIDTH])),
     ]
 }

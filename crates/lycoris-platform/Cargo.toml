@@ -13,6 +13,12 @@ libc = "0.2"
 # The game's own wgpu (its features come from lycoris-app).
 wgpu = { version = "30.0.1", default-features = false }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The Touch Bar (`touch_bar`).
+objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSBitmapImageRep", "NSButton", "NSCell", "NSControl", "NSCustomTouchBarItem", "NSGraphics", "NSImage", "NSImageRep", "NSImageView", "NSPopoverTouchBarItem", "NSResponder", "NSTouchBar", "NSTouchBarItem", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSObject", "NSSet", "NSString"] }
+
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
 objc2 = "0.6.4"

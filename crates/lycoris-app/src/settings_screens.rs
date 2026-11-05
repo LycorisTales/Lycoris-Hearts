@@ -515,8 +515,7 @@ fn anti_aliasing_choices() -> Vec<crate::config::AntiAliasing> {
 }
 
 /// settings_text.toml keys in `Resolution::ALL` and `AntiAliasing::ALL` order.
-const RESOLUTIONS: [&str; 5] = [
-    "resolution.ps2",
+const RESOLUTIONS: [&str; 4] = [
     "resolution.720p",
     "resolution.1080p",
     "resolution.1440p",

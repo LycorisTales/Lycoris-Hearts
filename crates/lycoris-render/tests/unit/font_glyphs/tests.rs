@@ -79,7 +79,10 @@ fn the_default_raster_is_byte_identical_to_the_shipped_tile_atlas() {
 fn the_bank_palette_is_the_selected_banks_own_clut_entries() {
     let (_, clut) = synthetic_page(1);
     for bank in 0..lycoris_formats::font::CLUT_BANKS {
-        let palette = BankPalette::from_clut(&clut, bank);
+        let palette = match BankPalette::from_clut(&clut, bank) {
+            Ok(palette) => palette,
+            Err(error) => panic!("{error}"),
+        };
         for (index, got) in [
             (BankPalette::OUTLINE_INDEX, palette.outline),
             (BankPalette::FILL_LOW_INDEX, palette.fill_low),
@@ -88,12 +91,9 @@ fn the_bank_palette_is_the_selected_banks_own_clut_entries() {
             assert_eq!(clut.entry(bank, index), Some(got));
         }
     }
-    // A bank the table does not carry keeps the dialogue's palette rather
-    // than inventing one.
-    assert_eq!(
-        BankPalette::from_clut(&clut, lycoris_formats::font::CLUT_BANKS),
-        BankPalette::DIALOGUE
-    );
+    // A bank the table does not carry is refused, as the shipped tile
+    // refuses it.
+    assert!(BankPalette::from_clut(&clut, lycoris_formats::font::CLUT_BANKS).is_err());
     assert_eq!(BankPalette::default(), BankPalette::DIALOGUE);
     assert_eq!(
         BankPalette::DIALOGUE.outline,
@@ -109,7 +109,10 @@ fn the_bank_palette_is_the_selected_banks_own_clut_entries() {
     );
     // A different bank is a different palette and therefore a different
     // cache entry.
-    let other = BankPalette::from_clut(&clut, lycoris_formats::font::MESSAGE_BOX_BANK);
+    let other = match BankPalette::from_clut(&clut, lycoris_formats::font::MESSAGE_BOX_BANK) {
+        Ok(palette) => palette,
+        Err(error) => panic!("{error}"),
+    };
     assert_ne!(other, BankPalette::DIALOGUE);
 }
 
@@ -257,7 +260,6 @@ fn every_glyph_lands_on_the_shipped_arts_own_fill_box() {
         Ok(font) => font,
         Err(error) => panic!("{error}"),
     };
-    assert!(font.per_glyph_fit(), "the fit is on by default");
     let scale = [4u32, 8u32];
     let width = TILE_WIDTH * scale[0] as usize;
     let height = TILE_HEIGHT * scale[1] as usize;
@@ -330,93 +332,6 @@ fn every_glyph_lands_on_the_shipped_arts_own_fill_box() {
             worst[index]
         );
     }
-}
-
-/// The fallback rule, which a face the table does not cover still uses:
-/// every mapped glyph at [`PEN_ORIGIN`] plus its own left side bearing,
-/// with the 95 of them keeping the shipped art's own **median** left edge,
-/// [`FILL_LEFT`].
-///
-/// Before the per-glyph fit this was the whole placement. It is measured
-/// through [`GlyphFont::without_per_glyph_fit`], which is also how the
-/// evidence note's before-and-after comes out of one binary.
-#[test]
-fn the_fallback_rule_is_the_pen_origin_plus_the_cuts_own_bearing() {
-    let Some(path) = find_cut(DEFAULT_CUT) else {
-        eprintln!("skipped: no copy of {} is present", DEFAULT_CUT.label());
-        return;
-    };
-    let mut font = match GlyphFont::load(&path, Some(DEFAULT_CUT)) {
-        Ok(font) => font.without_per_glyph_fit(),
-        Err(error) => panic!("{error}"),
-    };
-    assert!(!font.per_glyph_fit());
-    let scale = [4u32, 8u32];
-    let width = TILE_WIDTH * scale[0] as usize;
-    let height = TILE_HEIGHT * scale[1] as usize;
-    let half = OPAQUE_ALPHA / 2;
-    let mut lefts = Vec::new();
-    let mut residuals = Vec::new();
-    for &(_, ch) in GLYPH_CHARS.iter() {
-        let bearing = match font.bearing(ch) {
-            Some(bearing) => bearing,
-            None => panic!("{ch:?} has no outline"),
-        };
-        let cell = match font.cell(ch, scale, BankPalette::DIALOGUE, CellFormat::Colour) {
-            Ok(Some(cell)) => cell.pixels.clone(),
-            Ok(None) => panic!("{ch:?} has no cell"),
-            Err(error) => panic!("{error}"),
-        };
-        assert_eq!(cell.len(), width * height);
-        let mut left = f32::MAX;
-        for y in 0..height {
-            for x in 0..width {
-                let inked = cell
-                    .get(y * width + x)
-                    .is_some_and(|t| t[0] >= FILL_LOW_GREY && t[3] > half);
-                if inked {
-                    left = left.min(x as f32 / scale[0] as f32);
-                }
-            }
-        }
-        assert!(left.is_finite(), "{ch:?} inked no fill");
-        assert!(
-            left >= CELL_LEFT,
-            "{ch:?} inks left of the cut at {CELL_LEFT}: {left}"
-        );
-        assert!(
-            left >= PEN_ORIGIN - 1.0 / scale[0] as f32,
-            "{ch:?} starts left of the pen origin {PEN_ORIGIN}: {left}"
-        );
-        lefts.push(left);
-        residuals.push(left - (PEN_ORIGIN + bearing));
-    }
-    assert_eq!(lefts.len(), GLYPH_CHARS.len());
-    // A squeezed glyph (one whose silhouette would overrun the cell) is
-    // drawn a little narrower, so its bearing shrinks with it; everything
-    // else lands on the rule to within one cell texel.
-    let worst = residuals.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
-    let mean = residuals.iter().map(|v| v.abs()).sum::<f32>() / residuals.len() as f32;
-    assert!(mean < 0.2, "mean |residual| {mean} cell columns");
-    assert!(worst < 0.7, "worst |residual| {worst} cell columns");
-    let mut sorted = lefts.clone();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let median = sorted.get(sorted.len() / 2).copied().unwrap_or(f32::NAN);
-    assert!(
-        (median - FILL_LEFT).abs() < 0.4,
-        "the median left edge is still the shipped {FILL_LEFT}, got {median}"
-    );
-    let average = lefts.iter().sum::<f32>() / lefts.len() as f32;
-    let variance = lefts
-        .iter()
-        .map(|v| (v - average) * (v - average))
-        .sum::<f32>()
-        / lefts.len() as f32;
-    assert!(
-        variance.sqrt() > 0.5,
-        "the placement carries the cut's own bearings, so it is not flush: sd {}",
-        variance.sqrt()
-    );
 }
 
 /// **The cell density is a measurement, not a preference.**
@@ -652,8 +567,7 @@ fn cache_test_font() -> io::Result<Option<GlyphFont>> {
 }
 
 #[test]
-fn composed_atlas_reuse_matches_the_original_assembler_and_invalidates_a_changed_fit()
--> io::Result<()> {
+fn composed_atlas_reuse_matches_the_original_assembler() -> io::Result<()> {
     let Some(mut cached) = cache_test_font()? else {
         eprintln!("skipped: no installed or explicitly supplied Tekton font");
         return Ok(());
@@ -690,12 +604,5 @@ fn composed_atlas_reuse_matches_the_original_assembler_and_invalidates_a_changed
     let expected = assemble_font_page_atlas(&page, &clut, &new_key, Some(&mut uncached))?;
     assert_eq!(rekeyed, expected);
     assert!(std::sync::Arc::ptr_eq(&cold.0.pixels, &rekeyed.0.pixels));
-
-    let mut cached = cached.without_per_glyph_fit();
-    let mut uncached = uncached.without_per_glyph_fit();
-    let changed = font_page_atlas_scaled(&page, &clut, &request, Some(&mut cached))?;
-    let expected = assemble_font_page_atlas(&page, &clut, &request, Some(&mut uncached))?;
-    assert_eq!(changed, expected);
-    assert!(!std::sync::Arc::ptr_eq(&cold.0.pixels, &changed.0.pixels));
     Ok(())
 }

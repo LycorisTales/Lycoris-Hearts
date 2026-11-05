@@ -97,7 +97,7 @@ impl CampDynamicPage {
         })
     }
 
-    fn next_experience(&self, card: &CampPartyCard) -> i64 {
+    pub(crate) fn next_experience(&self, card: &CampPartyCard) -> i64 {
         if card.level >= 99 {
             return 0;
         }

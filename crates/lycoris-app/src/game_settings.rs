@@ -826,31 +826,7 @@ impl GameSettings {
         Self::from_json_bytes(&fs::read(path)?)
     }
     pub(crate) fn from_json_bytes(bytes: &[u8]) -> io::Result<Self> {
-        let value: serde_json::Value = serde_json::from_slice(bytes).map_err(io::Error::other)?;
-        let version = value
-            .get("binding_version")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(1);
-        let had_initialization_marker = value.get("controls_initialized").is_some();
-        let mut settings: Self = serde_json::from_value(value).map_err(io::Error::other)?;
-        // Presence is read before legacy migration fills missing default rows.
-        // An explicitly saved recording shortcut remains the user's choice.
-        let saved_playtest_keyboard = saved_playtest_bindings(&settings.keyboard_actions);
-        let saved_profile_playtest_keyboard: Vec<[bool; 2]> = settings
-            .profiles
-            .iter()
-            .map(|profile| {
-                let explicit = saved_playtest_bindings(&profile.keyboard_overrides);
-                std::array::from_fn(|index| {
-                    explicit[index] || (version < 3 && saved_playtest_keyboard[index])
-                })
-            })
-            .collect();
-        if !had_initialization_marker {
-            // Earlier saved files already contain the user's selection. In
-            // particular, None may be an intentional keyboard-only choice.
-            settings.controls_initialized = true;
-        }
+        let mut settings: Self = serde_json::from_slice(bytes).map_err(io::Error::other)?;
         if !settings.remember_boot_source {
             settings.boot_source = None;
         }
@@ -874,86 +850,22 @@ impl GameSettings {
                 axis.axis = axis.axis.filter(|i| *i < 8);
             }
         }
-        if version < 3 {
-            let mut legacy_keys = settings.keyboard_actions.clone();
-            let keyboard_defaults = game_actions::keyboard_defaults();
-            // Older readers added missing action rows at their old defaults.
-            // Reproduce that behavior before deriving sparse overrides.
-            for default in &keyboard_defaults {
-                if !legacy_keys.iter().any(|a| a.action == default.action) {
-                    legacy_keys.push(default.clone());
-                }
-            }
-            let keyboard_customized =
-                !explicit_differences(&legacy_keys, &keyboard_defaults).is_empty();
-            settings.keyboard_mode = if !keyboard_customized {
-                ControlsMode::Simple
-            } else {
-                ControlsMode::Advanced
-            };
-            settings.keyboard_base = Some(Ps2Mapping::keyboard_default());
-            settings.keyboard_actions = if keyboard_customized {
-                explicit_differences(
-                    &legacy_keys,
-                    &inherited_actions(settings.keyboard_base.as_ref(), BindingSource::Keyboard),
-                )
-            } else {
-                Vec::new()
-            };
-            for profile in &mut settings.profiles {
-                // This is a one-time load migration. Drawing/opening a view never
-                // regenerates mappings or tries to collapse contextual actions.
-                let legacy = profile
-                    .actions
-                    .clone()
-                    .unwrap_or_else(|| game_actions::migrate_controller(profile));
-                profile.base_mapping = Ps2Mapping::from_legacy(profile);
-                let inherited =
-                    inherited_actions(profile.base_mapping.as_ref(), BindingSource::Controller);
-                profile.actions = Some(explicit_differences(&legacy, &inherited));
-                profile.mode = if profile.actions.as_ref().is_some_and(|a| !a.is_empty())
-                    || keyboard_customized
-                    || profile.base_mapping.is_none()
-                {
-                    ControlsMode::Advanced
-                } else {
-                    ControlsMode::Simple
-                };
-                // A controller-only action profile may have no base pad. Its
-                // existing keyboard controls still work, and legacy Advanced
-                // stick actions which were empty must stay empty until edited.
-                profile.keyboard_overrides = if profile.mode == ControlsMode::Advanced {
-                    explicit_differences(
-                        &legacy_keys,
-                        &inherited_actions(profile.base_mapping.as_ref(), BindingSource::Keyboard),
-                    )
-                } else {
-                    Vec::new()
-                };
-            }
-        }
         settings.binding_version = 3;
         preserve_existing_playtest_keys(
             settings.keyboard_base.as_ref(),
             &mut settings.keyboard_actions,
-            saved_playtest_keyboard,
         );
-        for (profile, explicit) in settings
-            .profiles
-            .iter_mut()
-            .zip(saved_profile_playtest_keyboard)
-        {
+        for profile in &mut settings.profiles {
             preserve_existing_playtest_keys(
                 profile.base_mapping.as_ref(),
                 &mut profile.keyboard_overrides,
-                explicit,
             );
         }
         settings.validate()?;
         Ok(settings)
     }
     /// Strict draft validation is independent of the presentation and file I/O.
-    /// Load migration sanitizes historical raw indices before calling this.
+    /// Loading sanitizes historical raw indices before calling this.
     pub(crate) fn validate(&self) -> io::Result<()> {
         let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
         if self
@@ -1317,32 +1229,13 @@ fn valid_base(base: Option<&Ps2Mapping>) -> bool {
             })
     })
 }
-fn explicit_differences(
-    bindings: &[ActionBinding],
-    inherited: &[ActionBinding],
-) -> Vec<ActionBinding> {
-    bindings
-        .iter()
-        .filter(|binding| {
-            inherited
-                .iter()
-                .find(|b| b.action == binding.action)
-                .is_none_or(|b| b.bindings != binding.bindings)
-        })
-        .cloned()
-        .collect()
-}
 const PLAYTEST_ACTION_IDS: [&str; 2] = ["toggle_playtest", "mark_playtest_moment"];
-fn saved_playtest_bindings(bindings: &[ActionBinding]) -> [bool; 2] {
-    PLAYTEST_ACTION_IDS.map(|id| bindings.iter().any(|binding| binding.action == id))
-}
-fn preserve_existing_playtest_keys(
-    base: Option<&Ps2Mapping>,
-    overrides: &mut Vec<ActionBinding>,
-    explicit: [bool; 2],
-) {
-    for (id, explicit) in PLAYTEST_ACTION_IDS.into_iter().zip(explicit) {
-        if explicit || overrides.iter().any(|binding| binding.action == id) {
+/// A saved recording shortcut, including a cleared one, remains the user's
+/// choice. Otherwise, when its default key collides with a pad key or an
+/// override, the action is stored unbound so it never takes that key.
+fn preserve_existing_playtest_keys(base: Option<&Ps2Mapping>, overrides: &mut Vec<ActionBinding>) {
+    for id in PLAYTEST_ACTION_IDS {
+        if overrides.iter().any(|binding| binding.action == id) {
             continue;
         }
         let Some(key) = game_actions::action(id).and_then(|action| action.key) else {

@@ -101,6 +101,47 @@ fn animated_ambient_save_restores_full_quad_without_rewinding_its_live_writer() 
 }
 
 #[test]
+fn unowned_ambient_quad_push_still_saves_and_restores_the_clear_colour() -> io::Result<()> {
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    world.map.environment.attach(
+        resource(754),
+        Some(PreparedEnvironment {
+            ambient_writer: true,
+            ..static_source([0.2; 3])
+        }),
+        true,
+    );
+    // A Run without a qualified SAF quad leaves +0x1460 to the live sampler.
+    world.map.environment.run(None);
+    assert!(!world.map.environment.ambient_quad_qualified);
+    let live = world.map.environment.raw_1460;
+    world.map.environment_colour = Some(0x0012_3456);
+    world.script_environment_command(command(false, 4, 0))?;
+    assert_eq!(world.script_environment.unresolved_mask & 4, 4);
+    assert!(
+        world
+            .diagnostics()
+            .iter()
+            .any(|event| event.code == "session.clock.save_environment_partial")
+    );
+    // PushAmbient's flag bit 4 keeps the first save across a repeat push.
+    world.map.environment_colour = Some(0x00ab_cdef);
+    world.script_environment_command(command(false, 4, 0))?;
+    world.script_environment_command(command(true, 4, 0))?;
+    // PopAmbient's SetClearEnviromentColor (2C28DC) does not depend on the
+    // quad; the unowned quad keeps its live value and qualification.
+    assert_eq!(world.map.environment_colour, Some(0x0012_3456));
+    assert_eq!(
+        world.camera_system.system.environment_colour(),
+        Some(0x0012_3456)
+    );
+    assert_eq!(world.map.environment.raw_1460, live);
+    assert!(!world.map.environment.ambient_quad_qualified);
+    assert!(world.script_environment.is_pristine());
+    Ok(())
+}
+
+#[test]
 fn background_ambient_uses_native_day_or_pre_advance_clock_and_obeys_halt() -> io::Result<()> {
     use crate::background::{BackgroundSlot, BackgroundSlots};
     use crate::world::{EventAssets, background_global};

@@ -6,7 +6,6 @@ struct Profile {
     root: PathBuf,
     fixture_root: PathBuf,
     current: PathBuf,
-    legacy: PathBuf,
 }
 
 impl Profile {
@@ -32,7 +31,6 @@ impl Profile {
         fs::create_dir(&root).unwrap();
         Self {
             current: root.join("Lycoris Tales"),
-            legacy: root.join("lycoris-tales"),
             root,
             fixture_root,
         }
@@ -343,30 +341,14 @@ fn absent_audio_output_falls_back_but_explicit_null_has_priority() {
 }
 
 #[test]
-fn reads_legacy_stores_without_creating_current_directory() {
+fn loading_without_stores_creates_nothing_until_the_first_save() {
     let profile = Profile::new();
-    fs::create_dir(&profile.legacy).unwrap();
-    fs::write(
-        profile.legacy.join(GAME_FILE),
-        br#"{"aspect_ratio":"Standard4x3"}"#,
-    )
-    .unwrap();
-    fs::write(profile.legacy.join(APP_FILE), b"audio_volume = 0.35\n").unwrap();
     let mut service = profile.service();
-    assert_eq!(
-        service.effective().game.aspect_ratio,
-        AspectRatio::Standard4x3
-    );
-    assert_eq!(service.effective().app.audio.volume, 0.35);
     assert!(!profile.current.exists());
     let mut session = service.begin_session(SettingsCaller::Startup);
     session.draft.app.audio.mute = true;
     let mut effects = Effects::new(&service);
     service.save(&mut session, &mut effects).unwrap();
-    assert_eq!(
-        fs::read(profile.legacy.join(APP_FILE)).unwrap(),
-        b"audio_volume = 0.35\n"
-    );
     assert!(profile.current.join(GAME_FILE).is_file());
     assert!(profile.current.join(APP_FILE).is_file());
 }
@@ -600,15 +582,8 @@ fn incomplete_replacement_recovers_both_original_stores_on_next_load() {
 }
 
 #[test]
-fn interrupted_first_migration_removes_new_store_and_preserves_legacy_fallback() {
+fn interrupted_first_save_removes_the_new_stores() {
     let profile = Profile::new();
-    fs::create_dir(&profile.legacy).unwrap();
-    fs::write(
-        profile.legacy.join(GAME_FILE),
-        br#"{"aspect_ratio":"Standard4x3"}"#,
-    )
-    .unwrap();
-    fs::write(profile.legacy.join(APP_FILE), b"audio_volume = 0.6\n").unwrap();
     let mut changed = profile.stored();
     fs::create_dir(&profile.current).unwrap();
     changed.game.fullscreen = true;
@@ -616,14 +591,9 @@ fn interrupted_first_migration_removes_new_store_and_preserves_legacy_fallback()
     transaction.install().unwrap();
     drop(transaction);
     let recovered = profile.service();
-    assert_eq!(
-        recovered.persisted().game.aspect_ratio,
-        AspectRatio::Standard4x3
-    );
-    assert_eq!(recovered.persisted().app.audio.volume, 0.6);
+    assert!(!recovered.persisted().game.fullscreen);
     assert!(!profile.current.join(GAME_FILE).exists());
     assert!(!profile.current.join(APP_FILE).exists());
-    assert!(profile.legacy.join(GAME_FILE).is_file());
 }
 
 #[test]

@@ -12,12 +12,7 @@ fn driver(secondary: bool) -> io::Result<NativeSoundDriver> {
         distance_curve: [1, 126, 100, 2500],
     };
     Ok(NativeSoundDriver {
-        profile: NativeSoundProfile {
-            libsd_sha256: effect.source_identity(),
-            driver_sha256: [[0; 32]; 3],
-            rooms: [room; 8],
-            room_table_sha256: [0; 32],
-        },
+        profile: NativeSoundProfile { rooms: [room; 8] },
         primary: SoundLane::new(effect.clone())?,
         secondary: secondary.then(|| SoundLane::new(effect)).transpose()?,
         iop_frame: 0,
@@ -84,14 +79,13 @@ fn credit(frame: u64) -> BgmClockCredit {
 }
 
 fn digest(work: &dyn NativeSoundWork) -> [u8; 32] {
-    let mut hash = lycoris_core::sha256::Sha256::new();
+    let mut hash = lycoris_core::digest::Digest::new();
     work.fold_digest(&mut |word| hash.update(&word.to_le_bytes()));
     hash.finish()
 }
 
 fn same_step(left: &NativeSoundStep, right: &NativeSoundStep) {
     assert_eq!(left.receipts, right.receipts);
-    assert_eq!(left.output.sha256, right.output.sha256);
     assert!(left.output == right.output);
     assert_eq!(digest(left.next.as_ref()), digest(right.next.as_ref()));
 }
@@ -484,11 +478,10 @@ fn usa_csm_speaker_change_refreshes_keyed_se_and_dialogue_in_both_lanes() -> io:
     );
     assert!(mono.output.pcm.iter().all(|pair| pair[0] == pair[1]));
     assert!(mono.output.pcm.iter().any(|pair| pair[0] != 0));
-    assert_eq!(mono.output.alternate_sha256, Some(mono.output.sha256));
     assert!(mono.output.alternate_pcm.as_deref() == Some(mono.output.pcm.as_ref()));
     let unchanged_stereo = checkpoint.advance(&credit(2), &[])?;
     assert!(unchanged_stereo.output.pcm.iter().all(|pair| pair[1] == 0));
-    assert_ne!(mono.output.sha256, unchanged_stereo.output.sha256);
+    assert!(mono.output.pcm != unchanged_stereo.output.pcm);
     Ok(())
 }
 
@@ -616,11 +609,8 @@ fn absent_file_source_retires_its_play_silently_without_a_native_handle() -> io:
         .advance(&credit(1), &[])?
         .next
         .advance(&credit(2), &[])?;
-    assert_eq!(retired.output.sha256, idle.output.sha256);
-    assert_eq!(
-        retired.output.alternate_sha256,
-        idle.output.alternate_sha256
-    );
+    assert!(retired.output.pcm == idle.output.pcm);
+    assert!(retired.output.alternate_pcm == idle.output.alternate_pcm);
     assert_eq!(
         (retired.output.sounding_se, retired.output.sounding_voice),
         (0, 0)

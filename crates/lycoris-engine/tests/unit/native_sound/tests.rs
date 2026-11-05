@@ -2,12 +2,6 @@ use super::*;
 
 fn profile() -> NativeSoundProfile {
     NativeSoundProfile {
-        libsd_sha256: RETAIL_MODULE_HASHES[0],
-        driver_sha256: [
-            RETAIL_MODULE_HASHES[1],
-            RETAIL_MODULE_HASHES[2],
-            RETAIL_MODULE_HASHES[3],
-        ],
         rooms: [RoomParameters {
             mode: 5,
             depth: 0x1fff,
@@ -15,7 +9,6 @@ fn profile() -> NativeSoundProfile {
             feedback: 0,
             distance_curve: [1, 126, 5000, -31072],
         }; 8],
-        room_table_sha256: [0; 32],
     }
 }
 fn play(packed: u32) -> NativeSePlay {
@@ -213,22 +206,5 @@ fn retail_profile_folds_the_constant_module_witnesses() {
         .flat_map(|field| field.to_le_bytes())
         .collect();
     let profile = NativeSoundProfile::retail(&table).unwrap();
-    let hex = |value: [u8; 32]| -> String { value.iter().map(|b| format!("{b:02x}")).collect() };
-    // The same witnesses the former disc-read qualification produced.
-    assert_eq!(
-        hex(profile.libsd_sha256),
-        "d26a8dcd121ff4ded9c819b72864ea7f4e723932cc2eab1b4f0f1c93faad43ef"
-    );
-    assert_eq!(
-        profile.driver_sha256,
-        [
-            RETAIL_MODULE_HASHES[1],
-            RETAIL_MODULE_HASHES[2],
-            RETAIL_MODULE_HASHES[3]
-        ]
-    );
-    let mut sha = Sha256::new();
-    sha.update(&table);
-    assert_eq!(profile.room_table_sha256, sha.finish());
     assert_eq!(profile.rooms[7].distance_curve, [50, 126, 1, 10000]);
 }

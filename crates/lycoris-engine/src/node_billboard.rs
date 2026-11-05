@@ -100,17 +100,19 @@ impl NodeBillboardState {
             + self.compensation.capacity() * std::mem::size_of::<CompensationParent>()
     }
 
+    /// The billboards, then the compensated parents: a parent's compensation
+    /// is the last write to it, so applied in this order it wins.
     pub fn rotations(&self) -> impl Iterator<Item = BillboardRotation> + '_ {
-        self.compensation
+        self.nodes
             .iter()
             .map(|node| BillboardRotation {
-                node: node.node,
-                name: node.name,
-                rotation: node.rotation,
-            })
-            .chain(self.nodes.iter().map(|node| BillboardRotation {
                 node: node.source.node,
                 name: node.source.name,
+                rotation: node.rotation,
+            })
+            .chain(self.compensation.iter().map(|node| BillboardRotation {
+                node: node.node,
+                name: node.name,
                 rotation: node.rotation,
             }))
     }
@@ -264,6 +266,14 @@ impl NodeBillboardState {
             }
             node.rotation = billboard_rotation(current, camera, node.source.attributes);
             overrides.set_rotation(node.source.node, node.rotation);
+        }
+        // A compensated parent that is itself a billboard (character 1152's
+        // BillDummy01 over the orbs' discs, all axes) keeps the compensation:
+        // its world rotation is then the identity and its billboard children
+        // face the camera in world space, as the console draws them. Its own
+        // billboard posture would turn them a second time.
+        for parent in &self.compensation {
+            overrides.set_rotation(parent.node, parent.rotation);
         }
         self.last_pose_sample = pose.sample_serial();
     }

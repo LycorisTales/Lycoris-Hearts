@@ -3,7 +3,7 @@ use crate::{
     game_state::{CONFIG_BYTES, ConfigState, PersistentGameState},
     personal::{PERSONAL_BYTES, PERSONAL_COUNT, PersonalStore},
 };
-use lycoris_core::{GameBuild, sha256::Sha256};
+use lycoris_core::{GameBuild, digest::Digest};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -265,7 +265,7 @@ fn parse_build(code: u32) -> io::Result<GameBuild> {
     }
 }
 fn file_digest(bytes: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
+    let mut hasher = Digest::new();
     hasher.update(&bytes[..32]);
     hasher.update(&bytes[HEADER_BYTES..]);
     hasher.finish()

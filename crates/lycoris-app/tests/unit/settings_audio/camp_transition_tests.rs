@@ -201,6 +201,14 @@ fn assert_camp_handoff_preserves_pcm(
         assert!(Instant::now() < deadline, "Camp return PCM did not drain");
         std::thread::sleep(Duration::from_millis(1));
     }
+    // The caller keeps its retained host work across the return, so whether
+    // it renders a held tick after the last publication depends on thread
+    // timing; the restored lane holds none. Count those ticks here and check
+    // their content against the reference's held render below.
+    let tail_held = pcm.lock().unwrap().len() as u64
+        - return_start as u64
+        - CAMP_FADE_IN_TICKS * 800;
+    assert!(tail_held % 800 == 0 && tail_held <= 2 * 800, "{tail_held}");
     caller.finish();
     restored.finish();
     let report = caller.test_service_report().unwrap();
@@ -211,7 +219,10 @@ fn assert_camp_handoff_preserves_pcm(
     assert_eq!(report.final_positions.tick, HOLD_TICK + CAMP_FADE_IN_TICKS);
     assert_eq!(caller.status().publication.out_of_order, 0);
     let actual = pcm.lock().unwrap();
-    assert_eq!(&actual[return_start..], &*restored_pcm.lock().unwrap());
+    assert_eq!(
+        &actual[return_start..actual.len() - tail_held as usize],
+        &*restored_pcm.lock().unwrap()
+    );
 
     let mut reference = timeline();
     for (id, prepared) in &music {
@@ -259,6 +270,11 @@ fn assert_camp_handoff_preserves_pcm(
             rendered.se.peak, 0,
             "return replayed the completed TopConfirm tail"
         );
+        expected.extend(block.as_chunks::<2>().0.iter().copied());
+    }
+    for _ in 0..tail_held / 800 {
+        let mut block = [0i16; 1600];
+        reference.render_host_hold_dual(&banks, &mut block, None)?;
         expected.extend(block.as_chunks::<2>().0.iter().copied());
     }
     assert_eq!(

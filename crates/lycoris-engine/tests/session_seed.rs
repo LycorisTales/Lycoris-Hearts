@@ -1,6 +1,6 @@
 use crate::common;
 
-use lycoris_core::{GameBuild, Tick, sha256::Sha256};
+use lycoris_core::{GameBuild, Tick, digest::Digest};
 use lycoris_engine::{
     checkpoint::CheckpointLimits,
     game_state::{ITEM_PARAMETER_BYTES, ReadySessionSeed, SeedSource, SessionSeed},
@@ -87,7 +87,7 @@ fn ready(seed: &SessionSeed) -> io::Result<ReadySessionSeed> {
 }
 
 fn seed_digest(seed: &ReadySessionSeed) -> String {
-    let mut hasher = Sha256::new();
+    let mut hasher = Digest::new();
     seed.fold_digest(&mut hasher);
     hasher.finish_hex()
 }

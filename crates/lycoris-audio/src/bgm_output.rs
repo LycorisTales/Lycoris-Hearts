@@ -4,7 +4,7 @@
 //! change the native controller. Its only PCM operation is rate conversion.
 use crate::resample::RateConverter;
 use crate::transport::StereoFrame;
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use lycoris_engine::bgm_control::{BgmControlSnapshot, BgmEffect, MAX_BGM_EFFECTS};
 use lycoris_engine::bgm_service::BgmCommittedBatch;
 use lycoris_engine::bgm_source::{BgmOutputSpan, BgmToken};
@@ -76,8 +76,6 @@ pub struct BgmPendingSpanInspection {
     pub span_serial: u64,
     pub ee_tick: u64,
     pub token: BgmToken,
-    pub source_sha256: [u8; 32],
-    pub pcm_sha256: [u8; 32],
     pub frame_offset: usize,
     pub frames: usize,
     pub ring_before: u32,
@@ -806,7 +804,7 @@ impl NativeBgmConsumer {
     }
 
     pub(crate) fn inspection(&self) -> BgmConsumerInspection {
-        let mut hash = Sha256::new();
+        let mut hash = Digest::new();
         self.fold_future(&mut |word| hash.update(&word.to_le_bytes()));
         BgmConsumerInspection {
             attachment: self.attachment,
@@ -821,8 +819,6 @@ impl NativeBgmConsumer {
                     span_serial: pending.span.span_serial,
                     ee_tick: pending.span.ee_tick,
                     token: pending.span.token,
-                    source_sha256: pending.span.source_hash(),
-                    pcm_sha256: pending.span.pcm_hash(),
                     frame_offset: pending.offset,
                     frames: pending.span.pcm.len(),
                     ring_before: pending.span.ring_before,
@@ -844,8 +840,6 @@ impl NativeBgmConsumer {
                             span_serial: span.span_serial,
                             ee_tick: span.ee_tick,
                             token: span.token,
-                            source_sha256: span.source_hash(),
-                            pcm_sha256: span.pcm_hash(),
                             frame_offset: 0,
                             frames: span.pcm.len(),
                             ring_before: span.ring_before,
@@ -921,7 +915,7 @@ impl NativeBgmConsumer {
 }
 
 pub(crate) fn batch_digest(batch: &BgmCommittedBatch) -> [u8; 32] {
-    let mut hash = Sha256::new();
+    let mut hash = Digest::new();
     let word = &mut |value: u32| hash.update(&value.to_le_bytes());
     word(0x4247_4231);
     fold_u64(word, batch.ee_tick);

@@ -17,7 +17,7 @@ use crate::{
     personal::PersonalStore,
     rng::EngineRandom,
 };
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use lycoris_formats::{item_parameters::ItemParameters, paf::Paf};
 use std::{io, sync::Arc};
 
@@ -27,7 +27,7 @@ fn unsupported(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, message.into())
 }
 fn source_digest(bytes: &[u8]) -> [u8; 32] {
-    let mut hash = Sha256::new();
+    let mut hash = Digest::new();
     hash.update(bytes);
     hash.finish()
 }
@@ -629,7 +629,7 @@ impl CampUseApplied {
         fold(u32::from(self.manager.is_some()));
         if let Some(pair) = &self.manager {
             for manager in pair.iter() {
-                let mut hash = Sha256::new();
+                let mut hash = Digest::new();
                 manager.fold_digest(&mut hash);
                 for word in hash.finish().chunks_exact(4) {
                     fold(u32::from_le_bytes(word.try_into().unwrap()));

@@ -1,4 +1,6 @@
-use lycoris_formats::slz::{decode_chain, decode_payload, decrypt, encrypt, stream_runs_past};
+use lycoris_formats::slz::{
+    decode_chain, decode_loaded_prefix, decode_payload, decrypt, encrypt, stream_runs_past,
+};
 fn block(mode: u8, raw: u32, payload: &[u8], delta: u32) -> Vec<u8> {
     let mut b = b"SLZ".to_vec();
     b.push(mode);
@@ -80,4 +82,129 @@ fn encryption_wrap_and_encrypted_chain() -> std::io::Result<()> {
     encrypt(&mut encrypted[16..]);
     assert_eq!(decode_chain(&encrypted, 3, 1)?, vec![b"abc".to_vec()]);
     Ok(())
+}
+
+/// The former byte-at-a-time decoder. Decode `payload` into `out`. `Ok(false)` is input that ran out before the
+/// stream ended; `out` then holds everything decoded before that point.
+fn reference(
+    payload: &[u8],
+    mode: u8,
+    raw_size: usize,
+    out: &mut Vec<u8>,
+) -> std::io::Result<bool> {
+    if mode == 0 {
+        let available = payload.len().min(raw_size);
+        out.extend_from_slice(&payload[..available]);
+        return Ok(available == raw_size);
+    }
+    let mut input = payload.iter().copied();
+    while out.len() < raw_size {
+        let Some(low) = input.next() else {
+            return Ok(false);
+        };
+        let mut flags = u16::from(low);
+        if mode == 3 {
+            let Some(high) = input.next() else {
+                return Ok(false);
+            };
+            flags |= u16::from(high) << 8;
+        }
+        for _ in 0..if mode == 3 { 16 } else { 8 } {
+            if out.len() == raw_size {
+                return Ok(true);
+            }
+            if flags & 1 != 0 {
+                let Some(byte) = input.next() else {
+                    return Ok(false);
+                };
+                out.push(byte);
+                if mode == 3 && out.len() < raw_size {
+                    let Some(byte) = input.next() else {
+                        return Ok(false);
+                    };
+                    out.push(byte);
+                }
+            } else {
+                let (Some(lo), Some(hi)) = (input.next(), input.next()) else {
+                    return Ok(false);
+                };
+                if mode == 2 && hi >= 0xf0 {
+                    let (length, value) = if hi == 0xf0 {
+                        let Some(value) = input.next() else {
+                            return Ok(false);
+                        };
+                        (usize::from(lo) + 19, value)
+                    } else {
+                        (usize::from(hi & 15) + 3, lo)
+                    };
+                    out.resize(out.len() + length.min(raw_size - out.len()), value);
+                } else {
+                    let distance = ((usize::from(hi & 15) << 8) | usize::from(lo))
+                        * if mode == 3 { 2 } else { 1 };
+                    let length = if mode == 3 {
+                        (usize::from(hi >> 4) + 2) * 2
+                    } else {
+                        usize::from(hi >> 4) + 3
+                    };
+                    if distance == 0 {
+                        return Err(std::io::Error::other("terminates"));
+                    }
+                    for _ in 0..length.min(raw_size - out.len()) {
+                        // References before the beginning read initialized zero history.
+                        let value = match out.len().checked_sub(distance) {
+                            None => 0,
+                            Some(index) => *out.get(index).ok_or_else(|| {
+                                std::io::Error::other("invalid SLZ back-reference")
+                            })?,
+                        };
+                        out.push(value);
+                    }
+                }
+            }
+            flags >>= 1;
+        }
+    }
+    Ok(true)
+}
+
+#[test]
+fn the_slice_decoder_matches_the_byte_decoder() {
+    let mut state = 0x9e37_79b9u32;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    let mut decoded = 0usize;
+    for case in 0..4000 {
+        let mode = 1 + (case % 3) as u8;
+        let length = (next() % 600) as usize;
+        // Bias the token bytes towards short distances so copies overlap.
+        let payload: Vec<u8> = (0..length)
+            .map(|i| {
+                let value = next();
+                if i % 3 == 2 {
+                    (value % 0x30) as u8
+                } else {
+                    value as u8
+                }
+            })
+            .collect();
+        let raw_size = (next() % 2000) as usize;
+        let mut expected = Vec::new();
+        let complete = reference(&payload, mode, raw_size, &mut expected);
+        let full = decode_payload(&payload, mode, raw_size, raw_size);
+        match &complete {
+            Ok(true) => assert_eq!(full.as_ref().ok(), Some(&expected), "case {case}"),
+            _ => assert!(full.is_err(), "case {case}"),
+        }
+        let prefix = decode_loaded_prefix(&payload, mode, raw_size, raw_size);
+        match complete {
+            Ok(_) => assert_eq!(prefix.ok(), Some(expected), "case {case}"),
+            Err(_) => assert!(prefix.is_err(), "case {case}"),
+        }
+        decoded += usize::from(full.is_ok());
+    }
+    assert!(decoded > 100, "{decoded} complete streams");
 }

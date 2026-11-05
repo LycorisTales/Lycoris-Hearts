@@ -18,7 +18,6 @@
 //! declared.
 #![cfg_attr(not(any(debug_assertions, feature = "debug-ui")), allow(dead_code))]
 pub mod accuracy_log;
-pub mod antialias_pass;
 pub mod audio_assets;
 pub mod audio_lane;
 pub mod audio_language;
@@ -79,17 +78,16 @@ pub mod movie_view;
 pub mod msaa_support;
 pub mod myopia_pass;
 pub mod native_settings;
-pub mod native_visual;
 pub mod overlay_pass;
 pub mod party_window_decor;
 pub mod pause_draw;
 pub mod persistence_pass;
+pub mod picture_media;
 pub mod picture_placement;
 pub mod picture_worker;
 pub mod playback;
 pub mod playtest_log;
 pub mod presentation;
-pub mod preview_recovery;
 pub mod profile_model;
 pub mod save_load_draw;
 pub mod save_load_fade;
@@ -117,6 +115,7 @@ pub mod speaker_room;
 pub mod startup_screen;
 pub mod static_shadow_preview;
 pub mod title_load_menu;
+pub mod touch_bar_art;
 pub mod touch_overlay;
 pub mod training_window_draw;
 pub mod warp_window_draw;

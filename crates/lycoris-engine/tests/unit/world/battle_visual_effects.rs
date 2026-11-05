@@ -26,9 +26,37 @@ impl NativeActionVisualAssets {
         model.extend_from_slice(&(attributes.len() as u32).to_le_bytes());
         model.extend_from_slice(&attributes);
         model.extend_from_slice(&stored(b"fixture model"));
+        // The visual effects request motions 1 and 2, and the guard follow-up
+        // motion 25. SetAnimation's IsAnimOn (USA 28E0D0) reads even Kods
+        // member 2 * motion before queueing, so an empty archive is an absent
+        // motion; give each one a member.
+        let mut animation = b"Kods".to_vec();
+        animation.extend_from_slice(&52u32.to_le_bytes());
+        for member in 0..52u32 {
+            let offset = if matches!(member, 2 | 4 | 50) {
+                0
+            } else {
+                u32::MAX
+            };
+            animation.extend_from_slice(&offset.to_le_bytes());
+        }
+        // A complete, empty-controller FAS/HFAS package keeps the retained
+        // members valid if this fixture later admits animation sampling.
+        animation.extend_from_slice(b"FAS\0");
+        for word in [0u32, 0, 16] {
+            animation.extend_from_slice(&word.to_le_bytes());
+        }
+        animation.extend_from_slice(b"HFAS");
+        for word in [32u32, 16, 0] {
+            animation.extend_from_slice(&word.to_le_bytes());
+        }
+        let mut header = [0u8; 32];
+        header[8..12].copy_from_slice(&lycoris_formats::fas::HFAS_VERSION.to_le_bytes());
+        header[12..16].copy_from_slice(&40.0f32.to_le_bytes());
+        animation.extend_from_slice(&header);
         Self {
             model: model.into(),
-            animation: Arc::from(b"Kods\0\0\0\0".as_slice()),
+            animation: animation.into(),
             tree: Arc::new((
                 vec![[0; 16]],
                 vec![crate::dynamics::NodeChannels {
@@ -562,6 +590,10 @@ fn ordinary_guarded_hit_then_followup_owns_native_counter_colour_effect_and_life
     entry.set_local_position(Vector3::new(10.0, 20.0, 30.0));
     entry.run_display_matrix();
     let mut assets = NativeActionVisualAssets::new();
+    // The owner's battle set, as attach leaves it: the follow-up's motion 25
+    // passes SetAnimation's IsAnimOn (USA 28E0D0) only with Kods member 50.
+    entry.set_animation_slot(0, 0x1401);
+    entry.animation.loaded_sources[0] = Some(assets.animation.clone());
     world
         .battle
         .sources

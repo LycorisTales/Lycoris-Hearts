@@ -11,8 +11,6 @@
 //! hardware research at https://problemkaputt.de/psx-spx.htm#spureverbeffect.
 use std::{fmt, io, mem::size_of, sync::Arc};
 
-pub const USA_LIBSD_SHA256: &str =
-    "d26a8dcd121ff4ded9c819b72864ea7f4e723932cc2eab1b4f0f1c93faad43ef";
 pub const SAMPLE_RATE: u32 = 48_000;
 const MODE_COUNT: usize = 10;
 const MAX_WORK_HALFWORDS: usize = 49_184;
@@ -39,7 +37,6 @@ struct Preset {
 /// Immutable source admissions shared by both physical effect cores.
 #[derive(Debug, Clone)]
 pub struct QualifiedReverbProfile {
-    identity: [u8; 32],
     presets: [Preset; MODE_COUNT],
 }
 
@@ -47,13 +44,12 @@ impl QualifiedReverbProfile {
     /// The USA Sound_Device_Library tables, embedded from IRX file
     /// 0x4B48..0x4E18 (ELF .data address0x4A98 size table, presets
     /// address0x4AC0). Each preset has a leading u32 register mask followed
-    /// by32 raw hardware halfwords (stride68). The identity stays the full
-    /// IRX SHA-256 those bytes were taken from.
+    /// by32 raw hardware halfwords (stride68).
     pub fn usa_libsd() -> io::Result<Self> {
-        Self::read_tables(&crate::embedded::LIBSD_REVERB_TABLES, usa_libsd_identity())
+        Self::read_tables(&crate::embedded::LIBSD_REVERB_TABLES)
     }
 
-    fn read_tables(bytes: &[u8], identity: [u8; 32]) -> io::Result<Self> {
+    fn read_tables(bytes: &[u8]) -> io::Result<Self> {
         let word = |at: usize| -> io::Result<u32> {
             let raw: [u8; 4] = bytes
                 .get(
@@ -87,11 +83,7 @@ impl QualifiedReverbProfile {
                 *parameter = u16::from_le_bytes([raw[0], raw[1]]);
             }
         }
-        Ok(Self { identity, presets })
-    }
-
-    pub fn source_identity(&self) -> [u8; 32] {
-        self.identity
+        Ok(Self { presets })
     }
 
     pub fn work_bytes(&self, mode: u8) -> io::Result<usize> {
@@ -111,15 +103,6 @@ impl QualifiedReverbProfile {
             .get(usize::from(mode))
             .ok_or_else(|| invalid("libsd effect mode is outside0..9"))
     }
-}
-
-fn usa_libsd_identity() -> [u8; 32] {
-    let hex = USA_LIBSD_SHA256.as_bytes();
-    let nibble = |digit: u8| match digit {
-        b'0'..=b'9' => digit - b'0',
-        _ => digit - b'a' + 10,
-    };
-    std::array::from_fn(|i| (nibble(hex[i * 2]) << 4) | nibble(hex[i * 2 + 1]))
 }
 
 /// Calls at the actual driver hardware-write/clear completion boundaries.
@@ -396,9 +379,6 @@ impl ReverbCore {
     pub fn fold_future(&self, fold: &mut dyn FnMut(u32)) {
         // Version distinguishes scalar full convolution from host SIMD laws.
         fold(0x5256_5231);
-        for raw in self.profile.identity.chunks_exact(4) {
-            fold(u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]));
-        }
         fold(u32::from(self.core));
         fold(u32::from(self.mode));
         fold(self.delay);

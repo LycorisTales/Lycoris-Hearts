@@ -2,13 +2,13 @@ use super::*;
 
 #[cfg(windows)]
 #[test]
-fn automatic_selection_records_dx12_failure_before_vulkan() {
+fn automatic_selection_records_vulkan_failure_before_dx12() {
     let mut attempted = Vec::new();
     let result = select(BackendRequest::Auto, |backend| {
         attempted.push(backend);
         match backend {
-            Backend::Dx12 => Err("no DX12 adapter"),
-            Backend::Vulkan => Ok("vulkan device"),
+            Backend::Vulkan => Err("no Vulkan adapter"),
+            Backend::Dx12 => Ok("dx12 device"),
             Backend::Metal => Err("Metal is not a Windows backend"),
         }
     });
@@ -16,18 +16,38 @@ fn automatic_selection_records_dx12_failure_before_vulkan() {
         Ok(success) => success,
         Err(error) => panic!("automatic fallback failed: {error}"),
     };
-    assert_eq!(attempted, [Backend::Dx12, Backend::Vulkan]);
-    assert_eq!(selection.selected, Backend::Vulkan);
-    assert_eq!(selection.fallback_error.as_deref(), Some("no DX12 adapter"));
+    assert_eq!(attempted, [Backend::Vulkan, Backend::Dx12]);
+    assert_eq!(selection.selected, Backend::Dx12);
+    assert_eq!(
+        selection.fallback_error.as_deref(),
+        Some("no Vulkan adapter")
+    );
     assert_eq!(
         selection.requested_report(),
-        "Auto (DX12 preferred; DX12 initialization failed: no DX12 adapter; Vulkan fallback selected)"
+        "Auto (Vulkan preferred; Vulkan initialization failed: no Vulkan adapter; DX12 fallback selected)"
     );
     assert!(
         selection
             .summary()
-            .contains("selected Vulkan before the first frame")
+            .contains("selected DX12 before the first frame")
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn automatic_selection_takes_vulkan_when_it_starts() {
+    let mut attempted = Vec::new();
+    let result = select(BackendRequest::Auto, |backend| {
+        attempted.push(backend);
+        Ok::<_, &str>(())
+    });
+    let (_, selection) = match result {
+        Ok(success) => success,
+        Err(error) => panic!("automatic selection failed: {error}"),
+    };
+    assert_eq!(attempted, [Backend::Vulkan]);
+    assert_eq!(selection.selected, Backend::Vulkan);
+    assert_eq!(selection.requested_report(), "Auto (Vulkan preferred)");
 }
 
 #[cfg(target_vendor = "apple")]

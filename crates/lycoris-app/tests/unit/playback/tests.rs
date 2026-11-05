@@ -523,6 +523,60 @@ fn collection_reads_the_current_clock_after_pause_and_defers_on_contention() -> 
 }
 
 #[test]
+fn a_restored_successor_never_retires_the_held_picture() -> Result<(), String> {
+    // Fix log §139: a state save held tick 857 while 854 was staged; the
+    // mailbox held [855, 857], and restoring 854 retired 857.
+    let sets = Arc::new(FrameBufferSets::new(4));
+    let clock = SampleClockTimeline::new(48_000, "restore fixture".to_owned());
+    clock.publish(800 * 853);
+    let timeline: SharedTimeline = Arc::new(Mutex::new(Box::new(clock)));
+    let simulation = Arc::new(Mutex::new(crate::simulation_worker::SimulationStatus {
+        epoch: 1,
+        tick: Tick(857),
+        phase: PlaybackPhase::Playing,
+        ..Default::default()
+    }));
+    let slot = PacketSlot::with_clock(
+        Arc::clone(&sets),
+        timeline,
+        Arc::clone(&simulation),
+        PictureSelector::default(),
+    );
+    let mut staged = sets.acquire().ok_or("missing staged set")?;
+    staged.epoch = 1;
+    staged.tick = Tick(854);
+    for tick in [855, 857] {
+        let mut packet = sets.acquire().ok_or("missing queued set")?;
+        packet.epoch = 1;
+        packet.tick = Tick(tick);
+        assert!(slot.publish(packet, Instant::now()).is_none());
+    }
+    simulation
+        .lock()
+        .map_err(|_| "restore status fixture poisoned")?
+        .capture_hold_pending = Some(Tick(857));
+    slot.restore_ahead(AheadPacket {
+        packet: Some(staged),
+        due_at: Instant::now(),
+        sets: Arc::clone(&sets),
+    });
+    let ticks = slot
+        .inner
+        .lock()
+        .map_err(|_| "restore slot fixture poisoned")?
+        .packets
+        .iter()
+        .map(|(packet, _)| packet.tick.0)
+        .collect::<Vec<_>>();
+    assert_eq!(ticks, vec![855, 857], "the held picture stays queued");
+    assert_eq!(slot.dropped(), 1, "the returned predecessor was superseded");
+    let held = slot.take().ok_or("the held picture was not collected")?;
+    assert_eq!(held.tick, Tick(857));
+    sets.release(held);
+    Ok(())
+}
+
+#[test]
 fn staged_successor_rechecks_pause_hold_and_epoch_before_promotion() -> Result<(), String> {
     let sets = Arc::new(FrameBufferSets::new(3));
     let clock = SampleClockTimeline::new(48_000, "ahead fixture".to_owned());
@@ -758,29 +812,20 @@ fn only_the_current_explicit_capture_hold_bypasses_audio_collection() -> Result<
 }
 
 #[test]
-fn native_packet_fifo_drains_predecessors_through_capture_and_retained_draw() -> Result<(), String>
+fn ordered_packet_fifo_drains_predecessors_through_capture_and_retained_draw() -> Result<(), String>
 {
     let sets = Arc::new(FrameBufferSets::new(3));
     let slot = PacketSlot::new(Arc::clone(&sets));
-    let mut visual = lycoris_engine::world::global_visual::GlobalVisualState::default();
-    visual
-        .install_virtual_gs(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)
-        .map_err(|error| error.to_string())?;
     for tick in [1, 2] {
-        let mut packet = sets.acquire().ok_or("native packet set missing")?;
+        let mut packet = sets.acquire().ok_or("ordered packet set missing")?;
         packet.epoch = 7;
         packet.tick = Tick(tick);
-        packet.global_visual = visual.clone();
+        packet.ordered_presentation = true;
         assert!(slot.publish(packet, Instant::now()).is_none());
     }
-    assert!(slot.native_fifo());
     assert!(
         !slot.refresh_for_held_picture(7, Tick(3)),
         "full FIFO must await predecessor consumption"
-    );
-    assert!(
-        !slot.discard_due_unheld_picture(),
-        "a movie cannot erase an ordinary retained S dependency"
     );
     let first = slot
         .take_matching(CollectionEligibility::Exact {
@@ -790,10 +835,10 @@ fn native_packet_fifo_drains_predecessors_through_capture_and_retained_draw() ->
         .ok_or("first retained predecessor missing")?;
     assert_eq!(first.tick, Tick(1));
     let retained = RetainedPicture::new(first, Arc::clone(&sets));
-    let mut target = sets.acquire().ok_or("third native packet set missing")?;
+    let mut target = sets.acquire().ok_or("third ordered packet set missing")?;
     target.epoch = 7;
     target.tick = Tick(3);
-    target.global_visual = visual;
+    target.ordered_presentation = true;
     assert!(slot.publish(target, Instant::now()).is_none());
     assert!(
         sets.acquire().is_none(),

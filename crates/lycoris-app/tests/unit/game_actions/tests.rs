@@ -1,4 +1,5 @@
 use super::*;
+use crate::game_settings::ControllerProfile;
 #[test]
 fn modal_focus_disconnect_and_rebind_gate_require_release() {
     let mut gate = InputReleaseGate::default();
@@ -172,7 +173,7 @@ fn native_defaults_and_context_isolation() {
     );
     for (xbox, sony, cross, circle) in [(true, false, 0, 1), (false, true, 1, 2)] {
         let profile = ControllerProfile::built_in("device".into(), xbox, sony);
-        let bindings = migrate_controller(&profile);
+        let bindings = profile.action_bindings();
         let mut buttons = [false; 12];
         buttons[cross] = true;
         assert_eq!(
@@ -206,63 +207,6 @@ fn native_defaults_and_context_isolation() {
             8192
         );
     }
-}
-#[test]
-fn custom_legacy_mapping_migrates_all_contexts_and_calibration() {
-    let mut profile = ControllerProfile::built_in("custom".into(), true, false);
-    profile
-        .buttons
-        .iter_mut()
-        .find(|b| b.target == Ps2Button::Cross)
-        .unwrap()
-        .button = Some(12);
-    profile.axes[0].axis = Some(6);
-    profile.axes[0].invert = true;
-    profile.stick_deadzone = 0.27;
-    let bindings = migrate_controller(&profile);
-    let mut buttons = [false; 13];
-    buttons[12] = true;
-    for context in [
-        InputContext::Overworld,
-        InputContext::Menus,
-        InputContext::DialogueEvents,
-        InputContext::DebugEntry,
-    ] {
-        assert_eq!(
-            resolve(
-                context,
-                &bindings,
-                &[],
-                &buttons,
-                &[],
-                &[],
-                profile.stick_deadzone,
-                profile.trigger_deadzone
-            )
-            .held,
-            16384
-        );
-    }
-    let axes = [0.0, 0.0, 0.0, 0.0, -1.0, -1.0, 0.8];
-    let output = resolve(
-        InputContext::Overworld,
-        &bindings,
-        &[],
-        &[],
-        &axes,
-        &[],
-        profile.stick_deadzone,
-        profile.trigger_deadzone,
-    );
-    assert_eq!(
-        &output.sticks[..2],
-        &profile.stick_pair(Ps2Axis::LeftX, Ps2Axis::LeftY, &axes)
-    );
-    let json = serde_json::to_string(&bindings).unwrap();
-    assert_eq!(
-        bindings,
-        serde_json::from_str::<Vec<ActionBinding>>(&json).unwrap()
-    );
 }
 #[test]
 fn conflicts_require_explicit_replacement_and_allow_other_contexts() {

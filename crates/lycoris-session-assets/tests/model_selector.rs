@@ -89,11 +89,19 @@ impl AssetSource for ModelSource {
 }
 
 fn model_provider() -> io::Result<(SourceAssets, std::rc::Rc<std::cell::Cell<u32>>)> {
-    let first = model_entry(&chara_attr_block(0xa0, 0x05, 2, 7), b"first model chain\0");
-    let second = model_entry(
+    model_provider_with(
+        &chara_attr_block(0xa0, 0x05, 2, 7),
         &chara_attr_block(0x20, 0x06, 5, 0),
-        b"second model chain, of another length\0",
-    );
+    )
+}
+
+/// Disk 1207 with kind-0 entries 1 and 43, whose `RCAD` blocks are these.
+fn model_provider_with(
+    first: &[u8],
+    second: &[u8],
+) -> io::Result<(SourceAssets, std::rc::Rc<std::cell::Cell<u32>>)> {
+    let first = model_entry(first, b"first model chain\0");
+    let second = model_entry(second, b"second model chain, of another length\0");
     let mut entity = first.clone();
     entity.extend_from_slice(&second);
 
@@ -235,5 +243,28 @@ fn model_caches_are_keyed_by_selector_and_never_answer_across_models() -> io::Re
             .map(|facts| facts.attributes.expressions),
         Some(7)
     );
+    Ok(())
+}
+
+/// Face facts follow CExpressionControl::Initialize's own gate (USA
+/// 2AF5F0..2AF5FC): the entry whose RCAD+0x09 bit 7 names a CHRFM table
+/// answers it, and the entry without one answers nothing.
+#[test]
+fn face_facts_answer_only_an_entry_whose_rcad_names_a_chrfm_table() -> io::Result<()> {
+    // CHRFM: blink interval base 1, range 2, no expression records.
+    let mut face = chara_attr_block(0xa0, 0x05, 2, 0);
+    face.extend_from_slice(&0u16.to_le_bytes());
+    let (mut assets, _) = model_provider_with(&face, &chara_attr_block(0x20, 0x06, 5, 0))?;
+    let disk = DiskIndex(1207);
+
+    let facts = assets
+        .face_facts(disk, Some(1))?
+        .ok_or_else(|| io::Error::other("entry 1 answered no face facts"))?;
+    let table = facts
+        .table
+        .ok_or_else(|| io::Error::other("entry 1 answered no CHRFM table"))?;
+    assert_eq!((table.blink_base, table.blink_range), (1, 3));
+    assert!(table.records.is_empty());
+    assert!(assets.face_facts(disk, Some(43))?.is_none());
     Ok(())
 }

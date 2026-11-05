@@ -470,7 +470,7 @@ impl TilePage {
     /// frames without rehashing.
     pub fn fingerprint(&self) -> &[u8; 32] {
         self.fingerprint.get_or_init(|| {
-            let mut hash = lycoris_core::sha256::Sha256::new();
+            let mut hash = lycoris_core::digest::Digest::new();
             hash.update(&self.bytes);
             if !self.beyond.is_empty() {
                 hash.update(b"\0beyond\0");

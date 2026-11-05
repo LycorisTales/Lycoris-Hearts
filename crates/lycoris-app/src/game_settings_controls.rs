@@ -313,7 +313,7 @@ impl ControlsEditor {
             return false;
         }
         if mode == ControlsMode::Simple && settings.controls_base().is_none() {
-            self.error = "This migrated profile has no base PS2 mapping. Choose a base preset or edit it explicitly; Advanced overrides are retained.".into();
+            self.error = "This profile has no base PS2 mapping. Choose a base preset or edit it explicitly; Advanced overrides are retained.".into();
             return false;
         }
         if let Some(profile) = settings.selected_profile_mut() {

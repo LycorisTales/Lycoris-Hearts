@@ -24,7 +24,7 @@ fn a_full_batch_then_one_more_retains_every_input_and_resets_only_batch_slots() 
         (plans[1].first, plans[1].footprints.len()),
         (MAX_PRIMITIVES, 1)
     );
-    assert_eq!(plans[0].bases, (0..full).map(|i| i * 4).collect::<Vec<_>>());
+    assert_eq!(plans[0].bases, (0..full).collect::<Vec<_>>());
     assert_eq!(plans[1].bases, [0]);
     assert_eq!(
         plans
@@ -57,17 +57,12 @@ fn memory_limited_batches_preserve_all_ordinals_flags_and_disjoint_source_slots(
                 assert!(y + height <= plan.region[1] + plan.region[3]);
                 for row in 0..height {
                     for column in 0..width {
-                        for sample in 0..samples {
-                            let address =
-                                plan.bases[ordinal] + (row * width + column) * samples + sample;
-                            assert!(
-                                u64::from(address + 1) * SOURCE_RECORD_BYTES <= plan.source_bytes
-                            );
-                            assert!(
-                                addresses.insert(address),
-                                "distinct source ownership aliases"
-                            );
-                        }
+                        let address = plan.bases[ordinal] + row * width + column;
+                        assert!(u64::from(address + 1) * SOURCE_RECORD_BYTES <= plan.source_bytes);
+                        assert!(
+                            addresses.insert(address),
+                            "distinct source ownership aliases"
+                        );
                     }
                 }
             }
@@ -95,8 +90,8 @@ fn rectangle_and_configuration_errors_are_rejected_before_planning() {
     assert!(plan_batches([64, 64], 3, &[], SOURCE_BYTES).is_err());
     assert!(plan_batches([64, 64], 4, &[], 0).is_err());
     assert!(plan_batches([64, 64], 4, &[], SOURCE_BYTES + 1).is_err());
-    // One 4x pixel needs four source records.
-    let pixel = 4 * SOURCE_RECORD_BYTES;
+    // A pixel needs one source record at any sample count.
+    let pixel = SOURCE_RECORD_BYTES;
     assert!(plan_batches([64, 64], 4, &[footprint([0, 0, 1, 1], false)], pixel - 1).is_err());
     assert!(plan_batches([64, 64], 4, &[footprint([0, 0, 1, 1], false)], pixel).is_ok());
     assert!(

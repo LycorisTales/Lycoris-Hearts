@@ -1,5 +1,5 @@
 //! Contextual host actions. Native button masks are only a transport detail.
-use crate::game_settings::{ControllerDeviceView, ControllerProfile, Ps2Axis, Ps2Button};
+use crate::game_settings::{ControllerDeviceView, Ps2Button};
 use lycoris_engine::pad::InputContext;
 use serde::{Deserialize, Serialize};
 
@@ -591,6 +591,7 @@ pub(crate) struct ActionBinding {
     pub action: String,
     pub bindings: Vec<PhysicalBinding>,
 }
+#[cfg(test)]
 pub(crate) fn keyboard_defaults() -> Vec<ActionBinding> {
     ACTIONS
         .iter()
@@ -600,46 +601,6 @@ pub(crate) fn keyboard_defaults() -> Vec<ActionBinding> {
                 .key
                 .map(|k| vec![PhysicalBinding::Key(k.into())])
                 .unwrap_or_default(),
-        })
-        .collect()
-}
-pub(crate) fn migrate_controller(profile: &ControllerProfile) -> Vec<ActionBinding> {
-    ACTIONS
-        .iter()
-        .map(|a| {
-            let mut bindings = vec![];
-            if let Some(index) = a.axis {
-                let target = Ps2Axis::ALL[index];
-                for b in profile.axes.iter().filter(|b| b.target == target) {
-                    if let Some(index) = b.axis {
-                        bindings.push(PhysicalBinding::Axis {
-                            index,
-                            invert: b.invert,
-                        });
-                    }
-                }
-            } else if a.bit != 0 {
-                let target = button_for_bit(a.bit);
-                for b in profile.buttons.iter().filter(|b| Some(b.target) == target) {
-                    if let Some(index) = b.trigger_axis {
-                        bindings.push(PhysicalBinding::Trigger(index));
-                    } else {
-                        if let Some(i) = b.button {
-                            bindings.push(PhysicalBinding::Button(i));
-                        }
-                        if let Some(direction) = b.hat_direction {
-                            bindings.push(PhysicalBinding::Hat {
-                                index: b.hat_index,
-                                direction,
-                            });
-                        }
-                    }
-                }
-            }
-            ActionBinding {
-                action: a.id.into(),
-                bindings,
-            }
         })
         .collect()
 }

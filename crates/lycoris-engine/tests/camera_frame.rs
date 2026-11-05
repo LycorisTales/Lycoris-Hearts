@@ -43,7 +43,7 @@ fn shot(commands: &[DecodedCommand], mode: DisplayMode) -> io::Result<CameraFram
             screen: DEFAULT_SCREEN,
         };
         for request in requests {
-            let _ = session.apply(request, &mut scene, false);
+            let _ = session.apply(request, &mut scene);
         }
     }
     let input = TickInput {
@@ -232,7 +232,7 @@ fn the_option_is_read_every_tick_and_can_change_mid_session() -> io::Result<()> 
                 source: &mut source,
                 screen: DEFAULT_SCREEN,
             };
-            let _ = session.apply(request, &mut scene, false);
+            let _ = session.apply(request, &mut scene);
         }
     }
 

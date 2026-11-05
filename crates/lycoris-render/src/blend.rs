@@ -268,8 +268,6 @@ pub enum UnnamedAlphaPolicy {
     /// Legacy viewer behaviour: fall back to ordinary alpha blending.
     #[default]
     TreatAsAlpha,
-    /// Refuse the layout and report the selectors.
-    Reject,
 }
 
 /// The state this record's own block programs, or `None` when it carries no
@@ -304,7 +302,6 @@ pub fn record_state(
         let alpha = GsAlpha::from_raw(word as u32);
         let blend = match policy {
             UnnamedAlphaPolicy::TreatAsAlpha => BlendMode::classify(alpha),
-            UnnamedAlphaPolicy::Reject => BlendMode::classify_checked(alpha)?,
         };
         (blend, Some(alpha))
     } else {
@@ -482,7 +479,6 @@ pub fn slot_b_state(
     let blend = if effective.blending() {
         match policy {
             UnnamedAlphaPolicy::TreatAsAlpha => BlendMode::classify(alpha),
-            UnnamedAlphaPolicy::Reject => BlendMode::classify_checked(alpha)?,
         }
     } else {
         BlendMode::Opaque

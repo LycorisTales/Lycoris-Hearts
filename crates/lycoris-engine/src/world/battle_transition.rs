@@ -25,8 +25,6 @@ pub struct BattlePreparation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BattleTransitionResult {
-    /// Retained for imported preview receipts from before native combat.
-    Unavailable,
     Running,
     Completed(u16),
 }
@@ -53,15 +51,7 @@ pub struct BattleTransition {
 }
 
 impl BattleTransition {
-    pub fn unavailable(&self) -> bool {
-        self.last_request
-            .as_ref()
-            .is_some_and(|request| request.result == BattleTransitionResult::Unavailable)
-    }
     pub fn script_system_parameter_5(&self) -> Option<u32> {
-        if self.unavailable() {
-            return None;
-        }
         self.preparation
             .configuration
             .as_ref()
@@ -74,10 +64,9 @@ impl BattleTransition {
     /// ResetParameter, which zeroes it (2B4BE0), before any field script on
     /// every boot route, debug ones included. Title AtFirstProcMain (382F14)
     /// and field Command16 (2CBDDC) clear it again; only the battle overlay
-    /// writes a result. A preview battle request leaves its result unowned.
+    /// writes a result.
     pub fn script_condition_finish_word(&self) -> Option<u16> {
         match self.last_request.as_ref().map(|request| request.result) {
-            Some(BattleTransitionResult::Unavailable) => None,
             Some(BattleTransitionResult::Completed(word)) => Some(word),
             Some(BattleTransitionResult::Running) | None => Some(0),
         }
@@ -153,7 +142,6 @@ impl BattleTransition {
             fold(u32::from(request.character) | (u32::from(request.variant) << 16));
             fold(u32::from(request.alternate));
             fold(match request.result {
-                BattleTransitionResult::Unavailable => 0,
                 BattleTransitionResult::Running => 1,
                 BattleTransitionResult::Completed(word) => 0x10000 | u32::from(word),
             });

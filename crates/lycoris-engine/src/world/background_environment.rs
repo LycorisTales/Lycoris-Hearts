@@ -103,14 +103,19 @@ impl LightSnapshot {
     }
 }
 
+/// USA PushAmbient 2C2984..2C2990 copies background +0x1460 and +0x14B0
+/// unconditionally; PopAmbient restores both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AmbientSnapshot {
-    pub raw_1460: [u32; 4],
+    /// `None` only while this port does not own the live quad at Push. The
+    /// clear colour beside it is always owned and is still saved.
+    pub raw_1460: Option<[u32; 4]>,
     pub clear_14b0: u32,
 }
 impl AmbientSnapshot {
     pub fn fold_digest(&self, word: &mut impl FnMut(u32)) {
-        for value in self.raw_1460 {
+        word(u32::from(self.raw_1460.is_some()));
+        for value in self.raw_1460.into_iter().flatten() {
             word(value);
         }
         word(self.clear_14b0);
@@ -230,8 +235,9 @@ impl BackgroundEnvironment {
         self.manager_rgb_qualified = true;
         self.manager_owned = true;
     }
-    pub fn restore_ambient(&mut self, saved: AmbientSnapshot) {
-        self.raw_1460 = saved.raw_1460;
+    /// PopAmbient 2C2868..2C28D4: +0x1460, then its clamped +0x310 copy.
+    pub fn restore_ambient(&mut self, raw_1460: [u32; 4]) {
+        self.raw_1460 = raw_1460;
         self.ambient_quad_qualified = true;
         self.propagate_ambient();
         // PopAmbient copies neither the live controller nor its ownership.

@@ -288,9 +288,6 @@ fn source_control_settings_session() -> io::Result<PlaybackSession> {
     .map_err(io::Error::other)?;
     control
         .install_sound(crate::native_sound::NativeSoundProfile {
-            libsd_sha256: [0; 32],
-            driver_sha256: [[0; 32]; 3],
-            room_table_sha256: [0; 32],
             rooms: [crate::native_sound::RoomParameters {
                 mode: 5,
                 depth: 0x1fff,

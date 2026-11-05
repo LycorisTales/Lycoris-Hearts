@@ -68,7 +68,7 @@ fn apply(
         screen: DEFAULT_SCREEN,
     };
     for request in requests(command).unwrap_or_default() {
-        let _ = session.apply(request, &mut scene, false);
+        let _ = session.apply(request, &mut scene);
     }
 }
 
@@ -290,7 +290,7 @@ fn a_cut_zero_move_source_is_the_systems_own_camera() {
     };
     for request in requests(&rotated).unwrap() {
         assert!(matches!(
-            session.apply(request, &mut scene, false),
+            session.apply(request, &mut scene),
             lycoris_engine::world::camera::CameraOutcome::Unowned(_)
         ));
     }

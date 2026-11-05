@@ -109,8 +109,8 @@ fn atlas_reuse_checks_exact_source_palette_and_request_geometry() -> io::Result<
         clut.bank(original.bank)
     );
     assert_eq!(
-        crate::font_glyphs::BankPalette::from_clut(&changed_palette, original.bank),
-        crate::font_glyphs::BankPalette::from_clut(&clut, original.bank),
+        crate::font_glyphs::BankPalette::from_clut(&changed_palette, original.bank)?,
+        crate::font_glyphs::BankPalette::from_clut(&clut, original.bank)?,
         "only the shipped-tile fallback palette should change"
     );
     assert!(
@@ -158,9 +158,6 @@ fn atlas_budget_evicts_least_recently_used_and_bypasses_large_scales() -> io::Re
     );
     assert!(cache.get(&tiles, &clut, &request(0)).is_some());
     assert!(cache.get(&tiles, &clut, &request(2)).is_some());
-    cache.clear();
-    assert_eq!(cache.retained_bytes, 0);
-    assert!(cache.get(&tiles, &clut, &request(0)).is_none());
     assert_eq!(
         first.pixels.len(),
         32 * 32,

@@ -1,13 +1,13 @@
-//! Retained Command68 AA stores and the ordinary CDB copy packet compiler.
+//! Retained Command68 AA stores, the ordinary CDB copy packet compiler and
+//! the CPersistence MainLoop owner.
 //!
 //! USA Command68 2D79F0 writes CDB+3E6C/+3E70 and requests MainLoop's
 //! next rebuild. The stores are distinct from the built packet. MainLoop
 //! queues the OLD packet at 2B5358 before rebuilding at 2B5374.
 //!
-//! The ordinary host renderer consumes the compiled AA coefficient at its own
+//! The host renderer consumes the compiled AA coefficient at its own
 //! full-resolution progressive picture boundary. It does not generate native
-//! video events from Runs. The explicit virtual GS reference path separately
-//! supplies accepted Draw/VSync ordering and retains its console S/H targets.
+//! video events from Runs.
 use crate::commands::DecodedCommand;
 use std::io;
 
@@ -17,15 +17,11 @@ pub const DRAW_WIDTH: u16 = 576;
 pub const DRAW_HEIGHT: u16 = 416;
 pub const DISPLAY_WIDTH: u16 = 640;
 pub const COPY_STRIPS: usize = 18;
-/// Provider identity: exact USA Main/step0 qualification plus ordinary virtual
-/// GS v1 event semantics. This is deliberately separate from hardware FIELD.
-pub const ORDINARY_USA_VIRTUAL_GS: [u8; 32] = *b"USA ordinary virtual GS v1      ";
-/// Host display derivative of the same source-qualified AA packet compiler.
-/// This identity grants CPU MainLoop/SC68 consumption, never virtual GS events,
-/// console-sized targets, interlace, or native FIFO ownership.
+/// Exact USA Main/step0 proof for the source-qualified AA packet compiler.
+/// It grants CPU MainLoop/SC68 consumption by the host AA picture.
 pub const ORDINARY_USA_HOST_AA: [u8; 32] = *b"USA host AA MainLoop v1         ";
 /// Exact USA Main/step0 proof for CPU CPersistence initialization. It grants
-/// no AA configuration, video event, Copy, or display-history ownership.
+/// no AA configuration.
 pub const ORDINARY_USA_PERSISTENCE: [u8; 32] = *b"USA CPersistence MainLoop v1    ";
 
 /// CPU CSystem/CDB dimensions, independent from the optional AA copy owner.
@@ -200,58 +196,15 @@ fn positive_rtz(value: f64) -> f32 {
     }
 }
 
-/// An explicitly admitted ordinary Swap, not a world-tick or host-paint
-/// approximation. Painting completion and primary-copy gates are the input
-/// adapter's responsibility. Progressive native Swap forces field zero.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SwapAdmission {
-    pub event_serial: u64,
-    pub source_generation: u64,
-    pub source_tick: u64,
-    pub prepared_identity: [u8; 32],
-    pub native_field: u8,
-    pub queue_primary: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CopyOperation {
-    pub sequence: u64,
-    pub source_generation: u64,
-    pub source_tick: u64,
-    pub prepared_identity: [u8; 32],
-    pub plan: CopyPlan,
-    pub field: u8,
-}
-
-impl CopyOperation {
-    pub fn fold_digest(self, word: &mut dyn FnMut(u32)) {
-        for value in [self.sequence, self.source_generation, self.source_tick] {
-            fold_u64(value, word);
-        }
-        for bytes in self.prepared_identity.as_chunks::<4>().0 {
-            word(u32::from_le_bytes(*bytes));
-        }
-        self.plan.fold_digest(word);
-        word(u32::from(self.field));
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebuildResult {
     NotRequested,
-    NoBuffer,
     Built { generation: u64, bank: u8 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VisualBoundary {
-    pub queued: Option<CopyOperation>,
-    pub rebuilt: RebuildResult,
-}
-
-/// CPU MainLoop transition, before OnPaint and the task callback. The old
-/// packet is a retained descriptor; receiving this header alone grants no
-/// Copy. The admitted video owner still names the completed S and FIELD.
+/// CPU MainLoop transition, before OnPaint and the task callback.
+/// `swap_plan` is the OLD active packet Swap queues; the host AA picture
+/// reads its enable and coefficient.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MainLoopPlan {
     pub serial: u64,
@@ -259,7 +212,7 @@ pub struct MainLoopPlan {
     pub rebuilt: RebuildResult,
 }
 
-/// CPU state only. Native S/H pixels belong to the admitted copy consumer.
+/// CPU state only. The host AA and persistence passes own their pixels.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GlobalVisualState {
     pub blend_bits: u32,
@@ -267,21 +220,13 @@ pub struct GlobalVisualState {
     pub rebuild_requested: bool,
     pub writer_serial: u64,
     pub build_serial: u64,
-    pub event_serial: u64,
-    pub copy_serial: u64,
     pub config: Option<CopyConfig>,
     pub active_bank: u8,
     pub plans: [Option<CopyPlan>; 2],
-    pub last_queued: Option<CopyOperation>,
     pub main_loop_serial: u64,
     pub main_loop: Option<MainLoopPlan>,
     pub video_provider: Option<[u8; 32]>,
     pub persistence: Option<persistence::PersistenceState>,
-    /// MainLoop serial of the latest SystemParaCode_001 video-mode store,
-    /// whose SetProgressiveMode calls sceGsResetGraph (USA 124174/124194)
-    /// before InitializeDB(true) deletes this CDB (2B5B30). Its S/H owner
-    /// starts again in the new mode.
-    pub reset_graph: Option<u64>,
 }
 
 impl GlobalVisualState {
@@ -299,22 +244,11 @@ impl GlobalVisualState {
         self == &Self::default()
     }
 
-    pub fn source_qualified_video(&self) -> bool {
-        self.video_provider == Some(ORDINARY_USA_VIRTUAL_GS)
-            && self
-                .config
-                .is_some_and(|config| config.validate_ordinary().is_ok())
-    }
-
     pub fn source_qualified_host_aa(&self) -> bool {
         self.video_provider == Some(ORDINARY_USA_HOST_AA)
             && self
                 .config
                 .is_some_and(|config| config.validate_ordinary().is_ok())
-    }
-
-    pub fn source_qualified_aa(&self) -> bool {
-        self.source_qualified_host_aa() || self.source_qualified_video()
     }
 
     pub fn source_qualified_persistence(&self) -> bool {
@@ -326,7 +260,7 @@ impl GlobalVisualState {
     /// .9/1.85 AA scales, then2B5CA8/CC8 supplies640x224 draw/display.
     /// MakeAntialiasRect126A1C/4C rounds the draw buffer to576x416. Explicit
     /// SetProgressive124150 doubles only the display height129AB0..CC.
-    /// Reading these defaults does not install AA packets or video events.
+    /// Reading these defaults does not install AA packets.
     pub fn native_dimensions(&self) -> Option<NativeDimensions> {
         if !self.source_qualified_persistence() {
             return None;
@@ -341,7 +275,7 @@ impl GlobalVisualState {
     }
 
     /// MainLoop2B5A40 initializes CPersistence once before native gameplay.
-    /// A later field/title task or virtual-video admission preserves its stores.
+    /// A later field/title task or host AA admission preserves its stores.
     pub fn install_persistence_main_loop(&mut self, identity: [u8; 32]) -> io::Result<bool> {
         if identity != ORDINARY_USA_PERSISTENCE {
             return Err(unsupported(
@@ -364,17 +298,16 @@ impl GlobalVisualState {
         }
     }
 
-    /// Ordinary source startup proves the native packet compiler while keeping
-    /// the host resolution/presentation scheduler. The source receipt is the
-    /// same Main/step0 proof; the distinct consumer identity prevents it from
-    /// accidentally opting every field/title picture into console video.
+    /// Ordinary source startup proves the native packet compiler for the host
+    /// AA picture, which keeps the host resolution and presentation cadence.
+    /// The same Main/step0 proof also installs CPersistence.
     pub fn install_host_aa(&mut self, identity: [u8; 32]) -> io::Result<bool> {
-        if identity != ORDINARY_USA_VIRTUAL_GS {
+        if identity != ORDINARY_USA_HOST_AA {
             return Err(unsupported(
                 "host AA MainLoop has no matching USA source proof",
             ));
         }
-        if self.source_qualified_aa() {
+        if self.source_qualified_host_aa() {
             return Ok(false);
         }
         let mut candidate = self.clone();
@@ -383,51 +316,6 @@ impl GlobalVisualState {
         candidate.install_persistence_main_loop(ORDINARY_USA_PERSISTENCE)?;
         *self = candidate;
         Ok(true)
-    }
-
-    pub fn install_virtual_gs(&mut self, identity: [u8; 32]) -> io::Result<()> {
-        if identity != ORDINARY_USA_VIRTUAL_GS {
-            return Err(unsupported(
-                "ordinary video provider has no matching USA source proof",
-            ));
-        }
-        if self.source_qualified_video() {
-            return Ok(());
-        }
-        let mut candidate = self.clone();
-        if candidate.source_qualified_host_aa() {
-            // configure_native_visual is an explicit pre-Run reference mode.
-            // Promoting it after host history has advanced would discard a
-            // different display owner, so it cannot happen implicitly.
-            if candidate.main_loop_serial != 0
-                || candidate.event_serial != 0
-                || candidate.copy_serial != 0
-            {
-                return Err(invalid("native video opt-in requires the pre-Run AA owner"));
-            }
-        } else {
-            candidate.install_config(CopyConfig::ordinary(false))?;
-        }
-        candidate.video_provider = Some(identity);
-        candidate.install_persistence_main_loop(ORDINARY_USA_PERSISTENCE)?;
-        *self = candidate;
-        Ok(())
-    }
-
-    /// SetProgressive124150 before the first Run, as the game's own
-    /// progressive-scan boot choice: the same 576x416 draw, a 640x448 display
-    /// copied whole every VSync (field zero) instead of alternating 224-line
-    /// fields.
-    pub fn set_progressive_pre_run(&mut self) -> io::Result<()> {
-        if self.main_loop_serial != 0 || self.event_serial != 0 || self.copy_serial != 0 {
-            return Err(invalid("progressive video requires the pre-Run AA owner"));
-        }
-        let mut candidate = self.clone();
-        candidate.config = None;
-        candidate.plans = [None; 2];
-        candidate.install_config(CopyConfig::ordinary(true))?;
-        *self = candidate;
-        Ok(())
     }
 
     /// SystemParaCode_001 USA276D20's store: SetDispMask(false,false) 276D48,
@@ -439,8 +327,7 @@ impl GlobalVisualState {
     /// 127B84 hands that zero enable to the Copy, so the unwritten +3E70 is
     /// never blended until Command68 stores both: the merged store is zero.
     /// CPersistence::Init 2B5E00 and InitializePersist 2B5A40 restart the
-    /// persistence stores. The sceGsResetGraph (124174/124194) before it is
-    /// recorded for the video owner, which rebuilds its S/H in the new mode.
+    /// persistence stores.
     pub fn initialize_db(&mut self, progressive: bool) -> io::Result<()> {
         if self.native_dimensions().is_none() {
             return Err(unsupported(
@@ -459,8 +346,6 @@ impl GlobalVisualState {
         candidate.active_bank = 0;
         candidate.plans = [Some(CopyPlan::compile(config, 0, generation, 0)?), None];
         candidate.build_serial = generation;
-        // 276D5C: SetProgressiveMode resets the GS for this MainLoop's Run.
-        candidate.reset_graph = Some(self.main_loop_serial);
         let mut restarted = persistence::PersistenceState::ordinary_main_loop();
         // InitializePersist 2B5A40 rewrites only the MainLoop words: the
         // +96/+98/+99 switches and +9E count, both coefficients, the warp
@@ -545,10 +430,9 @@ impl GlobalVisualState {
         self.store(0, flags_174)
     }
 
-    /// Explicit CDB construction/configuration seam. This is not called by
-    /// normal game admission until its native video configuration is proved.
+    /// CDB construction: installs the configuration and compiles bank 0 once.
     pub fn install_config(&mut self, config: CopyConfig) -> io::Result<()> {
-        if self.config.is_some() || self.event_serial != 0 {
+        if self.config.is_some() {
             return Err(invalid("AA copy configuration requires a fresh owner"));
         }
         let initial = if config.builds() {
@@ -580,9 +464,8 @@ impl GlobalVisualState {
             plan.validate()?;
         }
         let requested = candidate.rebuild_requested || *flags_174 & 2 != 0;
-        let rebuilt = if !requested {
-            RebuildResult::NotRequested
-        } else if config.builds() {
+        // The ordinary configuration always has an AA buffer to rebuild.
+        let rebuilt = if requested {
             let generation = candidate
                 .build_serial
                 .checked_add(1)
@@ -594,7 +477,7 @@ impl GlobalVisualState {
             candidate.build_serial = generation;
             RebuildResult::Built { generation, bank }
         } else {
-            RebuildResult::NoBuffer
+            RebuildResult::NotRequested
         };
         let result = MainLoopPlan {
             serial,
@@ -611,78 +494,6 @@ impl GlobalVisualState {
         Ok(result)
     }
 
-    /// Swap OLD active packet, then MakeAntialiasBuffer and clear only app
-    /// request bit1. This runs on an admitted MainLoop phase, not Task pause.
-    pub fn main_loop_swap(
-        &mut self,
-        admission: SwapAdmission,
-        flags_174: &mut u8,
-    ) -> io::Result<VisualBoundary> {
-        if admission.event_serial
-            != self
-                .event_serial
-                .checked_add(1)
-                .ok_or_else(|| invalid("AA event serial overflow"))?
-            || admission.native_field > 1
-        {
-            return Err(invalid(
-                "AA video event is duplicated, missing or has an invalid field",
-            ));
-        }
-        if self.config.is_some_and(|config| !config.progressive) {
-            return Err(unsupported(
-                "interlaced Swap/AutoDisp admission needs native VSync/FinishPainting evidence",
-            ));
-        }
-        let mut candidate = self.clone();
-        let queued = if admission.queue_primary {
-            let plan = candidate.plans[usize::from(candidate.active_bank)]
-                .ok_or_else(|| unsupported("AA Swap has no compiled ordinary packet"))?;
-            if admission.source_generation == 0 || admission.prepared_identity == [0; 32] {
-                return Err(invalid("AA Swap has no completed source identity"));
-            }
-            candidate.copy_serial = candidate
-                .copy_serial
-                .checked_add(1)
-                .ok_or_else(|| invalid("AA copy serial overflow"))?;
-            Some(CopyOperation {
-                sequence: candidate.copy_serial,
-                source_generation: admission.source_generation,
-                source_tick: admission.source_tick,
-                prepared_identity: admission.prepared_identity,
-                plan,
-                field: 0,
-            })
-        } else {
-            None
-        };
-        let requested = candidate.rebuild_requested || *flags_174 & 2 != 0;
-        let rebuilt = if !requested {
-            RebuildResult::NotRequested
-        } else if let Some(config) = candidate.config.filter(|config| config.builds()) {
-            let generation = candidate
-                .build_serial
-                .checked_add(1)
-                .ok_or_else(|| invalid("AA build serial overflow"))?;
-            let bank = candidate.active_bank ^ 1;
-            let plan = CopyPlan::compile(config, candidate.blend_bits, generation, bank)?;
-            candidate.plans[usize::from(bank)] = Some(plan);
-            candidate.active_bank = bank;
-            candidate.build_serial = generation;
-            RebuildResult::Built { generation, bank }
-        } else {
-            RebuildResult::NoBuffer
-        };
-        candidate.event_serial = admission.event_serial;
-        candidate.last_queued = queued;
-        candidate.rebuild_requested = false;
-        *self = candidate;
-        if requested {
-            *flags_174 &= !2;
-        }
-        Ok(VisualBoundary { queued, rebuilt })
-    }
-
     pub fn fold_digest(&self, mut word: impl FnMut(u32)) {
         for value in [
             self.blend_bits,
@@ -691,12 +502,7 @@ impl GlobalVisualState {
         ] {
             word(value);
         }
-        for value in [
-            self.writer_serial,
-            self.build_serial,
-            self.event_serial,
-            self.copy_serial,
-        ] {
+        for value in [self.writer_serial, self.build_serial] {
             fold_u64(value, &mut word);
         }
         word(u32::from(self.active_bank));
@@ -710,10 +516,6 @@ impl GlobalVisualState {
                 plan.fold_digest(&mut word);
             }
         }
-        word(u32::from(self.last_queued.is_some()));
-        if let Some(queued) = self.last_queued {
-            queued.fold_digest(&mut word);
-        }
         if self.main_loop_serial != 0 || self.main_loop.is_some() {
             word(0x4d4c_4141);
             fold_u64(self.main_loop_serial, &mut word);
@@ -726,7 +528,6 @@ impl GlobalVisualState {
                 }
                 match phase.rebuilt {
                     RebuildResult::NotRequested => word(0),
-                    RebuildResult::NoBuffer => word(1),
                     RebuildResult::Built { generation, bank } => {
                         word(2);
                         fold_u64(generation, &mut word);
@@ -745,19 +546,14 @@ impl GlobalVisualState {
             word(0x5052_5354);
             persistence.fold_digest(&mut word);
         }
-        if let Some(main_loop) = self.reset_graph {
-            word(0x5253_4752);
-            fold_u64(main_loop, &mut word);
-        }
     }
 }
 
 impl super::World {
     /// Bootstrap admission, after the source-backed application task starts.
     /// InitializeDB2B5D38 qualifies the AA packet compiler before Command68.
-    /// Ordinary play consumes those packets at host resolution; native S/H
-    /// video events remain an explicit reference-mode opt-in. Separate receipts
-    /// keep a persistence-only provider from granting either AA consumer.
+    /// Ordinary play consumes those packets at host resolution. Separate
+    /// receipts keep a persistence-only provider from granting host AA.
     pub(crate) fn install_native_persistence_main_loop(
         &mut self,
         assets: &dyn super::EventAssets,
@@ -780,7 +576,7 @@ impl super::World {
         if let Some(identity) = assets.persistence_main_loop_identity() {
             installed |= candidate.install_persistence_main_loop(identity)?;
         }
-        if let Some(identity) = assets.native_video_main_loop_identity() {
+        if let Some(identity) = assets.host_aa_main_loop_identity() {
             installed |= candidate.install_host_aa(identity)?;
         }
         self.global_visual = candidate;

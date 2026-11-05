@@ -138,9 +138,6 @@ pub struct AttachedTransform {
     pub world: Placement,
     /// Whether the fold has published a world for this record yet.
     pub resolved: bool,
-    /// Retained for checkpoint compatibility. Local writers now update
-    /// `local` directly; no fold infers a write from the published world.
-    pub local_written: bool,
 
     pub keep_world: bool,
 }

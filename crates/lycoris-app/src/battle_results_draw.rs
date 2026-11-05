@@ -5,7 +5,7 @@ use crate::{
     battle_window_draw, camp_dynamic_draw, item_window_draw,
     live_message::{GlyphRaster, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_TOKENS},
 };
-use lycoris_core::{GameBuild, sha256::Sha256};
+use lycoris_core::{GameBuild, digest::Digest};
 use lycoris_engine::{
     combat::{
         results_presentation::{
@@ -47,7 +47,7 @@ pub(crate) struct ResultsDrawPage {
 impl ResultsDrawPage {
     pub(crate) fn load(source: &dyn AssetSource, build: GameBuild) -> io::Result<Self> {
         let icon_page = read_icon_page(source)?;
-        let mut digest = Sha256::new();
+        let mut digest = Digest::new();
         digest.update(icon_page.bytes());
         let icon_revision = u64::from_le_bytes(digest.finish()[..8].try_into().unwrap());
         Ok(Self {

@@ -405,25 +405,37 @@ impl ScenePose {
         node_index: usize,
         rotation: [f32; 4],
     ) -> io::Result<Self> {
+        let mut posed = self.clone();
+        posed.set_node_rotation(tree_offset, node_count, node_index, rotation)?;
+        Ok(posed)
+    }
+
+    /// Write one node's local rotation, as a billboard's Run does.
+    pub fn set_node_rotation(
+        &mut self,
+        tree_offset: usize,
+        node_count: usize,
+        node_index: usize,
+        rotation: [f32; 4],
+    ) -> io::Result<()> {
         if !self.applies_to(tree_offset) {
-            return Err(invalid(
-                "measured rotation pose belongs to another FSS tree",
-            ));
+            return Err(invalid("rotation belongs to another FSS tree"));
         }
         if node_index >= node_count {
-            return Err(invalid("measured rotation node is outside the FSS tree"));
+            return Err(invalid("rotation node is outside the FSS tree"));
         }
-        let mut posed = self.clone();
-        if posed.tree_offset.is_none() {
-            posed.tree_offset = Some(tree_offset);
+        if !rotation.iter().all(|lane| lane.is_finite()) {
+            return Err(invalid("rotation has a nonfinite lane"));
         }
-        posed
-            .nodes
-            .try_reserve(node_count.saturating_sub(posed.nodes.len()))
+        if self.tree_offset.is_none() {
+            self.tree_offset = Some(tree_offset);
+        }
+        self.nodes
+            .try_reserve(node_count.saturating_sub(self.nodes.len()))
             .map_err(io::Error::other)?;
-        posed.nodes.resize(node_count, NodePose::default());
-        posed.nodes[node_index].rotation = Some(rotation);
-        Ok(posed)
+        self.nodes.resize(node_count, NodePose::default());
+        self.nodes[node_index].rotation = Some(rotation);
+        Ok(())
     }
 
     /// Publish the retained IDOM +0x40/+0x44 UV modifier pair for one exact

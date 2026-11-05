@@ -72,6 +72,9 @@ pub struct PreparedMaterials {
     source: PreparedMaterialSource,
     digest: u64,
     entries: Vec<(Reference, PreparedImage)>,
+    /// Unswizzled indices of the textures a palette morph can change, so a
+    /// live palette costs a lookup on the presentation thread (fix log §140).
+    planes: Vec<(Reference, Vec<u8>)>,
     pixels: usize,
     stats: PredecodeStats,
 }
@@ -83,6 +86,7 @@ impl PreparedMaterials {
             source,
             digest,
             entries: Vec::new(),
+            planes: Vec::new(),
             pixels: 0,
             stats: PredecodeStats::default(),
         }
@@ -102,6 +106,12 @@ impl PreparedMaterials {
                     PreparedImage::Decoded(image) => image.pixels.capacity() * size_of::<[u8; 4]>(),
                     PreparedImage::Unresolved(reason) => reason.capacity(),
                 })
+                .sum::<usize>()
+            + self.planes.capacity() * size_of::<(Reference, Vec<u8>)>()
+            + self
+                .planes
+                .iter()
+                .map(|(_, plane)| plane.capacity())
                 .sum::<usize>()
     }
     pub fn pixels(&self) -> usize {
@@ -126,6 +136,13 @@ impl PreparedMaterials {
                 edit(reference.segment, reference.material, image);
             }
         }
+    }
+    pub(super) fn indices(&self, segment: usize, material: [u32; 2]) -> Option<&[u8]> {
+        let key = Reference { segment, material };
+        self.planes
+            .binary_search_by_key(&key, |(key, _)| *key)
+            .ok()
+            .map(|index| self.planes[index].1.as_slice())
     }
     pub(super) fn get(&self, segment: usize, material: [u32; 2]) -> Option<&PreparedImage> {
         let key = Reference { segment, material };
@@ -187,20 +204,7 @@ impl PreparedMaterials {
                     result.stats.deferred += 1;
                     continue;
                 }
-                if texture::by_id(&entries, material[0])
-                    .ok()
-                    .is_some_and(|entry| {
-                        matches!(
-                            entry.image,
-                            texture::ImageReference::Named(name)
-                                if matches!(
-                                    texture::NamedTarget::from_name(name),
-                                    texture::NamedTarget::Multipass { .. }
-                                        | texture::NamedTarget::FilterTexture
-                                )
-                        )
-                    })
-                {
+                if named_target(&entries, material) {
                     result.stats.deferred += 1;
                     continue;
                 }
@@ -232,7 +236,24 @@ impl PreparedMaterials {
                     // (`MaterialLibrary::resolve_prepared`).
                     &palette_morph::LiveParameters::default(),
                     &[],
+                    None,
                 );
+                let plane = match (
+                    &decoded,
+                    morph_target(
+                        bytes,
+                        segment,
+                        &entries,
+                        material,
+                        &mut morph,
+                        segment_index,
+                    ),
+                ) {
+                    (Ok(_), MorphTarget::Affected(image)) => {
+                        image.indices(bytes, pixels, MAX_VRAM_BYTES).ok()
+                    }
+                    _ => None,
+                };
                 let image = match decoded {
                     Ok(image) => PreparedImage::Decoded(image),
                     Err(reason) => PreparedImage::Unresolved(reason),
@@ -257,18 +278,77 @@ impl PreparedMaterials {
                     }
                     PreparedImage::Unresolved(_) => result.stats.unresolved += 1,
                 }
-                result.entries.push((
-                    Reference {
-                        segment: segment_index,
-                        material,
-                    },
-                    image,
-                ));
+                let reference = Reference {
+                    segment: segment_index,
+                    material,
+                };
+                result.entries.push((reference, image));
+                if let Some(plane) = plane
+                    && result.retained_bytes()
+                        + size_of::<(Reference, Vec<u8>)>()
+                        + plane.capacity()
+                        <= limits.max_bytes
+                {
+                    result
+                        .planes
+                        .try_reserve_exact(1)
+                        .map_err(io::Error::other)?;
+                    result.planes.push((reference, plane));
+                }
             }
         }
         check_cancelled(&mut cancelled)?;
         Ok(result)
     }
+
+    /// What [`Self::prepare`] would pre-decode from `source` with no budget:
+    /// the pixels of every image whose size its header states, and the bytes
+    /// they would retain. Reads texture headers only; nothing is decoded.
+    pub fn estimate(source: &PreparedMaterialSource) -> (usize, usize) {
+        let bytes = source.bytes();
+        let entry_bytes = size_of::<(Reference, PreparedImage)>();
+        let (mut pixels, mut retained) = (0usize, Self::empty_retained_bytes());
+        let Ok(segments) = chain::segments(bytes, 65536) else {
+            return (pixels, retained);
+        };
+        for segment in segments.iter().filter(|s| s.magic == *b"FPS\0") {
+            let (Ok(references), Ok(entries)) =
+                (references(segment), texture::entries(bytes, segment, 65536))
+            else {
+                continue;
+            };
+            for material in references {
+                if named_target(&entries, material) {
+                    continue;
+                }
+                if let Some(needed) = image_pixels(bytes, &entries, material) {
+                    pixels = pixels.saturating_add(needed);
+                    retained = retained
+                        .saturating_add(entry_bytes)
+                        .saturating_add(needed.saturating_mul(size_of::<[u8; 4]>()));
+                }
+            }
+        }
+        (pixels, retained)
+    }
+}
+
+/// A multipass or filter target, which is drawn per picture and never
+/// pre-decoded.
+fn named_target(entries: &[texture::Entry<'_>], material: [u32; 2]) -> bool {
+    texture::by_id(entries, material[0])
+        .ok()
+        .is_some_and(|entry| {
+            matches!(
+                entry.image,
+                texture::ImageReference::Named(name)
+                    if matches!(
+                        texture::NamedTarget::from_name(name),
+                        texture::NamedTarget::Multipass { .. }
+                            | texture::NamedTarget::FilterTexture
+                    )
+            )
+        })
 }
 
 #[cfg(test)]
@@ -375,6 +455,73 @@ pub(super) fn decode_particle_image(
 }
 
 #[allow(clippy::too_many_arguments)]
+enum MorphTarget<'a> {
+    Unaffected,
+    Affected(fis::Image<'a>),
+    Unreadable,
+}
+
+/// The test [`decode_image`] makes before it applies a palette morph: an
+/// indexed image whose slot opens a morph record.
+fn morph_target<'a, K: Ord>(
+    package: &'a [u8],
+    segment: &chain::Segment<'_>,
+    entries: &[texture::Entry<'_>],
+    reference: [u32; 2],
+    morph: &mut BTreeMap<K, Vec<palette_morph::Record>>,
+    key: K,
+) -> MorphTarget<'a> {
+    let Ok(entry) = texture::by_id(entries, reference[0]) else {
+        return MorphTarget::Unreadable;
+    };
+    let texture::ImageReference::ClutHeader { package_offset } = entry.image else {
+        return MorphTarget::Unreadable;
+    };
+    let Some(start) = package_offset.checked_sub(16) else {
+        return MorphTarget::Unreadable;
+    };
+    let Ok(image) = fis::parse(package, start, MAX_IMAGE_BYTES) else {
+        return MorphTarget::Unreadable;
+    };
+    if !matches!(image.psm, 0x13 | 0x14) {
+        return MorphTarget::Unaffected;
+    }
+    let records = match morph.entry(key) {
+        std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+        std::collections::btree_map::Entry::Vacant(slot) => {
+            match palette_morph::records(segment, palette_morph::Limits::default().records) {
+                Ok(records) => slot.insert(records),
+                Err(_) => return MorphTarget::Unreadable,
+            }
+        }
+    };
+    if records
+        .iter()
+        .any(|record| i32::from(record.slot) == i32::from(entry.id) && record.first_for_slot)
+    {
+        MorphTarget::Affected(image)
+    } else {
+        MorphTarget::Unaffected
+    }
+}
+
+/// Whether a palette morph can change this texture's pixels. Anything the
+/// test cannot read answers true, so the ordinary decode reports its own
+/// diagnostic.
+pub(super) fn morph_affects<K: Ord>(
+    package: &[u8],
+    segment: &chain::Segment<'_>,
+    entries: &[texture::Entry<'_>],
+    reference: [u32; 2],
+    morph: &mut BTreeMap<K, Vec<palette_morph::Record>>,
+    key: K,
+) -> bool {
+    !matches!(
+        morph_target(package, segment, entries, reference, morph, key),
+        MorphTarget::Unaffected
+    )
+}
+
 pub(super) fn decode_image<K: Ord>(
     package: &[u8],
     segment: &chain::Segment<'_>,
@@ -385,6 +532,7 @@ pub(super) fn decode_image<K: Ord>(
     key: K,
     live: &palette_morph::LiveParameters,
     record_live: &[palette_morph::RecordLiveValue],
+    indices: Option<&[u8]>,
 ) -> Result<fis::RgbaImage, String> {
     let entry = texture::by_id(entries, reference[0]).map_err(|error| error.to_string())?;
     let start = match entry.image {
@@ -431,15 +579,19 @@ pub(super) fn decode_image<K: Ord>(
                     record_live,
                 )
                 .map_err(|e| e.to_string())?;
-                image
-                    .indexed_rgba_with_storage(
+                match indices {
+                    Some(indices) => {
+                        image.indexed_rgba_from_indices(package, &storage, variant, indices)
+                    }
+                    None => image.indexed_rgba_with_storage(
                         package,
                         &storage,
                         variant,
                         max_pixels,
                         MAX_VRAM_BYTES,
-                    )
-                    .map_err(|e| e.to_string())
+                    ),
+                }
+                .map_err(|e| e.to_string())
             } else {
                 image
                     .indexed_rgba(package, variant, max_pixels, MAX_VRAM_BYTES)

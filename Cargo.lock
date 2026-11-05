@@ -1402,6 +1402,7 @@ dependencies = [
 name = "lycoris-core"
 version = "0.1.0"
 dependencies = [
+ "rapidhash",
  "serde",
 ]
 
@@ -1452,6 +1453,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
  "objc2-avf-audio",
  "objc2-foundation 0.3.2",
  "objc2-ui-kit 0.3.2",

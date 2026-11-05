@@ -141,12 +141,12 @@ fn psmct16_and_16s_decode_distinct_block_order_across_four_pages() -> io::Result
         (
             2,
             FramebufferFormat::Psmct16,
-            "36d19d7c249dbc19cf3beaa0a00aa24eea0d65d4388befc3fe208ebda6eb775d",
+            "c7f3d53894819995000000000000000000000000000000000000000000000000",
         ),
         (
             10,
             FramebufferFormat::Psmct16s,
-            "2b2c3a3b6edb785b76ea3fcc993ac828bc2cfa85d370d785eb0860b424ed40d4",
+            "b07ecc4090cab266000000000000000000000000000000000000000000000000",
         ),
     ] {
         let mut page = blank_privileged();
@@ -158,7 +158,7 @@ fn psmct16_and_16s_decode_distinct_block_order_across_four_pages() -> io::Result
         assert_eq!((frame.width, frame.height), (128, 128));
         assert_eq!(frame.circuits[0].format, format);
         assert!(frame.alpha.iter().all(|alpha| *alpha == 0x80));
-        let mut fingerprint = lycoris_core::sha256::Sha256::new();
+        let mut fingerprint = lycoris_core::digest::Digest::new();
         for pixel in frame.rgba.chunks_exact(4) {
             let address = u32::from(pixel[0] >> 3)
                 | (u32::from(pixel[1] >> 3) << 5)

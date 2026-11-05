@@ -20,8 +20,6 @@ impl DigestWords {
     fn new(count: usize) -> Self {
         Self {
             profile: NativeSoundProfile {
-                libsd_sha256: [0; 32],
-                driver_sha256: [[0; 32]; 3],
                 rooms: [RoomParameters {
                     mode: 0,
                     depth: 0,
@@ -29,7 +27,6 @@ impl DigestWords {
                     feedback: 0,
                     distance_curve: [1, 126, 100, 2500],
                 }; 8],
-                room_table_sha256: [0; 32],
             },
             words: (0..count)
                 .map(|index| (index as u32).wrapping_mul(0x9e37_79b9).rotate_left(11))
@@ -89,7 +86,7 @@ impl NativeSoundWork for DigestWords {
 }
 
 fn legacy_digest(work: &BgmWorkState) -> [u8; 32] {
-    let mut hash = Sha256::new();
+    let mut hash = Digest::new();
     work.fold_digest(&mut |word| hash.update(&word.to_le_bytes()));
     hash.finish()
 }

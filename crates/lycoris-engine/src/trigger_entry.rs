@@ -586,9 +586,6 @@ pub struct StandPose {
 
 pub const STAND_ROTATION_SCALE_BITS: u32 = 0x3AC9_0FDB;
 
-/// The stand number a table row falls back to.
-pub const DEFAULT_STAND: u32 = 1;
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct EntryContext {
     /// `[cfg+0x84A]`: the map in bits 0-9, the stand in bits 10-15.

@@ -59,6 +59,14 @@ Windows, for example `--playtest`. Full screen is macOS's own: the window's
 green button, or Ctrl+Cmd+F. Cmd+, opens Settings. (The F-key hotkeys need
 fn, and macOS keeps fn+F11 for Show Desktop.)
 
+On a MacBook Pro with a Touch Bar, a running game shows the party there:
+each member's camp portrait (with the Leader label, an ailment icon or the
+KO face), then the camp clock, Volty and money. Tap a portrait for that
+member's level, HP gauge and HP/max, Str/Eva/Def/Lck, skill with its rank
+stars and EXP left; the × on the left goes back. Everything on it is the
+camp menu's own art and font, light on the bar's black, and it updates as
+the numbers change, in battle too. Holding fn shows the F-keys as usual.
+
 ## Build the app
 
 ```sh

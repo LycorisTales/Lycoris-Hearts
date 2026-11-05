@@ -323,7 +323,6 @@ impl World {
                             cut: 0,
                         },
                         &mut scene,
-                        false,
                     );
                 }
                 // 2C443C..2C4478: camera system +0/+2 cleared, both scene

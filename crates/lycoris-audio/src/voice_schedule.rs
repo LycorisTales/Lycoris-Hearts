@@ -3,7 +3,7 @@ use crate::clock::{ClockError, tick_to_sample};
 use crate::mixer::{Mixer, RenderStats};
 use crate::sequencer::{PlaySe, SEQUENCE_SLOTS, SeParams, Synth, VOICE_COUNT};
 use crate::voice::{fold_u64, fold_usize};
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use std::{io, sync::Arc};
 
 pub const VOICE_KIND: u32 = 3;
@@ -359,7 +359,7 @@ impl VoiceLibrary {
         self.insert_prepared(alias, Self::prepare(container));
     }
     pub(crate) fn prepare(container: Vec<u8>) -> PreparedVoice {
-        let mut hash = Sha256::new();
+        let mut hash = Digest::new();
         hash.update(&container);
         let identity = hash.finish();
         let container = Arc::from(container);
@@ -621,7 +621,7 @@ impl VoiceStream {
     }
 
     pub fn start(&mut self, request: VoiceRequest, container: Vec<u8>) -> io::Result<bool> {
-        let mut hash = Sha256::new();
+        let mut hash = Digest::new();
         hash.update(&container);
         self.start_prepared(request, container, hash.finish())
     }
@@ -727,7 +727,7 @@ impl VoiceStream {
     }
 
     pub fn future_digest(&self) -> String {
-        let mut hash = Sha256::new();
+        let mut hash = Digest::new();
         hash.update(b"lycoris-voice-stream-future-v1");
         self.fold_future(&mut |value| hash.update(&value.to_le_bytes()));
         hash.finish_hex()

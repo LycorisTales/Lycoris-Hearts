@@ -125,10 +125,12 @@ impl World {
                         "field restart has no source-qualified native display dimensions",
                     )
                 })?;
+                // 384F14 SetDefaultCameraPara 27AF70 sizes the lens from
+                // DB+0x3C6C/+0x3C6E, the 576x416 draw buffer, not the display.
                 *self.camera_system.system.lens_mut() =
                     crate::camera_runtime::CameraLens::background_defaults(
-                        dimensions.display[0] as i16,
-                        dimensions.display[1] as i16,
+                        dimensions.draw[0] as i16,
+                        dimensions.draw[1] as i16,
                     );
                 // 384F24 clears Radi+0x580, 384F4C Radi+0x177 bit1.
                 self.application.battle_tactics_pause_byte = 0;

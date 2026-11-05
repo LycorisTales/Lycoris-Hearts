@@ -14,7 +14,8 @@ pub struct ScriptEnvironment {
     pub(crate) windows: Option<CampWindowStatus>,
     pub(crate) camera_halt: Option<u8>,
     pub(crate) time_flag: Option<u8>,
-    // Explicit residual until the ambient/light live owners are integrated.
+    // Bits 4/8 pushed while this port did not own the live +0x1460 quad or
+    // the glare/flare fields; Pop clears them with the rest of its mask.
     pub(crate) unresolved_mask: u32,
     pub(crate) ambient: Option<super::background_environment::AmbientSnapshot>,
     pub(crate) lights: Option<super::background_environment::LightSnapshot>,
@@ -117,7 +118,11 @@ impl World {
             if mask & 4 != 0
                 && let Some(saved) = self.script_environment.ambient.take()
             {
-                self.map.environment.restore_ambient(saved);
+                // PopAmbient 2C2868..2C28DC. An unowned quad keeps the live
+                // value; the clear colour is restored either way.
+                if let Some(raw) = saved.raw_1460 {
+                    self.map.environment.restore_ambient(raw);
+                }
                 let clear = saved.clear_14b0 & 0x00ff_ffff;
                 self.map.environment_colour = Some(clear);
                 self.camera_system.system.set_environment_colour(clear);
@@ -160,19 +165,20 @@ impl World {
                         .set_halt(((mode - 1) << 4) as u8, 0x10);
                 }
             }
-            if mask & 4 != 0
-                && self.script_environment.ambient.is_none()
-                && self.script_environment.unresolved_mask & 4 == 0
-            {
-                if self.map.environment.ambient_quad_qualified {
-                    self.script_environment.ambient =
-                        Some(super::background_environment::AmbientSnapshot {
-                            raw_1460: self.map.environment.raw_1460,
-                            clear_14b0: self.map.environment_colour.unwrap_or(0),
-                        });
-                } else {
+            if mask & 4 != 0 && self.script_environment.ambient.is_none() {
+                // PushAmbient 2C2984..2C2990 copies +0x1460 and +0x14B0
+                // whatever writes them. Initialize 276694 zeroes +0x14B0
+                // before any map sets it.
+                let qualified = self.map.environment.ambient_quad_qualified;
+                let raw_1460 = qualified.then_some(self.map.environment.raw_1460);
+                if raw_1460.is_none() {
                     self.script_environment.unresolved_mask |= 4;
                 }
+                self.script_environment.ambient =
+                    Some(super::background_environment::AmbientSnapshot {
+                        raw_1460,
+                        clear_14b0: self.map.environment_colour.unwrap_or(0),
+                    });
             }
             if mask & 8 != 0
                 && self.script_environment.lights.is_none()
@@ -235,9 +241,26 @@ impl World {
                 self.script_environment.windows = saved;
             }
         }
-        if self.script_environment.unresolved_mask & mask & 0x0c != 0 {
-            self.note_once("session.clock.save_environment_partial",
-                "Command11 retains source-qualified static ambient and optional glare/flare state. This map has animated or unavailable ambient/light quad sources; existing Picture sampling continues and these SaveEnv fields remain unresolved.".to_owned(), Some(0x11));
+        let unresolved = self.script_environment.unresolved_mask & mask & 0x0c;
+        if unresolved != 0 {
+            let ambient = "PushAmbient's background +0x1460 quad: no qualified AmbientColor \
+                           source owns it (an out-of-range mode other than clamp or cycle, a phase \
+                           outside the sampled domain, no prepared source), or a duration-0 \
+                           Command59 left its fourth lane uninitialised. The +0x14B0 clear colour \
+                           is still saved and restored; Pop leaves the live quad";
+            let lights = "PushLightGF's glare/flare fields: this map's LFlare/LGlare SAF tracks, \
+                          or an unprepared source, write them and the port does not drive those \
+                          writers, so Pop leaves them as they are";
+            let fields = match unresolved {
+                4 => ambient.to_owned(),
+                8 => lights.to_owned(),
+                _ => format!("{ambient}; nor {lights}"),
+            };
+            self.note_once(
+                "session.clock.save_environment_partial",
+                format!("Command11 cannot save {fields}."),
+                Some(0x11),
+            );
         }
         if self.map.environment.lights.enabled() {
             self.note_once("session.background.light_gf_renderer_unowned",

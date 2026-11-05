@@ -42,8 +42,6 @@ fullscreen_help = "Play in Exclusive Fullscreen mode."
 
 [resolution]
 title = "Resolution"
-ps2 = "480p"
-ps2_help = "Set the internal resolution to 480p."
 720p = "720p"
 720p_help = "Set the internal resolution to 720p."
 1080p = "1080p"

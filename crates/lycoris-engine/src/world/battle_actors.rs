@@ -2567,6 +2567,9 @@ impl World {
                 end_frame: request.end_frame,
                 ..AnimationRequest::default()
             };
+            // SetMotionDirect2 391498..3914B0: SwitchMotionDirect's refusal
+            // (SetAnimation's IsAnimOn, dedupe or full ring) returns -1 to the
+            // setter before any of the 3914B8..3914DC writes below.
             if !self.animation.park_direct(&mut self.actors, id, native) {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
@@ -2606,7 +2609,13 @@ impl World {
 
     /// MotionController.Process391AE8 restarts a held bend exactly once when
     /// t0+t1 crosses zero. The remaining once-play clip reaches queued idle.
-    fn battle_process_bend_timer(&mut self, id: ActorId, sync: f32) -> io::Result<()> {
+    fn battle_process_bend_timer(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        sync: f32,
+        interpreter: Option<&mut Interpreter>,
+    ) -> io::Result<()> {
         let plugin = self
             .battle
             .plugins
@@ -2645,10 +2654,30 @@ impl World {
             ..AnimationRequest::default()
         };
         if !self.animation.park_direct(&mut self.actors, id, request) {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "native bend replay request was refused",
-            ));
+            // Process391B64..391B78: SetMotionDirect2's -1 (IsAnimOn, dedupe
+            // or full ring refused the replay) calls the motion switch's
+            // StopAnimation 29B6D0 through vtable +0x18, which stops the held
+            // clip and clears +0x354/+0x35C/+0x364/+0x36C/+0x371. Process then
+            // goes on; the spent timer never asks again.
+            if let Some(interpreter) = interpreter {
+                crate::animation_script::stop_current(self, assets, interpreter, id)?;
+                return Ok(());
+            }
+            let actor = self
+                .actors
+                .get(id)
+                .ok_or_else(|| absent("bend timer field actor absent"))?;
+            if actor.anim.data_attached()
+                && actor.anim.flags() & crate::complement::running_flags::SCRIPT_ACTIVE == 0
+                && actor.animation.script.requires_stop_interpreter()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "refused bend replay stop needs the animation script interpreter",
+                ));
+            }
+            self.animation.stop_animation(&mut self.actors, id);
+            return Ok(());
         }
         self.battle
             .plugins
@@ -3525,7 +3554,7 @@ impl World {
                     delta: sync,
                     ..ActionFrameFacts::default()
                 })?;
-            self.battle_process_bend_timer(id, sync)?;
+            self.battle_process_bend_timer(assets, id, sync, Some(&mut *live))?;
             self.battle_process_motion_state(assets, id, live)?;
             self.battle_grab_process(id, sync)?;
             self.battle_rotation_difference(id)?;
@@ -5179,9 +5208,10 @@ impl World {
                         id,
                         live,
                         |character, catalog, _| {
+                            // State_BattleEnd passes force = 1 (USA 003CFEF8).
                             character.action.do_pose(
                                 pose,
-                                false,
+                                true,
                                 character.action_parameters(),
                                 catalog,
                             )

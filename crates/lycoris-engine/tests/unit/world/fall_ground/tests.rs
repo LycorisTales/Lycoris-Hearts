@@ -306,7 +306,7 @@ fn checkpoint_and_future_digest_keep_complete_query_definition_source_and_group_
     let changed_terrain = field_landscape::digest(&world.map.landscape_runtimes).unwrap();
     assert_ne!(changed_terrain, terrain_digest);
     let base = |terrain: [u8; 32]| {
-        let mut hash = lycoris_core::sha256::Sha256::new();
+        let mut hash = lycoris_core::digest::Digest::new();
         hash.update(b"fixture terrain snapshot base");
         hash.update(&terrain);
         hash.finish_hex()

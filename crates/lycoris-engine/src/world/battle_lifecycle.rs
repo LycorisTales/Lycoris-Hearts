@@ -1108,7 +1108,7 @@ impl BattleHost<'_> {
             E::SelectCamera { kind, number, .. } => {
                 let mut source = AssetCameraScene { assets: self.assets, map: self.world.map.data_map(), frame: self.world.map.animation.frame, map_frame: self.world.map.animation.frame };
                 let mut scene = camera::CameraScene { source: &mut source, screen: camera::DEFAULT_SCREEN };
-                let _ = self.world.camera_system.apply(crate::camera_runtime::CameraRequest::SelectCamera { selector: *kind, cut: *number }, &mut scene, false);
+                let _ = self.world.camera_system.apply(crate::camera_runtime::CameraRequest::SelectCamera { selector: *kind, cut: *number }, &mut scene);
             }
             E::DeleteBackgroundCameras => self.world.battle_delete_background_cameras(),
             E::BackgroundCameraByte { offset, value } => self.world.battle_background_camera_byte(*offset, *value)?,

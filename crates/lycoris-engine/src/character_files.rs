@@ -1,4 +1,4 @@
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use lycoris_formats::{kods::Kods, slz};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -258,7 +258,7 @@ impl CharacterFiles {
         self.next_incarnation = self.next_incarnation.wrapping_add(1).max(1);
         let source = match packed {
             Some(bytes) => {
-                let mut hash = Sha256::new();
+                let mut hash = Digest::new();
                 hash.update(&bytes);
                 PendingSource::Packed {
                     span,
@@ -337,7 +337,7 @@ impl CharacterFiles {
                 "character file read length differs from source span",
             ));
         }
-        let mut hasher = Sha256::new();
+        let mut hasher = Digest::new();
         hasher.update(&file);
         let digest = hasher.finish();
         let node = self.nodes.get_mut(&key).expect("validated live node");
@@ -379,7 +379,7 @@ impl CharacterFiles {
             file
         };
         let members = split_members(&file);
-        let mut hasher = Sha256::new();
+        let mut hasher = Digest::new();
         hasher.update(&file);
         let digest = hasher.finish();
         let node = self.nodes.get_mut(&key).expect("validated live node");

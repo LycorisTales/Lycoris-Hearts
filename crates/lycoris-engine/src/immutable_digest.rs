@@ -1,6 +1,6 @@
 //! Content hashes of immutable, shared source allocations used by diagnostics.
 //! This cache owns no source bytes and never substitutes for mutable-state folds.
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Weak},
@@ -32,7 +32,7 @@ impl ImmutableDigestCache {
                 self.entries.clear();
             }
         }
-        let mut hash = Sha256::new();
+        let mut hash = Digest::new();
         hash.update(source);
         let digest = hash.finish();
         self.entries.insert(key, (Arc::downgrade(source), digest));

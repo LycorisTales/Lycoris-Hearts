@@ -190,6 +190,32 @@ pub(crate) struct BattleInPass {
     pub(crate) frozen: Option<u64>,
     pub(crate) sequence: Option<u64>,
     pub(crate) words: Vec<u32>,
+    /// Copies of `capture` and `feedback` for [`Self::checkpoint`], made on
+    /// first use.
+    backup: Option<[Image; 2]>,
+}
+
+/// The pass as it stood before a picture rendered ahead drew it, put back
+/// when that picture is handed back instead of shown (fix log §139). The
+/// images are copied only for a battle-entry Draw, the only one that writes
+/// them; any other Draw only clears the identity.
+pub(crate) struct BattleInCheckpoint {
+    frozen: Option<u64>,
+    sequence: Option<u64>,
+    words: Vec<u32>,
+    images: bool,
+}
+
+fn copy_image(encoder: &mut wgpu::CommandEncoder, from: &Image, to: &Image) {
+    encoder.copy_texture_to_texture(
+        from.texture.as_image_copy(),
+        to.texture.as_image_copy(),
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 impl BattleInPass {
@@ -363,7 +389,57 @@ impl BattleInPass {
             frozen: None,
             sequence: None,
             words: Vec::new(),
+            backup: None,
         }
+    }
+
+    pub(crate) fn checkpoint(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        images: bool,
+    ) -> BattleInCheckpoint {
+        if images {
+            let backup = self.backup.get_or_insert_with(|| {
+                [
+                    Image::new(device, "battle-entry capture checkpoint"),
+                    Image::new(device, "battle-entry feedback checkpoint"),
+                ]
+            });
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("battle-entry checkpoint"),
+            });
+            copy_image(&mut encoder, &self.capture, &backup[0]);
+            copy_image(&mut encoder, &self.feedback, &backup[1]);
+            queue.submit([encoder.finish()]);
+        }
+        BattleInCheckpoint {
+            frozen: self.frozen,
+            sequence: self.sequence,
+            words: self.words.clone(),
+            images,
+        }
+    }
+
+    pub(crate) fn rewind(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        checkpoint: BattleInCheckpoint,
+    ) {
+        if checkpoint.images
+            && let Some(backup) = self.backup.as_ref()
+        {
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("battle-entry rewind"),
+            });
+            copy_image(&mut encoder, &backup[0], &self.capture);
+            copy_image(&mut encoder, &backup[1], &self.feedback);
+            queue.submit([encoder.finish()]);
+        }
+        self.frozen = checkpoint.frozen;
+        self.sequence = checkpoint.sequence;
+        self.words = checkpoint.words;
     }
 
     fn uniform_resource(&self, index: u64) -> wgpu::BindingResource<'_> {

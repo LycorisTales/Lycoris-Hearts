@@ -126,20 +126,40 @@ impl World {
                 )
             })?;
 
+            // 28E820..28E82C. StopSubAnimation DeleteThis-es +0x304 even when
+            // GetSafController (28C9B0, 28CA00) gave it this slot's cached
+            // table row, which the table then still names.
+            let mut freed_row = None;
             if actor.animation.sub.running().map_or(0, |block| block.slot) == slot {
-                let cached = actor.animation.sub.running().is_some()
-                    && actor.animation.precreated_sources[usize::from(slot)].is_some();
+                let sub = actor.animation.sub.running();
                 self.animation.stop_sub_animation(&mut self.actors, id);
-                if cached {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "animation detach deleted a cached secondary controller whose table pointer remains stale",
-                    ));
+                if let Some(block) = sub
+                    && self.actors.get(id).and_then(|actor| {
+                        actor
+                            .animation
+                            .precreated_row_state(slot, block.index as usize)
+                    }) == Some(crate::animation_precreate::PrecreatedRowState::Deleted)
+                {
+                    freed_row = Some(block.index);
                 }
             }
             let source_present =
                 self.actors.get(id).unwrap().animation.loaded_sources[usize::from(slot)].is_some();
             if source_present {
+                // 28E838..28E848 then runs PrecreateAnimationCtrl(slot, 0),
+                // whose row loop (28E480..28E4AC) DeleteThis-es that row
+                // through the CDeleteElement vtable its destructor left: the
+                // zero word at +0x10 is a jump to address 0 (28E49C).
+                if let Some(index) = freed_row {
+                    return Err(crate::accuracy::UnsupportedBehavior::new(
+                        "AM05",
+                        format!(
+                            "animation detach of cached slot {slot} deletes row {index}, which StopSubAnimation just freed: DeleteThis calls CDeleteElement's vtable +0x10, a jump to address 0 (28E49C)"
+                        ),
+                        self.tick,
+                    )
+                    .into_error());
+                }
                 let actor = self.actors.get(id).unwrap();
                 if actor.anim.flags() & crate::complement::running_flags::SCRIPT_ACTIVE != 0
                     && actor.anim.running().is_some_and(|block| block.slot == slot)

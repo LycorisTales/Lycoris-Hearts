@@ -56,9 +56,6 @@ fn native_sound_loading_reads_radi_requests_and_music_phase_not_manager_activity
     let mut live = controller();
     assert_eq!(live.sound_loading(), None);
     live.install_sound(NativeSoundProfile {
-        libsd_sha256: [0; 32],
-        driver_sha256: [[0; 32]; 3],
-        room_table_sha256: [0; 32],
         rooms: [RoomParameters {
             mode: 5,
             depth: 0x1fff,
@@ -103,9 +100,6 @@ fn readydata_completion_survives_same_sound_phase_room_admission_and_snapshot_re
     };
     let mut live = controller();
     live.install_sound(NativeSoundProfile {
-        libsd_sha256: [0; 32],
-        driver_sha256: [[0; 32]; 3],
-        room_table_sha256: [0; 32],
         rooms: [RoomParameters {
             mode: 5,
             depth: 0x1fff,

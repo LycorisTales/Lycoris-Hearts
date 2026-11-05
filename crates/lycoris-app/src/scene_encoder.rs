@@ -1,4 +1,14 @@
-//! Opt-in CPU finish workers. GPU commands retain source order at submission.
+//! CPU finish workers for the scene encoder. GPU commands retain source order
+//! at submission.
+//!
+//! wgpu encodes the recorded passes into backend commands at `finish`, so a
+//! heavy picture's finish took 15–22 ms on the main thread. A scene past
+//! [`GROUPS_PER_CHUNK`] colour groups is split at group boundaries and its
+//! segments finish on workers. On by default since 2026-11-04 (fix log
+//! §136): captured pictures are identical, and the Archdemon orbs map's and
+//! Ridley's heaviest pictures take 23 and 18 ms instead of 39 and 21.
+//! `LYCORIS_PARALLEL_SCENE_FINISH=0` finishes every scene on the calling
+//! thread, as before.
 use egui_wgpu::wgpu;
 use std::{
     io,
@@ -15,7 +25,7 @@ const MAX_CHUNKS: usize = 8;
 const GROUPS_PER_CHUNK: usize = 128;
 
 /// Ordinary callers retain a single encoder. Only a complete colour group
-/// boundary may rotate the opt-in scene encoder, before its snapshot capture.
+/// boundary may rotate the chunked scene encoder, before its snapshot capture.
 pub(crate) trait ColourEncoder {
     fn raw(&mut self) -> &mut wgpu::CommandEncoder;
     fn before_colour_group(&mut self) -> io::Result<()> {
@@ -151,11 +161,11 @@ fn environment_pool() -> Option<&'static FinishPool> {
     static SELECTED: OnceLock<Option<&'static FinishPool>> = OnceLock::new();
     *SELECTED.get_or_init(|| {
         let enabled = |name| std::env::var_os(name).is_some_and(|value| value == "1");
-        if !enabled("LYCORIS_PARALLEL_SCENE_FINISH") {
+        if std::env::var_os("LYCORIS_PARALLEL_SCENE_FINISH").is_some_and(|value| value == "0") {
             return None;
         }
-        // These are deliberate scope limits of the first experiment, not
-        // assertions that ordered cross-buffer timestamps cannot be supported.
+        // These are deliberate scope limits, not assertions that ordered
+        // cross-buffer timestamps cannot be supported.
         let reason = if enabled("LYCORIS_GPU_TIMING") {
             Some("GPU timestamp diagnostic uses the original single encoder")
         } else if crate::dof_pass::coalesce_submit_by_environment() {
@@ -166,19 +176,19 @@ fn environment_pool() -> Option<&'static FinishPool> {
             None
         };
         if let Some(reason) = reason {
-            eprintln!("SCENEFINISH requested=1 active=0 reason={reason}");
+            eprintln!("SCENEFINISH active=0 reason={reason}");
             return None;
         }
         match pool() {
             Ok(pool) => {
                 eprintln!(
-                    "SCENEFINISH requested=1 active=1 workers={} max_chunks={MAX_CHUNKS} groups_per_chunk={GROUPS_PER_CHUNK}",
+                    "SCENEFINISH active=1 workers={} max_chunks={MAX_CHUNKS} groups_per_chunk={GROUPS_PER_CHUNK}",
                     pool.workers
                 );
                 Some(pool)
             }
             Err(error) => {
-                eprintln!("SCENEFINISH requested=1 active=0 pool_initialization_error={error}");
+                eprintln!("SCENEFINISH active=0 pool_initialization_error={error}");
                 None
             }
         }

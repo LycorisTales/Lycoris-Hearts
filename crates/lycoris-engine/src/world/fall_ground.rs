@@ -1086,7 +1086,7 @@ pub fn landscape_cross_line(
 
 fn runtime_digest(runtime: Option<&field_landscape::Runtime>) -> Option<[u8; 32]> {
     runtime.map(|runtime| {
-        let mut hash = lycoris_core::sha256::Sha256::new();
+        let mut hash = lycoris_core::digest::Digest::new();
         runtime.fold(&mut |word| hash.update(&word.to_le_bytes()));
         hash.finish()
     })

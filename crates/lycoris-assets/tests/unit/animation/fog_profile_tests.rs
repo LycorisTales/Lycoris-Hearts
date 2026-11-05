@@ -101,6 +101,43 @@ fn state_nine_day_fog_reproduces_the_captured_memory_word() -> io::Result<()> {
 }
 
 #[test]
+fn clamped_ambient_quad_holds_its_boundary_keys_and_keeps_the_last_segment() -> io::Result<()> {
+    fn quad(channel: &Channel<'_>, frame: f32) -> io::Result<[f32; 4]> {
+        sample_vector_channel_ambient_quad_profile(channel, frame).map_err(io::Error::from)
+    }
+    // Map 754's AmbientColor is a clamp/clamp `V` controller. Zero tangents
+    // keep each operation exact: W interpolates the key times.
+    let key = |value: f32, time: f32| VectorKey {
+        value: [value; 3],
+        time,
+        tangent_in: Some([0.0; 4]),
+        tangent_out: Some([0.0; 4]),
+    };
+    let keys = vec![key(0.25, 30.0), key(0.5, 35.0), key(0.75, 85.0)];
+    let clamp = channel(keys.clone(), ControllerClass::VectorHermite, 0, 0);
+    // GetValue 1D2368/1D23B0 return the boundary key's whole quad.
+    assert_eq!(quad(&clamp, 10.0)?, [0.25, 0.25, 0.25, 30.0]);
+    assert_eq!(quad(&clamp, 100.0)?, [0.75, 0.75, 0.75, 85.0]);
+    // Inside the keys the far end is the last key itself; only a cycle side
+    // substitutes key 0's quad there (1D24A0).
+    assert_eq!(quad(&clamp, 60.0)?, [0.625, 0.625, 0.625, 60.0]);
+    let cycle = channel(keys, ControllerClass::VectorHermite, 2, 2);
+    assert_eq!(quad(&cycle, 60.0)?, [0.375, 0.375, 0.375, 32.5]);
+    // Other out-of-range modes stay unqualified.
+    let extend = channel(
+        vec![key(0.25, 30.0), key(0.5, 35.0)],
+        ControllerClass::VectorHermite,
+        4,
+        4,
+    );
+    assert_eq!(
+        sample_vector_channel_ambient_quad_profile(&extend, 10.0),
+        Err(SampleError::Refused(Refusal::FogProfileDomain))
+    );
+    Ok(())
+}
+
+#[test]
 fn values_outside_the_shipped_fog_envelope_are_refused() {
     let outside = channel(
         vec![VectorKey {

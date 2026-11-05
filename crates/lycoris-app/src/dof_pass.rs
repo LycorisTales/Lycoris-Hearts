@@ -63,6 +63,9 @@ pub(crate) struct FrameFocus {
     pub far_z: f32,
 
     pub console_frame: (u32, u32),
+    /// Console rows (of `console_frame.1`) the black bars cover at the top
+    /// and at the bottom of the picture; zero when they are hidden or down.
+    pub covered_rows: f32,
 
     pub plan: DofPlan,
 }
@@ -132,6 +135,7 @@ impl FrameFocus {
                 console_axis(state.window_width),
                 console_axis(state.window_height),
             ),
+            covered_rows: 0.0,
             plan,
         })
     }

@@ -79,7 +79,6 @@ fn flags_clear_reattach_preserves_the_authored_local() {
             local: authored,
             world: old_world,
             resolved: true,
-            local_written: true,
             keep_world: false,
         },
     };

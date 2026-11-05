@@ -44,7 +44,7 @@ use crate::voice_schedule::{
     VoiceOperation, VoiceProducerStamp, VoiceSchedule, VoiceStream, VoiceStreamInspection,
     VoiceStreamSnapshot,
 };
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use lycoris_engine::bgm_service::{BgmCommittedBatch, BgmDispatch};
 use lycoris_engine::world::audio::InGameAudioPause;
 use std::{collections::BTreeMap, io};
@@ -436,7 +436,7 @@ impl<'a> AudioTimeline<'a> {
     /// Semantic native dialogue future; attachment epochs and numeric serial
     /// values are excluded after their ordering has been encoded in the queue.
     pub fn voice_future_digest(&self) -> [u8; 32] {
-        let mut hash = Sha256::new();
+        let mut hash = Digest::new();
         hash.update(b"lycoris-dialogue-future-v1");
         let mut word = |value: u32| hash.update(&value.to_le_bytes());
         word(self.clock.sample_rate());

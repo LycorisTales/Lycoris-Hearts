@@ -10,9 +10,6 @@ fn owner() -> BgmController {
     let mut owner = BgmController::new(QualifiedBgmInit::usa_small_ring(false)).unwrap();
     owner
         .install_sound(NativeSoundProfile {
-            libsd_sha256: [0; 32],
-            driver_sha256: [[0; 32]; 3],
-            room_table_sha256: [0; 32],
             rooms: [RoomParameters {
                 mode: 5,
                 depth: 0x1fff,

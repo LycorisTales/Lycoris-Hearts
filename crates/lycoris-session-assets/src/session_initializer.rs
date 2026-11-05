@@ -151,7 +151,7 @@ impl InitializerAssets {
         debug_assert!(report.finished);
         ready.state.config.set_current_character(character);
         ready.provenance.character_parameters_sha256 = Some(
-            lycoris_core::sha256::Sha256::digest_hex(&self.character_parameters),
+            lycoris_core::digest::Digest::digest_hex(&self.character_parameters),
         );
         ready.initializer.note = "event preview: source roster and executed title personal initialization; story flags and values clear".to_owned();
         Ok(seed)

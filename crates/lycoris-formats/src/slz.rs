@@ -96,59 +96,73 @@ pub fn decode_loaded_prefix(
     decode_into(payload, mode, raw_size, &mut out)?;
     Ok(out)
 }
-/// Decode `payload` into `out`. `Ok(false)` is input that ran out before the
-/// stream ended; `out` then holds everything decoded before that point.
+/// Decode `payload` into the empty `out`. `Ok(false)` is input that ran out
+/// before the stream ended; `out` then holds everything decoded before that
+/// point.
 fn decode_into(payload: &[u8], mode: u8, raw_size: usize, out: &mut Vec<u8>) -> io::Result<bool> {
+    debug_assert!(out.is_empty());
     if mode == 0 {
         let available = payload.len().min(raw_size);
         out.extend_from_slice(&payload[..available]);
         return Ok(available == raw_size);
     }
-    let mut input = payload.iter().copied();
-    while out.len() < raw_size {
-        let Some(low) = input.next() else {
-            return Ok(false);
+    // Written in place over zeroes, which are also the history before the
+    // first byte; the unwritten tail is cut off on return.
+    out.resize(raw_size, 0);
+    let mut written = 0;
+    let result = decode_tokens(payload, mode, out, &mut written);
+    out.truncate(written);
+    result
+}
+
+fn decode_tokens(input: &[u8], mode: u8, out: &mut [u8], pos: &mut usize) -> io::Result<bool> {
+    let raw_size = out.len();
+    let wide = mode == 3;
+    let mut at = 0;
+    macro_rules! next {
+        () => {
+            match input.get(at) {
+                Some(&byte) => {
+                    at += 1;
+                    byte
+                }
+                None => return Ok(false),
+            }
         };
-        let mut flags = u16::from(low);
-        if mode == 3 {
-            let Some(high) = input.next() else {
-                return Ok(false);
-            };
-            flags |= u16::from(high) << 8;
+    }
+    while *pos < raw_size {
+        let mut flags = u16::from(next!());
+        if wide {
+            flags |= u16::from(next!()) << 8;
         }
-        for _ in 0..if mode == 3 { 16 } else { 8 } {
-            if out.len() == raw_size {
+        for _ in 0..if wide { 16 } else { 8 } {
+            if *pos == raw_size {
                 return Ok(true);
             }
             if flags & 1 != 0 {
-                let Some(byte) = input.next() else {
-                    return Ok(false);
-                };
-                out.push(byte);
-                if mode == 3 && out.len() < raw_size {
-                    let Some(byte) = input.next() else {
-                        return Ok(false);
-                    };
-                    out.push(byte);
+                out[*pos] = next!();
+                *pos += 1;
+                if wide && *pos < raw_size {
+                    out[*pos] = next!();
+                    *pos += 1;
                 }
             } else {
-                let (Some(lo), Some(hi)) = (input.next(), input.next()) else {
-                    return Ok(false);
-                };
+                let lo = next!();
+                let hi = next!();
+                let p = *pos;
                 if mode == 2 && hi >= 0xf0 {
                     let (length, value) = if hi == 0xf0 {
-                        let Some(value) = input.next() else {
-                            return Ok(false);
-                        };
-                        (usize::from(lo) + 19, value)
+                        (usize::from(lo) + 19, next!())
                     } else {
                         (usize::from(hi & 15) + 3, lo)
                     };
-                    out.resize(out.len() + length.min(raw_size - out.len()), value);
+                    let n = length.min(raw_size - p);
+                    out[p..p + n].fill(value);
+                    *pos += n;
                 } else {
-                    let distance = ((usize::from(hi & 15) << 8) | usize::from(lo))
-                        * if mode == 3 { 2 } else { 1 };
-                    let length = if mode == 3 {
+                    let distance =
+                        ((usize::from(hi & 15) << 8) | usize::from(lo)) * if wide { 2 } else { 1 };
+                    let length = if wide {
                         (usize::from(hi >> 4) + 2) * 2
                     } else {
                         usize::from(hi >> 4) + 3
@@ -156,16 +170,19 @@ fn decode_into(payload: &[u8], mode: u8, raw_size: usize, out: &mut Vec<u8>) -> 
                     if distance == 0 {
                         return Err(invalid("SLZ terminates before declared output size"));
                     }
-                    for _ in 0..length.min(raw_size - out.len()) {
-                        // References before the beginning read initialized zero history.
-                        let value = match out.len().checked_sub(distance) {
-                            None => 0,
-                            Some(index) => *out
-                                .get(index)
-                                .ok_or_else(|| invalid("invalid SLZ back-reference"))?,
-                        };
-                        out.push(value);
+                    let n = length.min(raw_size - p);
+                    // References before the beginning read initialized zero history.
+                    let zeros = distance.saturating_sub(p).min(n);
+                    out[p..p + zeros].fill(0);
+                    if distance >= n && zeros == 0 {
+                        out.copy_within(p - distance..p - distance + n, p);
+                    } else {
+                        // Overlapping copies repeat what they have just written.
+                        for i in p + zeros..p + n {
+                            out[i] = out[i - distance];
+                        }
                     }
+                    *pos += n;
                 }
             }
             flags >>= 1;

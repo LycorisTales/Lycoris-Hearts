@@ -367,7 +367,6 @@ impl GameCamera {
         crate::near_clip::ClipPolicy::EngineFrustum {
             near_z: self.near(),
             screen_scales: Some(self.screen_scales()),
-            guard: None,
         }
     }
 

@@ -103,7 +103,7 @@ impl Config {
 }
 static LAUNCH_CONFIG: std::sync::OnceLock<Option<Config>> = std::sync::OnceLock::new();
 pub fn source_key(revision: &str) -> String {
-    let mut h = lycoris_core::sha256::Sha256::new();
+    let mut h = lycoris_core::digest::Digest::new();
     h.update(revision.as_bytes());
     h.finish_hex()
 }

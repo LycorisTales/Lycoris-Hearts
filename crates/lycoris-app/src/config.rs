@@ -61,28 +61,6 @@ pub fn documents_dir() -> Option<PathBuf> {
     config_dir()
 }
 
-/// Read a legacy preference only when the current file is absent. Saving
-/// always uses [`config_dir`]; this lookup never creates or moves files.
-pub(crate) fn read_config_path(name: &str) -> Option<PathBuf> {
-    config_dir().map(|dir| {
-        let _ = crate::settings_service::recover_preferences(&dir);
-        read_config_path_in(&dir, name)
-    })
-}
-
-pub(crate) fn read_config_path_in(dir: &Path, name: &str) -> PathBuf {
-    let file = dir.join(name);
-    if matches!(fs::symlink_metadata(&file), Err(error) if error.kind() == io::ErrorKind::NotFound)
-        && let Some(parent) = dir.parent()
-    {
-        let legacy = parent.join("lycoris-tales").join(name);
-        if fs::symlink_metadata(&legacy).is_ok() {
-            return legacy;
-        }
-    }
-    file
-}
-
 /// The most recently opened sources, newest first.
 #[derive(Debug, Default)]
 pub struct RecentSources {
@@ -112,7 +90,7 @@ impl RecentSources {
             status: format!("recent sources: {}", file.display()),
             file: Some(file.clone()),
         };
-        match Self::read(&read_config_path_in(&dir, FILE_NAME)) {
+        match Self::read(&file) {
             Ok(entries) => result.entries = entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => result.status = format!("recent sources unreadable: {error}"),
@@ -345,9 +323,11 @@ impl DepthOfFieldSetting {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AntiAliasing {
     Off,
+    /// The default: one post-process pass, so the exact GS alpha shades once
+    /// per pixel (fix log §140).
+    #[default]
     Fxaa,
     Msaa2,
-    #[default]
     Msaa4,
     Msaa8,
 }
@@ -406,13 +386,10 @@ impl AntiAliasing {
     }
 }
 
-/// Size of the live 3-D picture. `Ps2` draws the console's own 576x416
-/// buffer and its native copy to 640x448, as the PS2 does; the others render
-/// the PC picture at that 16:9 size and the window scales it. Read once at
-/// startup, so a change applies at the next launch.
+/// Size of the live 3-D picture. The PC picture renders at that 16:9 size
+/// and the window scales it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Resolution {
-    Ps2,
     #[default]
     Hd720,
     Hd1080,
@@ -422,30 +399,22 @@ pub enum Resolution {
 
 impl Resolution {
     /// Every choice the settings UI offers, in menu order.
-    pub const ALL: [Self; 5] = [
-        Self::Ps2,
-        Self::Hd720,
-        Self::Hd1080,
-        Self::Qhd1440,
-        Self::Uhd2160,
-    ];
+    pub const ALL: [Self; 4] = [Self::Hd720, Self::Hd1080, Self::Qhd1440, Self::Uhd2160];
 
-    /// The PC picture's size; `None` is the console's own draw target.
+    /// The PC picture's size.
     #[must_use]
-    pub const fn size(self) -> Option<[u32; 2]> {
+    pub const fn size(self) -> [u32; 2] {
         match self {
-            Self::Ps2 => None,
-            Self::Hd720 => Some([1280, 720]),
-            Self::Hd1080 => Some([1920, 1080]),
-            Self::Qhd1440 => Some([2560, 1440]),
-            Self::Uhd2160 => Some([3840, 2160]),
+            Self::Hd720 => [1280, 720],
+            Self::Hd1080 => [1920, 1080],
+            Self::Qhd1440 => [2560, 1440],
+            Self::Uhd2160 => [3840, 2160],
         }
     }
 
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Ps2 => "PS2 (Native)",
             Self::Hd720 => "720p",
             Self::Hd1080 => "1080p",
             Self::Qhd1440 => "1440p",
@@ -456,7 +425,6 @@ impl Resolution {
     #[must_use]
     pub const fn setting(self) -> &'static str {
         match self {
-            Self::Ps2 => "ps2",
             Self::Hd720 => "720p",
             Self::Hd1080 => "1080p",
             Self::Qhd1440 => "1440p",
@@ -467,7 +435,6 @@ impl Resolution {
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "ps2" | "native" => Some(Self::Ps2),
             "720p" | "720" => Some(Self::Hd720),
             "1080p" | "1080" => Some(Self::Hd1080),
             "1440p" | "1440" => Some(Self::Qhd1440),
@@ -497,7 +464,7 @@ pub struct AppSettings {
     /// MSAA samples for the game window; lower is lighter on older GPUs.
     /// Applies at the next launch.
     pub anti_aliasing: AntiAliasing,
-    /// The live picture's size, PS2 native up to 4K; applies at the next launch.
+    /// The live picture's size, 720p up to 4K.
     pub resolution: Resolution,
     /// Start an event that a map's own trigger launches **on that map**.
     ///

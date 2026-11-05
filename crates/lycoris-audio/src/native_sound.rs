@@ -100,7 +100,7 @@ impl Binding {
 }
 
 fn effective_bank_identity(bytes: &Arc<Vec<u8>>, admission: &NativeSoundBankAdmission) -> [u8; 32] {
-    let mut hash = lycoris_core::sha256::Sha256::new();
+    let mut hash = lycoris_core::digest::Digest::new();
     // Preserve the composed identity schema while reusing the actual byte
     // hash already proved for this immutable allocation during admission.
     hash.update(&lycoris_engine::native_sound::bank_content_sha256(bytes));
@@ -659,9 +659,6 @@ pub struct NativeSoundDriver {
 impl NativeSoundDriver {
     pub fn new(profile: NativeSoundProfile, secondary: bool) -> io::Result<Self> {
         let effect = Arc::new(QualifiedReverbProfile::usa_libsd()?);
-        if profile.libsd_sha256 != effect.source_identity() {
-            return Err(invalid("native sound profile and DSP source differ"));
-        }
         Ok(Self {
             profile,
             primary: SoundLane::new(effect.clone())?,
@@ -1331,11 +1328,7 @@ impl NativeSoundWork for NativeSoundDriver {
             ee_tick: credit.ee_tick,
             iop_frame: credit.iop_frame,
             service_serial: credit.serial,
-            sha256: lycoris_formats::sac::work::pcm_hash(&pcm),
             pcm: pcm.into(),
-            alternate_sha256: alternate
-                .as_ref()
-                .map(|pcm| lycoris_formats::sac::work::pcm_hash(pcm)),
             alternate_pcm: alternate.map(Into::into),
             speech_pcm: speech
                 .iter()

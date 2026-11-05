@@ -319,6 +319,10 @@ struct LoadingState {
     /// Bounded diagnostic counters for pending/ready/unavailable/closed/absent
     /// repeated requests. Cache, readiness and request statistics are separate.
     traced_known_requests: [u64; 5],
+    /// When each Ready entry was last handed to a consumer or filed: the
+    /// least-recently-used order [`LoadingState::reclaim_predecode`] evicts in.
+    last_used: BTreeMap<CacheKey, u64>,
+    use_clock: u64,
     closed: bool,
     /// Why the coordinator could not open the game source, when that is what
     /// closed it. A source that cannot be opened used to close the service and
@@ -329,7 +333,118 @@ struct LoadingState {
     source_failure: Option<String>,
 }
 
+/// One cache entry, for [`LoadingState::last_used`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CacheKey {
+    Package(PackageKey),
+    Map(MapKey),
+}
+
 impl LoadingState {
+    fn touch(&mut self, key: CacheKey) {
+        self.use_clock = self.use_clock.wrapping_add(1);
+        self.last_used.insert(key, self.use_clock);
+    }
+
+    /// Drop one Ready package and the bytes it held against the cache budget.
+    fn remove_package(&mut self, key: PackageKey) {
+        if let Some(PackageState::Ready {
+            bytes,
+            prepared_materials,
+            ..
+        }) = self.packages.remove(&key)
+        {
+            let length = bytes.len().saturating_add(
+                prepared_materials
+                    .as_ref()
+                    .map_or(0, |prepared| prepared.retained_bytes()),
+            );
+            self.stats.active_bytes = self.stats.active_bytes.saturating_sub(length);
+            self.stats.evicted = self.stats.evicted.saturating_add(1);
+            self.aliases.retain(|_, target| *target != key);
+            self.last_used.remove(&CacheKey::Package(key));
+        }
+    }
+
+    fn remove_map(&mut self, key: MapKey) {
+        if let Some(MapState::Ready(scene)) = self.maps.remove(&key) {
+            self.stats.active_bytes = self.stats.active_bytes.saturating_sub(scene.bytes);
+            self.stats.maps_evicted = self.stats.maps_evicted.saturating_add(1);
+            self.last_used.remove(&CacheKey::Map(key));
+        }
+    }
+
+    /// Make room in the shared pre-decode budget for a preparation that
+    /// needs `need` (pixels, bytes): evict unreferenced Ready entries that
+    /// hold pre-decoded materials, least recently used first, until it fits
+    /// or none is left. Without this, maps left long ago kept their decoded
+    /// textures until the 512 MiB package cache filled, the budget stayed
+    /// spent, and every later area decoded on the presentation thread (an
+    /// M1 playtest: 35 hitches of 40-95 ms after the seventh minute).
+    /// Evicted entries are read again if a later picture asks for them.
+    fn reclaim_predecode(
+        &mut self,
+        limits: crate::materials::PredecodeLimits,
+        need: (usize, usize),
+    ) -> (usize, usize) {
+        let held = |state: &Self| {
+            state
+                .prepared_materials()
+                .fold((0usize, 0usize), |(pixels, bytes), prepared| {
+                    (
+                        pixels.saturating_add(prepared.pixels()),
+                        bytes.saturating_add(prepared.retained_bytes()),
+                    )
+                })
+        };
+        let fits = |(pixels, bytes): (usize, usize)| {
+            limits.max_pixels.saturating_sub(pixels) >= need.0
+                && limits.max_bytes.saturating_sub(bytes) >= need.1
+        };
+        if fits(held(self)) {
+            return (0, 0);
+        }
+        let mut candidates: Vec<(u64, CacheKey)> = self
+            .packages
+            .iter()
+            .filter_map(|(key, entry)| match entry {
+                PackageState::Ready {
+                    bytes,
+                    prepared_materials: Some(prepared),
+                    ..
+                } if package_unreferenced(bytes, Some(prepared)) => Some(CacheKey::Package(*key)),
+                _ => None,
+            })
+            .chain(self.maps.iter().filter_map(|(key, entry)| match entry {
+                MapState::Ready(scene)
+                    if scene.prepared_materials.is_some() && map_unreferenced(scene) =>
+                {
+                    Some(CacheKey::Map(*key))
+                }
+                _ => None,
+            }))
+            .map(|key| (self.last_used.get(&key).copied().unwrap_or(0), key))
+            .collect();
+        candidates.sort_unstable();
+        let (mut packages, mut maps) = (0, 0);
+        for (_, key) in candidates {
+            if fits(held(self)) {
+                break;
+            }
+            match key {
+                CacheKey::Package(key) => {
+                    self.remove_package(key);
+                    packages += 1;
+                }
+                CacheKey::Map(key) => {
+                    self.remove_map(key);
+                    maps += 1;
+                }
+            }
+        }
+        (packages, maps)
+    }
+
     fn prepared_materials(&self) -> impl Iterator<Item = &crate::materials::PreparedMaterials> {
         self.packages
             .values()
@@ -379,6 +494,8 @@ impl LoadingService {
                 queue: std::collections::VecDeque::new(),
                 stats: LoadingStats::default(),
                 traced_known_requests: [0; 5],
+                last_used: BTreeMap::new(),
+                use_clock: 0,
                 closed: false,
                 source_failure: None,
             }),
@@ -487,9 +604,13 @@ impl LoadingService {
             disk: disk.0,
             selector,
         };
-        let state = self.state.lock().ok()?;
+        let mut state = self.state.lock().ok()?;
         let key = state.aliases.get(&key).copied().unwrap_or(key);
-        state.packages.get(&key).cloned()
+        let entry = state.packages.get(&key).cloned();
+        if matches!(entry, Some(PackageState::Ready { .. })) {
+            state.touch(CacheKey::Package(key));
+        }
+        entry
     }
 
     /// Record the map ids `PreparedEvent`'s dependency list named, before the
@@ -570,7 +691,12 @@ impl LoadingService {
     }
 
     pub fn map(&self, key: MapKey) -> Option<MapState> {
-        self.state.lock().ok()?.maps.get(&key).cloned()
+        let mut state = self.state.lock().ok()?;
+        let entry = state.maps.get(&key).cloned();
+        if matches!(entry, Some(MapState::Ready(_))) {
+            state.touch(CacheKey::Map(key));
+        }
+        entry
     }
 
     /// File one finished map job: the cache entry, the counters and the bytes
@@ -586,6 +712,7 @@ impl LoadingService {
             Ok(scene) => {
                 let bytes = scene.bytes;
                 state.maps.insert(key, MapState::Ready(Arc::new(scene)));
+                state.touch(CacheKey::Map(key));
                 state.stats.maps_loaded = state.stats.maps_loaded.saturating_add(1);
                 state.stats.active_bytes = state.stats.active_bytes.saturating_add(bytes);
                 state.stats.peak_bytes = state.stats.peak_bytes.max(state.stats.active_bytes);
@@ -665,21 +792,7 @@ impl LoadingService {
             if state.stats.active_bytes <= budget {
                 break;
             }
-            if let Some(PackageState::Ready {
-                bytes,
-                prepared_materials,
-                ..
-            }) = state.packages.remove(&key)
-            {
-                let length = bytes.len().saturating_add(
-                    prepared_materials
-                        .as_ref()
-                        .map_or(0, |prepared| prepared.retained_bytes()),
-                );
-                state.stats.active_bytes = state.stats.active_bytes.saturating_sub(length);
-                state.stats.evicted = state.stats.evicted.saturating_add(1);
-                state.aliases.retain(|_, target| *target != key);
-            }
+            state.remove_package(key);
         }
         // Prepared maps share the one budget and the one rule: an entry a
         // packet still references is never evicted, because the packet holds
@@ -696,10 +809,7 @@ impl LoadingService {
             if state.stats.active_bytes <= budget {
                 break;
             }
-            if let Some(MapState::Ready(scene)) = state.maps.remove(&key) {
-                state.stats.active_bytes = state.stats.active_bytes.saturating_sub(scene.bytes);
-                state.stats.maps_evicted = state.stats.maps_evicted.saturating_add(1);
-            }
+            state.remove_map(key);
         }
     }
 
@@ -858,6 +968,7 @@ impl LoadingService {
                                     state.stats.active_bytes.saturating_add(length);
                                 state.stats.peak_bytes =
                                     state.stats.peak_bytes.max(state.stats.active_bytes);
+                                state.touch(CacheKey::Package(resolved));
                             }
                             state.stats.loaded = state.stats.loaded.saturating_add(1);
                             let loaded = state.stats.loaded;
@@ -1108,11 +1219,21 @@ impl LoadingService {
         let mut limits = PredecodeLimits::default();
         limits.max_bytes = limits.max_bytes.saturating_sub(unpublished_bytes);
         limits.max_pixels = limits.max_pixels.saturating_sub(unpublished_pixels);
+        // Texture headers only: what this source would pre-decode in full.
+        let need = PreparedMaterials::estimate(&source);
         {
-            let state = self
+            let mut state = self
                 .state
                 .lock()
                 .map_err(|_| io::Error::other("material preparation: loader lock poisoned"))?;
+            let (packages, maps) = state.reclaim_predecode(limits, need);
+            if (packages, maps) != (0, 0) && std::env::var_os("LYCORIS_LAYOUT_PROBE").is_some() {
+                eprintln!(
+                    "MATERIALRECLAIM need_pixels={} need_bytes={} evicted_packages={packages} \
+                     evicted_maps={maps}",
+                    need.0, need.1
+                );
+            }
             for prepared in state.prepared_materials() {
                 limits.max_bytes = limits.max_bytes.saturating_sub(prepared.retained_bytes());
                 limits.max_pixels = limits.max_pixels.saturating_sub(prepared.pixels());
@@ -1697,6 +1818,9 @@ impl PictureWorker {
             std::thread::Builder::new()
                 .name("lycoris-picture".to_owned())
                 .spawn(move || {
+                    // Each picture is owed by its tick's vsync, like the
+                    // simulation's Run (no-op off Apple platforms).
+                    lycoris_platform::thread_qos::user_interactive();
                     let mut worker = Picture {
                         mailbox,
                         slot,
@@ -2528,7 +2652,7 @@ impl Picture {
     /// flight is published as buffering, never uploaded, and therefore never
     /// painted — which is exactly the acknowledgement the hold is waiting for.
     /// The wait is the loading service's read, not a Run. Explicit holds stop
-    /// simulation; ordered field/video playback retains this boundary and
+    /// simulation; ordered field playback retains this boundary and
     /// backpressures Run when the bounded mailbox fills.
     ///
     /// Returns the diagnostic the packet carries when the picture waited or
@@ -2536,7 +2660,7 @@ impl Picture {
     /// held or whose packages were already cached.
     fn settle_held_picture(&mut self, snapshot: &TickSnapshot) -> Option<String> {
         let tick = snapshot.tick;
-        let ordered = self.mailbox.ordered() || snapshot.global_visual.source_qualified_video();
+        let ordered = self.mailbox.ordered();
         let hold = self
             .hold_on(tick)
             .or(ordered.then_some("ordered picture admission"))?;
@@ -2954,6 +3078,37 @@ impl Picture {
                             }
                         }
                     }
+                };
+                // Billboard nodes turn to the current camera every Run, so a
+                // map with any keeps a live pose too.
+                let billboards = &scene.prepared.billboards;
+                let (pose, wave_pose) = match snapshot.camera_frame {
+                    Some(camera) if !billboards.is_empty() => {
+                        let turned = match &pose {
+                            Some(sampled) => {
+                                let mut sampled = (**sampled).clone();
+                                billboards
+                                    .apply(&mut sampled.pose, &camera.world)
+                                    .map(|()| (Some(std::sync::Arc::new(sampled)), None))
+                            }
+                            None => {
+                                let mut stored = wave_pose.as_deref().cloned().unwrap_or_default();
+                                billboards
+                                    .apply(&mut stored, &camera.world)
+                                    .map(|()| (None, Some(std::sync::Arc::new(stored))))
+                            }
+                        };
+                        match turned {
+                            Ok(turned) => turned,
+                            Err(error) => {
+                                pose_notes.push(format!(
+                                    "picture: the map's billboard nodes could not be turned to the camera ({error})"
+                                ));
+                                (pose, wave_pose)
+                            }
+                        }
+                    }
+                    _ => (pose, wave_pose),
                 };
                 let pose_digest = pose
                     .as_ref()
@@ -3387,7 +3542,7 @@ impl Picture {
     fn fill(&mut self, snapshot: &TickSnapshot, packet: &mut crate::playback::FramePacket) {
         self.prepared_fill = self.prepared_fill.wrapping_add(1);
         packet.global_visual = snapshot.global_visual.clone();
-        let mut identity = lycoris_core::sha256::Sha256::new();
+        let mut identity = lycoris_core::digest::Digest::new();
         identity.update(snapshot.digest().as_bytes());
         packet.prepared_identity = identity.finish();
         self.fill_particles(snapshot, packet);

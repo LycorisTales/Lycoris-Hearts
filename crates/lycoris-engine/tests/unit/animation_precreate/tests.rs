@@ -15,6 +15,30 @@ fn bytes() -> Arc<[u8]> {
     b.extend_from_slice(b"FAS\0");
     b.into()
 }
+/// A cached sub's stop frees its own row (StopSubAnimation 28DB90). Mode
+/// 2 -> 1 keeps it deleted (DeleteControllers returns on the zeroed +0x40),
+/// and mode 1 -> 2 builds every other row and leaves it deleted.
+#[test]
+fn a_row_a_cached_sub_freed_stays_deleted_through_mode_changes() -> io::Result<()> {
+    let mut table = PrecreatedSourceTable::new(bytes())?;
+    table.prepare_mode2(|_, _, _| Ok(true))?;
+    table.delete_cached_sub(0)?;
+    table.downgrade_to_mode1()?;
+    assert_eq!(table.mode(), 1);
+    assert_eq!(table.row_state(0), Some(PrecreatedRowState::Deleted));
+    assert_eq!(table.row_state(1), Some(PrecreatedRowState::Bare));
+    let mut built = Vec::new();
+    table.prepare_mode2_native(|index, _, _| {
+        built.push(index);
+        Ok(None)
+    })?;
+    assert_eq!(built, [1]);
+    assert_eq!(table.mode(), 2);
+    assert_eq!(table.row_state(0), Some(PrecreatedRowState::Deleted));
+    assert_eq!(table.row_state(1), Some(PrecreatedRowState::Missing));
+    Ok(())
+}
+
 #[test]
 fn model_invalidation_clears_modifier_layout_values_and_bindings_then_restores() -> io::Result<()> {
     use crate::animation_colour::{

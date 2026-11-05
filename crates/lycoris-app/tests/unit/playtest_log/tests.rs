@@ -311,7 +311,7 @@ fn atomic_reports_replace_existing_files_without_leftover_temporaries() -> io::R
 #[test]
 fn corrupt_catalog_is_preserved_and_root_lock_excludes_other_recorders() -> io::Result<()> {
     let fixture = Fixture::new()?;
-    let catalog = fixture.0.join("known-issues.json");
+    let catalog = fixture.0.join("known-issues-v2.json");
     fs::write(&catalog, b"catalog needing repair")?;
     assert!(fixture.recorder().is_err());
     assert_eq!(fs::read(&catalog)?, b"catalog needing repair");
@@ -392,57 +392,5 @@ fn queue_saturation_and_mark_disk_failure_never_acknowledge_unpersisted_marks() 
             .iter()
             .any(|event| matches!(event, RecorderEvent::ManualMarkDurable { .. }))
     );
-    Ok(())
-}
-
-#[test]
-fn original_v1_catalog_migration_preserves_all_rows_evidence_and_resolution_history()
--> io::Result<()> {
-    let fixture = Fixture::new()?;
-    let original = include_bytes!("catalog-v1.json");
-    let path = fixture.0.join("known-issues.json");
-    fs::write(&path, original)?;
-    let catalog = load_catalog(&path)?;
-    assert_eq!(catalog.schema_version, 2);
-    assert_eq!(catalog.legacy_issues.len(), 108);
-    assert_eq!(catalog.issues.len(), 17);
-    let evidence_count = catalog
-        .issues
-        .values()
-        .flat_map(|issue| issue.evidence.iter().chain(issue.evidence_history.iter()))
-        .count();
-    let source: serde_json::Value = serde_json::from_slice(original).map_err(io::Error::other)?;
-    let source_evidence = source["issues"]
-        .as_object()
-        .unwrap()
-        .values()
-        .filter(|issue| !issue["evidence"].is_null())
-        .count();
-    assert_eq!(evidence_count, source_evidence);
-    assert_eq!(
-        catalog
-            .issues
-            .values()
-            .map(|issue| issue.raw_issue_ids.len())
-            .sum::<usize>(),
-        108
-    );
-    assert_eq!(
-        catalog
-            .issues
-            .values()
-            .map(|issue| issue.resolution_history.len())
-            .sum::<usize>(),
-        108
-    );
-    let recorder = fixture.recorder()?;
-    recorder.stop()?;
-    assert_eq!(fs::read(&path)?, original);
-    assert!(fixture.0.join("known-issues-v2.json").exists());
-    for known in catalog.issues.values() {
-        for evidence in known.evidence.iter().chain(known.evidence_history.iter()) {
-            assert!(!evidence.path.is_absolute());
-        }
-    }
     Ok(())
 }

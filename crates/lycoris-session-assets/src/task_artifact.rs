@@ -1,4 +1,4 @@
-use lycoris_core::{DiskIndex, sha256::Sha256};
+use lycoris_core::{DiskIndex, digest::Digest};
 use lycoris_engine::world::application::TaskArtifact;
 use lycoris_formats::{
     slz,
@@ -66,7 +66,7 @@ pub fn prepare(source: &dyn AssetSource, number: u8) -> io::Result<Option<TaskAr
             "task overlay header/index mismatch",
         ));
     }
-    let mut hash = Sha256::new();
+    let mut hash = Digest::new();
     hash.update(&decoded);
     Ok(Some(TaskArtifact {
         number,

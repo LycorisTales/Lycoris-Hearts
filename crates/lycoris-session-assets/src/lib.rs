@@ -6,7 +6,7 @@ use lycoris_audio::{
     voice,
     voice_schedule::{VOICE_BANK_SLOT, voice_play_se},
 };
-use lycoris_core::{DiskIndex, GameBuild, sha256::Sha256};
+use lycoris_core::{DiskIndex, GameBuild, digest::Digest};
 use lycoris_engine::{
     actors::ActorId,
     animation_driver::{
@@ -471,6 +471,13 @@ impl VoiceLengths {
     }
 }
 
+/// The battle overlay's window tables (USA 3F2CC0.., 4264 bytes) for `build`,
+/// as the battle reads them.
+#[must_use]
+pub fn battle_window_native(build: GameBuild) -> &'static [u8] {
+    embedded::battle_window_native(build)
+}
+
 pub fn parse_voice_lip(bytes: &[u8]) -> io::Result<Option<VoiceLipEnvelope>> {
     const HEADER: usize = 0x10;
     const MAX_LIP_ENTRIES: usize = 0x1000;
@@ -893,7 +900,7 @@ pub struct SourceAssets {
     source_revision: Option<String>,
     /// Exact USA Main/step0 proof prepared by open; fixtures remain unqualified.
     persistence_identity: Option<[u8; 32]>,
-    native_video_identity: Option<[u8; 32]>,
+    host_aa_identity: Option<[u8; 32]>,
     /// Immutable USA combat tables and all authored AI lists, admitted outside Run.
     combat_source: combat_source::Cache,
     sound_banks: combat_sound::Cache,
@@ -1182,6 +1189,17 @@ impl SourceAssets {
         self.rmf.retain(|key, _| key.0 != 1);
         self.parsed_clip_bytes = 0;
         self.parsed_clip_count = 0;
+    }
+
+    /// [`Self::read_character_vfs`] through the retained datacenter.
+    fn read_character(&mut self, address: &vfs::Address) -> io::Result<Vec<u8>> {
+        let mut reader = match self.datacenter.take() {
+            Some(center) => vfs::Vfs::with_center(self.source.as_ref(), DECODE_LIMIT, center),
+            None => vfs::Vfs::new(self.source.as_ref(), DECODE_LIMIT),
+        };
+        let read = Self::read_character_vfs(&self.packing_files, &mut reader, address);
+        self.datacenter = reader.into_center();
+        read
     }
 
     fn read_character_vfs(
@@ -1595,9 +1613,9 @@ impl SourceAssets {
         let mut assets = Self::new(source, build)?;
         assets.source_revision = Some(revision.clone());
         assets.bgm_factory = bgm_work::BgmSourceFactory::for_game(build);
-        assets.native_video_identity = native_visual::qualify(path, &assets, build)?;
+        assets.host_aa_identity = native_visual::qualify(path, &assets, build)?;
         assets.persistence_identity = assets
-            .native_video_identity
+            .host_aa_identity
             .map(|_| lycoris_engine::world::global_visual::ORDINARY_USA_PERSISTENCE);
         Ok((assets, build, revision))
     }
@@ -1638,8 +1656,8 @@ impl SourceAssets {
         const SAMPLE_LIMIT: u64 = 32 * 1024 * 1024;
         const SAMPLE_FILES: [DiskIndex; 2] = [DiskIndex(5), DiskIndex(27)];
 
-        let mut hasher = Sha256::new();
-        hasher.update(b"lycoris-source-sample-v1\0");
+        let mut hasher = Digest::new();
+        hasher.update(b"lycoris-source-sample-v2\0");
         for index in SAMPLE_FILES {
             let bytes = self.source.size(index)?;
             if bytes > SAMPLE_LIMIT {
@@ -1656,7 +1674,7 @@ impl SourceAssets {
             hasher.update(&bytes.to_le_bytes());
             hasher.update(&payload);
         }
-        Ok(format!("sample-v1:{}", hasher.finish_hex()))
+        Ok(format!("sample-v2:{}", hasher.finish_hex()))
     }
 
     /// Attach the dual-language recording mode's **second** voice source: the
@@ -1830,7 +1848,7 @@ impl SourceAssets {
             packing_files: lycoris_engine::world::packing_files::PackingFiles::default(),
             source_revision: None,
             persistence_identity: None,
-            native_video_identity: None,
+            host_aa_identity: None,
             combat_source: combat_source::Cache::default(),
             sound_banks: combat_sound::Cache::default(),
             native_sound_banks: native_sound_banks::Cache::default(),
@@ -2051,15 +2069,8 @@ impl SourceAssets {
                 .get(&key)
                 .copied()
                 .flatten()
-                .and_then(|slot| {
-                    let address: vfs::Address = format!("{}#0.{slot}/1~0", disk.0).parse().ok()?;
-                    Self::read_character_vfs(
-                        &self.packing_files,
-                        &mut vfs::Vfs::new(self.source.as_ref(), DECODE_LIMIT),
-                        &address,
-                    )
-                    .ok()
-                });
+                .and_then(|slot| format!("{}#0.{slot}/1~0", disk.0).parse().ok())
+                .and_then(|address| self.read_character(&address).ok());
             self.models.insert(key, bytes);
         }
         Ok(self.models.get(&key).and_then(Option::as_deref))
@@ -2205,6 +2216,58 @@ impl SourceAssets {
             scene,
             animation,
         })
+    }
+
+    /// SearchCamera (USA 27A8E8) and SearchName (27A820) over one map's
+    /// slot-3 tree, for [`EventAssets::camera_scene_names`]. The camera half
+    /// is the bound camera table CreateTree's type-3 nodes already gave this
+    /// provider; the target half is any node of that name, since SearchName
+    /// walks every node of a named tree (239A08..239A4C) rather than a
+    /// camera's bound target. `None` is a map with no slot-3 tree, or cut 0,
+    /// which never searches (27A8A4).
+    fn scene_camera_names(
+        table: &SceneCameraTable,
+        name: lycoris_engine::world::camera::SceneCameraName,
+    ) -> io::Result<Option<bool>> {
+        let Some(base) =
+            lycoris_assets::camera::requested_camera_name(u32::from(name.selector), name.cut)
+        else {
+            return Ok(None);
+        };
+        if table.scene.is_empty() {
+            return Ok(None);
+        }
+        if !name.target {
+            let named = table
+                .entries
+                .iter()
+                .any(|entry| scene_camera_name_equals(&entry.name, &base));
+            return Ok(Some(named));
+        }
+        let mut wanted = [0; CAMERA_NAME_BYTES];
+        wanted[..base.len()].copy_from_slice(&base);
+        wanted[base.len()..base.len() + 6].copy_from_slice(b"Target");
+        let segments = chain::segments(&table.scene, SCENE_NODE_LIMIT)?;
+        for segment in segments.iter().filter(|segment| segment.magic == *b"FSS\0") {
+            let tree = ssf::parse(segment, SCENE_NODE_LIMIT, SCENE_NODE_LIMIT)?;
+            // An unnamed tree answers every name with null (2399F0..2399FC).
+            if tree.flags & 1 == 0 {
+                continue;
+            }
+            let named = tree.nodes.iter().any(|node| {
+                node.name.is_some_and(|source| {
+                    let mut stored = [0; CAMERA_NAME_BYTES];
+                    for (slot, byte) in stored.iter_mut().zip(source) {
+                        *slot = *byte;
+                    }
+                    scene_camera_name_equals(&stored, &wanted)
+                })
+            });
+            if named {
+                return Ok(Some(true));
+            }
+        }
+        Ok(Some(false))
     }
 
     /// The camera walk itself, over an already-decoded slot-3 scene chain.
@@ -3754,8 +3817,8 @@ impl EventAssets for SourceAssets {
     fn persistence_main_loop_identity(&self) -> Option<[u8; 32]> {
         self.persistence_identity
     }
-    fn native_video_main_loop_identity(&self) -> Option<[u8; 32]> {
-        self.native_video_identity
+    fn host_aa_main_loop_identity(&self) -> Option<[u8; 32]> {
+        self.host_aa_identity
     }
 
     fn packing_file_size(&mut self, file: u16) -> io::Result<Option<u64>> {
@@ -5049,33 +5112,17 @@ impl EventAssets for SourceAssets {
         let Some(slot) = self.model_slots.get(&key).copied().flatten() else {
             return Ok(None);
         };
-        let model_address: vfs::Address = format!("{}#0.{slot}/1~0", disk.0)
-            .parse()
-            .map_err(io::Error::other)?;
         let collision_address: vfs::Address = format!("{}#0.{slot}/2~0", disk.0)
             .parse()
             .map_err(io::Error::other)?;
-        let Self {
-            source,
-            datacenter,
-            packing_files,
-            ..
-        } = self;
-        let source = source.as_ref();
-        let mut reader = match datacenter.take() {
-            Some(center) => vfs::Vfs::with_center(source, DECODE_LIMIT, center),
-            None => vfs::Vfs::new(source, DECODE_LIMIT),
+        let collision = self.read_character(&collision_address)?;
+        // The model chain is the one model_chain_for already decoded for the
+        // node tree, not a second decode of the same member.
+        let Some(model) = self.model_chain_for(disk, selector)? else {
+            self.camera_walks.insert(key, None);
+            return Ok(None);
         };
-        let read = (|| -> io::Result<(Vec<u8>, Vec<u8>)> {
-            Ok((
-                Self::read_character_vfs(packing_files, &mut reader, &model_address)?,
-                Self::read_character_vfs(packing_files, &mut reader, &collision_address)?,
-            ))
-        })();
-        *datacenter = reader.into_center();
-        let (model, collision) = read?;
-
-        let walk = character_walk(&model, &collision);
+        let walk = character_walk(model, &collision);
         self.camera_walks.insert(key, walk);
         Ok(walk)
     }
@@ -5098,17 +5145,18 @@ impl EventAssets for SourceAssets {
             let mut reader = vfs::Vfs::new(source, DECODE_LIMIT);
             let attr: vfs::Address = format!("{}#0.{slot}/0~0", disk.0).parse().ok()?;
             let block = Self::read_character_vfs(&self.packing_files, &mut reader, &attr).ok()?;
-            let table = FaceTable::from_chara_attr(&block).ok().flatten();
+            // CExpressionControl::Initialize (USA 2AF5F0..2AF5FC) calls
+            // CFaceMorphTotalControl::Init, which binds the morph targets and
+            // draws the first blink interval, only when RCAD+0x09 bit 7 names
+            // a CHRFM table. Without one it builds nothing, so morph targets
+            // alone are no face.
+            let table = FaceTable::from_chara_attr(&block).ok().flatten()?;
             let chain_address: vfs::Address = format!("{}#0.{slot}/1~0", disk.0).parse().ok()?;
             let package =
                 Self::read_character_vfs(&self.packing_files, &mut reader, &chain_address).ok()?;
-            let morph_ids = morph_target_ids(&package);
-            if table.is_none() && morph_ids.is_empty() {
-                return None;
-            }
             Some(FaceFacts {
-                table: table.map(Arc::new),
-                morph_ids,
+                table: Some(Arc::new(table)),
+                morph_ids: morph_target_ids(&package),
                 texture_order: TextureOrderFaces::default(),
             })
         });
@@ -6141,6 +6189,18 @@ impl EventAssets for SourceAssets {
         }
     }
 
+    fn camera_scene_names(
+        &mut self,
+        map: u32,
+        name: lycoris_engine::world::camera::SceneCameraName,
+    ) -> io::Result<Option<bool>> {
+        if name.cut == 0 {
+            return Ok(None);
+        }
+        let table = self.scene_camera_table(map)?;
+        Self::scene_camera_names(&table, name)
+    }
+
     fn has_landscape(&mut self, map: u32) -> bool {
         matches!(self.landscape(map), Ok(Some(_)))
     }
@@ -7000,8 +7060,23 @@ impl EventAssets for SourceAssets {
         let Some((slot, set)) =
             lycoris_engine::animation_request_scheduler::ez_active_slot(slots, request)
         else {
-            self.ez_misses += 1;
-            return Ok(None);
+            // SwitchMotionEzLasting 2BB748..2BB758: with no set of the row's
+            // kind, SetMSActiveSlotByType fails and the active slot (+0x370)
+            // becomes 0, and SwitchMotionGrpLasting (2BB770) still records
+            // the motion. SetProcessor (2BB1B0) then runs it on slot 0's set
+            // when that is a field or battle set, and on nothing otherwise.
+            let fallback = lycoris_engine::animation_request_scheduler::active_resolution(
+                0,
+                slots,
+                motion.motion,
+                variant_group,
+            );
+            if fallback.is_some() {
+                self.ez_hits += 1;
+            } else {
+                self.ez_misses += 1;
+            }
+            return Ok(fallback);
         };
         self.ez_hits += 1;
         Ok(Some(EzResolution {

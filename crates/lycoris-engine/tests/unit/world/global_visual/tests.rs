@@ -33,16 +33,6 @@ fn one() -> DecodedCommand {
         [0x68, 0x02, 0x01, 0x80, 0x00, 0x00, 0x80, 0x3f, 0, 0, 0, 0],
     )
 }
-fn admission(event_serial: u64, queue_primary: bool) -> SwapAdmission {
-    SwapAdmission {
-        event_serial,
-        source_generation: 1,
-        source_tick: 40,
-        prepared_identity: [7; 32],
-        native_field: 1,
-        queue_primary,
-    }
-}
 
 #[test]
 fn old_packet_is_queued_before_rebuild_and_pending_writes_remain_distinct() -> io::Result<()> {
@@ -50,16 +40,11 @@ fn old_packet_is_queued_before_rebuild_and_pending_writes_remain_distinct() -> i
     owner.install_config(CopyConfig::ordinary(true))?;
     let mut flags = 1; // Concurrent native map wait.
     owner.command(&tenth(), &mut flags)?;
-    let first = owner.main_loop_swap(admission(1, true), &mut flags)?;
-    let old = first.queued.unwrap();
+    let first = owner.begin_main_loop(&mut flags)?;
+    let old = first.swap_plan.unwrap();
     assert_eq!(
-        (
-            old.plan.generation,
-            old.plan.coefficient,
-            old.plan.enabled,
-            old.field
-        ),
-        (1, 0, false, 0)
+        (old.generation, old.coefficient, old.enabled),
+        (1, 0, false)
     );
     assert_eq!(
         first.rebuilt,
@@ -69,11 +54,8 @@ fn old_packet_is_queued_before_rebuild_and_pending_writes_remain_distinct() -> i
         }
     );
     assert_eq!(flags, 1);
-    let second = owner
-        .main_loop_swap(admission(2, true), &mut flags)?
-        .queued
-        .unwrap();
-    assert_eq!((second.plan.generation, second.plan.coefficient), (2, 12));
+    let second = owner.begin_main_loop(&mut flags)?.swap_plan.unwrap();
+    assert_eq!((second.generation, second.coefficient), (2, 12));
     owner.command(&one(), &mut flags)?;
     assert_eq!(
         owner.plans[usize::from(owner.active_bank)]
@@ -81,16 +63,10 @@ fn old_packet_is_queued_before_rebuild_and_pending_writes_remain_distinct() -> i
             .coefficient,
         12
     );
-    let third = owner
-        .main_loop_swap(admission(3, true), &mut flags)?
-        .queued
-        .unwrap();
-    assert_eq!(third.plan.coefficient, 12);
-    let fourth = owner
-        .main_loop_swap(admission(4, true), &mut flags)?
-        .queued
-        .unwrap();
-    assert_eq!(fourth.plan.coefficient, 128);
+    let third = owner.begin_main_loop(&mut flags)?.swap_plan.unwrap();
+    assert_eq!(third.coefficient, 12);
+    let fourth = owner.begin_main_loop(&mut flags)?.swap_plan.unwrap();
+    assert_eq!(fourth.coefficient, 128);
     assert_eq!(flags, 1);
     Ok(())
 }
@@ -113,30 +89,30 @@ fn aa_store_precedes_a_refused_persistence_remainder() {
 }
 
 #[test]
-fn zero_reset_no_buffer_and_suppressed_swap_obey_native_request_lifecycle() -> io::Result<()> {
+fn zero_reset_and_refused_main_loop_obey_native_request_lifecycle() -> io::Result<()> {
     for bits in [0, 0x8000_0000] {
         let mut owner = GlobalVisualState::default();
+        owner.install_config(CopyConfig::ordinary(true))?;
         let mut command = tenth();
         command.operands[0] = bits;
         let mut flags = 0xff;
         owner.command(&command, &mut flags)?;
         assert_eq!(owner.blend_bits, bits);
         assert!(!owner.enabled);
-        let boundary = owner.main_loop_swap(admission(1, false), &mut flags)?;
-        assert_eq!(boundary.rebuilt, RebuildResult::NoBuffer);
-        assert!(boundary.queued.is_none());
+        owner.begin_main_loop(&mut flags)?;
+        assert_eq!((owner.build_serial, owner.active_bank), (2, 1));
+        assert!(owner.plans[1].is_some_and(|plan| !plan.enabled && plan.blend_bits == bits));
         assert_eq!(flags, 0xfd); // Clear only rebuild bit1.
     }
     let mut owner = GlobalVisualState::default();
     owner.install_config(CopyConfig::ordinary(true))?;
     let mut flags = 0x81;
     owner.command(&tenth(), &mut flags)?;
-    owner.main_loop_swap(admission(1, false), &mut flags)?;
-    assert_eq!(owner.copy_serial, 0);
+    owner.begin_main_loop(&mut flags)?;
     assert_eq!(owner.build_serial, 2);
     owner.reset_parameter(&mut flags)?;
     assert_eq!((owner.blend_bits, owner.enabled, flags), (0, false, 0x83));
-    owner.main_loop_swap(admission(2, false), &mut flags)?;
+    owner.begin_main_loop(&mut flags)?;
     assert_eq!(
         owner.plans[usize::from(owner.active_bank)]
             .unwrap()
@@ -161,13 +137,11 @@ fn zero_reset_no_buffer_and_suppressed_swap_obey_native_request_lifecycle() -> i
         let mut unavailable = GlobalVisualState::default();
         unavailable.install_config(config)?;
         unavailable.command(&tenth(), &mut flags)?;
-        assert_eq!(
-            unavailable
-                .main_loop_swap(admission(1, false), &mut flags)?
-                .rebuilt,
-            RebuildResult::NoBuffer
-        );
-        assert!(!unavailable.rebuild_requested);
+        let before = unavailable.clone();
+        let error = unavailable.begin_main_loop(&mut flags).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(unavailable, before);
+        assert_eq!(flags, 0x83);
     }
     Ok(())
 }
@@ -200,7 +174,7 @@ fn world_preview_checkpoint_and_digest_keep_raw_pending_active_and_queued_state(
     )?;
     world
         .global_visual
-        .main_loop_swap(admission(1, true), &mut world.application.flags_174)?;
+        .begin_main_loop(&mut world.application.flags_174)?;
     world.execute(
         &mut Assets,
         EngineRequest::Effect(EffectCommand {
@@ -230,17 +204,25 @@ fn world_preview_checkpoint_and_digest_keep_raw_pending_active_and_queued_state(
             .coefficient,
         12
     );
-    assert_eq!(world.global_visual.last_queued.unwrap().plan.coefficient, 0);
+    assert_eq!(
+        world
+            .global_visual
+            .main_loop
+            .unwrap()
+            .swap_plan
+            .unwrap()
+            .coefficient,
+        0
+    );
     Ok(())
 }
 
 #[test]
-fn native_startup_qualifies_host_aa_without_console_video_and_reuses_the_same_owner()
--> io::Result<()> {
+fn native_startup_qualifies_host_aa_and_reuses_the_same_owner() -> io::Result<()> {
     struct Assets;
     impl EventAssets for Assets {
-        fn native_video_main_loop_identity(&self) -> Option<[u8; 32]> {
-            Some(ORDINARY_USA_VIRTUAL_GS)
+        fn host_aa_main_loop_identity(&self) -> Option<[u8; 32]> {
+            Some(ORDINARY_USA_HOST_AA)
         }
     }
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
@@ -249,10 +231,6 @@ fn native_startup_qualifies_host_aa_without_console_video_and_reuses_the_same_ow
     world.application.installed = true;
     assert!(world.install_native_persistence_main_loop(&Assets)?);
     assert!(world.global_visual.source_qualified_host_aa());
-    assert!(world.global_visual.source_qualified_aa());
-    assert!(!world.global_visual.source_qualified_video());
-    assert_eq!(world.global_visual.event_serial, 0);
-    assert_eq!(world.global_visual.copy_serial, 0);
     assert!(world.global_visual.source_qualified_persistence());
     let mut prior_coefficient = 0;
     // USA e247#4.1/3 +148,+208,+230 and e301#4.1/3 +2A4.
@@ -317,14 +295,14 @@ fn native_startup_qualifies_host_aa_without_console_video_and_reuses_the_same_ow
 }
 
 #[test]
-fn startup_rejects_an_invalid_video_receipt_without_partially_installing_persistence() {
+fn startup_rejects_an_invalid_host_aa_receipt_without_partially_installing_persistence() {
     struct Assets;
     impl EventAssets for Assets {
         fn persistence_main_loop_identity(&self) -> Option<[u8; 32]> {
             Some(ORDINARY_USA_PERSISTENCE)
         }
 
-        fn native_video_main_loop_identity(&self) -> Option<[u8; 32]> {
+        fn host_aa_main_loop_identity(&self) -> Option<[u8; 32]> {
             Some([0; 32])
         }
     }
@@ -339,27 +317,11 @@ fn startup_rejects_an_invalid_video_receipt_without_partially_installing_persist
 }
 
 #[test]
-fn progressive_virtual_gs_copies_whole_448_line_frames_and_only_before_a_run() -> io::Result<()> {
-    // SetProgressive124150 keeps the 576x416 draw and doubles the display.
-    let mut state = GlobalVisualState::default();
-    state.install_virtual_gs(ORDINARY_USA_VIRTUAL_GS)?;
-    assert_eq!(state.config, Some(CopyConfig::ordinary(false)));
-    state.set_progressive_pre_run()?;
-    let config = state.config.expect("progressive configuration");
-    assert!(config.progressive);
-    assert_eq!((config.draw_height, config.display_height), (416, 448));
-    assert!(state.plans[0].is_some());
-    state.main_loop_serial = 1;
-    assert!(state.set_progressive_pre_run().is_err());
-    Ok(())
-}
-
-#[test]
 fn system_code_one_rebuilds_cdb_in_the_stored_video_mode() -> io::Result<()> {
     // SystemParaCode_001 276D20: SetProgressiveMode, then InitializeDB(true)
     // builds a fresh bank 0 whose zeroed AA enable (12A3EC) does not blend.
     let mut state = GlobalVisualState::default();
-    state.install_host_aa(ORDINARY_USA_VIRTUAL_GS)?;
+    state.install_host_aa(ORDINARY_USA_HOST_AA)?;
     let mut flags_174 = 0;
     state.command(&one(), &mut flags_174)?;
     let build = state.build_serial;
@@ -375,14 +337,9 @@ fn system_code_one_rebuilds_cdb_in_the_stored_video_mode() -> io::Result<()> {
     );
     assert!(state.plans[0].is_some_and(|plan| !plan.enabled && plan.generation == build + 1));
     assert!(state.plans[1].is_none());
-    // The reference video records the sceGsResetGraph (124174) for its S/H
-    // owner, and InitializePersist 2B5ADC clears +97 for the next paint.
-    let mut video = GlobalVisualState::default();
-    video.install_virtual_gs(ORDINARY_USA_VIRTUAL_GS)?;
-    video.main_loop_serial = 3;
-    video.initialize_db(true)?;
-    assert!(video.source_qualified_video());
-    assert_eq!(video.reset_graph, Some(3));
-    assert_eq!(video.persistence.map(|state| state.restarts), Some(1));
+    // The host AA owner stays qualified in the new mode, and
+    // InitializePersist 2B5ADC clears +97 for the next paint.
+    assert!(state.source_qualified_host_aa());
+    assert_eq!(state.persistence.map(|state| state.restarts), Some(1));
     Ok(())
 }

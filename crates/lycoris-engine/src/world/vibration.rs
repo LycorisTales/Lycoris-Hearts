@@ -80,7 +80,7 @@ impl PreparedVibMember {
                     VibRetention::DecodedOwned => 1,
                 });
                 fold_bytes(address.as_bytes(), word);
-                let mut hash = lycoris_core::sha256::Sha256::new();
+                let mut hash = lycoris_core::digest::Digest::new();
                 hash.update(bytes);
                 fold_bytes(&hash.finish(), word);
             }
@@ -219,7 +219,7 @@ impl VibrationSources {
             word(*script);
             word(source.file as u32);
             fold_u64(source.incarnation, word);
-            let mut hash = lycoris_core::sha256::Sha256::new();
+            let mut hash = lycoris_core::digest::Digest::new();
             hash.update(&source.archive);
             fold_bytes(&hash.finish(), word);
             source.member.fold_digest(word);

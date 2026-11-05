@@ -16,18 +16,13 @@ pub(crate) fn span(
     let identity = work::SourceIdentity {
         version: work::VERSION,
         bytes: 1024,
-        sha256: [0x51; 32],
-        table_hashes: [[0x11; 32], [0x22; 32], [0x33; 32]],
-        profile_hash: [0x44; 32],
         model_offset: 0x20,
         model_bytes: 0x10,
         first_frame: 0x40,
-        frame_count: 1,
         final_sequence: 0,
         final_samples: 1024,
         loop_sequence: u16::MAX,
         loop_samples: 0,
-        loop_cursor: None,
         joint_stereo: false,
     };
     let pcm: Arc<[[i16; 2]]> = (0..frames)
@@ -58,7 +53,6 @@ pub(crate) fn span(
         ring_before,
         ring_after: ((ring_before as usize + frames * 4) % work::RING_BYTES) as u32,
         source_frame_start,
-        sha256: work::pcm_hash(&pcm),
         pcm,
         provenance: vec![work::PcmOrigin {
             origin: Some(work::FrameOrigin {
@@ -279,9 +273,6 @@ pub(crate) fn sound_batch(
     };
     let mut value = batch(attachment, serial, tick, Vec::new());
     value.control.sound = Some(NativeSoundControl::new(NativeSoundProfile {
-        libsd_sha256: [0; 32],
-        driver_sha256: [[0; 32]; 3],
-        room_table_sha256: [0; 32],
         rooms: [RoomParameters {
             mode: 5,
             depth: 0x1fff,
@@ -296,9 +287,7 @@ pub(crate) fn sound_batch(
         ee_tick: tick,
         iop_frame: serial,
         service_serial: serial,
-        sha256: work::pcm_hash(&pcm),
         pcm,
-        alternate_sha256: other.as_ref().map(|pcm| work::pcm_hash(pcm)),
         alternate_pcm: other,
         speech_pcm: None,
         sounding_se: 2,

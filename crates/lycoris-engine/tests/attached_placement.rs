@@ -87,7 +87,6 @@ fn attach(world: &mut World, child: ActorId, parent: ActorId, bone: [u8; 16], ke
                 local,
                 world: local,
                 resolved: false,
-                local_written: false,
                 keep_world,
             },
         });

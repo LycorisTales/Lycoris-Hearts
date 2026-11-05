@@ -423,7 +423,7 @@ fn gap(reason: &str) -> io::Error {
 }
 
 pub(crate) fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
-    let mut hash = lycoris_core::sha256::Sha256::new();
+    let mut hash = lycoris_core::digest::Digest::new();
     hash.update(bytes);
     hash.finish()
 }

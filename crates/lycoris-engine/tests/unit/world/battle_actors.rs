@@ -279,9 +279,9 @@ fn bend_holds_only_frame_one_then_replays_the_full_clip_once() -> io::Result<()>
         (24, 0.0, 1.0, -1, -5.0)
     );
     play_fixture_motion(&mut world, id, request)?;
-    world.battle_process_bend_timer(id, 14.0)?;
+    world.battle_process_bend_timer(&mut NoAssets, id, 14.0, None)?;
     assert_eq!(world.actors.get(id).unwrap().anim.parked(), 0);
-    world.battle_process_bend_timer(id, 1.0)?;
+    world.battle_process_bend_timer(&mut NoAssets, id, 1.0, None)?;
     let replay = world.actors.get(id).unwrap().anim.next_parked().unwrap();
     assert_eq!(
         (
@@ -293,8 +293,53 @@ fn bend_holds_only_frame_one_then_replays_the_full_clip_once() -> io::Result<()>
         ),
         (24, 0.0, 0.0, 0, 0.0)
     );
-    world.battle_process_bend_timer(id, 1.0)?;
+    world.battle_process_bend_timer(&mut NoAssets, id, 1.0, None)?;
     assert_eq!(world.actors.get(id).unwrap().anim.parked(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_refused_bend_replay_stops_the_held_clip_without_failing_the_run() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let id = motion_fixture(&mut world)?;
+    world
+        .battle
+        .plugins
+        .get_mut(&id)
+        .unwrap()
+        .catalog
+        .motions
+        .insert(24);
+    let mut random = EngineRandom::from_seed(9);
+    assert_eq!(
+        world.battle_bend(&mut NoAssets, id, 0, 5.0, 10.0, 15.0, &mut random)?,
+        0
+    );
+    let request = world.actors.get(id).unwrap().anim.next_parked().unwrap();
+    play_fixture_motion(&mut world, id, request)?;
+    // Slot 0's set now holds members 0 and 1 only: IsAnimOn 28D760 refuses
+    // the replay's member 48, so SetMotionDirect2 answers -1 to Process.
+    let mut set = b"Kods".to_vec();
+    set.extend_from_slice(&2u32.to_le_bytes());
+    for offset in [0u32, u32::MAX] {
+        set.extend_from_slice(&offset.to_le_bytes());
+    }
+    world.actors.get_mut(id).unwrap().animation.loaded_sources[0] = Some(set.into());
+    let observed = world.battle.plugins[&id].observed_direct_count;
+    world.battle_process_bend_timer(&mut NoAssets, id, 15.0, None)?;
+    let actor = world.actors.get(id).unwrap();
+    assert!(actor.anim.running().is_none());
+    assert_eq!(actor.anim.parked(), 0);
+    assert_eq!(
+        (
+            actor.animation.direct_motion_count,
+            actor.animation.motion_status
+        ),
+        (0, 0)
+    );
+    assert_eq!(world.battle.plugins[&id].observed_direct_count, observed);
+    world.battle_process_bend_timer(&mut NoAssets, id, 1.0, None)?;
+    assert_eq!(world.actors.get(id).unwrap().anim.parked(), 0);
     Ok(())
 }
 

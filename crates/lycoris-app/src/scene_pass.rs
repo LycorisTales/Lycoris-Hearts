@@ -2553,6 +2553,45 @@ fn multipass_sources(packages: &[ScenePackage<'_>]) -> io::Result<MultipassDisco
     Ok(discovery)
 }
 
+/// One multipass context's target: its image, camera binding and blend
+/// snapshot.
+fn multipass_target(
+    device: &wgpu::Device,
+    camera_layout: &wgpu::BindGroupLayout,
+    feedback_layout: &wgpu::BindGroupLayout,
+    sample_count: u32,
+    source: MultipassSource,
+    image: MultipassImage,
+    camera: GameCamera,
+) -> io::Result<MultipassTarget> {
+    let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("multipass camera"),
+        size: CAMERA_UNIFORM_BYTES,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let camera_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("multipass camera"),
+        layout: camera_layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: camera_buffer.as_entire_binding(),
+        }],
+    });
+    let snapshot =
+        GsBlendSnapshot::new(device, feedback_layout, [source.dimension; 2], sample_count)?;
+    let snapshot_source = snapshot.source_bind(device, &image.colour)?;
+    Ok(MultipassTarget {
+        source,
+        image,
+        camera,
+        camera_buffer,
+        camera_bind,
+        snapshot,
+        snapshot_source,
+    })
+}
+
 fn multipass_images(
     device: &wgpu::Device,
     sources: &[MultipassSource],
@@ -3120,36 +3159,15 @@ impl ScenePass {
             .zip(multipass_images)
             .zip(multipass_cameras)
             .map(|((source, image), camera)| {
-                let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("multipass camera"),
-                    size: CAMERA_UNIFORM_BYTES,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                let camera_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("multipass camera"),
-                    layout: &camera_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: camera_buffer.as_entire_binding(),
-                    }],
-                });
-                let snapshot = GsBlendSnapshot::new(
+                multipass_target(
                     device,
+                    &camera_layout,
                     &feedback_layout,
-                    [source.dimension; 2],
                     sample_count,
-                )?;
-                let snapshot_source = snapshot.source_bind(device, &image.colour)?;
-                Ok(MultipassTarget {
                     source,
                     image,
                     camera,
-                    camera_buffer,
-                    camera_bind,
-                    snapshot,
-                    snapshot_source,
-                })
+                )
             })
             .collect::<io::Result<Vec<_>>>()?;
         let fetch_pipelines =
@@ -3233,14 +3251,6 @@ impl ScenePass {
         Ok(scene)
     }
 
-    /// Whether [`Self::replace_scene_content`] can keep this scene's multipass
-    /// targets. A layout that adds or drops one needs a freshly built scene.
-    pub fn multipass_layout_matches(&self, packages: &[ScenePackage<'_>]) -> io::Result<bool> {
-        let incoming = multipass_sources(packages)?.sources;
-        let retained: Vec<_> = self.multipass.iter().map(|target| target.source).collect();
-        Ok(incoming == retained)
-    }
-
     /// Replace a layout transactionally, retaining compatible GPU resources.
     /// The caller must pin package bytes until replacement succeeds.
     pub fn replace_scene_content(
@@ -3264,13 +3274,39 @@ impl ScenePass {
         let incoming_multipass = discovery.sources;
         let retained_multipass: Vec<_> =
             self.multipass.iter().map(|target| target.source).collect();
-        if incoming_multipass != retained_multipass {
-            return Err(other(
-                "replacement changes the multipass target layout and must rebuild the scene",
-            ));
-        }
         let multipass_cameras =
             multipass_cameras(&incoming_multipass, packages, live, self.options)?;
+        // A layout that adds, drops or changes a multipass context retargets
+        // only those contexts and keeps the rest of the pass: its pipelines,
+        // targets and every decoded image the next layout still draws. A new
+        // context's target is built here and registered only in the staged
+        // library; the retained targets move at commit. Retiring the whole
+        // view instead cost the first battle picture after the `archdemon_orbs`
+        // map 115-127 ms (fix log §138).
+        let mut created_multipass = Vec::new();
+        if incoming_multipass != retained_multipass {
+            let added: Vec<_> = incoming_multipass
+                .iter()
+                .zip(&multipass_cameras)
+                .filter(|(source, _)| !retained_multipass.contains(source))
+                .collect();
+            let sources: Vec<_> = added.iter().map(|(source, _)| **source).collect();
+            let images = multipass_images(device, &sources, self.sample_count)?;
+            created_multipass
+                .try_reserve_exact(added.len())
+                .map_err(other)?;
+            for ((source, camera), image) in added.into_iter().zip(images) {
+                created_multipass.push(multipass_target(
+                    device,
+                    &self.camera_layout,
+                    &self.feedback_layout,
+                    self.sample_count,
+                    *source,
+                    image,
+                    *camera,
+                )?);
+            }
+        }
         // The manager list is an input to every stored colour, so it is part
         // of the content identity (`ContentKey::lights`).
         let light_digest = lights.map_or(0, materials::LightBindings::shading_digest);
@@ -3315,6 +3351,14 @@ impl ScenePass {
         // Only old+new layouts can coexist; removed packages are never cached
         // across later layouts and the pixel budget is refunded on eviction.
         let mut library = self.materials.clone();
+        for source in &retained_multipass {
+            if !incoming_multipass
+                .iter()
+                .any(|incoming| incoming.one_based_index == source.one_based_index)
+            {
+                library.unregister_multipass_target(u32::from(source.one_based_index));
+            }
+        }
         library.retain_packages(&owners.iter().flatten().copied().collect());
         // The particle images the incoming picture still draws, by the source
         // digest that keys them. `retain_packages` keeps every particle bind
@@ -3330,6 +3374,14 @@ impl ScenePass {
                 .chain(tails::material_digests(&prepared.particles.tail_textures))
                 .collect(),
         );
+        // Before any package resolves an `MlPs` reference against them.
+        for target in &created_multipass {
+            library.register_multipass_target(
+                device,
+                u32::from(target.source.one_based_index),
+                &target.image.resolved,
+            )?;
+        }
         let mut builds = Vec::new();
         builds.try_reserve_exact(packages.len()).map_err(other)?;
         for (index, package) in packages.iter().enumerate() {
@@ -3423,8 +3475,25 @@ impl ScenePass {
         self.particle_offset = assembled.particle_offset;
         self.particle_sources = particle_sources;
         self.particle_axes.set(None);
-        for (target, camera) in self.multipass.iter_mut().zip(multipass_cameras) {
-            target.camera = camera;
+        if incoming_multipass == retained_multipass {
+            for (target, camera) in self.multipass.iter_mut().zip(multipass_cameras) {
+                target.camera = camera;
+            }
+        } else {
+            let mut retained = std::mem::take(&mut self.multipass);
+            let mut created = created_multipass.into_iter();
+            for (source, camera) in incoming_multipass.iter().zip(multipass_cameras) {
+                // Sources were matched against the retained list above, and a
+                // target was built for every one it lacks, in this order.
+                let mut target = match retained.iter().position(|target| target.source == *source) {
+                    Some(position) => retained.swap_remove(position),
+                    None => created
+                        .next()
+                        .expect("a target was built for every added multipass context"),
+                };
+                target.camera = camera;
+                self.multipass.push(target);
+            }
         }
         self.receivers = assembled.receivers;
         self.scene_box = assembled.scene_box;
@@ -4811,11 +4880,18 @@ impl ScenePass {
     /// conservative fragment footprints, or an exact common edge separating
     /// their covered samples, may share a destination snapshot. The order of
     /// every pair whose samples may overlap remains unchanged.
+    ///
+    /// Each range is its own backend partition unless `one_partition`: then
+    /// the ranges are slices of one partition (the triangles of a layered
+    /// Alpha run, handed back by the ordered engine one submission slice at
+    /// a time), and Alpha triangles are layered across all of them, as the
+    /// partition itself would have been.
     fn feedback_pass_ranges(
         &self,
         state: &ClipState,
         target: &SceneColourTarget<'_>,
         ranges: Vec<ScenePassRange>,
+        one_partition: bool,
     ) -> io::Result<Vec<Vec<ScenePassRange>>> {
         let draws = &state.draws;
         let needs_feedback = |(item, _, count): (usize, u32, u32)| -> io::Result<bool> {
@@ -4829,6 +4905,7 @@ impl ScenePass {
                 && self.fetch_pipelines.is_none())
         };
         let mut result = Vec::new();
+        let mut feedback = Vec::new();
         for range in ranges {
             let units = if range.indices.is_some() {
                 vec![range]
@@ -4841,7 +4918,6 @@ impl ScenePass {
                     })
                 })?
             };
-            let mut feedback = Vec::new();
             for unit in units {
                 let selected = draws
                     .get(unit.submissions.clone())
@@ -4853,8 +4929,11 @@ impl ScenePass {
                 }
                 feedback.push(unit);
             }
-            self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
+            if !one_partition {
+                self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
+            }
         }
+        self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
         // Even a wholly clipped span can own the target clear and resolve.
         if result.is_empty() {
             result.push(vec![(0..0).into()]);
@@ -5138,6 +5217,7 @@ impl ScenePass {
             camera,
             allow_sub_camera,
             ranges,
+            false,
         )
     }
 
@@ -5152,9 +5232,10 @@ impl ScenePass {
         camera: &wgpu::BindGroup,
         allow_sub_camera: bool,
         ranges: Vec<ScenePassRange>,
+        one_partition: bool,
     ) -> io::Result<()> {
         let draws = &state.draws;
-        let ranges = self.feedback_pass_ranges(state, target, ranges)?;
+        let ranges = self.feedback_pass_ranges(state, target, ranges, one_partition)?;
         // Clear before the first capture, including a span whose first draw
         // is Alpha. Later boundaries preserve both depth and colour samples.
         if target.clear_colour.is_some() || target.clear_depth {
@@ -11080,7 +11161,6 @@ pub fn clip_policy(camera: Option<&GameCamera>) -> ClipPolicy {
         None => ClipPolicy::EngineFrustum {
             near_z: NEAR_Z,
             screen_scales: None,
-            guard: None,
         },
     }
 }

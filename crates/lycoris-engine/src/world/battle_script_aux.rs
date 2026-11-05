@@ -882,7 +882,6 @@ impl World {
                             local: entry.placement,
                             world: entry.placement,
                             resolved: false,
-                            local_written: false,
                             keep_world: false,
                         },
                     }),

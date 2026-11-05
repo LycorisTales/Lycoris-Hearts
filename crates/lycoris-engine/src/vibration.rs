@@ -1,6 +1,6 @@
 //! USA CVibPlayer retained logic; host output is a separate selected-device owner.
 //! Qualified finite f32 inputs, decoded immutable attachments, pad port zero.
-use lycoris_core::sha256::Sha256;
+use lycoris_core::digest::Digest;
 use std::{io, sync::Arc};
 
 const VIB_MAGIC: u32 = 0x0042_4956;
@@ -87,7 +87,7 @@ pub struct VibAttachment {
 
 impl VibAttachment {
     pub fn new(key: VibAssetKey, bytes: Arc<[u8]>, retention: VibRetention) -> Self {
-        let mut hash = Sha256::new();
+        let mut hash = Digest::new();
         hash.update(&bytes);
         Self {
             key,

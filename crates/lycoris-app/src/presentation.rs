@@ -23,7 +23,7 @@
 //! removed materials and caster volumes while keeping the target and pipelines.
 //! A session epoch change frees the native texture and drops [`GeometryView`]
 //! at one named point. Native Reset(1) retires the scene while preserving the
-//! running display-buffer and persistence histories for the title continuation.
+//! running host AA and persistence histories for the title continuation.
 //! `runtime-tests-audit.md` legacy compromise 5 records a
 //! generation that retired only after `gc.collect()`; these are explicit
 //! ownership points, with no per-event GPU asset history.
@@ -37,12 +37,12 @@ use egui_wgpu::{RenderState, wgpu};
 use lycoris_render::view::{DisplayMode, GameCamera};
 use std::time::Instant;
 
-/// Full-resolution progressive AA history, distinct from native S/H media.
+/// Full-resolution progressive AA history.
 /// The cut may occur during a movie, after the last accepted scene picture.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HostAaDrawMediaState {
     pub cut_tick: u64,
-    pub prepared: crate::native_visual::PreparedStamp,
+    pub prepared: crate::picture_media::PreparedStamp,
     pub pixels: crate::host_aa_pass::HostAaMediaState,
 }
 impl HostAaDrawMediaState {
@@ -80,19 +80,9 @@ fn host_aa_plan(
     Ok(plan)
 }
 
-fn picture_target(
-    owner: &lycoris_engine::world::global_visual::GlobalVisualState,
-) -> CaptureTarget {
-    if owner.source_qualified_video() {
-        CaptureTarget::console_draw_target()
-    } else {
-        CaptureTarget::picture()
-    }
-}
-
 fn host_aa_advance(
-    previous: Option<crate::native_visual::PreparedStamp>,
-    picture: crate::native_visual::PreparedStamp,
+    previous: Option<crate::picture_media::PreparedStamp>,
+    picture: crate::picture_media::PreparedStamp,
 ) -> Result<bool, String> {
     if picture.identity == [0; 32] {
         return Err("host AA picture has no prepared identity".into());
@@ -368,30 +358,25 @@ pub struct Presenter {
     dissolve_pass: Option<crate::dissolve_pass::DissolvePass>,
     dissolve_capture_ready: Option<u64>,
 
-    staged_dissolve_media: Option<DissolveMediaState>,
+    /// Shared so a picture rendered ahead can keep the restored image without
+    /// copying it (fix log §139).
+    staged_dissolve_media: Option<std::sync::Arc<DissolveMediaState>>,
     battle_in_pass: Option<crate::battle_in_pass::BattleInPass>,
     battle_capture_ready: Option<u64>,
-    staged_battle_in_media: Option<BattleInMediaState>,
-    staged_native_media: Option<crate::native_visual::NativeMediaState>,
-    staged_persistence_media: Option<crate::native_visual::PersistenceMediaState>,
+    staged_battle_in_media: Option<std::sync::Arc<BattleInMediaState>>,
+    staged_persistence_media: Option<crate::picture_media::PersistenceMediaState>,
     /// A host sampler change rebuilds geometry but preserves native CPP history.
     staged_persistence_pass: Option<crate::persistence_pass::PersistencePass>,
-    persistence_draw: Option<crate::native_visual::PreparedStamp>,
-    staged_persistence_draw: Option<crate::native_visual::PersistenceDrawMediaState>,
+    persistence_draw: Option<crate::picture_media::PreparedStamp>,
+    staged_persistence_draw: Option<crate::picture_media::PersistenceDrawMediaState>,
     /// Host AA advances only at accepted ordinary picture boundaries. A
     /// speculative lookahead submit never changes these retained pixels.
     host_aa: Option<crate::host_aa_pass::HostAaPass>,
-    host_aa_draw: Option<crate::native_visual::PreparedStamp>,
+    host_aa_draw: Option<crate::picture_media::PreparedStamp>,
     staged_host_aa: Option<HostAaDrawMediaState>,
-    native_video: Option<crate::native_visual::NativeVideo>,
-    native_gpu: Option<crate::antialias_pass::AntialiasPass>,
-    native_prepared: Option<crate::playback::RetainedPicture>,
     /// A due predecessor waiting for its asynchronous overlay inputs. Its
     /// original set remains owned here; successors cannot overtake it.
     native_waiting: Option<crate::playback::RetainedPicture>,
-    native_receipt:
-        Option<std::sync::mpsc::Receiver<lycoris_render::antialias_copy::CompletedSource>>,
-    native_pending_copies: Vec<lycoris_engine::world::global_visual::CopyOperation>,
     sampler_reset_pending: bool,
     /// CGame::Reset(1) retires scene/process owners, while CDB and CPP live
     /// across the freshly created title task and its next MainLoop boundary.
@@ -586,6 +571,11 @@ struct DeferredPresentation {
     noted_codes: Vec<String>,
     notes: Vec<String>,
     label: String,
+    /// A dissolve or battle-entry Draw tells the simulation its capture is
+    /// ready; a picture rendered ahead tells it only when shown (fix log
+    /// §139).
+    dissolve_capture_ready: Option<u64>,
+    battle_capture_ready: Option<u64>,
 }
 
 struct StagedPicture {
@@ -594,6 +584,27 @@ struct StagedPicture {
     deferred: DeferredPresentation,
     submission_ms: f64,
     completed_at: Instant,
+    history: StagedHistory,
+}
+
+/// The persistence history, and the dissolve and battle-entry passes, before
+/// a staged picture's Draw advanced them: put back when the picture is
+/// returned instead of promoted, so its ordinary Draw later advances from the
+/// same history. The effect passes are put back for a discarded epoch too
+/// (fix log §139): that Draw never happens without render-ahead.
+struct StagedHistory {
+    draw: Option<crate::picture_media::PreparedStamp>,
+    checkpoint: Option<crate::persistence_pass::PersistenceCheckpoint>,
+    effects: StagedEffects,
+}
+
+struct StagedEffects {
+    /// None when the pass did not exist yet; a pass the Draw created is then
+    /// put back to an empty identity.
+    dissolve: Option<crate::dissolve_pass::DissolveCheckpoint>,
+    dissolve_media: Option<std::sync::Arc<DissolveMediaState>>,
+    battle_in: Option<crate::battle_in_pass::BattleInCheckpoint>,
+    battle_in_media: Option<std::sync::Arc<BattleInMediaState>>,
 }
 
 impl DeferredPresentation {
@@ -624,6 +635,8 @@ impl DeferredPresentation {
             noted_codes: presenter.noted_codes.clone(),
             notes: presenter.notes.clone(),
             label: presenter.label.clone(),
+            dissolve_capture_ready: presenter.dissolve_capture_ready,
+            battle_capture_ready: presenter.battle_capture_ready,
         }
     }
 
@@ -650,6 +663,8 @@ impl DeferredPresentation {
         presenter.noted_codes = self.noted_codes;
         presenter.notes = self.notes;
         presenter.label = self.label;
+        presenter.dissolve_capture_ready = self.dissolve_capture_ready;
+        presenter.battle_capture_ready = self.battle_capture_ready;
     }
 }
 
@@ -709,7 +724,6 @@ impl Default for Presenter {
             battle_in_pass: None,
             battle_capture_ready: None,
             staged_battle_in_media: None,
-            staged_native_media: None,
             staged_persistence_media: None,
             staged_persistence_pass: None,
             persistence_draw: None,
@@ -717,12 +731,7 @@ impl Default for Presenter {
             host_aa: None,
             host_aa_draw: None,
             staged_host_aa: None,
-            native_video: None,
-            native_gpu: None,
-            native_prepared: None,
             native_waiting: None,
-            native_receipt: None,
-            native_pending_copies: Vec::new(),
             sampler_reset_pending: false,
             view: None,
             texture: None,
@@ -799,15 +808,10 @@ impl Presenter {
     pub fn texture(&self) -> Option<egui::TextureId> {
         (!self.runtime_reset_pending && self.uploaded_tick.is_some())
             .then(|| {
-                self.native_gpu
+                self.host_aa
                     .as_ref()
-                    .map(|gpu| gpu.texture_id)
-                    .or_else(|| {
-                        self.host_aa
-                            .as_ref()
-                            .filter(|pass| pass.initialized())
-                            .map(|pass| pass.texture_id)
-                    })
+                    .filter(|pass| pass.initialized())
+                    .map(|pass| pass.texture_id)
                     .or_else(|| {
                         self.snapshots
                             .as_ref()
@@ -837,125 +841,30 @@ impl Presenter {
         self.uploaded_native_camera
     }
 
-    /// Interlaced H contains224 physical rows displayed over448 scan lines.
+    /// The displayed picture's dimensions in target pixels.
     pub(crate) fn display_dimensions(&self) -> [u32; 2] {
-        if self.native_video.is_some() {
-            [640, 448]
-        } else {
-            self.host_aa
-                .as_ref()
-                .map(crate::host_aa_pass::HostAaPass::dimensions)
-                .or_else(|| {
-                    self.view
-                        .as_ref()
-                        .map(|view| [view.target.width, view.target.height])
-                })
-                .unwrap_or([1280, 720])
-        }
+        self.host_aa
+            .as_ref()
+            .map(crate::host_aa_pass::HostAaPass::dimensions)
+            .or_else(|| {
+                self.view
+                    .as_ref()
+                    .map(|view| [view.target.width, view.target.height])
+            })
+            .unwrap_or([1280, 720])
     }
     pub(crate) fn display_content_rect(&self, aspect: f32) -> Option<[u32; 4]> {
-        if self.native_video.is_some() {
-            None
-        } else {
-            let target = self.display_dimensions();
-            crate::picture_placement::content_rect(target[0], target[1], aspect).ok()
-        }
-    }
-
-    pub(crate) fn native_video_active(&self) -> bool {
-        self.native_video.is_some()
-    }
-    pub(crate) fn hide_native_picture(&mut self) {
-        // A movie owns the surface, so this prepared transition cannot be
-        // counted as a window swap. Its S/H work and FIFO ownership remain.
-        if self.native_video.is_some() {
-            self.pending_picture = None;
-        }
-    }
-
-    fn native_video_mut(&mut self) -> Result<&mut crate::native_visual::NativeVideo, String> {
-        self.native_video
-            .as_mut()
-            .ok_or_else(|| "native video owner is unavailable".to_owned())
-    }
-    fn native_gpu_mut(&mut self) -> Result<&mut crate::antialias_pass::AntialiasPass, String> {
-        self.native_gpu
-            .as_mut()
-            .ok_or_else(|| "native S/H executor is unavailable".to_owned())
-    }
-
-    pub(crate) fn stage_native_media(
-        &mut self,
-        media: Option<crate::native_visual::NativeMediaState>,
-        target: u64,
-    ) -> Result<(), String> {
-        if let Some(media) = &media {
-            media.validate()?;
-            if self.staged_host_aa.is_some() {
-                return Err("saved picture has both host AA and native S/H media".into());
-            }
-            if media.target_tick() != target {
-                return Err("native media cut does not name the saved prepared tick".into());
-            }
-        }
-        self.staged_persistence_media = None;
-        self.staged_persistence_pass = None;
-        self.staged_native_media = media;
-        Ok(())
-    }
-
-    pub(crate) fn export_native_media(
-        &mut self,
-        render: &RenderState,
-        target: u64,
-    ) -> Result<Option<crate::native_visual::NativeMediaState>, String> {
-        if self.native_video.is_none() {
-            return Ok(None);
-        }
-        if let Some((_, message)) = &self.failed_picture {
-            return Err(format!(
-                "native media owner is terminal after presentation refusal: {message}"
-            ));
-        }
-        self.drain_native(render)?;
-        let video = self
-            .native_video
-            .as_ref()
-            .ok_or("native export has no video owner")?;
-        if video.prepared.tick != target {
-            return Err("native export has not drained through the saved prepared boundary".into());
-        }
-        let (source, history) = self
-            .native_gpu
-            .as_ref()
-            .ok_or("native export has no S/H executor")?
-            .read_images(render)?;
-        let persistence = if let Some(staged) = &self.staged_persistence_media {
-            staged.clone()
-        } else if let Some(pass) = &self.staged_persistence_pass {
-            crate::native_visual::PersistenceMediaState::from_pass(
-                pass,
-                pass.read_history(&render.device, &render.queue)?,
-            )?
-        } else {
-            self.view
-                .as_ref()
-                .ok_or("native export has no scene history owner")?
-                .export_persistence_media(&render.device, &render.queue)?
-        };
-        video.export(source, history, persistence).map(Some)
+        let target = self.display_dimensions();
+        crate::picture_placement::content_rect(target[0], target[1], aspect).ok()
     }
 
     pub(crate) fn stage_persistence_media(
         &mut self,
-        media: Option<crate::native_visual::PersistenceDrawMediaState>,
+        media: Option<crate::picture_media::PersistenceDrawMediaState>,
         target: u64,
     ) -> Result<(), String> {
         if let Some(media) = &media {
             media.validate(target)?;
-            if self.staged_native_media.is_some() {
-                return Err("saved picture has two persistence media owners".into());
-            }
         }
         self.staged_persistence_draw = media;
         Ok(())
@@ -965,10 +874,7 @@ impl Presenter {
         &self,
         render: &RenderState,
         target: u64,
-    ) -> Result<Option<crate::native_visual::PersistenceDrawMediaState>, String> {
-        if self.native_video.is_some() {
-            return Ok(None);
-        }
+    ) -> Result<Option<crate::picture_media::PersistenceDrawMediaState>, String> {
         let Some(prepared) = self.persistence_draw else {
             return Ok(None);
         };
@@ -980,7 +886,7 @@ impl Presenter {
         let pixels = if let Some(media) = &self.staged_persistence_media {
             media.clone()
         } else if let Some(pass) = &self.staged_persistence_pass {
-            crate::native_visual::PersistenceMediaState::from_pass(
+            crate::picture_media::PersistenceMediaState::from_pass(
                 pass,
                 pass.read_history(&render.device, &render.queue)?,
             )?
@@ -990,7 +896,7 @@ impl Presenter {
                 .ok_or("persistence export has no retained scene owner")?
                 .export_persistence_media(&render.device, &render.queue)?
         };
-        let media = crate::native_visual::PersistenceDrawMediaState {
+        let media = crate::picture_media::PersistenceDrawMediaState {
             cut_tick: target,
             prepared,
             pixels,
@@ -1006,9 +912,6 @@ impl Presenter {
     ) -> Result<(), String> {
         if let Some(media) = &media {
             media.validate(target)?;
-            if self.staged_native_media.is_some() {
-                return Err("saved picture has both host AA and native S/H media".into());
-            }
             // Before the first picture the selected Resolution is the target.
             let target = self
                 .view
@@ -1038,9 +941,6 @@ impl Presenter {
         render: &RenderState,
         target: u64,
     ) -> Result<Option<HostAaDrawMediaState>, String> {
-        if self.native_video.is_some() {
-            return Ok(None);
-        }
         if let Some(staged) = &self.staged_host_aa {
             staged.validate(target)?;
             return Ok(Some(staged.clone()));
@@ -1086,7 +986,7 @@ impl Presenter {
             return Ok(());
         }
         let plan = host_aa_plan(packet)?;
-        let picture = crate::native_visual::PreparedStamp {
+        let picture = crate::picture_media::PreparedStamp {
             tick: packet.tick.0,
             identity: packet.prepared_identity,
         };
@@ -1155,245 +1055,6 @@ impl Presenter {
         Ok(())
     }
 
-    fn poll_native_receipt(&mut self) -> Result<(), String> {
-        let Some(receiver) = &self.native_receipt else {
-            return Ok(());
-        };
-        match receiver.try_recv() {
-            Ok(receipt) => {
-                self.native_video
-                    .as_mut()
-                    .ok_or("native GPU receipt outlived its owner")?
-                    .finish(receipt)?;
-                self.native_receipt = None;
-                Ok(())
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => Ok(()),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Err("native Draw receipt disconnected before FinishPainting".into())
-            }
-        }
-    }
-
-    fn drain_native(&mut self, render: &RenderState) -> Result<(), String> {
-        // USA Swap's WaitDrawingSync names the previous completed Draw. Its
-        // port counterpart waits for that actual queue receipt, never a tick.
-        crate::antialias_pass::drain(render)?;
-        self.poll_native_receipt()?;
-        if self.native_receipt.is_some() {
-            return Err("native Draw fence completed without its named receipt".into());
-        }
-        if !self.native_pending_copies.is_empty() {
-            let gpu = self
-                .native_gpu
-                .as_mut()
-                .ok_or("native admitted Auto Copy has no executor")?;
-            for operation in self.native_pending_copies.drain(..) {
-                gpu.copy(render, operation)?;
-            }
-            crate::antialias_pass::drain(render)?;
-        }
-        Ok(())
-    }
-
-    fn submit_native_draw(
-        &mut self,
-        render: &RenderState,
-        packet: &FramePacket,
-    ) -> Result<(), String> {
-        if packet.buffering != 0 {
-            return Err("native prepared Draw still has unread scene dependencies".into());
-        }
-        match self.submit(render, packet)? {
-            Submission::Drawn => {}
-            Submission::Buffering => {
-                return Err("native prepared Draw has unresolved scene inputs".into());
-            }
-            Submission::Refused => {
-                return Err("native prepared Draw was refused before submission".into());
-            }
-        }
-        let source = self
-            .view
-            .as_ref()
-            .ok_or("native Draw has no source target")?;
-        self.native_gpu
-            .as_ref()
-            .ok_or("native Draw has no S owner")?
-            .capture_source(render, &source.texture)?;
-        let picture = crate::native_visual::PreparedStamp {
-            tick: packet.tick.0,
-            identity: packet.prepared_identity,
-        };
-        let receipt = self
-            .native_video
-            .as_mut()
-            .ok_or("native Draw has no video owner")?
-            .draw_submitted(picture)?;
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        render.queue.on_submitted_work_done(move || {
-            let _ = sender.try_send(receipt);
-        });
-        self.native_receipt = Some(receiver);
-        Ok(())
-    }
-
-    fn present_native(
-        &mut self,
-        render: &RenderState,
-        slot: &PacketSlot,
-        packet: FramePacket,
-    ) -> Result<(), String> {
-        let tick = packet.tick.0;
-        let picture = crate::native_visual::PreparedStamp {
-            tick,
-            identity: packet.prepared_identity,
-        };
-        // This recycling guard also covers every validation/refusal branch.
-        let incoming =
-            crate::playback::RetainedPicture::new(packet, std::sync::Arc::clone(slot.sets()));
-        let packet = incoming
-            .packet
-            .as_ref()
-            .ok_or("native incoming recycling guard has no packet")?;
-        let started = Instant::now();
-        // SystemParaCode_001 276D20: SetProgressiveMode's sceGsResetGraph
-        // (124174/124194), then InitializeDB(true) deletes the CDB whose S/H
-        // this owner holds (2B5B30) and builds a new one in the stored mode.
-        let changed = self
-            .native_video
-            .as_ref()
-            .is_some_and(|video| packet.global_visual.reset_graph != video.cpu.reset_graph);
-        if changed {
-            self.drain_native(render)?;
-            if let Some(gpu) = self.native_gpu.take() {
-                gpu.retire(render);
-            }
-            self.native_video = None;
-            self.native_prepared = None;
-        }
-        // A reset in this boundary's own Run also outdates a first
-        // attachment's Swap plan, which belonged to the deleted CDB.
-        let reset = changed
-            || packet.global_visual.reset_graph == Some(packet.global_visual.main_loop_serial);
-        if self.native_video.is_none() {
-            // A history saved by another build, or one whose replay reached a
-            // different picture, starts S/H fresh instead of refusing the load.
-            let mut fresh_restore = false;
-            let restored = match self.staged_native_media.take() {
-                Some(media) => match media.restore(&packet.global_visual, picture) {
-                    Ok(video) => Some((media, video)),
-                    Err(error) => {
-                        eprintln!("load state: {error}; starting the native S/H history fresh");
-                        fresh_restore = true;
-                        None
-                    }
-                },
-                None => None,
-            };
-            if let Some((media, video)) = restored {
-                let mut gpu = crate::antialias_pass::AntialiasPass::new(render, video.config())?;
-                gpu.import(render, &media.source, &media.history)?;
-                self.staged_persistence_media = Some(media.persistence.clone());
-                crate::antialias_pass::drain(render)?;
-                self.native_video = Some(video);
-                self.native_gpu = Some(gpu);
-            } else {
-                if !fresh_restore && !reset && packet.global_visual.main_loop_serial > 1 {
-                    return Err("native resumed boundary lacks its retained S/H media; no history was reconstructed from the final picture".into());
-                }
-                let video = crate::native_visual::NativeVideo::new(&packet.global_visual, picture)?;
-                self.native_gpu = Some(crate::antialias_pass::AntialiasPass::new(
-                    render,
-                    video.config(),
-                )?);
-                self.native_video = Some(video);
-                // A fresh port attachment has no historical console image.
-                // Its first actually prepared Draw and disabled-ABE/full Copy
-                // establish an explicit overwrite anchor for future history.
-                // After a reset the new CDB's bank 0 is that Copy: no H
-                // crosses sceGsResetGraph.
-                self.submit_native_draw(render, packet)?;
-                self.drain_native(render)?;
-                let operation = if reset {
-                    self.native_video_mut()?.reset_copy()?
-                } else {
-                    self.native_video_mut()?.startup_copy()?
-                };
-                self.native_gpu_mut()?.copy(render, operation)?;
-                self.native_video_mut()?.prepared_and_half(picture)?;
-            }
-        } else if self.native_video.as_ref().is_some_and(|video| {
-            packet.global_visual.main_loop_serial == video.cpu.main_loop_serial
-        }) {
-            // Exact capture and preference refresh can republish one boundary.
-            // They acknowledge its existing image without another Draw/Copy.
-            let video = self
-                .native_video
-                .as_ref()
-                .ok_or("native duplicate has no video owner")?;
-            if video.prepared != picture || video.cpu != packet.global_visual {
-                return Err("native duplicate prepared boundary has changed content".into());
-            }
-            self.drain_native(render)?;
-            self.pending_picture = Some(PendingPicture {
-                tick,
-                preparation_ms: packet.preparation_ms,
-                submission_ms: None,
-            });
-            self.uploaded_tick = Some(tick);
-            self.uploaded_native_camera = published_game_camera(packet).is_some();
-            self.failed_picture = None;
-            self.state = PresentationState::Presenting {
-                tick,
-                placements: packet.placements.len(),
-            };
-            self.capture_tick(render, packet.epoch, tick);
-            return Ok(());
-        } else {
-            self.drain_native(render)?;
-            if let Some(operation) = self.native_video_mut()?.main_loop(&packet.global_visual)? {
-                self.native_gpu_mut()?.copy(render, operation)?;
-            }
-            let previous = self
-                .native_prepared
-                .take()
-                .ok_or("native OnPaint has no previously prepared list")?;
-            let outcome = previous
-                .packet
-                .as_ref()
-                .ok_or_else(|| "native prior prepared recycling guard has no packet".to_owned())
-                .and_then(|packet| self.submit_native_draw(render, packet));
-            if let Err(message) = outcome {
-                // The old-S Swap is already a valid admitted display. Keep
-                // the actual prior prepared owner as well; a failed Draw is
-                // terminal and cannot be replaced by a later prepared list.
-                self.native_prepared = Some(previous);
-                return Err(message);
-            }
-            drop(previous);
-            self.native_video_mut()?.prepared_and_half(picture)?;
-        }
-        self.observe(packet);
-        self.uploaded_tick = Some(tick);
-        self.uploaded_native_camera = published_game_camera(packet).is_some();
-        self.failed_picture = None;
-        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-        self.pending_picture = Some(PendingPicture {
-            tick,
-            preparation_ms: packet.preparation_ms,
-            submission_ms: Some(elapsed),
-        });
-        self.state = PresentationState::Presenting {
-            tick,
-            placements: packet.placements.len(),
-        };
-        self.timings.record(Stage::UploadSubmit, elapsed);
-        self.capture_tick(render, packet.epoch, tick);
-        self.native_prepared = Some(incoming);
-        Ok(())
-    }
-
     /// State capture must not wait forever after its exact picture was refused.
     /// A failure on an older tick says nothing about the requested target.
     pub(crate) fn picture_failure(&self, tick: u64) -> Option<&str> {
@@ -1401,12 +1062,6 @@ impl Presenter {
             .as_ref()
             .filter(|(failed_tick, _)| *failed_tick == tick)
             .map(|(_, message)| message.as_str())
-    }
-
-    pub(crate) fn native_picture_failure(&self) -> Option<(u64, &str)> {
-        self.failed_picture
-            .as_ref()
-            .map(|(tick, message)| (*tick, message.as_str()))
     }
 
     /// A newly uploaded picture that still needs an actual window paint.
@@ -1497,16 +1152,10 @@ impl Presenter {
             let native_reset = self.native_reset_pending;
             let preserve_media =
                 native_reset || (self.sampler_reset_pending && epoch == self.epoch);
-            let preserve_native =
-                preserve_media && (self.native_video.is_some() || self.native_waiting.is_some());
-            let native = preserve_native.then(|| {
+            let preserve_waiting = preserve_media && self.native_waiting.is_some();
+            let waiting = preserve_waiting.then(|| {
                 (
-                    self.native_video.take(),
-                    self.native_gpu.take(),
-                    self.native_prepared.take(),
                     self.native_waiting.take(),
-                    self.native_receipt.take(),
-                    std::mem::take(&mut self.native_pending_copies),
                     self.failed_picture.take(),
                     self.uploaded_tick,
                     self.uploaded_native_camera,
@@ -1520,7 +1169,7 @@ impl Presenter {
                 )
             });
             let new_runtime = self.runtime_reset_pending;
-            let persistence = (preserve_media && !preserve_native).then(|| {
+            let persistence = (preserve_media && !preserve_waiting).then(|| {
                 (
                     self.persistence_draw.take().filter(|_| !native_reset),
                     self.staged_persistence_media.take(),
@@ -1548,26 +1197,16 @@ impl Presenter {
                 self.staged_persistence_pass = pass;
             }
             if let Some((
-                video,
-                gpu,
-                prepared,
                 waiting,
-                receipt,
-                pending,
                 failed,
                 tick,
                 camera,
                 picture,
                 persistence_media,
                 persistence_pass,
-            )) = native
+            )) = waiting
             {
-                self.native_video = video;
-                self.native_gpu = gpu;
-                self.native_prepared = prepared;
                 self.native_waiting = waiting;
-                self.native_receipt = receipt;
-                self.native_pending_copies = pending;
                 self.failed_picture = failed;
                 self.uploaded_tick = tick;
                 self.uploaded_native_camera = camera;
@@ -1891,22 +1530,6 @@ impl Presenter {
     /// its painted mesh includes this texture with a nonempty physical scissor.
     /// Held-picture redraws return their real tick without adding another swap.
     pub fn mark_painted(&mut self, picture_in_mesh: bool) -> Option<u64> {
-        if self.native_video.is_some() && self.failed_picture.is_none() {
-            let manager_present = self.native_gpu.is_some();
-            let busy = !self.native_pending_copies.is_empty();
-            let result = self.poll_native_receipt().and_then(|_| {
-                self.native_video_mut()?
-                    .vsync(manager_present, true, false, busy)
-            });
-            match result {
-                Ok(Some(operation)) => self.native_pending_copies.push(operation),
-                Ok(None) => {}
-                Err(message) => {
-                    self.failed_picture = self.uploaded_tick.map(|tick| (tick, message.clone()));
-                    self.state = PresentationState::Failed { message };
-                }
-            }
-        }
         if !picture_in_mesh || self.texture().is_none() {
             self.redraw();
             return None;
@@ -1962,7 +1585,39 @@ impl Presenter {
                 ),
             );
         }
+        self.prewarm_battle_in(render);
         Ok(())
+    }
+    /// Build the battle-entry pass (one WGSL module, seven pipelines and the
+    /// mask upload) before a battle needs it. Built on the first battle-entry
+    /// frame, it held the first battle start for about a second on an M1,
+    /// where pipeline creation compiles synchronously. A new pass stays idle
+    /// until a battle-entry frame, so no picture changes.
+    fn prewarm_battle_in(&mut self, render: &RenderState) {
+        if self.battle_in_pass.is_some() {
+            return;
+        }
+        let Some(artwork) = self
+            .overlay_assets
+            .as_ref()
+            .and_then(|assets| assets.battle_in.as_ref())
+        else {
+            return;
+        };
+        let started = Instant::now();
+        self.battle_in_pass = Some(crate::battle_in_pass::BattleInPass::new(
+            &render.device,
+            &render.queue,
+            artwork,
+        ));
+        crate::metrics::cadence_probe::record(
+            "battle_in_prepare",
+            &format!(
+                "{},startup,{:.3}",
+                self.epoch,
+                started.elapsed().as_secs_f64() * 1000.0
+            ),
+        );
     }
     pub fn take_dissolve_capture_ready(&mut self) -> Option<u64> {
         self.dissolve_capture_ready.take()
@@ -1999,10 +1654,11 @@ impl Presenter {
         if let Some(state) = state {
             state.validate()?;
         }
-        self.staged_battle_in_media = state.cloned();
+        self.staged_battle_in_media = state.cloned().map(std::sync::Arc::new);
         self.battle_in_pass = None;
         self.battle_capture_ready = None;
-        let _ = render;
+        // A fresh pass; the staged media is imported into it on its frame.
+        self.prewarm_battle_in(render);
         Ok(())
     }
     fn prepare_battle_in(
@@ -2119,7 +1775,7 @@ impl Presenter {
         };
         state.validate()?;
 
-        self.staged_dissolve_media = Some(state.clone());
+        self.staged_dissolve_media = Some(std::sync::Arc::new(state.clone()));
         self.dissolve_pass = None;
         self.dissolve_capture_ready = None;
         let _ = render;
@@ -2127,16 +1783,13 @@ impl Presenter {
     }
 
     /// Native fatal-battle Reset(1), not a new source or a user restart. The
-    /// next title Run retains the actual previous Draw/Copy/CPP owners. Its
+    /// next title Run retains the actual previous host AA and CPP owners. Its
     /// launch must carry the next CPU MainLoop serial, and must not publish a
     /// second tick-zero picture for the already consumed reset boundary.
     pub(crate) fn retire_for_native_reset(
         &mut self,
-        render: Option<&RenderState>,
+        _render: Option<&RenderState>,
     ) -> Result<(), String> {
-        if self.native_video.is_some() {
-            self.drain_native(render.ok_or("native reset requires its active GPU executor")?)?;
-        }
         self.reset_measurements();
         self.native_reset_pending = true;
         Ok(())
@@ -2144,22 +1797,13 @@ impl Presenter {
 
     pub fn retire(&mut self, render: Option<&RenderState>) {
         self.native_reset_pending = false;
-        if let Some(gpu) = self.native_gpu.take()
-            && let Some(render) = render
-        {
-            gpu.retire(render);
-        }
         if let Some(pass) = self.host_aa.take()
             && let Some(render) = render
         {
             pass.retire(render);
         }
         self.host_aa_draw = None;
-        self.native_video = None;
-        self.native_prepared = None;
         self.native_waiting = None;
-        self.native_receipt = None;
-        self.native_pending_copies.clear();
         self.staged_persistence_media = None;
         self.staged_persistence_pass = None;
         self.persistence_draw = None;
@@ -2269,9 +1913,16 @@ impl Presenter {
         })
     }
 
+    /// Render-ahead's stage/promote/restore trace, with
+    /// `LYCORIS_GPU_AHEAD_TRACE=1`. Render-ahead is on by default (fix log
+    /// §135), so an unconditional trace would print at every launch.
     fn trace_ahead(&mut self, action: &str, tick: u64, detail: &str) {
         const MAX_AHEAD_TRACE_ROWS: u64 = 2_048;
-        if self.ahead_trace_rows < MAX_AHEAD_TRACE_ROWS {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let enabled = *ENABLED.get_or_init(|| {
+            std::env::var_os("LYCORIS_GPU_AHEAD_TRACE").is_some_and(|value| value == "1")
+        });
+        if enabled && self.ahead_trace_rows < MAX_AHEAD_TRACE_ROWS {
             eprintln!("GPUAHEAD {action} tick={tick} {detail}");
             self.ahead_trace_rows = self.ahead_trace_rows.saturating_add(1);
         }
@@ -2282,14 +1933,11 @@ impl Presenter {
     /// presentation counter advances until [`Self::promote_ahead`] rechecks
     /// the canonical audio gate.
     pub fn stage_ahead(&mut self, render: &RenderState, slot: &PacketSlot) -> bool {
-        if self.native_video.is_some() || slot.native_fifo() {
-            return false;
-        }
         if self.staged.is_some() {
             if self.staged_readiness(slot).is_some_and(|readiness| {
                 matches!(readiness, AheadReadiness::Restore | AheadReadiness::Discard)
             }) {
-                self.cancel_ahead(slot);
+                self.cancel_ahead(render, slot);
             } else {
                 return false;
             }
@@ -2317,7 +1965,14 @@ impl Presenter {
             return false;
         }
 
-        if packet.dissolve.is_some() || packet.global_visual.source_qualified_persistence() {
+        // Restored persistence media is consumed by the first ordinary Draw.
+        // A dissolve or battle-entry Draw stages like any other (fix log
+        // §139): its capture-ready reply waits in `DeferredPresentation`, and
+        // its pass is checkpointed below.
+        if self.staged_persistence_draw.is_some()
+            || self.staged_persistence_media.is_some()
+            || self.staged_persistence_pass.is_some()
+        {
             slot.restore_ahead(ahead);
             return false;
         }
@@ -2328,6 +1983,14 @@ impl Presenter {
         }
         let started = Instant::now();
         let before = DeferredPresentation::capture(self);
+        let history = StagedHistory {
+            draw: self.persistence_draw,
+            checkpoint: self
+                .view
+                .as_ref()
+                .and_then(GeometryView::persistence_checkpoint),
+            effects: self.checkpoint_effects(render, packet),
+        };
         // Presenter captures read the mutable work target. Lookahead must not
         // consume or write one before this packet is canonically promoted.
         let capture = self.capture.take();
@@ -2344,6 +2007,7 @@ impl Presenter {
         };
         if !drawn || copy_error.is_some() {
             before.apply(self);
+            self.unstage_history(render, history);
             let detail = match (outcome, copy_error) {
                 (_, Some(message)) => format!("copy_error={message:?}"),
                 (Ok(value), None) => format!("outcome={value:?}"),
@@ -2362,6 +2026,7 @@ impl Presenter {
             deferred,
             submission_ms: elapsed,
             completed_at: Instant::now(),
+            history,
         });
         self.trace_ahead("stage-submit", tick, &format!("submit_ms={elapsed:.3}"));
         true
@@ -2380,6 +2045,7 @@ impl Presenter {
                     if let Some(tick) = staged.ahead.packet().map(|packet| packet.tick.0) {
                         self.trace_ahead("restore", tick, "reason=transport");
                     }
+                    self.unstage_history(render, staged.history);
                     slot.restore_ahead(staged.ahead);
                 }
                 return false;
@@ -2389,9 +2055,11 @@ impl Presenter {
                     if let Some(tick) = staged.ahead.packet().map(|packet| packet.tick.0) {
                         self.trace_ahead("discard", tick, "reason=epoch");
                     }
+                    let StagedPicture { ahead, history, .. } = staged;
+                    self.rewind_effects(render, history.effects);
                     // AheadPacket's guard returns the lease to its originating
                     // runtime, which may differ from this current slot.
-                    drop(staged);
+                    drop(ahead);
                 }
                 return false;
             }
@@ -2406,6 +2074,7 @@ impl Presenter {
             deferred,
             submission_ms,
             completed_at,
+            history: _,
         } = staged;
         let Some(packet) = ahead.packet() else {
             return false;
@@ -2468,7 +2137,7 @@ impl Presenter {
 
     /// Return a still-current staged packet to ordinary collection. A stale
     /// epoch is discarded; dropping the guard remains an exact recycle fallback.
-    pub fn cancel_ahead(&mut self, slot: &PacketSlot) {
+    pub fn cancel_ahead(&mut self, render: &RenderState, slot: &PacketSlot) {
         let Some(staged) = self.staged.take() else {
             return;
         };
@@ -2477,13 +2146,69 @@ impl Presenter {
             if let Some(tick) = tick {
                 self.trace_ahead("discard", tick, "reason=cancelled-epoch");
             }
-            drop(staged);
+            let StagedPicture { ahead, history, .. } = staged;
+            self.rewind_effects(render, history.effects);
+            drop(ahead);
         } else {
             if let Some(tick) = tick {
                 self.trace_ahead("restore", tick, "reason=cancelled");
             }
+            self.unstage_history(render, staged.history);
             slot.restore_ahead(staged.ahead);
         }
+    }
+
+    /// Put the persistence history back where it stood before a staged
+    /// picture's Draw. A discarded epoch starts its own history instead.
+    fn unstage_history(&mut self, render: &RenderState, history: StagedHistory) {
+        if let (Some(checkpoint), Some(view)) = (history.checkpoint, self.view.as_ref()) {
+            view.rewind_persistence(checkpoint);
+        }
+        self.persistence_draw = history.draw;
+        self.rewind_effects(render, history.effects);
+    }
+
+    /// Checkpoint the dissolve and battle-entry passes before `packet` is
+    /// drawn ahead. An image is copied only when that Draw would capture or
+    /// import one into the pass.
+    fn checkpoint_effects(&mut self, render: &RenderState, packet: &FramePacket) -> StagedEffects {
+        let dissolve_media = self.staged_dissolve_media.clone();
+        let dissolve = self.dissolve_pass.as_mut().map(|pass| {
+            let image = packet.dissolve.is_some_and(|frame| {
+                pass.frozen != Some(frame.id)
+                    || dissolve_media
+                        .as_ref()
+                        .is_some_and(|media| media.frozen_frame == frame.id)
+            });
+            pass.checkpoint(&render.device, &render.queue, image)
+        });
+        let battle_in = self
+            .battle_in_pass
+            .as_mut()
+            .map(|pass| pass.checkpoint(&render.device, &render.queue, packet.battle_in.is_some()));
+        StagedEffects {
+            dissolve,
+            dissolve_media,
+            battle_in,
+            battle_in_media: self.staged_battle_in_media.clone(),
+        }
+    }
+
+    fn rewind_effects(&mut self, render: &RenderState, effects: StagedEffects) {
+        if let Some(pass) = self.dissolve_pass.as_mut() {
+            match effects.dissolve {
+                Some(checkpoint) => pass.rewind(&render.device, &render.queue, checkpoint),
+                None => pass.frozen = None,
+            }
+        }
+        if let Some(pass) = self.battle_in_pass.as_mut() {
+            match effects.battle_in {
+                Some(checkpoint) => pass.rewind(&render.device, &render.queue, checkpoint),
+                None => pass.clear(),
+            }
+        }
+        self.staged_dissolve_media = effects.dissolve_media;
+        self.staged_battle_in_media = effects.battle_in_media;
     }
 
     fn take_for_presentation(&mut self, slot: &PacketSlot) -> Option<FramePacket> {
@@ -2497,7 +2222,7 @@ impl Presenter {
         self.state = PresentationState::Buffering {
             reason: "Preparing map-name text for the exact picture".to_owned(),
         };
-        if packet.ordered_presentation || packet.global_visual.source_qualified_video() {
+        if packet.ordered_presentation {
             // Re-publishing appends behind an already queued successor. Keep
             // the selected predecessor and its original recycling guard until
             // its inputs arrive, without adding a queue position or frame set.
@@ -2516,7 +2241,7 @@ impl Presenter {
     /// accounted separately by `mark_painted` after the actual frame is painted.
     pub fn present(&mut self, render: &RenderState, slot: &PacketSlot, epoch: u64) -> bool {
         self.enter_epoch(epoch, Some(render));
-        if (self.native_waiting.is_some() || slot.native_fifo())
+        if self.native_waiting.is_some()
             && let Some((_, message)) = &self.failed_picture
         {
             self.state = PresentationState::Failed {
@@ -2538,20 +2263,6 @@ impl Presenter {
         if !self.overlay_dependencies_ready(&packet) {
             self.wait_for_overlay(slot, packet);
             return false;
-        }
-        if packet.global_visual.source_qualified_video() {
-            let tick = packet.tick.0;
-            match self.present_native(render, slot, packet) {
-                Ok(()) => return true,
-                Err(message) => {
-                    self.note(format!(
-                        "native AA presentation failed at tick {tick}: {message}"
-                    ));
-                    self.failed_picture = Some((tick, message.clone()));
-                    self.state = PresentationState::Failed { message };
-                    return false;
-                }
-            }
         }
         self.observe(&packet);
         let started = Instant::now();
@@ -2846,7 +2557,7 @@ impl Presenter {
         let target_changed = self
             .view
             .as_ref()
-            .is_some_and(|view| view.target != picture_target(&packet.global_visual));
+            .is_some_and(|view| view.target != CaptureTarget::picture());
         let layout_changed = self.view.is_none()
             || (!clear_only
                 && (self.layout != Some(packet.layout)
@@ -3064,12 +2775,8 @@ impl Presenter {
         // picture widgets read their source rectangle from
         // (`crate::picture_placement`): 3-D, movie and capture cannot drift
         // apart because there is one rule and one call.
-        let viewport = if packet.global_visual.source_qualified_video() {
-            [0, 0, target.width, target.height]
-        } else {
-            crate::picture_placement::content_rect(target.width, target.height, aspect)
-                .map_err(|error| error.to_string())?
-        };
+        let viewport = crate::picture_placement::content_rect(target.width, target.height, aspect)
+            .map_err(|error| error.to_string())?;
 
         let (clip, view_rows) = match &game_camera {
             Some(camera) => (
@@ -3136,8 +2843,17 @@ impl Presenter {
         view.set_mosaics(&packet.mosaics);
         view.set_light_filters(packet.light_filters);
         view.set_lens_flare_axis(packet.camera.focus.focus_distance);
+        // The overlay draws the bars over the filtered picture; what they
+        // cover is not spread into it.
+        view.set_black_bar_rows(if self.black_bars {
+            packet.overlay.message.as_ref().map_or(0.0, |message| {
+                lycoris_render::overlay::obi_band_rows(message.obi.ramp) as f32
+            })
+        } else {
+            0.0
+        });
         view.set_persistence(packet.global_visual.persistence);
-        let persistence_stamp = crate::native_visual::PreparedStamp {
+        let persistence_stamp = crate::picture_media::PreparedStamp {
             tick: packet.tick.0,
             identity: packet.prepared_identity,
         };
@@ -3168,13 +2884,8 @@ impl Presenter {
         {
             return Err("duplicate persistence Draw changed its prepared identity".into());
         }
-        // The full GS scheduler can accept several Draws of one prepared
-        // list. Its admission owns advancement; ordinary duplicate refreshes
-        // only redraw the already accepted picture.
-        view.set_persistence_advance(
-            packet.global_visual.source_qualified_video()
-                || self.persistence_draw != Some(persistence_stamp),
-        );
+        // Duplicate refreshes only redraw the already accepted picture.
+        view.set_persistence_advance(self.persistence_draw != Some(persistence_stamp));
         if let Some(pass) = self.staged_persistence_pass.take() {
             view.restore_persistence_pass(pass);
         }
@@ -3309,13 +3020,13 @@ impl Presenter {
             self.composite_overlay(render, packet, viewport)?;
         }
         let overlay_done = probe.map(|_| Instant::now());
-        if !packet.global_visual.source_qualified_aa()
+        if !packet.global_visual.source_qualified_host_aa()
             && let Some(view) = self.view.as_ref()
         {
             view.seal_display_alpha(&render.device, &render.queue);
         }
         let seal_done = probe.map(|_| Instant::now());
-        if !packet.global_visual.source_qualified_aa() {
+        if !packet.global_visual.source_qualified_host_aa() {
             self.capture_tick(render, packet.epoch, packet.tick.0);
         }
         let capture_done = probe.map(|_| Instant::now());
@@ -4162,21 +3873,7 @@ impl Presenter {
             return;
         }
         let path = path.clone();
-        let outcome = if let Some(gpu) = self.native_gpu.as_ref() {
-            gpu.export_png(render, &path).and_then(|()| {
-                use std::io::Write;
-                let receipt = self
-                    .native_video
-                    .as_ref()
-                    .ok_or("native H capture lost its video owner")?
-                    .capture_receipt()?;
-                let bytes =
-                    serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?;
-                let mut file = std::fs::File::create_new(path.with_extension("json"))
-                    .map_err(|error| error.to_string())?;
-                file.write_all(&bytes).map_err(|error| error.to_string())
-            })
-        } else if let Some(pass) = self.host_aa.as_ref().filter(|pass| pass.initialized()) {
+        let outcome = if let Some(pass) = self.host_aa.as_ref().filter(|pass| pass.initialized()) {
             pass.export_png(render, &path)
         } else {
             match self.view.as_ref() {
@@ -4211,15 +3908,12 @@ impl Presenter {
             .as_ref()
             .and_then(crate::playback::MapPlacement::lights);
         let fog = packet.map.as_ref().and_then(|map| map.fog);
-        // The in-place replacement keeps the retained multipass targets, so a
-        // layout that adds or drops one is built as a new view instead.
-        // A Resolution or Anti-Aliasing change, or a switch between the
-        // console and host targets, also needs targets of the new size.
+        // A Resolution or Anti-Aliasing change needs targets of the new size,
+        // so it is built as a new view. Any other layout, one that adds or
+        // drops a multipass context included, replaces the content in place
+        // (fix log §138).
         if let Some(view) = self.view.as_ref()
-            && (view.target != picture_target(&packet.global_visual)
-                || !view
-                    .multipass_layout_matches(&packages)
-                    .map_err(|error| error.to_string())?)
+            && view.target != CaptureTarget::picture()
         {
             if let Some(texture) = self.texture.take() {
                 render.renderer.write().free_texture(&texture);
@@ -4244,7 +3938,7 @@ impl Presenter {
                 &crate::scene_pass::ordered_alpha_admission::for_render(render),
                 &packages,
                 &live,
-                picture_target(&packet.global_visual),
+                CaptureTarget::picture(),
                 SceneOptions {
                     sub_camera_dimensions: packet.global_visual.native_dimensions().map(|d| d.draw),
                     texture_filter: self.texture_filter,
@@ -4272,19 +3966,12 @@ impl Presenter {
                 view.prepare_depth_of_field(&render.device)
                     .map_err(|error| error.to_string())?;
             }
-            let id = if packet.global_visual.source_qualified_video() {
-                None
-            } else {
-                Some({
-                    let texture = view.texture.create_view(&Default::default());
-                    render.renderer.write().register_native_texture(
-                        &render.device,
-                        &texture,
-                        wgpu::FilterMode::Linear,
-                    )
-                })
-            };
-            self.texture = id;
+            let texture = view.texture.create_view(&Default::default());
+            self.texture = Some(render.renderer.write().register_native_texture(
+                &render.device,
+                &texture,
+                wgpu::FilterMode::Linear,
+            ));
             self.view = Some(view);
         }
         self.shadows = None;

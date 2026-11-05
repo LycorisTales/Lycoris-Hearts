@@ -23,3 +23,31 @@ fn descriptor_preserves_native_or_alpha_and_signed_offsets() {
     assert_eq!(word(21) as i32, -20);
     assert_eq!(word(22), 40);
 }
+
+#[test]
+fn a_checkpoint_undoes_one_advance_only() -> Result<(), Box<dyn std::error::Error>> {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let mut pass = PersistencePass::new(&device, [64, 32])?;
+    let mut other = PersistencePass::new(&device, [64, 32])?;
+    let advance = |pass: &mut PersistencePass| {
+        pass.active ^= 1;
+        pass.initialized = true;
+        pass.advances += 1;
+    };
+    let before = pass.checkpoint();
+    advance(&mut pass);
+    assert!(pass.rewind(before));
+    assert_eq!(pass.checkpoint(), before);
+    // Two advances overwrote the earlier image; another pass is not this one.
+    advance(&mut pass);
+    advance(&mut pass);
+    assert!(!pass.rewind(before));
+    assert!(!other.rewind(pass.checkpoint()));
+    // An import replaces the history the checkpoint named.
+    let before = other.checkpoint();
+    other.import_history(&queue, None, 0)?;
+    assert!(!other.rewind(before));
+    Ok(())
+}

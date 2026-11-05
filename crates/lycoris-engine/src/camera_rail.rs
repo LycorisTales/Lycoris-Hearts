@@ -102,8 +102,6 @@ fn lerp3(from: [f32; 3], to: [f32; 3], coefficient: f32) -> [f32; 3] {
 
 pub const RAIL_CAMERA_LIMIT: usize = 0x32;
 
-pub const RAIL_ARMS_WITHOUT_A_CAMERA: bool = true;
-
 pub const RAIL_CLOSED_EPSILON: f32 = f32::from_bits(0x3C23_D70A);
 
 pub const RAIL_SPAN_EPSILON: f32 = f32::from_bits(0x3DA3_D70A);

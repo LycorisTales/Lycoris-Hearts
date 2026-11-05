@@ -288,7 +288,7 @@ impl PersonalStore {
     /// unused bytes enter unchanged through [`PersonalData::to_bytes`].
     pub fn digest(&self) -> &[u8; 32] {
         self.digest.get_or_init(|| {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             for person in &self.records {
                 hasher.update(&person.to_bytes());
             }

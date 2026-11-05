@@ -99,6 +99,22 @@ pub(crate) const fn page_offset_32(x: usize, y: usize) -> usize {
     BLOCK_32[(y % 32) / 8][(x % 64) / 8] * 64 + COLUMN_32[y % 8][x % 8]
 }
 
+/// The pixel at each word of a 64x32 PSMCT32 page: the inverse of
+/// [`page_offset_32`], as `[x, y]`.
+pub(crate) const PAGE_POSITION_32: [[u8; 2]; 2048] = {
+    let mut result = [[0u8; 2]; 2048];
+    let mut y = 0;
+    while y < 32 {
+        let mut x = 0;
+        while x < 64 {
+            result[page_offset_32(x, y)] = [x as u8, y as u8];
+            x += 1;
+        }
+        y += 1;
+    }
+    result
+};
+
 /// Halfword offset within a 64x64 PSMCT16/16S page.
 pub(crate) const fn page_offset_16(swapped: bool, x: usize, y: usize) -> usize {
     let blocks = if swapped { &BLOCK_16S } else { &BLOCK_16 };

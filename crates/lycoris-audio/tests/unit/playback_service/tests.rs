@@ -142,7 +142,7 @@ fn fixed_bgm_lane_preserves_independent_epoch_and_never_moves_the_ee_watermark()
         delivery.batch.control, original.control,
         "logical controller coordinate is unchanged"
     );
-    assert_eq!(delivery.batch.output[0].sha256, original.output[0].sha256);
+    assert!(delivery.batch.output[0].pcm == original.output[0].pcm);
     assert_eq!(delivery.batch.output[0].token, original.output[0].token);
     let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
     let mut attachment = None;

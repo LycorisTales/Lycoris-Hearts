@@ -338,16 +338,9 @@ impl<'a> HostEffects<'a> {
             )?;
         }
         if force || resolution_changed {
-            // Host sizes rebuild the picture view at once. PS2 (Native) is a
-            // property of an unrun session, so it follows the next fresh one.
-            if let Some(size) = target.app.resolution.size() {
-                crate::geometry_view::set_picture_target(
-                    size,
-                    crate::geometry_view::CaptureTarget::picture().sample_count,
-                );
-            }
-            crate::playback::VisualRestoreMode::set_fresh_native(
-                target.app.resolution.size().is_none(),
+            crate::geometry_view::set_picture_target(
+                target.app.resolution.size(),
+                crate::geometry_view::CaptureTarget::picture().sample_count,
             );
         }
         self.game

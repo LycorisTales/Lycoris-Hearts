@@ -427,21 +427,6 @@ impl PreparedCombatData {
             .ok()
     }
 
-    pub fn enemy_record(&self, id: u16, variant: u8) -> Option<CombatEnemyRecord<'_>> {
-        let variant = variant & 0x1F;
-        let start = usize::from(id.checked_sub(1000)?).checked_mul(ENEMY_STRIDE)?;
-        let scan = |wanted| {
-            self.data
-                .enemy_parameters
-                .get(start..)?
-                .chunks_exact(ENEMY_STRIDE)
-                .map(|bytes| CombatEnemyRecord { bytes })
-                .take_while(|record| record.character() != 0)
-                .find(|record| record.character() == id && record.variant() == wanted)
-        };
-        scan(variant).or_else(|| scan(0))
-    }
-
     pub fn growth(&self, character: u16, level: u8) -> Option<[u8; 5]> {
         if !(1..=99).contains(&level)
             || usize::from(character) >= self.data.person_parameters.len() / PERSONAL_STRIDE
@@ -457,52 +442,6 @@ impl PreparedCombatData {
             .get(at..at.checked_add(5)?)?
             .try_into()
             .ok()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EnemyDrop {
-    pub item: u16,
-    pub count: u8,
-    pub flags: u8,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct CombatEnemyRecord<'a> {
-    bytes: &'a [u8],
-}
-
-impl<'a> CombatEnemyRecord<'a> {
-    pub fn bytes(&self) -> &'a [u8] {
-        self.bytes
-    }
-    pub fn life_prefix(&self) -> &'a [u8] {
-        &self.bytes[..0x54]
-    }
-    pub fn character(&self) -> u16 {
-        u16::from_le_bytes([self.bytes[0x26], self.bytes[0x27]])
-    }
-    pub fn variant(&self) -> u8 {
-        (self.bytes[0x10] >> 5) | ((self.bytes[0x11] & 1) << 3)
-    }
-    pub fn money(&self) -> u16 {
-        u16::from_le_bytes([self.bytes[0x28], self.bytes[0x29]])
-    }
-    pub fn experience(&self) -> u16 {
-        u16::from_le_bytes([self.bytes[0x2A], self.bytes[0x2B]])
-    }
-    pub fn normal_drop_rate(&self) -> u8 {
-        self.bytes[0x68]
-    }
-    pub fn drops(&self) -> [EnemyDrop; 5] {
-        std::array::from_fn(|slot| {
-            let at = 0x54 + slot * 4;
-            EnemyDrop {
-                item: u16::from_le_bytes([self.bytes[at], self.bytes[at + 1]]),
-                count: self.bytes[at + 2],
-                flags: self.bytes[at + 3],
-            }
-        })
     }
 }
 

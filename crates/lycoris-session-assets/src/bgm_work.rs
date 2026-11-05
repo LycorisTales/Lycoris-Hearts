@@ -11,10 +11,7 @@ use lycoris_core::{DiskIndex, GameBuild};
 use lycoris_engine::{
     bgm_control::QualifiedBgmInit,
     bgm_service::{BgmService, BgmServicePort},
-    bgm_source::{
-        BGM_BINDING_SHA256, BGM_NATIVE_INIT_SHA256, BgmCatalogEntryIdentity, BgmPreparedAdmission,
-        BgmSourceDescriptor,
-    },
+    bgm_source::{BgmCatalogEntryIdentity, BgmPreparedAdmission, BgmSourceDescriptor},
 };
 use lycoris_formats::{sac::work, source::AssetSource};
 use std::{collections::BTreeMap, io, sync::Arc};
@@ -123,11 +120,7 @@ impl BgmSourceFactory {
                 build: self.build,
                 table_address: CATALOG_ADDRESS,
                 table_bytes: CATALOG.len() as u32,
-                table_sha256: work::hash(CATALOG),
                 ordinal: ordinal as u32,
-                entry_sha256: work::hash(row),
-                binding_sha256: BGM_BINDING_SHA256,
-                native_init_sha256: BGM_NATIVE_INIT_SHA256,
                 kind: row[0],
                 disk,
                 start_offset: 0,

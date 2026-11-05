@@ -309,10 +309,6 @@ pub struct PlaybackPolicy {
     /// Camera-relative emitter frame writers remain untranscribed. False
     /// refuses installation with a diagnostic; it never substitutes identity.
     pub particle_authored_map_frames: bool,
-    /// Continue the session after explicitly refusing an entire map particle
-    /// tree containing a known renderer with no runtime owner. False returns
-    /// the typed refusal. Source and malformed-data errors are never skipped.
-    pub particle_unsupported_tree_skip: bool,
 
     pub map_particle_visibility: bool,
 }
@@ -352,7 +348,6 @@ impl Default for PlaybackPolicy {
             world_clock_running: false,
             particle_fast_seed: 0,
             particle_authored_map_frames: true,
-            particle_unsupported_tree_skip: true,
             map_particle_visibility: true,
         }
     }
@@ -479,11 +474,6 @@ impl PlaybackPolicy {
             PolicyKnob {
                 name: "particle_authored_map_frames",
                 reason: "map SAF updates live attachment matrices (set values); retain the authored fallback for particle emitter run camera-relative frame writers, which remain unowned; false refuses map particle installation",
-                default: "true",
-            },
-            PolicyKnob {
-                name: "particle_unsupported_tree_skip",
-                reason: "continue the session while explicitly refusing the entire map particle tree when create particles selects a known renderer with no runtime owner; no substitute renderer or partial tree is installed; false returns the typed refusal, and source/malformed-data errors always propagate",
                 default: "true",
             },
             PolicyKnob {
@@ -852,9 +842,9 @@ pub trait EventAssets {
     fn persistence_main_loop_identity(&self) -> Option<[u8; 32]> {
         None
     }
-    /// Exact InitializeDB/MainLoop proof plus the ordinary virtual GS contract.
-    /// Native application startup installs its existing retained video owner.
-    fn native_video_main_loop_identity(&self) -> Option<[u8; 32]> {
+    /// Exact USA Main/step0 receipt for InitializeDB/MainLoop. Native
+    /// application startup installs the host AA owner and CPersistence.
+    fn host_aa_main_loop_identity(&self) -> Option<[u8; 32]> {
         None
     }
     /// Script primitive assets. Immutable decoded data is retained by checkpoints.
@@ -1367,11 +1357,6 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    fn camera_rail_pose(&mut self, map: Option<u32>, frame: f32) -> io::Result<Option<PosePair>> {
-        let _ = (map, frame);
-        Ok(None)
-    }
-
     fn camera_rail_table(
         &mut self,
         map: Option<u32>,
@@ -1568,6 +1553,19 @@ pub trait EventAssets {
         frame: f32,
     ) -> io::Result<Option<crate::camera_runtime::SceneObject>> {
         let _ = (map, selector, cut, target, frame);
+        Ok(None)
+    }
+
+    /// Whether the map's slot-3 tree names the node GetCameraObject's
+    /// SearchCamera (USA 27A8E8) or GetCameraTargetObject's SearchName
+    /// (27A820) looks for. `Some(false)` is that search coming back null, so
+    /// both answer the system's own +0x100/+0x104 (27A8F8/27A830); `None`
+    /// means the provider holds no tree for the map and cannot say.
+    fn camera_scene_names(
+        &mut self,
+        _map: u32,
+        _name: camera::SceneCameraName,
+    ) -> io::Result<Option<bool>> {
         Ok(None)
     }
 
@@ -3244,9 +3242,8 @@ pub struct World {
 
     pub script_sprites: crate::script_sprites::State,
 
-    /// Command68 CDB stores and compiled ordinary copy descriptors. Native
-    /// video admission and retained S/H pixels are separate owners; this
-    /// field alone does not qualify the shipped interlaced display path.
+    /// Command68 CDB stores and compiled ordinary copy descriptors, consumed
+    /// by the host AA picture, plus the CPersistence MainLoop stores.
     pub global_visual: global_visual::GlobalVisualState,
 
     pub background_query: fall_ground::BackgroundQueryState,
@@ -3749,7 +3746,7 @@ impl World {
     }
 
     pub fn seeded_digest(&self, snapshot_digest: String) -> String {
-        let mut ownership = lycoris_core::sha256::Sha256::new();
+        let mut ownership = lycoris_core::digest::Digest::new();
         ownership.update(b"lycoris-map-ownership-v57\0");
         ownership.update(snapshot_digest.as_bytes());
         // TickSnapshot owns published draw state. Native combat decisions
@@ -3871,7 +3868,7 @@ impl World {
             .is_ok();
         let mut cursor = probe.then(std::time::Instant::now);
         let base = if let Some(seed) = &self.session_seed {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-playback-digest-with-seed-v1\0");
             hasher.update(&[u8::from(self.special_effects.is_some())]);
             if let Some(effects) = &self.special_effects {
@@ -3887,7 +3884,7 @@ impl World {
         let base = if self.in_game_pause.is_pristine() {
             base
         } else {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-native-pause-v1\0");
             hasher.update(base.as_bytes());
             self.in_game_pause
@@ -3901,7 +3898,7 @@ impl World {
         {
             base
         } else {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-step2-debug-v1\0");
             hasher.update(base.as_bytes());
             self.debug_runtime
@@ -3916,7 +3913,7 @@ impl World {
             actor.anim.play_speed().to_bits() != 1.0f32.to_bits()
                 || actor.animation.field_lasting.is_some()
         }) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-live-main-speed-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -3937,7 +3934,7 @@ impl World {
             .iter()
             .any(|actor| actor.anim.running().is_some() || actor.anim.differ_defaults() != 3)
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-differ-control-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -3956,7 +3953,7 @@ impl World {
             base
         };
         let base = if self.actors.iter().any(|actor| actor.anim.frame_pending()) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-frame-request-v1\0");
             hasher.update(base.as_bytes());
             for actor in self
@@ -3975,7 +3972,7 @@ impl World {
         let base = if self.actors.iter().any(|actor| {
             actor.animation.direct_motion_count != 0 || actor.animation.motion_status != 0
         }) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-motion-switch-status-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -3995,7 +3992,7 @@ impl World {
                 .iter()
                 .any(Option::is_some)
         }) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-root-rotation-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4023,7 +4020,7 @@ impl World {
                 || actor.animation.stored_proxy_values().0.is_some()
                 || actor.animation.stored_proxy_values().1.is_some()
         }) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-raw-differential-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4052,7 +4049,7 @@ impl World {
             base
         };
         let base = if self.actors.iter().any(|actor| actor.anim.has_context()) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-animation-context-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4071,7 +4068,7 @@ impl World {
             .iter()
             .any(|actor| actor.auto_rate.has_object_state())
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-object-auto-rate-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4093,7 +4090,7 @@ impl World {
             .iter()
             .any(|actor| !actor.auto_rate.node_scales().is_empty())
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-object-scale-applied-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4117,7 +4114,7 @@ impl World {
         };
         let base = p10_digest::digest(&self.actors, base);
         let base = if !self.tails.is_pristine() {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-native-tail-v1\0");
             hasher.update(base.as_bytes());
             self.tails
@@ -4127,7 +4124,7 @@ impl World {
             base
         };
         let base = {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-character-ground-history-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4148,7 +4145,7 @@ impl World {
             hasher.finish_hex()
         };
         let base = if self.hero_speed_smoke_timer.to_bits() != 0 {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-hero-speed-smoke-v1 ");
             hasher.update(base.as_bytes());
             hasher.update(&self.hero_speed_smoke_timer.to_bits().to_le_bytes());
@@ -4157,7 +4154,7 @@ impl World {
             base
         };
         let base = if self.actors.iter().any(|actor| actor.status_bit1) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-character-status-bit1-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4175,7 +4172,7 @@ impl World {
             .iter()
             .any(|engine| engine.drawn_count != 0)
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-particle-drawn-count-v1\0");
             hasher.update(base.as_bytes());
             for (index, engine) in self.particles.engines.iter().enumerate() {
@@ -4198,7 +4195,7 @@ impl World {
             // SetValue90 mutates the pool's life threshold without changing
             // its constructing emitter. A checkpoint/restored world must
             // distinguish that latent death-test state before any element dies.
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p12-particle-pool-life-param-v1\0");
             hasher.update(base.as_bytes());
             for (index, engine) in self.particles.engines.iter().enumerate() {
@@ -4214,7 +4211,7 @@ impl World {
             .iter()
             .any(|owner| owner.particle_tree_refused)
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-particle-tree-refusal-v1\0");
             hasher.update(base.as_bytes());
             for owner in &self.actor_particle_owners {
@@ -4231,7 +4228,7 @@ impl World {
             .iter()
             .any(|actor| actor.animation.publication_flags_91.raw() != 3)
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-publication-flag91-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4248,7 +4245,7 @@ impl World {
             .iter()
             .any(|actor| actor.animation.modifiers != Default::default())
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-live-modifiers-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4268,7 +4265,7 @@ impl World {
             .iter()
             .any(|actor| actor.animation.texture_modifiers != Default::default())
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-texture-modifiers-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4288,7 +4285,7 @@ impl World {
             .iter()
             .any(|actor| actor.animation.collision_fields != Default::default())
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-collision-fields-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4309,7 +4306,7 @@ impl World {
                 .as_ref()
                 .is_some_and(|bound| bound.rig.friction_written())
         }) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p12-live-collider-friction-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4335,7 +4332,7 @@ impl World {
             .iter()
             .any(|actor| actor.walking_distance.to_bits() != 0)
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p24-walking-distance-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4352,7 +4349,7 @@ impl World {
                 .attributes
                 .is_some_and(|facts| facts.weight_index != 0 || facts.ground_sound_flags != 0)
         }) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-combat-rcad-weight-sound-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4373,7 +4370,7 @@ impl World {
             .iter()
             .any(|actor| actor.interaction_bounds.is_some())
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-combat-rcad-interaction-bounds-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4403,7 +4400,7 @@ impl World {
             .iter()
             .any(|actor| actor.animation_speed_from_differ.rate.to_bits() != 0)
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-speed-from-differ-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4422,7 +4419,7 @@ impl World {
                 || actor.animation.motion_active_slot != 0
                 || actor.animation.motion_processor.is_some()
         }) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-deferred-request-v2\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4466,7 +4463,7 @@ impl World {
                 || actor.animation.motion_speed.restore.to_bits() != 0
                 || actor.animation.motion_speed.applied
         }) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-motion-speed-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4488,7 +4485,7 @@ impl World {
             .iter()
             .any(|actor| actor.anim.flags() & finish_mask != 0)
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-script-finish-flags-v1\0");
             hasher.update(base.as_bytes());
             for actor in self
@@ -4505,7 +4502,7 @@ impl World {
             base
         };
         let base = if !self.application.is_pristine() || !self.game_mode.is_pristine() {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p25-application-v1\0");
             hasher.update(base.as_bytes());
             self.application
@@ -4519,7 +4516,7 @@ impl World {
         let base = if self.camp_cursor_layout.is_some() || self.card_cursor_layout.is_some() {
             // Geometry admission survives window retirement and determines
             // first-opening cursor work. Hash source content, never Arc identity.
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-native-cursor-geometry-v1\0");
             hasher.update(base.as_bytes());
             hasher.update(&[u8::from(self.camp_cursor_layout.is_some())]);
@@ -4535,7 +4532,7 @@ impl World {
             base
         };
         let base = if let Some(clock) = self.playtime {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p26-playtime-v1\0");
             hasher.update(base.as_bytes());
             clock.fold_digest(|word| hasher.update(&word.to_le_bytes()));
@@ -4544,7 +4541,7 @@ impl World {
             base
         };
         let base = if self.actors.iter().any(|a| a.run_priority != 0) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p24-character-run-priority-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4556,7 +4553,7 @@ impl World {
             base
         };
         let base = if self.actors.manager_run_active() {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p24-active-manager-run-v1\0");
             hasher.update(base.as_bytes());
             self.actors
@@ -4568,7 +4565,7 @@ impl World {
         let base = if self.equipment_fades.is_pristine() {
             base
         } else {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p24-equipment-fades-v1\0");
             hasher.update(base.as_bytes());
             self.equipment_fades
@@ -4578,7 +4575,7 @@ impl World {
         let base = if self.equipment_lists.is_pristine() {
             base
         } else {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p24-equipment-lists-v1\0");
             hasher.update(base.as_bytes());
             self.equipment_lists
@@ -4592,7 +4589,7 @@ impl World {
                 .iter()
                 .any(|slot| *slot != Default::default())
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-field-transition-v1\0");
             hasher.update(base.as_bytes());
             hasher.update(&[u8::from(self.field_transition.is_some())]);
@@ -4632,7 +4629,7 @@ impl World {
         {
             base
         } else {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p24-model-resources-content-v2\0");
             hasher.update(base.as_bytes());
             self.model_resources.fold_content_digest(
@@ -4657,7 +4654,7 @@ impl World {
         {
             base
         } else {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p04-resources-v1\0");
             hasher.update(base.as_bytes());
             self.packing_files
@@ -4685,7 +4682,7 @@ impl World {
             .iter()
             .any(|actor| actor.animation.colours.is_some())
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-model-colours-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4712,7 +4709,7 @@ impl World {
             .iter()
             .any(|actor| actor.animation.renderer_constructors.is_some())
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-renderer-constructor-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4736,7 +4733,7 @@ impl World {
             .iter()
             .any(|actor| actor.animation.main_pose.clip().is_some())
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-main-sample-v1\0");
             hasher.update(base.as_bytes());
             for actor in self
@@ -4763,7 +4760,7 @@ impl World {
             .iter()
             .any(|actor| actor.animation.applied.link_candidates().next().is_some())
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p12-live-link-parent-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4790,7 +4787,7 @@ impl World {
             .iter()
             .any(|actor| actor.animation.clone_controller_serials.is_some())
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-clone-controllers-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4816,7 +4813,7 @@ impl World {
         let base = if self.actors.iter().any(|actor| {
             actor.animation.clone_source.is_some() || actor.animation.clone_next.is_some()
         }) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-animation-clone-links-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4841,7 +4838,7 @@ impl World {
             .iter()
             .any(|actor| actor.animation.loaded_sources.iter().any(Option::is_some))
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-loaded-animation-sources-content-v2\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4871,7 +4868,7 @@ impl World {
                 .iter()
                 .any(Option::is_some)
         }) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p09-precreated-sources-content-v2\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -4897,7 +4894,7 @@ impl World {
             .iter()
             .any(|actor| actor.movement.has_special_state())
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p07-special-movement-v1\0");
             hasher.update(base.as_bytes());
             for actor in self
@@ -4916,7 +4913,7 @@ impl World {
             base
         };
         let base = if !self.messages.windows.card_cursors().is_empty() {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-card-cursors-v1\0");
             hasher.update(base.as_bytes());
             for owner in self.messages.windows.card_cursors() {
@@ -4927,7 +4924,7 @@ impl World {
             base
         };
         let base = if let Some(cursor) = self.messages.windows.dictionary_cursor_state() {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-dictionary-cursor-v1\0");
             hasher.update(base.as_bytes());
             cursor.fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
@@ -4936,7 +4933,7 @@ impl World {
             base
         };
         let base = if let Some(window) = self.messages.windows.message_box_cursor_state() {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-message-box-cursor-v1\0");
             hasher.update(base.as_bytes());
             window.fold_cursor_digest(&mut |word| hasher.update(&word.to_le_bytes()));
@@ -4945,7 +4942,7 @@ impl World {
             base
         };
         let base = if self.messages.windows.save_load_digest_active() {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-save-load-window-v1\0");
             hasher.update(base.as_bytes());
             self.messages
@@ -4956,7 +4953,7 @@ impl World {
             base
         };
         let base = if self.messages.windows.warp_digest_active() {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p16-warp-v3\0");
             hasher.update(base.as_bytes());
             self.messages
@@ -4979,7 +4976,7 @@ impl World {
                     crate::message::window::WindowProcessState::CampStyle(window) => Some(window),
                     _ => None,
                 }) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p05-party-v1\0");
             hasher.update(base.as_bytes());
             window.fold_event_party_digest(|word| hasher.update(&word.to_le_bytes()));
@@ -4988,7 +4985,7 @@ impl World {
             base
         };
         let base = if self.persons.initialized || self.talk_action_running {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p06-person-v1\0");
             hasher.update(base.as_bytes());
             hasher.update(&[
@@ -5010,7 +5007,7 @@ impl World {
             base
         };
         let base = if let Some(idle) = self.storage_queue_idle {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-storage-queue-owner-v1\0");
             hasher.update(base.as_bytes());
             hasher.update(&[u8::from(idle)]);
@@ -5024,7 +5021,7 @@ impl World {
                 .iter()
                 .any(|actor| actor.model_load != crate::actors::ModelLoadState::Idle)
         {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-model-read-owner-v1\0");
             hasher.update(base.as_bytes());
             hasher.update(&[self
@@ -5056,7 +5053,7 @@ impl World {
         {
             base
         } else {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-p02-system-state-v1\0");
             hasher.update(base.as_bytes());
             hasher.update(&[
@@ -5068,7 +5065,7 @@ impl World {
             hasher.finish_hex()
         };
         let base = if self.battle_transition.has_preparation_state() {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-battle-preparation-v1\0");
             hasher.update(base.as_bytes());
             self.battle_transition
@@ -5078,7 +5075,7 @@ impl World {
             base
         };
         let base = if self.battle.runtime.is_some() {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-native-combat-v1\0");
             hasher.update(base.as_bytes());
             self.battle
@@ -5093,7 +5090,7 @@ impl World {
         let base = if sprites_pristine {
             base
         } else {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-playback-script-sprites-v1\0");
             hasher.update(base.as_bytes());
             self.script_sprites
@@ -5104,7 +5101,7 @@ impl World {
         let base = if self.global_visual.is_pristine() {
             base
         } else {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-global-visual-cdb-v1\0");
             hasher.update(base.as_bytes());
             self.global_visual
@@ -5114,7 +5111,7 @@ impl World {
         let base = if self.background_query.is_pristine() {
             base
         } else {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-native-background-query-v1\0");
             hasher.update(base.as_bytes());
             self.background_query
@@ -5125,7 +5122,7 @@ impl World {
             actor.animation.field_pending_stop.is_some()
                 || actor.animation.field_switch_countdown != 0
         }) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-playtest2-field-stop-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -5153,7 +5150,7 @@ impl World {
             actor.animation.battle_pending_transition.is_some()
                 || actor.animation.battle_switch_countdown != 0
         }) {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-native-battle-transition-v1\0");
             hasher.update(base.as_bytes());
             for actor in self.actors.iter() {
@@ -5184,7 +5181,7 @@ impl World {
         let digest = if movie_pristine {
             base
         } else {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-playback-digest-with-movie-v1\0");
             hasher.update(base.as_bytes());
             movie.fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
@@ -5194,7 +5191,7 @@ impl World {
         let digest = if self.pad.window_repeat_pristine() {
             digest
         } else {
-            let mut hasher = lycoris_core::sha256::Sha256::new();
+            let mut hasher = lycoris_core::digest::Digest::new();
             hasher.update(b"lycoris-playback-window-pad-repeat-v1\0");
             hasher.update(digest.as_bytes());
             self.pad
@@ -5202,7 +5199,7 @@ impl World {
             hasher.finish_hex()
         };
         let digest = {
-            let mut hash = lycoris_core::sha256::Sha256::new();
+            let mut hash = lycoris_core::digest::Digest::new();
             hash.update(b"lycoris-native-vibration-v1\0");
             hash.update(digest.as_bytes());
             self.vibration
@@ -6397,7 +6394,6 @@ impl World {
         if result.is_ok() {
             self.actors.finish_manager_run();
             self.faces.finish_actor_run(face_weighted);
-            self.animation.note_stage(AnimationStage::Rotate);
         } else {
             // Earlier callbacks and shared Collision/Fall publications already
             // belong to the Run. Retain the exact failed cursor and refuse retry.
@@ -6976,10 +6972,8 @@ impl World {
                             "Command68 retained its selected CPersistence stores for the source-qualified ordinary USA MainLoop owner"
                         } else if self.global_visual.source_qualified_host_aa() {
                             "Command68 retained its raw AA store and pending compiled MainLoop packet for the progressive host AA owner"
-                        } else if self.global_visual.source_qualified_video() {
-                            "Command68 retained its raw AA store and pending rebuild for the source-qualified ordinary USA virtual GS owner"
                         } else {
-                            "Command68 retained its raw AA store and rebuild request; native video admission and interlaced display history remain unqualified"
+                            "Command68 retained its raw AA store and rebuild request; no host AA MainLoop owner is installed"
                         };
                         self.note_once(
                             "session.global-visual.raw-store",
@@ -7534,7 +7528,7 @@ impl World {
                     cut: 2,
                 },
             ]
-            .map(|request| self.camera_system.apply(request, &mut scene, false))
+            .map(|request| self.camera_system.apply(request, &mut scene))
         };
         for outcome in outcomes {
             match outcome {
@@ -9426,6 +9420,59 @@ impl World {
         );
     }
 
+    /// A scene camera or target object a request named and the handler did
+    /// not place. GetCameraObject (USA 27A850) and GetCameraTargetObject
+    /// (27A790) answer the system's own +0x100/+0x104 when no background
+    /// data is attached (+0x06 == 0x2000 or a null +0x0C handler,
+    /// 27A88C..27A8AC) and when SearchCamera/SearchName finds no node of that
+    /// name (27A8F0..27A8F8, 27A828..27A830). The handler has already taken
+    /// that object, so neither is a gap; only a node the displayed tree does
+    /// name, or a tree the provider cannot search, is.
+    fn note_camera_scene_unresolved(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        map: Option<u32>,
+        name: SceneCameraName,
+        opcode: u8,
+    ) {
+        let (role, object) = if name.target {
+            ("target", "+0x104")
+        } else {
+            ("camera", "+0x100")
+        };
+        let Some(map) = map else {
+            self.note_once_dynamic(
+                format!(
+                    "session.camera.scene_no_map:{}:{}:{}",
+                    name.selector, name.cut, name.target
+                ),
+                "session.camera.scene_no_map",
+                format!(
+                    "get camera object selector {} cut {} ({role}) ran with no map attached, so the engine's own no-data arm answers the system's {object} object, which the handler kept",
+                    name.selector, name.cut
+                ),
+                Some(opcode),
+            );
+            return;
+        };
+        // A provider error is treated as a tree it cannot search.
+        if assets.camera_scene_names(map, name).ok().flatten() == Some(false) {
+            return;
+        }
+        self.note_once_dynamic(
+            format!(
+                "session.camera.scene_unresolved:{}:{}:{}",
+                name.selector, name.cut, name.target
+            ),
+            "session.camera.scene_unresolved",
+            format!(
+                "get camera object selector {} cut {} ({role}) names a node map {map}'s scene holds (or a scene the asset provider cannot search) and the session could not place it; the transcribed half of the handler ran and the object keeps its position",
+                name.selector, name.cut
+            ),
+            Some(opcode),
+        );
+    }
+
     #[cfg(test)]
     fn camera_command(
         &mut self,
@@ -9484,8 +9531,6 @@ impl World {
         }
         let map = self.map.displayed;
         self.camera_system.set_scene_map(map);
-
-        let rail_available = self.rail_armable(assets)?;
 
         let mut requests = requests;
         for request in &mut requests {
@@ -9572,10 +9617,7 @@ impl World {
                     source: &mut source,
                     screen: camera::DEFAULT_SCREEN,
                 };
-                outcomes.push(
-                    self.camera_system
-                        .apply(request, &mut scene, rail_available),
-                );
+                outcomes.push(self.camera_system.apply(request, &mut scene));
             }
         }
         if self.camera_system.stats.lens_bound != bound_before {
@@ -9591,20 +9633,7 @@ impl World {
                 CameraOutcome::Applied => applied = applied.saturating_add(1),
                 CameraOutcome::SceneUnresolved(name) => {
                     applied = applied.saturating_add(1);
-                    self.note_once_dynamic(
-                        format!(
-                            "session.camera.scene_unresolved:{}:{}:{}",
-                            name.selector, name.cut, name.target
-                        ),
-                        "session.camera.scene_unresolved",
-                        format!(
-                            "get camera object selector {} cut {} ({}) names a scene node the asset provider does not own; the transcribed half of the handler ran and the object keeps its position",
-                            name.selector,
-                            name.cut,
-                            if name.target { "target" } else { "camera" }
-                        ),
-                        Some(opcode),
-                    );
+                    self.note_camera_scene_unresolved(assets, map, name, opcode);
                 }
                 CameraOutcome::Reported(diagnostic) => {
                     reported = reported.saturating_add(1);
@@ -9900,16 +9929,6 @@ impl World {
             .set_camera_look(crate::camera_runtime::CameraLook::Object(object));
     }
 
-    pub(crate) fn rail_armable(&mut self, assets: &mut dyn EventAssets) -> io::Result<bool> {
-        let map = self.map.displayed;
-        let has_rail = match assets.camera_rail_table(map)? {
-            Some(table) => table.armable(),
-            None => assets.camera_rail_pose(map, 0.0)?.is_some(),
-        };
-
-        Ok(has_rail || crate::camera_rail::RAIL_ARMS_WITHOUT_A_CAMERA)
-    }
-
     fn run_rail_camera(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -10045,7 +10064,6 @@ impl World {
                     cut: u32::from(facts.index),
                 },
                 &mut scene,
-                true,
             );
             // 2BFFE8..2C000C: rail byte+5 bit 1 (MoveCameraRail's bool,
             // StartRailCam 2C0224..2C0250) adds the pair's SetCameraTarget.
@@ -10056,7 +10074,6 @@ impl World {
                         cut: u32::from(facts.index),
                     },
                     &mut scene,
-                    true,
                 );
             }
             if let CameraOutcome::SceneUnresolved(_) = outcome {
@@ -10163,40 +10180,23 @@ impl World {
         use crate::camera_runtime::CameraMode;
 
         if std::mem::take(&mut self.pending_rail_arm) {
-            let armable = self.rail_armable(assets)?;
-            self.camera_system.system.move_camera_rail(armable, 0.0)?;
-            if armable {
-                // SettingMap's MoveCameraRail(true, 0.0) (274C18/274C1C).
-                self.camera_system.rail_target = true;
-                self.camera_system.rail_current = None;
-                self.camera_system.rail_solve = None;
-                self.camera_system.rail_frame = 0.0;
-                self.camera_system.rail_duration = 0.0;
-                self.camera_system.rail_switch_duration = -1.0;
-                self.camera_system.rail_forced = None;
-                self.camera_system.rail_landscape_duration_pending = true;
-                self.camera_system.rail_transition = None;
-            } else {
-                self.note_once(
-                    "session.camera.rail_unarmed_at_map_entry",
-                    "setting map calls move camera rail(true, 0.0f), and the debug build's start rail cam fails when no RailCam node was registered by add camera. USA retail has no such test and returns 1 unconditionally, so this arm belongs to a debug-build rule the shipped release does not take"
-                        .to_owned(),
-                    None,
-                );
-            }
+            // SettingMap's MoveCameraRail(true, 0.0) (274C18/274C1C).
+            self.camera_system.system.move_camera_rail(0.0)?;
+            self.camera_system.rail_target = true;
+            self.camera_system.rail_current = None;
+            self.camera_system.rail_solve = None;
+            self.camera_system.rail_frame = 0.0;
+            self.camera_system.rail_duration = 0.0;
+            self.camera_system.rail_switch_duration = -1.0;
+            self.camera_system.rail_forced = None;
+            self.camera_system.rail_landscape_duration_pending = true;
+            self.camera_system.rail_transition = None;
         }
         let map = self.map.displayed;
-        let frame_at = self.camera_system.rail_frame;
         let mode = self.camera_system.system.mode();
         let suspended = self.camera_system.system.is_suspended();
         let rail = if matches!(mode, CameraMode::Rail) && !suspended {
-            match self.run_rail_camera(assets, sync)? {
-                Some(pose) => Some(pose),
-                // No table, no player, or a refused sample: fall back on the
-                // provider's own single-pose hook, which is what the port had
-                // before the rail solve landed.
-                None => assets.camera_rail_pose(map, frame_at)?,
-            }
+            self.run_rail_camera(assets, sync)?
         } else {
             None
         };
@@ -13620,11 +13620,19 @@ impl World {
                 continue;
             };
             let selector = actor.modelling_selector;
+            // CExpressionControl::Initialize (USA 2AF5A0) calls
+            // CFaceMorphTotalControl::Init only when the RCAD's +0x09 bit 7
+            // names a CHRFM table (2AF5F0..2AF5FC). Objects, weapons, effects
+            // and the faceless characters carry none and build nothing, which
+            // having no control already is; only a package whose RCAD names
+            // the table, or one never resolved, is a provider miss.
+            let faceless = actor.model_facts.matches(selector)
+                && actor.attributes.is_some_and(|facts| !facts.face_morph);
             match assets.face_facts(disk, selector)? {
                 Some(facts) => {
                     self.faces.initialise(*id, &facts);
                 }
-                None => unresolved = true,
+                None => unresolved |= !faceless,
             }
         }
 
@@ -13640,7 +13648,7 @@ impl World {
         if unresolved {
             self.note_once(
                 "session.face.package_unresolved",
-                "the asset provider answered no face facts, so no expression data expression table and no morph animation ids are installed; expression control initialize builds nothing without them and this session publishes no morph weight, no blink and no mouth for that actor"
+                "the asset provider answered no face facts for a package whose RCAD names a CHRFM table (or which never resolved), so no expression data table and no morph animation ids are installed; expression control initialize builds nothing without them and this session publishes no morph weight, no blink and no mouth for that actor"
                     .to_owned(),
                 Some(0x34),
             );
@@ -14343,17 +14351,13 @@ impl World {
                     ),
                     "session.particles.actor_unsupported_tree",
                     format!(
-                        "actor package disk {} selector {selector:?}: {refusal}; \
-                         PlaybackPolicy::particle_unsupported_tree_skip={} (default true), so this \
-                         actor's whole effect tree is refused and the session continues. No \
-                         substitute renderer and no partial tree is installed",
-                        disk.0, self.policy.particle_unsupported_tree_skip
+                        "actor package disk {} selector {selector:?}: {refusal}; this actor's \
+                         whole effect tree is refused and the session continues. No substitute \
+                         renderer and no partial tree is installed",
+                        disk.0
                     ),
                     Some(0x38),
                 );
-                if !self.policy.particle_unsupported_tree_skip {
-                    return Err(error);
-                }
                 // Record the ask so the package is not decoded again per Run.
                 self.record_empty_actor_particle_tree(actor, disk, selector, true);
                 return Ok(());
@@ -14695,7 +14699,6 @@ impl World {
                 &transform.local.matrix(),
             ));
             transform.resolved = true;
-            transform.local_written = false;
             actor.placement = transform.world;
             actor.attachment =
                 Some(crate::placement::Attachment::BackgroundRoot { name, transform });
@@ -14757,7 +14760,6 @@ impl World {
                     local,
                     world,
                     resolved: true,
-                    local_written: false,
                     keep_world,
                 },
             });
@@ -17563,3 +17565,7 @@ mod message_box_regional_tests;
 #[cfg(test)]
 #[path = "../tests/unit/world/playtest_script_particle_tests.rs"]
 mod playtest_script_particle_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/world/provider_miss_tests.rs"]
+mod provider_miss_tests;

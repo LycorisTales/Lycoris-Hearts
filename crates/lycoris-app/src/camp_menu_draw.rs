@@ -77,6 +77,8 @@ pub struct CampMenuPage {
     vp_exit: paf::Paf,
     money_exit: paf::Paf,
     party_positions: paf::Paf,
+    card_setup: paf::Paf,
+    card_entry: paf::Paf,
     status_ctrl: paf::Paf,
     status_enter: paf::Paf,
     personal: Option<crate::camp_personal_draw::CampPersonalPage>,
@@ -213,6 +215,12 @@ impl CampMenuPage {
         let party_positions = archive
             .member(250, &limits)?
             .ok_or_else(|| io::Error::other("camp party anchors PAF member 250 absent"))?;
+        let card_setup = archive
+            .member(252, &limits)?
+            .ok_or_else(|| io::Error::other("camp party card PAF member 252 absent"))?;
+        let card_entry = archive
+            .member(254, &limits)?
+            .ok_or_else(|| io::Error::other("camp party card entry PAF member 254 absent"))?;
         let status_ctrl = archive
             .member(514, &limits)?
             .ok_or_else(|| io::Error::other("camp Status controller PAF member 514 absent"))?;
@@ -239,7 +247,7 @@ impl CampMenuPage {
                 Ok(page) => (Some(page), None),
                 Err(error) => (None, Some(error.to_string())),
             };
-        Ok(Self { cursor_layout, rows, back, cursor_feather, cursor_line, cursor_line_anim, money_plate, money_entry, clock_plate, clock_entry, vp_gauge, vp_entry, vp_exit, money_exit, party_positions, status_ctrl, status_enter, personal, personal_error, pages, texture_cache: CampTextureCache::default(), aliases, dynamic, dynamic_error, summary: "camp menu archive 5: back18, feather2, clock12+14, VP502+504, money10+508, retained rows20..30 with queued32/34/36/38/40, retained cards252 with queued254/260/262 and exit258, Status controller514+284 and personal child512+280; texture slot1 disc190/1 and slots10/11/12 disc189/31/35/36".to_owned() })
+        Ok(Self { cursor_layout, rows, back, cursor_feather, cursor_line, cursor_line_anim, money_plate, money_entry, clock_plate, clock_entry, vp_gauge, vp_entry, vp_exit, money_exit, party_positions, card_setup, card_entry, status_ctrl, status_enter, personal, personal_error, pages, texture_cache: CampTextureCache::default(), aliases, dynamic, dynamic_error, summary: "camp menu archive 5: back18, feather2, clock12+14, VP502+504, money10+508, retained rows20..30 with queued32/34/36/38/40, retained cards252 with queued254/260/262 and exit258, Status controller514+284 and personal child512+280; texture slot1 disc190/1 and slots10/11/12 disc189/31/35/36".to_owned() })
     }
 
     pub(crate) fn page(&self, slot: u16) -> Option<&paf::TexturePageImage> {
@@ -1042,6 +1050,150 @@ fn draw_pages(
     }
     diagnostics.push(format!("[overlay.camp-top] kind {} tag {} source PAF5 back18 clock12+14 money10+508 rows20..30+32/36, {} quads", menu.kind, menu.selection, items.len()-before));
     Ok(items.len() - before)
+}
+
+/// The camp's windows as they stand once their entry animation has ended, in
+/// 4:3 and away from the menu, for the macOS Touch Bar (`touch_bar_art`).
+/// Each draws exactly what [`draw_pages`] draws for that window.
+impl CampMenuPage {
+    fn settled(setup: &paf::Paf, entry: &paf::Paf) -> paf::Paf {
+        let mut pose = setup.clone();
+        replay_paf_animation(&mut pose, entry, f32::from(entry.duration));
+        pose
+    }
+
+    fn slot11(&self) -> io::Result<&paf::TexturePageImage> {
+        self.page(11)
+            .ok_or_else(|| io::Error::other("camp texture slot11 absent"))
+    }
+
+    /// The VP window, PAF502 after 504, and its bar and number.
+    pub(crate) fn draw_settled_vp(
+        &self,
+        items: &mut Vec<OverlayItem>,
+        images: &mut Vec<OverlayImage>,
+        value: u8,
+        sequence: &mut u32,
+        diagnostics: &mut Vec<String>,
+    ) -> io::Result<()> {
+        let mode = view::DisplayMode::FourThree;
+        let gauge = Self::settled(&self.vp_gauge, &self.vp_entry);
+        emit_source_member(
+            items,
+            images,
+            self,
+            &gauge,
+            502,
+            sequence,
+            41,
+            [0, 0],
+            mode,
+            &[],
+            &[2, 3],
+            diagnostics,
+        )?;
+        crate::camp_dynamic_draw::draw_vp_gauge(
+            items,
+            images,
+            self.slot11()?,
+            &gauge,
+            value,
+            mode,
+            [0, 0],
+            sequence,
+            diagnostics,
+        )?;
+        Ok(())
+    }
+
+    /// The clock window, PAF12 after 14: the day or night face and the hour
+    /// hand, as [`clock_dial`] sets them.
+    pub(crate) fn draw_settled_clock(
+        &self,
+        items: &mut Vec<OverlayItem>,
+        images: &mut Vec<OverlayImage>,
+        clock: i32,
+        sequence: &mut u32,
+        diagnostics: &mut Vec<String>,
+    ) -> io::Result<()> {
+        let plate = Self::settled(&self.clock_plate, &self.clock_entry);
+        let (hidden, angle) = clock_dial(clock);
+        emit_source_member_rotated(
+            items,
+            images,
+            self,
+            &plate,
+            12,
+            sequence,
+            41,
+            [0, 0],
+            view::DisplayMode::FourThree,
+            &[],
+            &[hidden],
+            0.0,
+            &[(3, angle)],
+            diagnostics,
+        )
+    }
+
+    /// One Status party card, PAF252 after 254, placed at the origin, and the
+    /// plate's primitives (object `n` is index `n - 1`) to crop it by.
+    pub(crate) fn draw_settled_card(
+        &self,
+        items: &mut Vec<OverlayItem>,
+        images: &mut Vec<OverlayImage>,
+        card: &lycoris_engine::world::camp_presentation::CampPartyCard,
+        font: &Font,
+        sequence: &mut u32,
+        diagnostics: &mut Vec<String>,
+    ) -> io::Result<Vec<crate::item_window_draw::CardPrimitive>> {
+        let mode = view::DisplayMode::FourThree;
+        let plate = Self::settled(&self.card_setup, &self.card_entry);
+        let mut suppressed = vec![3, 5, 6, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 20];
+        if !card.leader {
+            suppressed.push(4);
+        }
+        if card.hp != 0 {
+            suppressed.push(22);
+        }
+        emit_source_member(
+            items,
+            images,
+            self,
+            &plate,
+            252,
+            sequence,
+            900,
+            [0, 0],
+            mode,
+            &[4],
+            &suppressed,
+            diagnostics,
+        )?;
+        let dynamic = self.dynamic.as_ref().ok_or_else(|| {
+            io::Error::other(
+                self.dynamic_error
+                    .clone()
+                    .unwrap_or_else(|| "camp dynamic page absent".to_owned()),
+            )
+        })?;
+        crate::camp_dynamic_draw::draw_card(
+            items,
+            images,
+            self.slot11()?,
+            dynamic,
+            font,
+            None,
+            &plate,
+            [0, 0],
+            [0, 0],
+            card,
+            mode,
+            sequence,
+            diagnostics,
+        )?;
+        Ok(crate::item_window_draw::primitives(&plate))
+    }
 }
 
 #[cfg(test)]
