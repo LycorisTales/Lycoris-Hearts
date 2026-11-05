@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn macos_dialogs_open_in_an_existing_folder_with_a_save_name() -> io::Result<()> {
+fn macos_dialogs_open_in_an_existing_folder_with_a_save_name() -> std::io::Result<()> {
     let folder = std::env::temp_dir().join(format!("lycoris-picker-{}", std::process::id()));
     std::fs::create_dir_all(&folder)?;
     let home = Some(std::env::temp_dir());

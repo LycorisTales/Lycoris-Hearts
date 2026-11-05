@@ -104,8 +104,14 @@ impl StateIo {
             automatic_prepared_write: None,
         }
     }
+    /// A manual save holds play from its capture until the file write
+    /// starts; the write itself runs beside play, as an automatic one does.
     pub(super) fn paused(&self) -> bool {
-        self.manual_pause || (self.busy && self.automatic_capture.is_none())
+        self.manual_pause || (self.busy && self.automatic_capture.is_none() && self.write.is_none())
+    }
+    /// A manual or automatic state operation is in flight.
+    pub(super) fn busy(&self) -> bool {
+        self.busy
     }
     pub(super) fn busy_for_settings(&self) -> bool {
         self.busy || self.startup.is_some()
@@ -405,15 +411,17 @@ impl Game {
         let (tx, rx) = mpsc::channel();
         self.state_io.write = Some(rx);
         self.state_io.message = Some("Writing saved state…".into());
+        self.ui_redraw_pending = true;
         std::thread::spawn(move || {
             let result = (|| {
                 let state = LycoState::capture(&request, transcript, media)?;
                 crate::lycostate::write(&path, &state)?;
-                Ok(path)
+                Ok(path.clone())
             })()
-            .map_err(|error: std::io::Error| error.to_string());
+            .map_err(|error: std::io::Error| format!("{}: {error}", path.display()));
             let _ = tx.send(result);
         });
+        self.pause_if_needed();
     }
     fn install_saved_state(
         &mut self,
@@ -1213,6 +1221,7 @@ impl Game {
                         self.state_io.picker = Some(picker);
                         self.state_io.message =
                             Some(format!("Paused at tick {target} · Choose where to save…"));
+                        self.ui_redraw_pending = true;
                     }
                     Err(error) => {
                         self.finish_state_io(format!("Could not open state picker: {error}"))

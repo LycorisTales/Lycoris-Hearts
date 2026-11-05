@@ -218,7 +218,7 @@ fn cold_explicit_attach_refuses_pending_model_and_warm_attach_qualifies_without_
     let id = actor(&mut world, 9)?;
     let mut interpreter = scripts();
     assert_eq!(
-        world.load_shared_actor_model(&mut source, id, 1, 0, false)?,
+        world.load_shared_actor_model_with_scripts(&mut source, None, id, 1, 0, false)?,
         0
     );
     assert!(!world.attach_actor_model_handler_with_scripts(
@@ -241,7 +241,7 @@ fn cold_explicit_attach_refuses_pending_model_and_warm_attach_qualifies_without_
     );
     assert_eq!(world.actors.get(id).unwrap().shared_model_load, Some(0));
     assert_eq!(
-        world.load_shared_actor_model(&mut source, id, 1, 0, true)?,
+        world.load_shared_actor_model_with_scripts(&mut source, None, id, 1, 0, true)?,
         1
     );
     assert_eq!(
@@ -274,7 +274,7 @@ fn particle_life_uses_previous_draw_count_and_restores_active_state_until_native
             asks: 0,
         };
         let id = actor(&mut world, variant)?;
-        world.attach_actor_model_handler(&mut source, id, false)?;
+        world.attach_actor_model_handler_with_scripts(&mut source, None, id, false)?;
         assert!(world.particle_emit_request(id, None, 1, None, None)?);
         world.particles.tick(DT);
         assert_eq!(world.particles.engines[0].drawn_count, 2);
@@ -330,7 +330,7 @@ fn live_pool_positions_colour_rng_and_deletion_repeat_after_checkpoint_restore()
             asks: 0,
         };
         let id = actor(&mut world, variant)?;
-        world.attach_actor_model_handler(&mut source, id, false)?;
+        world.attach_actor_model_handler_with_scripts(&mut source, None, id, false)?;
         let initial_fast = world.faces.fast_random_state().seed();
         world.particle_emit_request(id, None, 1, None, None)?;
         assert!(world.subsystems.particle_fast_draws > 0);
@@ -420,7 +420,7 @@ fn master_detach_retires_every_clone_tree_and_emission_tag_synchronously() -> io
         asks: 0,
     };
     let master = actor(&mut world, 0)?;
-    world.attach_actor_model_handler(&mut source, master, false)?;
+    world.attach_actor_model_handler_with_scripts(&mut source, None, master, false)?;
     for variant in [8, 9] {
         let CloneOutcome::Created(clone) = world.actors.create_clone(master, 0, variant, 0)? else {
             return Err(io::Error::other("clone was not created"));

@@ -184,7 +184,7 @@ impl SaveStore {
         let (temporary_path, mut temporary) = temporary_file(&self.directory, slot)?;
         let mut cleanup = TempCleanup(temporary_path.clone());
         temporary.write_all(&bytes)?;
-        temporary.sync_all()?;
+        lycoris_core::file::sync_all(&temporary)?;
         drop(temporary);
         if occupied {
             replace_existing(&temporary_path, &path)?;

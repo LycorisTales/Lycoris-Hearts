@@ -58,17 +58,6 @@ impl World {
         result?;
         self.hero_loading(assets)
     }
-    pub(super) fn load_shared_actor_model(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        id: ActorId,
-        selector: u8,
-        second: u8,
-        auto_attach: bool,
-    ) -> io::Result<i32> {
-        self.load_shared_actor_model_with_scripts(assets, None, id, selector, second, auto_attach)
-    }
-
     pub(super) fn load_shared_actor_model_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -276,16 +265,6 @@ impl World {
     }
 
     /// USA2821B0: old selection detaches before replacement admission.
-    pub(super) fn load_shared_actor_animation(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        id: ActorId,
-        slot: u8,
-        selector: u16,
-    ) -> io::Result<bool> {
-        self.load_shared_actor_animation_with_scripts(assets, None, id, slot, selector)
-    }
-
     pub(super) fn load_shared_actor_animation_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -355,16 +334,6 @@ impl World {
             *actor.shared_model_load.get_or_insert(0) |= 1 << (slot + 2);
         }
         Ok(true)
-    }
-
-    pub(super) fn attach_shared_actor_animation(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        id: ActorId,
-        slot: u8,
-        selector: u16,
-    ) -> io::Result<bool> {
-        self.attach_shared_actor_animation_with_scripts(assets, None, id, slot, selector)
     }
 
     pub(super) fn attach_shared_actor_animation_with_scripts(
@@ -546,15 +515,6 @@ impl World {
             ));
         }
         Ok(())
-    }
-
-    pub(super) fn attach_actor_model_handler(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        id: ActorId,
-        no_render: bool,
-    ) -> io::Result<bool> {
-        self.attach_actor_model_handler_with_scripts(assets, None, id, no_render)
     }
 
     pub(super) fn attach_actor_model_handler_with_scripts(

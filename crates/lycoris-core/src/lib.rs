@@ -1,5 +1,6 @@
 //! Shared identifiers and diagnostics. No game state, window or device ownership.
 pub mod digest;
+pub mod file;
 use serde::{Deserialize, Serialize};
 
 macro_rules! id {

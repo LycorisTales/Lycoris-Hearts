@@ -410,14 +410,6 @@ impl World {
         Ok(true)
     }
 
-    pub(super) fn action_load_check_stage(&mut self) -> io::Result<()> {
-        let ids: Vec<_> = self.action_bindings.keys().copied().collect();
-        for id in ids {
-            self.action_load_check_actor(id)?;
-        }
-        Ok(())
-    }
-
     /// USA280770..2807CC, called between model and animation pending checks.
     pub(super) fn action_load_check_actor(&mut self, id: ActorId) -> io::Result<()> {
         let Some(binding) = self.action_bindings.get_mut(&id) else {

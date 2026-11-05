@@ -1465,8 +1465,7 @@ impl ControllerDeviceView {
 #[path = "game_settings_controls.rs"]
 mod controls;
 pub(crate) use controls::{
-    BindingCapture, BindingConflict, BindingEditTarget, ControlsBindingRow, ControlsEditor,
-    physical_choices,
+    BindingEditTarget, ControlsBindingRow, ControlsEditor, physical_choices,
 };
 
 #[cfg(test)]

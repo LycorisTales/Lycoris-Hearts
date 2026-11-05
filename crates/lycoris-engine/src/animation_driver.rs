@@ -3461,21 +3461,6 @@ impl AnimationDriver {
         Ok(())
     }
 
-    /// Resolve the current ring/frame and controller transition without posing
-    /// main/sub/clone outputs. Callbacks must finish before this commit phase.
-    /// Controller-only adapter; interpreter-aware callers prepare outgoing
-    /// translation and run bounded markers before the prepared commit.
-    pub(crate) fn resolve_actor_transition(
-        &mut self,
-        actors: &mut ActorStore,
-        assets: &mut dyn crate::world::EventAssets,
-        id: ActorId,
-        sync: f32,
-        was_finished: bool,
-    ) -> io::Result<Option<TransitionSeek>> {
-        self.resolve_actor_transition_prepared(actors, assets, id, sync, was_finished, None)
-    }
-
     pub(crate) fn prepare_main_finish(
         &mut self,
         actors: &mut ActorStore,
@@ -3499,6 +3484,8 @@ impl AnimationDriver {
                 .is_some_and(|actor| actor.anim.frame_pending()))
     }
 
+    /// Resolve the current ring/frame and controller transition without posing
+    /// main/sub/clone outputs. Callbacks must finish before this commit phase.
     pub(crate) fn resolve_actor_transition_prepared(
         &mut self,
         actors: &mut ActorStore,

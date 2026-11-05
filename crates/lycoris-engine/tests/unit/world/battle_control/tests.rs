@@ -58,7 +58,7 @@ fn moving_character_turns_at_its_authored_speed() -> io::Result<()> {
         let posture = world.actors.get_mut(id).unwrap().rotate.run(1.0);
         assert!((posture.yaw - turn_speed * step as f32).abs() < 0.002);
     }
-    assert!(world.actors.get(id).unwrap().rotate.remaining_angle() < 0.002);
+    assert!(world.actors.get(id).unwrap().rotate.movement_allowed(0.002));
     Ok(())
 }
 

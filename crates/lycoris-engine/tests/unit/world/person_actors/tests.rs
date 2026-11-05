@@ -153,7 +153,7 @@ fn entry_defers_authored_attach_until_model_and_animation_loadcheck_then_replays
     let id = world.actors.find(7, 0).unwrap();
     world.set_tick(1000);
     world.prepare_pending_script_resources(&mut assets)?;
-    world.action_load_check_stage()?;
+    world.action_load_check_actor(id)?;
     assert!(!world.action_bindings[&id].pending);
     assert_eq!(world.actors.get(id).unwrap().shared_model_load, Some(9));
     let saved = crate::checkpoint::WorldState::capture(&world);

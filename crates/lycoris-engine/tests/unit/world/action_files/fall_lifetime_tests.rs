@@ -12,7 +12,7 @@ fn real_mask2_cleanup_keeps_fall_then_mask1_destroys_without_speed_restore() -> 
     let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
     let id = actor(&mut world)?;
     let mut assets = NoAssets;
-    world.attach_actor_model_handler(&mut assets, id, false)?;
+    world.attach_actor_model_handler_with_scripts(&mut assets, None, id, false)?;
     let actor = world.actors.get_mut(id).unwrap();
     // Explicit synthetic source fact: Option is known absent, not assumed.
     actor.attributes = Some(crate::actors::AttributeFacts {
@@ -42,7 +42,7 @@ fn real_mask2_cleanup_keeps_fall_then_mask1_destroys_without_speed_restore() -> 
     assert_eq!(actor.fall_character_bits, 0x400);
     assert_eq!(actor.floor.climb_limit, 0.0);
     assert_eq!(actor.animation.motion_speed.fall, 0.75);
-    world.attach_actor_model_handler(&mut assets, id, false)?;
+    world.attach_actor_model_handler_with_scripts(&mut assets, None, id, false)?;
     assert_eq!(
         world.actors.get(id).unwrap().fall,
         Some(crate::fall_control::FallController::fresh())

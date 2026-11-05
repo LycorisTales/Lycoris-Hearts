@@ -188,8 +188,7 @@ fn canonical_reconstruction_requires_credit_one_and_consumes_the_complete_prefix
 }
 
 #[test]
-fn partial_span_checkpoint_shares_body_and_restores_exact_future_under_new_attachment()
--> io::Result<()> {
+fn partial_span_checkpoint_shares_body_and_restores_exact_future() -> io::Result<()> {
     let first = batch(1, 1, 1, vec![span(1, 1, 1, 1, 1024)]);
     let mut running = NativeBgmConsumer::new(1, 48000)?;
     running.apply(&first)?;
@@ -204,10 +203,6 @@ fn partial_span_checkpoint_shares_body_and_restores_exact_future_under_new_attac
     let mut expected = [[0; 2]; 887];
     running.read_into(1, &mut expected);
     let mut restored = saved;
-    restored.retag_attachment(4);
-    let before = restored.inspection().digest;
-    assert!(restored.apply(&first).is_err());
-    assert_eq!(restored.inspection().digest, before);
     let mut actual = [[0; 2]; 887];
     restored.read_into(1, &mut actual);
     assert_eq!(actual, expected);

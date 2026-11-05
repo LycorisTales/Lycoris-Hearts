@@ -330,10 +330,6 @@ impl CharacterRotate {
         !self.movement_allowed(f32::from_bits(0x3c8e_fa35))
     }
 
-    pub(crate) fn remaining_angle(&self) -> f32 {
-        quaternion_facing_angle(self.current_quaternion, self.target_quaternion)
-    }
-
     pub(crate) fn movement_allowed(&self, max_remaining_angle: f32) -> bool {
         quaternion_facing_angle(self.current_quaternion, self.target_quaternion)
             < max_remaining_angle

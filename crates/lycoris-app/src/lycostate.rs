@@ -1136,7 +1136,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .create_new(true)
             .open(&temporary)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        lycoris_core::file::sync_all(&file)?;
         drop(file);
         let had_old = path.exists();
         if had_old {

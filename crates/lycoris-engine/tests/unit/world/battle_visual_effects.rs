@@ -377,7 +377,12 @@ fn full_volty_aura_owns_prepared_actor_cooldown_fade_and_destructor() -> io::Res
             .collect::<Vec<_>>(),
         [(6, 1), (6, 0x80), (6, 0x10)]
     );
-    assert!(!world.equipment_life_run_with_scripts(&mut assets, Some(&mut interpreter), effect)?);
+    assert!(!world.character_life_run_timed(
+        &mut assets,
+        Some(&mut interpreter),
+        effect,
+        1. / 60.
+    )?);
     world.actors.get_mut(effect).unwrap().auto_rate.run(20.0);
     // AutoRate publishes the prior clock's value before advancing it, and
     // keeps its source end-margin before retiring the ramp.
@@ -768,13 +773,13 @@ fn prs_notification_fixture(root_links_only: bool) -> io::Result<(World, [ActorI
 #[test]
 fn prs_model_detach_preserves_root_links_and_retires_all_bone_task_state() -> io::Result<()> {
     let (mut world, [_, other, visual]) = prs_notification_fixture(false)?;
-    world.equipment_character_detached(&mut NoAssets, other, 2)?;
+    world.equipment_character_detached_with_scripts(&mut NoAssets, None, other, 2)?;
     assert!(
         world.battle.visual_effects.effects[&visual]
             .synchronizer
             .is_some()
     );
-    world.equipment_character_detached(&mut NoAssets, other, 1)?;
+    world.equipment_character_detached_with_scripts(&mut NoAssets, None, other, 1)?;
     assert!(world.actors.get(other).unwrap().data_attached);
     assert!(
         world.battle.visual_effects.effects[&visual]
@@ -788,7 +793,7 @@ fn prs_model_detach_preserves_root_links_and_retires_all_bone_task_state() -> io
     assert!(world.equipment_fades.life.get(visual).is_none());
 
     let (mut root_only, [_, other, visual]) = prs_notification_fixture(true)?;
-    root_only.equipment_character_detached(&mut NoAssets, other, 1)?;
+    root_only.equipment_character_detached_with_scripts(&mut NoAssets, None, other, 1)?;
     assert!(
         root_only.battle.visual_effects.effects[&visual]
             .synchronizer
@@ -800,7 +805,7 @@ fn prs_model_detach_preserves_root_links_and_retires_all_bone_task_state() -> io
     );
     // The effect's model is tracked independently of both source actors.
     let (mut bone, [_, _, visual]) = prs_notification_fixture(false)?;
-    bone.equipment_character_detached(&mut NoAssets, visual, 1)?;
+    bone.equipment_character_detached_with_scripts(&mut NoAssets, None, visual, 1)?;
     assert!(
         bone.battle.visual_effects.effects[&visual]
             .synchronizer

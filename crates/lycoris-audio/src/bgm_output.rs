@@ -296,13 +296,6 @@ impl NativeBgmConsumer {
             && self.overrun.is_none()
     }
 
-    pub(crate) fn retag_attachment(&mut self, attachment: u64) {
-        self.attachment = attachment;
-        for batch in self.staged.values_mut() {
-            batch.session_generation = attachment;
-        }
-    }
-
     pub(crate) fn detach(&mut self, attachment: u64, cut: BgmConsumerCut) -> io::Result<()> {
         if attachment != self.attachment {
             return Err(invalid(

@@ -215,7 +215,7 @@ fn fixture_for(number: u32) -> io::Result<(World, ActorId, ActorId, CleanupSourc
     // Seed the state immediately before LoadCheck: the replacement shared read
     // is ready while the actor still owns the old controller/source allocation.
     world.actors.get_mut(id).unwrap().shared_model_load = Some(0);
-    assert!(world.load_shared_actor_animation(&mut assets, id, 3, 0x1402)?);
+    assert!(world.load_shared_actor_animation_with_scripts(&mut assets, None, id, 3, 0x1402)?);
     world.prepare_pending_shared_model_reads(&mut assets)?;
     let entry = world.actors.get_mut(id).unwrap();
     entry.data_attached = true;
@@ -229,9 +229,14 @@ fn fixture_for(number: u32) -> io::Result<(World, ActorId, ActorId, CleanupSourc
             ..Default::default()
         })
         .unwrap();
-    world
-        .animation
-        .resolve_actor_transition(&mut world.actors, &mut assets, id, 1.0, false)?;
+    world.animation.resolve_actor_transition_prepared(
+        &mut world.actors,
+        &mut assets,
+        id,
+        1.0,
+        false,
+        None,
+    )?;
     let mut interpreter =
         Interpreter::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(1));
     crate::animation_script::seek_current(&mut world, &mut assets, &mut interpreter, id, 1.0)?;

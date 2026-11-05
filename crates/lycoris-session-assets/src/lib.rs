@@ -2154,17 +2154,6 @@ impl SourceAssets {
         self.landscapes.insert(map, cache);
     }
 
-    fn prepare_field_landscape_binding(
-        &mut self,
-        map: u32,
-        scene: Option<&[u8]>,
-        saf: Option<Vec<u8>>,
-    ) {
-        if let Some(cache) = self.landscapes.get_mut(&map).and_then(Option::as_mut) {
-            cache.prepare_field_binding(scene, saf);
-        }
-    }
-
     fn scene_camera_table(&mut self, map: u32) -> io::Result<Arc<SceneCameraTable>> {
         if let Some(table) = self.scene_cameras.get(&map) {
             return Ok(table.clone());

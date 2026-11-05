@@ -1040,7 +1040,7 @@ fn initial_battle_loader_promotes_equipped_hidden_weapon_and_waits_for_its_model
     );
     items[28..30].copy_from_slice(&3001u16.to_le_bytes());
     let mut assets = EquipmentReloadAssets::default();
-    world.display_equipment_owned(&mut assets, hero, &[1], 1, 2)?;
+    world.display_equipment_owned_with_scripts(&mut assets, None, hero, &[1], 1, 2)?;
     assert!(
         world
             .equipment_lists

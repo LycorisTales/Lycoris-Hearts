@@ -63,7 +63,7 @@ fn pending_model_cancellation_retains_null_handler_selectors() -> io::Result<()>
     let mut source = source();
     let id = actor(&mut world, 0);
     assert_eq!(
-        world.load_shared_actor_model(&mut source, id, 1, 0, false)?,
+        world.load_shared_actor_model_with_scripts(&mut source, None, id, 1, 0, false)?,
         0
     );
     world
@@ -74,7 +74,7 @@ fn pending_model_cancellation_retains_null_handler_selectors() -> io::Result<()>
     assert!(!world.actors.get(id).unwrap().data_attached);
     assert!(world.actors.get(id).unwrap().animation.loaded_sources[7].is_none());
     assert_eq!(
-        world.load_shared_actor_model(&mut source, id, 0, 0, false)?,
+        world.load_shared_actor_model_with_scripts(&mut source, None, id, 0, 0, false)?,
         1
     );
     let actor = world.actors.get(id).unwrap();
@@ -96,7 +96,7 @@ fn shared_actor_pending_counts_ready_branch_and_independent_deletion() -> io::Re
     let b = actor(&mut world, 1);
     for id in [a, b] {
         assert_eq!(
-            world.load_shared_actor_model(&mut source, id, 1, 0, false)?,
+            world.load_shared_actor_model_with_scripts(&mut source, None, id, 1, 0, false)?,
             0
         );
     }
@@ -109,7 +109,7 @@ fn shared_actor_pending_counts_ready_branch_and_independent_deletion() -> io::Re
         selector: 0x1801,
     };
     assert_eq!(
-        world.load_shared_actor_model(&mut source, a, 1, 0, true)?,
+        world.load_shared_actor_model_with_scripts(&mut source, None, a, 1, 0, true)?,
         1
     );
     assert_eq!(world.model_resources.model(key).unwrap().references, 2);
@@ -131,7 +131,7 @@ fn shared_actor_pending_counts_ready_branch_and_independent_deletion() -> io::Re
     assert!(!world.actors.get(a).unwrap().data_attached);
     let c = actor(&mut world, 2);
     assert_eq!(
-        world.load_shared_actor_model(&mut source, c, 1, 0, true)?,
+        world.load_shared_actor_model_with_scripts(&mut source, None, c, 1, 0, true)?,
         1
     );
     assert_eq!(world.actors.get(c).unwrap().shared_model_load, Some(0));

@@ -243,14 +243,6 @@ impl World {
         self.equipment_lists.release_external(&id);
         Ok(())
     }
-    pub(super) fn equipment_character_detached(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        id: ActorId,
-        mode: u32,
-    ) -> io::Result<()> {
-        self.equipment_character_detached_with_scripts(assets, None, id, mode)
-    }
     pub(super) fn equipment_character_detached_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -264,9 +256,6 @@ impl World {
         }
         self.battle_visual_character_detached(id, mode);
         Ok(())
-    }
-    pub(super) fn equipment_character_released(&mut self, id: ActorId) -> io::Result<()> {
-        self.equipment_character_released_with_scripts(&mut NoAssets, None, id)
     }
     pub(super) fn equipment_character_released_with_scripts(
         &mut self,
@@ -299,15 +288,6 @@ impl World {
         }
         Ok(())
     }
-    pub(super) fn equipment_character_attached(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        id: ActorId,
-        mode: u32,
-    ) -> io::Result<()> {
-        self.equipment_character_attached_with_scripts(assets, None, id, mode)
-    }
-
     pub(super) fn equipment_character_attached_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -320,14 +300,6 @@ impl World {
         }
         Ok(())
     }
-    pub(super) fn run_equipment_list(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        id: ActorId,
-    ) -> io::Result<()> {
-        self.run_equipment_list_with_scripts(assets, None, id)
-    }
-
     pub(super) fn run_equipment_list_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -364,17 +336,6 @@ impl World {
         }
         Ok(())
     }
-    pub(super) fn display_equipment_owned(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        parent: ActorId,
-        items: &[u16],
-        kind: u8,
-        mode: u8,
-    ) -> io::Result<()> {
-        self.display_equipment_owned_with_scripts(assets, None, parent, items, kind, mode)
-    }
-
     pub(super) fn display_equipment_owned_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,

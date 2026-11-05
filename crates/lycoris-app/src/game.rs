@@ -2271,9 +2271,14 @@ impl Game {
         {
             return crate::frame_pacing::RedrawAdmission::Ui;
         }
+        // A state dialog or write holds the picture; repainting it every
+        // refresh keeps presentation steady instead of stopping for seconds.
         crate::frame_pacing::paced_redraw_admission(
             self.present_pacer.enabled,
-            self.ui_redraw_pending || self.settings_session.is_some() || self.fade.is_some(),
+            self.ui_redraw_pending
+                || self.settings_session.is_some()
+                || self.fade.is_some()
+                || self.state_io.busy(),
             title_visible,
             self.runtime.as_ref().is_some_and(|runtime| {
                 runtime.epoch() == self.presenter.epoch() && self.presenter.picture_pending_paint()

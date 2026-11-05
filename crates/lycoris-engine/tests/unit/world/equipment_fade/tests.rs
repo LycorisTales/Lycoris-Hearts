@@ -208,7 +208,12 @@ fn qualified_named_attach_then_delete_fade_obeys_life_before_rate_order() -> io:
         }
         for expected in [1., 0.5, 0., 0.] {
             assert!(
-                !world.equipment_life_run_with_scripts(&mut source, Some(&mut interpreter), id)?,
+                !world.character_life_run_timed(
+                    &mut source,
+                    Some(&mut interpreter),
+                    id,
+                    1. / 60.
+                )?,
                 "life polls before this Run's ramp update"
             );
             super::super::auto_rate_colour::run(world.actors.get_mut(id).unwrap(), 1., 0)?;
@@ -218,7 +223,12 @@ fn qualified_named_attach_then_delete_fade_obeys_life_before_rate_order() -> io:
             world.actors.get(id).is_some(),
             "final ramp sample cannot delete early"
         );
-        assert!(world.equipment_life_run_with_scripts(&mut source, Some(&mut interpreter), id)?);
+        assert!(world.character_life_run_timed(
+            &mut source,
+            Some(&mut interpreter),
+            id,
+            1. / 60.
+        )?);
         assert!(world.actors.get(id).is_none());
         outcomes.push(world.seeded_digest("qualified fade completion".into()));
     }
@@ -257,7 +267,7 @@ fn qualified_negative_and_nan_duration_preserve_native_float_branches() -> io::R
     assert_eq!(named_alpha(&world, id, 1), 1.);
     world.equipment_fade_prepare(id)?;
     world.equipment_fade_append_delete(id)?;
-    assert!(!world.equipment_life_run_with_scripts(&mut source, Some(&mut interpreter), id)?);
+    assert!(!world.character_life_run_timed(&mut source, Some(&mut interpreter), id, 1. / 60.)?);
     super::super::auto_rate_colour::run(world.actors.get_mut(id).unwrap(), 1., 0)?;
     assert_eq!(named_alpha(&world, id, 1), 1.);
     assert!(
@@ -269,6 +279,6 @@ fn qualified_negative_and_nan_duration_preserve_native_float_branches() -> io::R
             .named_transparency_is_working(),
         "0<NaN end is false"
     );
-    assert!(world.equipment_life_run_with_scripts(&mut source, Some(&mut interpreter), id)?);
+    assert!(world.character_life_run_timed(&mut source, Some(&mut interpreter), id, 1. / 60.)?);
     Ok(())
 }

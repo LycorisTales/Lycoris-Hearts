@@ -15,6 +15,7 @@
 //! as the ping-pong path does.
 use crate::scene_pass::fetch::{fragment_msl, wire_framebuffer};
 use crate::shadow_resolve::{COLOUR_FETCH_ENTRY, PRIME_FETCH_ENTRY};
+#[cfg(target_vendor = "apple")]
 use egui_wgpu::wgpu;
 
 const PRIME_READ: &str =

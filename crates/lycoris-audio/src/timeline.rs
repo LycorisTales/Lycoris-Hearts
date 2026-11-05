@@ -707,12 +707,6 @@ impl<'a> AudioTimeline<'a> {
         self.native_bgm.as_ref().map(NativeBgmConsumer::probe)
     }
 
-    pub(crate) fn retag_bgm_attachment(&mut self, attachment: u64) {
-        if let Some(consumer) = self.native_bgm.as_mut() {
-            consumer.retag_attachment(attachment);
-        }
-    }
-
     pub fn native_bgm_delivery(&self) -> bool {
         self.native_bgm.is_some()
     }

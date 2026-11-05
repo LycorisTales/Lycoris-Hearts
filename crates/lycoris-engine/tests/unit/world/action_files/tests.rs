@@ -108,7 +108,8 @@ fn pending_share_and_native_loadcheck_survive_checkpoint() -> io::Result<()> {
         &first,
         &world.resident_action_member(b, 1)?.unwrap()
     ));
-    world.action_load_check_stage()?;
+    world.action_load_check_actor(a)?;
+    world.action_load_check_actor(b)?;
     assert!(!world.action_files_loading());
     let ready = WorldState::capture(&world);
     remove(&mut world, a)?;
@@ -181,7 +182,7 @@ fn failed_decode_keeps_selector_and_equal_list_does_not_reload() -> io::Result<(
     assert_eq!(assets.lookups, 1);
     assert!(world.resident_action_member(a, 1)?.is_none());
     assert_eq!(world.actors.get(a).unwrap().action, Some(3));
-    world.action_load_check_stage()?;
+    world.action_load_check_actor(a)?;
     assert!(!world.action_files_loading());
     world.detach_actor_action(a);
     assert!(world.load_actor_action(&mut assets, a, 3)?);

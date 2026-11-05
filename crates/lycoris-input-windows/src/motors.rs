@@ -1,4 +1,5 @@
 //! Selected motor ownership; capability/endpoint/errors never enter engine state.
+#[cfg(any(windows, test))]
 use crate::InputError;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -42,17 +43,20 @@ impl MotorCapability {
 }
 
 /// The exact selected output: an XInput user slot or a HID interface path.
+#[cfg(any(windows, test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MotorEndpoint {
     XInput(u32),
     Hid(String),
 }
 
+#[cfg(any(windows, test))]
 pub(crate) trait MotorTransport {
     fn capability(&mut self, endpoint: &MotorEndpoint) -> Result<MotorCapability, InputError>;
     fn write(&mut self, endpoint: &MotorEndpoint, output: MotorOutput) -> Result<(), InputError>;
 }
 
+#[cfg(any(windows, test))]
 pub(crate) struct SelectedMotors<T: MotorTransport> {
     transport: T,
     endpoint: Option<MotorEndpoint>,
@@ -63,6 +67,7 @@ pub(crate) struct SelectedMotors<T: MotorTransport> {
     revision: u64,
 }
 
+#[cfg(any(windows, test))]
 impl<T: MotorTransport> SelectedMotors<T> {
     pub(crate) fn new(transport: T) -> Self {
         Self {
@@ -125,6 +130,7 @@ impl<T: MotorTransport> SelectedMotors<T> {
         Ok(())
     }
 
+    #[cfg(windows)]
     pub(crate) fn unsupported_selected_backend(&mut self) {
         if self.endpoint.is_none() && self.capability == MotorCapability::Unsupported {
             return;
@@ -163,11 +169,13 @@ impl<T: MotorTransport> SelectedMotors<T> {
             }
         }
     }
+    #[cfg(windows)]
     pub(crate) fn stop(&mut self) -> Result<(), InputError> {
         self.submitted = None; // A stop is a physical fence, even after a duplicate zero.
         self.submit(MotorOutput::ZERO)
     }
 }
+#[cfg(any(windows, test))]
 impl<T: MotorTransport> Drop for SelectedMotors<T> {
     fn drop(&mut self) {
         let _ = self.release();

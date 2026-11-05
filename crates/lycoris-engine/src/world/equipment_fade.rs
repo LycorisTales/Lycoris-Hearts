@@ -230,18 +230,6 @@ impl World {
     }
     /// Invoke only at native admitted priority50002000. True short-circuits
     /// later submanagers after deleting the owner; this does not advance ramps.
-    pub(super) fn equipment_life_run(&mut self, id: ActorId) -> io::Result<bool> {
-        self.equipment_life_run_with_scripts(&mut NoAssets, None, id)
-    }
-    pub(super) fn equipment_life_run_with_scripts(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        interpreter: Option<&mut crate::interpreter::Interpreter>,
-        id: ActorId,
-    ) -> io::Result<bool> {
-        self.character_life_run_timed(assets, interpreter, id, 1. / 60.)
-    }
-
     pub(super) fn character_life_run_timed(
         &mut self,
         assets: &mut dyn EventAssets,

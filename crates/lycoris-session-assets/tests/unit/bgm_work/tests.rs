@@ -1,10 +1,6 @@
 use super::*;
 use lycoris_core::digest::Digest;
 
-fn hex(value: [u8; 32]) -> String {
-    value.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 #[test]
 fn embedded_catalog_and_room_table_match_the_retail_boot_spans() {
     assert_eq!(

@@ -127,19 +127,6 @@ pub(super) struct CollisionFrame {
 }
 
 impl World {
-    pub(super) fn equipment_loadcheck_stage(
-        &mut self,
-        assets: &mut dyn EventAssets,
-    ) -> io::Result<()> {
-        self.equipment_loadcheck_stage_with_scripts(assets, None)
-    }
-    pub(super) fn equipment_loadcheck_stage_with_scripts(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        interpreter: Option<&mut crate::interpreter::Interpreter>,
-    ) -> io::Result<()> {
-        self.equipment_loadcheck_stage_timed(assets, interpreter, 1. / 60.)
-    }
     pub(super) fn equipment_loadcheck_stage_timed(
         &mut self,
         assets: &mut dyn EventAssets,

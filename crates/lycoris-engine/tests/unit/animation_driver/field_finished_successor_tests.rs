@@ -139,12 +139,13 @@ fn noncoincident_lasting_idle_does_not_replace_field_finish_successor() -> io::R
                 .index,
             4
         );
-        let seek = world.animation.resolve_actor_transition(
+        let seek = world.animation.resolve_actor_transition_prepared(
             &mut world.actors,
             &mut assets,
             id,
             1.0,
             false,
+            None,
         )?;
         assert_eq!(seek.map(|row| row.frame), Some(0.0));
         let actor = world.actors.get(id).unwrap();

@@ -1106,7 +1106,7 @@ impl GameProfile {
         {
             let mut file = std::fs::File::create(&temporary)?;
             file.write_all(self.to_text().as_bytes())?;
-            file.sync_all()?;
+            lycoris_core::file::sync_all(&file)?;
         }
         std::fs::rename(&temporary, path)
     }

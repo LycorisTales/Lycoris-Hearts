@@ -51,16 +51,6 @@ impl BgmSourceFactory {
         }
         Ok(self.tables.as_ref().unwrap())
     }
-    pub(crate) fn service(
-        &mut self,
-        _source: &dyn AssetSource,
-        _secondary: bool,
-    ) -> io::Result<Option<Arc<dyn BgmServicePort>>> {
-        self.qualify()?;
-        Ok(Some(Arc::new(BgmService::new(
-            QualifiedBgmInit::usa_small_ring(false),
-        )?)))
-    }
     pub(crate) fn service_with_sound(
         &mut self,
         source: &dyn AssetSource,

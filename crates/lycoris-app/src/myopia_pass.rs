@@ -236,8 +236,8 @@ const MYOPIA_MASK: u32 = 0x1f8;
 /// centre, sixteen `(w sin, h cos)` ring points from InitObject's π/8
 /// precious_sincosf table (normalised by the larger half extent) and a
 /// closing `(0, max)` point; shape 1 is the `±w, ±h` strip. Both lie in the
-/// filter's local XY plane at Run's placement, with the base CFrameFilter
-/// texture scale 1.
+/// filter's local XY plane at Run's placement, turned to the camera
+/// ([`billboard_world`]), with the base CFrameFilter texture scale 1.
 pub(crate) fn mosaic_geometry(
     camera: &lycoris_render::view::GameCamera,
     mosaic: &lycoris_engine::tail_effects::MosaicDraw,
@@ -282,7 +282,7 @@ pub(crate) fn mosaic_geometry(
         | (u32::from(mosaic.mask) << 16);
     project(
         camera,
-        mosaic.position,
+        billboard_world(camera, mosaic.position),
         &points,
         &triangles,
         1.0,
@@ -292,10 +292,29 @@ pub(crate) fn mosaic_geometry(
     )
 }
 
+/// `CMosaicFilter::InitObject` sets object flags 0x1C0 (306780..306790), so
+/// every Run `CHierarchicalObject::Run` (1CE5A0) gives the filter the
+/// camera's pitch and yaw, by the Euler rule billboard nodes use. Its roll
+/// stays the identity posture's zero.
+fn billboard_world(
+    camera: &lycoris_render::view::GameCamera,
+    position: [f32; 3],
+) -> lycoris_engine::dynamics::Matrix {
+    use lycoris_engine::node_billboard::{
+        BILLBOARD_X, BILLBOARD_Y, billboard_rotation, camera_euler,
+    };
+    let rotation = billboard_rotation(
+        lycoris_engine::dynamics::root_quaternion([0.0; 3]),
+        camera_euler(camera.world()),
+        BILLBOARD_X | BILLBOARD_Y,
+    );
+    lycoris_engine::dynamics::quaternion_rows(rotation, position)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn project(
     camera: &lycoris_render::view::GameCamera,
-    position: [f32; 3],
+    world: lycoris_engine::dynamics::Matrix,
     points: &[[f32; 3]],
     triangles: &[[u32; 3]],
     texture_scale: f32,
@@ -303,7 +322,6 @@ fn project(
     flags: u32,
     mode: u8,
 ) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    let world = lycoris_engine::dynamics::root_matrix([0.0; 3], position);
     let screen = lycoris_assets::transform::multiply_rows(&camera.screen_matrix()?, camera.view());
     let matrix = lycoris_assets::transform::multiply_rows(&screen, &world);
     let context = lycoris_render::wave_filter::ProjectionContext {
@@ -366,7 +384,7 @@ pub(crate) fn geometry(
     }
     let distance = camera.screen_scales()[0];
     let point = lycoris_engine::dynamics::transform_point(camera.world(), [0.0, 0.0, distance]);
-    // InitObject's PRS is identity; Run translates it without billboard rotation.
+    // Run places it `+0x278` along the view; Run's base turns it to the camera.
     let half = MyopiaFrame::HALF_EXTENT;
     let points = [
         [-half, -half, 0.0],
@@ -378,7 +396,7 @@ pub(crate) fn geometry(
     let flags = u32::from(frame.blended()) | (u32::from(mode) << 8) | (MYOPIA_MASK << 16);
     project(
         camera,
-        point,
+        billboard_world(camera, point),
         &points,
         &[[0, 1, 2], [2, 1, 3]],
         MyopiaFrame::UV_SCALE,

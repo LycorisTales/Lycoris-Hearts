@@ -2550,7 +2550,7 @@ fn digest(bytes: &[u8]) -> String {
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create(path)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    lycoris_core::file::sync_all(&file)
 }
 fn remove_file_if_present(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
@@ -2574,7 +2574,7 @@ fn checked_install(source: &Path, target: &Path, checksum: &str, staging: &Path)
 }
 #[cfg(not(windows))]
 fn sync_directory(path: &Path) -> io::Result<()> {
-    File::open(path)?.sync_all()
+    lycoris_core::file::sync_all(&File::open(path)?)
 }
 #[cfg(windows)]
 fn sync_directory(_path: &Path) -> io::Result<()> {

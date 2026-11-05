@@ -1776,7 +1776,10 @@ impl Journal {
             return Err(io::Error::other("manual screenshot byte budget exhausted"));
         }
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-        if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+        if let Err(error) = file
+            .write_all(&bytes)
+            .and_then(|()| lycoris_core::file::sync_all(&file))
+        {
             drop(file);
             // We just created this file; no pre-existing evidence can be removed.
             let _ = fs::remove_file(path);
@@ -2818,7 +2821,7 @@ fn archive_executable(root: &Path) -> ExecutableInfo {
                 .open(&archive)?;
             let copy = (|| {
                 io::copy(&mut File::open(&source)?, &mut output)?;
-                output.sync_all()?;
+                lycoris_core::file::sync_all(&output)?;
                 if hash_file(&archive)? != hash {
                     return Err(io::Error::other(
                         "new replay executable archive hash mismatch",
@@ -3001,11 +3004,11 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
             .open(&temporary)?;
         created = true;
         file.write_all(&bytes)?;
-        file.sync_all()?;
+        lycoris_core::file::sync_all(&file)?;
         drop(file);
         fs::rename(&temporary, path)?;
         // Flush the named artifact after replacement, before any durable ack.
-        File::options().write(true).open(path)?.sync_all()
+        lycoris_core::file::sync_all(&File::options().write(true).open(path)?)
     })();
     if result.is_err() && created && ordinary_file(&temporary).is_ok() {
         let _ = fs::remove_file(&temporary);
