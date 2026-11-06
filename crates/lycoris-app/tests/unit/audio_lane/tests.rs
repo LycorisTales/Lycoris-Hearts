@@ -247,3 +247,13 @@ fn audio_off_is_a_named_refusal_not_a_silent_one() {
     assert_eq!(status.notes.len(), 1);
     assert!(status.notes[0].contains("--play-audio off"));
 }
+
+#[test]
+fn pictures_wait_for_at_most_fifty_milliseconds_of_output_latency() {
+    // A wired delay is followed exactly.
+    assert_eq!(selectable_sample(48_000, 49_440, 30_000, 48_000), 48_000);
+    // A 200 ms Bluetooth delay is followed for 50 ms; 150 ms moves forward.
+    assert_eq!(selectable_sample(48_000, 57_600, 200_000, 48_000), 55_200);
+    // Never past what the device has consumed.
+    assert_eq!(selectable_sample(48_000, 50_000, 200_000, 48_000), 50_000);
+}

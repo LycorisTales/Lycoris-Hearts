@@ -1825,6 +1825,16 @@ pub mod cadence_probe {
                 if path.is_empty() {
                     return None;
                 }
+                // iOS takes variables from Documents/lycoris-args.txt, where
+                // no absolute container path is known: a relative name lands
+                // in Documents beside it.
+                let path = std::path::PathBuf::from(path);
+                let path = match crate::config::documents_dir() {
+                    Some(documents) if cfg!(target_os = "ios") && path.is_relative() => {
+                        documents.join(path)
+                    }
+                    _ => path,
+                };
                 let file = File::create(&path).ok()?;
                 let mut writer = BufWriter::with_capacity(1 << 20, file);
                 // One header, so a reader never has to guess a column order.

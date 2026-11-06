@@ -470,6 +470,26 @@ pub fn volume_scale(volume: f32) -> u16 {
 /// audible, and does not touch the drift figure: `AudioLane::sample` still
 /// reads `AudioClockHandle::reading()` raw, so `clock_drift_ticks` stays the
 /// device's own number.
+/// The output latency picture selection follows (three ticks). Wired and
+/// built-in outputs report less, so they are unaffected.
+const MAX_PICTURE_DELAY_MICROS: u64 = 50_000;
+
+/// The audible sample pictures are selected against: `playback_sample`, the
+/// consumed sample less the device's whole output delay, moved forward by
+/// the delay past [`MAX_PICTURE_DELAY_MICROS`] and never past `consumed`.
+///
+/// A Bluetooth route reports 150-250 ms. The picture mailbox lets the
+/// simulation run only about eight ticks ahead of the shown picture, so
+/// waiting for all of that latency left the audio without host work, and the
+/// picture stopped for eight ticks at a time. Past the cap the sound trails
+/// the picture instead (fix log §142).
+fn selectable_sample(playback: u64, consumed: u64, delay_micros: u64, sample_rate: u32) -> u64 {
+    let excess = delay_micros.saturating_sub(MAX_PICTURE_DELAY_MICROS);
+    let excess =
+        u64::try_from(u128::from(excess) * u128::from(sample_rate) / 1_000_000).unwrap_or(u64::MAX);
+    playback.saturating_add(excess).min(consumed.max(playback))
+}
+
 #[derive(Clone, Debug)]
 pub struct ServiceTimeline {
     origin_frames: u64,
@@ -509,10 +529,16 @@ impl AudioTimeline for ServiceTimeline {
         let callback = reading
             .uncertainty_frames
             .saturating_sub(BLOCK_FRAMES as u64);
+        let audible = selectable_sample(
+            reading.playback_sample,
+            reading.consumed_sample,
+            reading.playback_delay_micros,
+            reading.sample_rate,
+        );
         Some(
             self.filter
                 .position(
-                    reading.playback_sample,
+                    audible,
                     callback,
                     reading.sample_rate,
                     std::time::Instant::now(),
