@@ -6,8 +6,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "lycoris-game"
-path = "src/bin/lycoris-game.rs"
+name = "LycorisTales"
+path = "src/bin/LycorisTales.rs"
 
 # The debug research tooling: the inspector, the diagnostics drawer, the
 # per-picture placement/triangle/actor read-outs around the cutscene and the

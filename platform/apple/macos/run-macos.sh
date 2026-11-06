@@ -10,7 +10,7 @@ set -euo pipefail
 source "$(dirname "$0")/system-info.sh"
 
 cd "$repo"
-cargo build --release --locked -p lycoris-app --bin lycoris-game
+cargo build --release --locked -p lycoris-app --bin LycorisTales
 
 log="$logs/run-$(date +%Y-%m-%d_%H-%M-%S).log"
 {
@@ -22,7 +22,7 @@ log="$logs/run-$(date +%Y-%m-%d_%H-%M-%S).log"
 } > "$log"
 echo "Log: $log"
 status=0
-"$CARGO_TARGET_DIR/release/lycoris-game" "$@" 2>&1 | tee -a "$log" || status=$?
+"$CARGO_TARGET_DIR/release/LycorisTales" "$@" 2>&1 | tee -a "$log" || status=$?
 mkdir -p "$repo/artifacts/apple" &&
   cp "$log" ${LYCORIS_CADENCE_PROBE:+"$LYCORIS_CADENCE_PROBE"} "$repo/artifacts/apple/" &&
   echo "Copied to $repo/artifacts/apple" || true

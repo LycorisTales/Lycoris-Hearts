@@ -182,7 +182,7 @@ commits, only when started by hand: on GitHub, **Actions › Build › Run
 workflow**, pick the branch. A run takes two jobs side by side, Windows and
 "macOS and iOS", and leaves three downloads on the run's page for 7 days:
 
-- `lycoris-tales-windows-<run>`: `lycoris-game.exe`.
+- `lycoris-tales-windows-<run>`: `LycorisTales.exe`.
 - `lycoris-tales-macos-<run>`: `Lycoris Tales macOS.zip` holding the app,
   ad-hoc signed like `bundle-macos.sh` makes it. A downloaded app is
   quarantined, so macOS refuses to open it; clear that once after unzipping:

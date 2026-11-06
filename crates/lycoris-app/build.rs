@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     entry(&mut res, 0, 0, 0, 0, &[]);
     icons(&mut res, &ico)?;
     entry(&mut res, RT_VERSION, 1, 0x0030, LANGUAGE, &version()?);
-    let out = PathBuf::from(env::var("OUT_DIR")?).join("lycoris-game.res");
+    let out = PathBuf::from(env::var("OUT_DIR")?).join("LycorisTales.res");
     fs::write(&out, res)?;
     println!("cargo::rustc-link-arg-bins={}", out.display());
     Ok(())
@@ -120,8 +120,8 @@ fn version() -> Result<Vec<u8>, Box<dyn Error>> {
     let strings: Vec<Vec<u8>> = [
         ("FileDescription", "Lycoris Tales"),
         ("FileVersion", text.as_str()),
-        ("InternalName", "lycoris-game"),
-        ("OriginalFilename", "lycoris-game.exe"),
+        ("InternalName", "LycorisTales"),
+        ("OriginalFilename", "LycorisTales.exe"),
         ("ProductName", "Lycoris Tales"),
         ("ProductVersion", text.as_str()),
     ]

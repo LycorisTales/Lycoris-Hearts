@@ -7,8 +7,8 @@ A reimplementation of a certain JRPG.
 With Rust installed, run these commands from the project folder:
 
 ```powershell
-cargo build --release --locked -p lycoris-app --bin lycoris-game
-.\target\release\lycoris-game.exe
+cargo build --release --locked -p lycoris-app --bin LycorisTales
+.\target\release\LycorisTales.exe
 ```
 
 Select **Load Game** to open your game ISO.

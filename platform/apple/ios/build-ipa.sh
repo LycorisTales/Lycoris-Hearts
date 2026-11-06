@@ -23,12 +23,12 @@ fi
 cd "$repo"
 rustup target add aarch64-apple-ios > /dev/null
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
-cargo build --release --locked --target aarch64-apple-ios -p lycoris-app --bin lycoris-game
+cargo build --release --locked --target aarch64-apple-ios -p lycoris-app --bin LycorisTales
 
 work="$(mktemp -d)"
 app="$work/Payload/Lycoris Tales.app"
 mkdir -p "$app"
-cp "$CARGO_TARGET_DIR/aarch64-apple-ios/release/lycoris-game" "$app/"
+cp "$CARGO_TARGET_DIR/aarch64-apple-ios/release/LycorisTales" "$app/"
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
 sed "s/@VERSION@/$version/g" platform/apple/ios/Info.plist > "$app/Info.plist"
 cp platform/apple/ios/icons/*.png "$app/"

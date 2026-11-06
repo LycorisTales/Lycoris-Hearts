@@ -228,7 +228,7 @@ pub type SessionSource = lycoris_session_assets::SourceAssets;
 pub const HEADLESS_WINDOW_AUTO_CONFIRM_RUNS: u32 = 0;
 
 /// Launch-wide development menu choice. Library callers and tests keep the
-/// engine's menu; `lycoris-game` clears it unless `--debug-menu` is given.
+/// engine's menu; `LycorisTales` clears it unless `--debug-menu` is given.
 static DEBUG_MENU_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 pub fn set_debug_menu_enabled(enabled: bool) {

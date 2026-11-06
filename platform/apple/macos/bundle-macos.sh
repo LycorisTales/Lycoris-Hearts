@@ -9,12 +9,12 @@ set -euo pipefail
 source "$(dirname "$0")/system-info.sh"
 
 cd "$repo"
-cargo build --release --locked -p lycoris-app --bin lycoris-game
+cargo build --release --locked -p lycoris-app --bin LycorisTales
 
 app="$CARGO_TARGET_DIR/bundle/Lycoris Tales.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$CARGO_TARGET_DIR/release/lycoris-game" "$app/Contents/MacOS/"
+cp "$CARGO_TARGET_DIR/release/LycorisTales" "$app/Contents/MacOS/"
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
 sed "s/@VERSION@/$version/g" platform/apple/macos/Info.plist > "$app/Contents/Info.plist"
 

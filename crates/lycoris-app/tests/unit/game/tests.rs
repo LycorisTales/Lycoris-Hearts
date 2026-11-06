@@ -31,7 +31,7 @@ fn supplied_sources_transition_on_the_same_game_and_retire_old_validation() -> s
         ));
     for with_alternate in [true, false] {
         let args = super::Args::try_parse_from([
-            "lycoris-game",
+            "LycorisTales",
             "--smoke-frames",
             "1",
             "--save-dir",
@@ -162,7 +162,7 @@ fn late_startup_failure_restores_source_selection_and_retry_restarts_boot() {
     use lycoris_engine::boot::{BootController, BootRequest, BootState};
     use std::path::PathBuf;
 
-    let args = super::Args::try_parse_from(["lycoris-game", "--smoke-frames", "1"]).unwrap();
+    let args = super::Args::try_parse_from(["LycorisTales", "--smoke-frames", "1"]).unwrap();
     let mut game = super::Game::new(args);
     game.attach(PathBuf::from("first.iso"));
     game.pending_source_setup = None;
@@ -201,7 +201,7 @@ fn save_storage_requires_identity_and_source_changes_clear_pending_saves() -> st
     use clap::Parser;
     use lycoris_core::GameBuild;
     let args =
-        super::Args::try_parse_from(["lycoris-game", "--save-dir", "test-save-root"]).unwrap();
+        super::Args::try_parse_from(["LycorisTales", "--save-dir", "test-save-root"]).unwrap();
     let mut game = super::Game::new(args);
     assert!(game.normal_saves.is_none());
     assert!(game.normal_save_store().is_err());
@@ -378,7 +378,7 @@ fn macos_launcher_arguments_are_dropped_before_parsing() {
         list.iter().map(std::ffi::OsString::from).collect()
     };
     let launched = args(&[
-        "/Applications/Lycoris Tales.app/Contents/MacOS/lycoris-game",
+        "/Applications/Lycoris Tales.app/Contents/MacOS/LycorisTales",
         "-psn_0_12345",
         "-NSDocumentRevisionsDebugMode",
         "YES",
@@ -391,7 +391,7 @@ fn macos_launcher_arguments_are_dropped_before_parsing() {
     assert_eq!(
         super::launch_args_from(launched.clone(), true),
         args(&[
-            "/Applications/Lycoris Tales.app/Contents/MacOS/lycoris-game",
+            "/Applications/Lycoris Tales.app/Contents/MacOS/LycorisTales",
             "--game-path",
             "/Users/me/game.iso",
             "--playtest",

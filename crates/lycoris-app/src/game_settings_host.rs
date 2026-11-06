@@ -1597,7 +1597,7 @@ mod tests {
     use super::*;
 
     fn isolated_game() -> Game {
-        let args = Args::try_parse_from(["lycoris-game", "--smoke-frames", "1"]).unwrap();
+        let args = Args::try_parse_from(["LycorisTales", "--smoke-frames", "1"]).unwrap();
         Game::with_settings(
             args,
             SettingsService::from_settings(

@@ -47,9 +47,9 @@ const STATE_BUDGET: u64 = 512 * 1024 * 1024;
 const EXECUTABLE_BUDGET: u64 = 256 * 1024 * 1024;
 /// The game binary's name inside `builds/<hash>/`.
 const ARCHIVED_EXECUTABLE: &str = if cfg!(windows) {
-    "lycoris-game.exe"
+    "LycorisTales.exe"
 } else {
-    "lycoris-game"
+    "LycorisTales"
 };
 const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 const ISSUE_SETTLE: Duration = Duration::from_millis(250);

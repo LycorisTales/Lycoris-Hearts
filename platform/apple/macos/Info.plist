@@ -8,7 +8,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>Lycoris Tales</string>
 	<key>CFBundleExecutable</key>
-	<string>lycoris-game</string>
+	<string>LycorisTales</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>

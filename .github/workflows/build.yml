@@ -2,7 +2,7 @@
 # Actions tab -> Build -> Run workflow. Nothing here runs on push or pull
 # request. Each run uploads three downloads, kept for 7 days:
 #
-#   lycoris-tales-windows-<run>  lycoris-game.exe
+#   lycoris-tales-windows-<run>  LycorisTales.exe
 #   lycoris-tales-macos-<run>    Lycoris Tales.app (zipped, ad-hoc signed)
 #   lycoris-tales-ios-<run>      Lycoris Tales.ipa (unsigned; sign with Feather)
 #
@@ -47,13 +47,13 @@ jobs:
           shared-key: windows-release
 
       - name: Build
-        run: cargo build --release --locked -p lycoris-app --bin lycoris-game
+        run: cargo build --release --locked -p lycoris-app --bin LycorisTales
 
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/lycoris-game.exe dist/
+          Copy-Item target/release/LycorisTales.exe dist/
 
       - uses: actions/upload-artifact@v7
         with:
