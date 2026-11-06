@@ -266,6 +266,7 @@ pub(crate) enum OptionId {
     VoiceLanguage,
     Vibration,
     HapticStrength,
+    TouchControls,
     Controller,
     StickDeadzone,
     BattleCamera,
@@ -291,6 +292,7 @@ impl OptionId {
             Self::VoiceMode => "voice_mode.title",
             Self::VoiceLanguage => "voice_language.title",
             Self::HapticStrength => "haptic_strength.title",
+            Self::TouchControls => "touch_controls.title",
             Self::Controller => "controller.title",
             Self::StickDeadzone => "stick_deadzone.title",
             Self::TextFont => "text_font.title",
@@ -373,14 +375,23 @@ pub(crate) fn category_rows(
             {
                 rows.push(CategoryRow::option(OptionId::HapticStrength));
             }
-            rows.extend([
-                CategoryRow::option(OptionId::Controller),
-                CategoryRow::page(
-                    "button_mapping.title",
-                    Page::SimpleBindings { details: false },
-                ),
-                CategoryRow::option(OptionId::StickDeadzone),
-            ]);
+            rows.push(CategoryRow::option(OptionId::Controller));
+            // The touch controls send PS2 buttons directly: no bindings to
+            // remap and no stick to calibrate, only their own rows.
+            if game.selected_device.as_deref() == Some(crate::touch_overlay::DEVICE_ID) {
+                rows.push(CategoryRow::option(OptionId::TouchControls));
+            } else {
+                rows.extend([
+                    CategoryRow::page(
+                        "button_mapping.title",
+                        Page::SimpleBindings { details: false },
+                    ),
+                    CategoryRow::option(OptionId::StickDeadzone),
+                ]);
+                if crate::touch_overlay::TOUCH_CONTROLS {
+                    rows.push(CategoryRow::option(OptionId::TouchControls));
+                }
+            }
             rows
         }
         Category::Game => vec![
@@ -942,6 +953,20 @@ pub(crate) fn option_window(
             )],
             None,
         ),
+        OptionId::TouchControls => {
+            let touch = game.touch;
+            let on = |value: bool| if value { "On" } else { "Off" }.to_owned();
+            (
+                vec![
+                    OptionRow::keyed_step("touch_controls.opacity", format!("{}%", touch.opacity)),
+                    OptionRow::keyed_step("touch_controls.size", format!("{}%", touch.size)),
+                    OptionRow::keyed_step("touch_controls.haptics", on(touch.haptics)),
+                    OptionRow::keyed_step("touch_controls.left_handed", on(touch.left_handed)),
+                    OptionRow::keyed_step("touch_controls.names", on(touch.names)),
+                ],
+                None,
+            )
+        }
         OptionId::Controller => {
             let mut rows = vec![OptionRow::keyed("controller.none")];
             for device in devices {
@@ -1176,6 +1201,7 @@ pub(crate) fn choose(
         OptionId::Speakers
         | OptionId::Volume
         | OptionId::HapticStrength
+        | OptionId::TouchControls
         | OptionId::StickDeadzone => {}
     }
     Applied {
@@ -1226,6 +1252,25 @@ pub(crate) fn step(
                 game.haptic_strength = next;
                 SettingId::HapticStrength
             })
+        }
+        OptionId::TouchControls => {
+            use crate::game_settings::TouchSettings;
+            let touch = &mut game.touch;
+            let before = *touch;
+            let percent = |value: &mut u8, range: std::ops::RangeInclusive<u8>| {
+                *value = (i32::from(*value) + direction * 10)
+                    .clamp(i32::from(*range.start()), i32::from(*range.end()))
+                    as u8;
+            };
+            match index {
+                0 => percent(&mut touch.opacity, TouchSettings::OPACITY),
+                1 => percent(&mut touch.size, TouchSettings::SIZE),
+                2 => touch.haptics = !touch.haptics,
+                3 => touch.left_handed = !touch.left_handed,
+                4 => touch.names = !touch.names,
+                _ => return None,
+            }
+            (*touch != before).then_some(SettingId::TouchControls)
         }
         OptionId::StickDeadzone => {
             let profile = game.selected_profile()?;

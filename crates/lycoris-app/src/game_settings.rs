@@ -787,6 +787,49 @@ pub(crate) struct GameSettings {
     /// Percent; one of HAPTIC_STRENGTHS.
     #[serde(default = "default_haptic_strength")]
     pub haptic_strength: u8,
+    /// The touch controls' rows (touch platforms only).
+    pub touch: TouchSettings,
+}
+/// The Controls page's touch rows (plan `docs/touch_controls` §11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct TouchSettings {
+    /// Percent, 20..=100.
+    pub opacity: u8,
+    /// Percent, 70..=140.
+    pub size: u8,
+    pub haptics: bool,
+    /// The layout mirrored left to right.
+    pub left_handed: bool,
+    /// A name under each button.
+    pub names: bool,
+}
+impl Default for TouchSettings {
+    fn default() -> Self {
+        Self {
+            opacity: 100,
+            size: 100,
+            haptics: true,
+            left_handed: false,
+            names: false,
+        }
+    }
+}
+impl TouchSettings {
+    pub(crate) const OPACITY: std::ops::RangeInclusive<u8> = 20..=100;
+    pub(crate) const SIZE: std::ops::RangeInclusive<u8> = 70..=140;
+    /// What the overlay draws with, the stored values kept in range.
+    pub(crate) fn style(self) -> crate::touch_overlay::TouchStyle {
+        crate::touch_overlay::TouchStyle {
+            opacity: f32::from(
+                self.opacity
+                    .clamp(*Self::OPACITY.start(), *Self::OPACITY.end()),
+            ) / 100.0,
+            size: f32::from(self.size.clamp(*Self::SIZE.start(), *Self::SIZE.end())) / 100.0,
+            left_handed: self.left_handed,
+            names: self.names,
+        }
+    }
 }
 impl Default for GameSettings {
     fn default() -> Self {
@@ -809,6 +852,7 @@ impl Default for GameSettings {
             audio_device: None,
             dualsense_feedback: DualSenseFeedback::Haptics,
             haptic_strength: default_haptic_strength(),
+            touch: TouchSettings::default(),
         }
     }
 }

@@ -544,8 +544,10 @@ struct Game {
     runtime: Option<cutscene_view::PlaybackRuntime>,
     window_icon: window_icon::WindowIcon,
     touch_bar: touch_bar::TouchBar,
-    /// The iOS on-screen pad (`touch_overlay`).
+    /// The touch controls (`touch_overlay`) and their icons, read from the
+    /// attached disc.
     touch_overlay: crate::touch_overlay::TouchOverlay,
+    touch_icons: crate::touch_icons::TouchIcons,
     /// Installation identity survives transport tick resets and runtime replacement.
     runtime_generation: u64,
     state_io: states::StateIo,
@@ -779,6 +781,7 @@ impl Game {
             window_icon: Default::default(),
             touch_bar: Default::default(),
             touch_overlay: Default::default(),
+            touch_icons: Default::default(),
             source,
             pending_source_setup: None,
             picker: None,
@@ -954,6 +957,8 @@ impl Game {
         self.window_icon
             .detach(self.window.as_ref().map(|state| state.window.as_ref()));
         self.touch_bar.detach();
+        self.touch_icons.detach();
+        self.touch_overlay.release();
         if let Some(service) = &mut self.settings_service {
             service.detach_source();
             self.playback_settings.message_font.mode = service.effective().app.message_font.mode;
@@ -1082,6 +1087,7 @@ impl Game {
         self.movies.attach_source(path.clone());
         self.window_icon.attach(&path);
         self.touch_bar.attach(&path, self.normal_save_build);
+        self.touch_icons.attach(&path);
         self.next_tick = Instant::now();
         if self.error.is_none() && self.persist_boot_source && self.settings.remember_boot_source {
             self.settings.boot_source = Some(path);
@@ -2503,10 +2509,14 @@ impl Game {
         }
         input.events.append(&mut self.editor_events);
         // `touch_controls_visible`, by field: the window is borrowed here.
-        let touch_visible = crate::touch_overlay::TOUCH_CONTROLS
-            && self.source.is_some()
-            && self.settings_session.is_none()
-            && self.settings.selected_device.as_deref() == Some(crate::touch_overlay::DEVICE_ID);
+        let touch_visible = touch_controls_shown(
+            self.source.is_some(),
+            self.settings_session.is_some(),
+            self.settings.selected_device.as_deref(),
+        );
+        if touch_visible {
+            self.touch_icons.sync(&self.ctx);
+        }
         let mut output = self.ctx.run_ui(input, |root| {
             let ctx = root.ctx().clone();
             egui::CentralPanel::default()
@@ -2685,7 +2695,8 @@ impl Game {
                     egui::Order::Foreground,
                     egui::Id::new("touch controls"),
                 ));
-                self.touch_overlay.paint(&painter, 1.0 / ctx.pixels_per_point());
+                self.touch_overlay
+                    .paint(&painter, 1.0 / ctx.pixels_per_point(), &self.touch_icons);
             }
         });
         state
@@ -3221,9 +3232,26 @@ impl ApplicationHandler for Game {
             let position = [touch.location.x as f32, touch.location.y as f32];
             if self.touch_overlay.touch(touch.id, phase, position) {
                 self.ui_redraw_pending = true;
-                if self.touch_overlay.take_settings_request() {
-                    self.perform_application_action(ApplicationAction::Settings);
-                }
+                return;
+            }
+        }
+        // The desktop preview: the mouse is one finger.
+        if crate::touch_overlay::preview() && self.touch_controls_visible() {
+            let taken = match &event {
+                WindowEvent::CursorMoved { position, .. } => self
+                    .touch_overlay
+                    .pointer_moved([position.x as f32, position.y as f32]),
+                WindowEvent::MouseInput {
+                    state,
+                    button: egui_winit::winit::event::MouseButton::Left,
+                    ..
+                } => self
+                    .touch_overlay
+                    .pointer_button(*state == egui_winit::winit::event::ElementState::Pressed),
+                _ => false,
+            };
+            if taken {
+                self.ui_redraw_pending = true;
                 return;
             }
         }
@@ -3521,11 +3549,16 @@ impl Game {
         if context != previous_context {
             self.input_context = context;
         }
-        let keyboard_input = self.settings.resolve_keyboard(context, &self.held_keys);
+        // The touch controls' PS2 bits join the keyboard's, so every gate
+        // and transition rule applies to them alike.
+        let touch = self.touch_input(context);
+        let mut keyboard_input = self.settings.resolve_keyboard(context, &self.held_keys);
+        touch.merge_into(&mut keyboard_input);
         if context != previous_context {
-            let previous = self
+            let mut previous = self
                 .settings
                 .resolve_keyboard(previous_context, &self.held_keys);
+            touch.merge_into(&mut previous);
             self.input_release_gate
                 .context_changed(previous.held, keyboard_input.held);
         }
@@ -3615,19 +3648,6 @@ impl Game {
             return;
         }
         let mut follow = None;
-        // The on-screen pad (iOS) is a device too; its fingers lift while it
-        // is hidden.
-        let touch_visible = self.touch_controls_visible();
-        if crate::touch_overlay::TOUCH_CONTROLS {
-            if let Some(state) = &self.window {
-                let size = crate::frame_surface::window_size(&state.window);
-                self.touch_overlay
-                    .resize([size.width as f32, size.height as f32]);
-            }
-            if !touch_visible {
-                self.touch_overlay.release();
-            }
-        }
         if let Some(manager) = &mut self.controllers {
             #[cfg(target_os = "ios")]
             manager.set_touch_controls(Some((
@@ -4462,6 +4482,45 @@ fn release_held_after_transition(held: u16, pending: &mut bool, blocked: &mut u1
     held & !*blocked
 }
 
+/// The window and its safe area for the touch layout. On iOS the window is
+/// the whole screen (`frame_surface::window_size`) and winit's inner
+/// rectangle is the safe area within it.
+fn touch_screen(window: &egui_winit::winit::window::Window) -> crate::touch_layout::Screen {
+    let size = crate::frame_surface::window_size(window);
+    let full = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(size.width as f32, size.height as f32),
+    );
+    let safe = if cfg!(target_os = "ios") {
+        match (window.inner_position(), window.outer_position()) {
+            (Ok(inner), Ok(outer)) => {
+                let inner_size = window.inner_size();
+                egui::Rect::from_min_size(
+                    egui::pos2((inner.x - outer.x) as f32, (inner.y - outer.y) as f32),
+                    egui::vec2(inner_size.width as f32, inner_size.height as f32),
+                )
+                .intersect(full)
+            }
+            _ => full,
+        }
+    } else {
+        full
+    };
+    crate::touch_layout::Screen {
+        full,
+        safe,
+        scale: window.scale_factor() as f32,
+        ..Default::default()
+    }
+}
+
+fn touch_controls_shown(source: bool, settings: bool, selected: Option<&str>) -> bool {
+    crate::touch_overlay::active()
+        && source
+        && !settings
+        && (crate::touch_overlay::preview() || selected == Some(crate::touch_overlay::DEVICE_ID))
+}
+
 /// Field verification ticks belong to the field session, never the title warmup.
 fn capture_phase_armed(field_verification: bool, field_session: bool) -> bool {
     !field_verification || field_session
@@ -4472,13 +4531,53 @@ fn capture_phase_armed(field_verification: bool, field_session: bool) -> bool {
 mod tests;
 
 impl Game {
-    /// The on-screen pad shows on iOS while a game runs, no Settings page is
-    /// open and it is the selected controller.
+    /// The touch controls show while a game runs and no Settings page is
+    /// open: on iOS while they are the selected controller, in the desktop
+    /// preview always.
     fn touch_controls_visible(&self) -> bool {
-        crate::touch_overlay::TOUCH_CONTROLS
-            && self.source.is_some()
-            && self.settings_session.is_none()
-            && self.settings.selected_device.as_deref() == Some(crate::touch_overlay::DEVICE_ID)
+        touch_controls_shown(
+            self.source.is_some(),
+            self.settings_session.is_some(),
+            self.settings.selected_device.as_deref(),
+        )
+    }
+    /// Advance the touch controls and read their input; nothing while hidden.
+    fn touch_input(&mut self, context: InputContext) -> crate::touch_overlay::TouchOutput {
+        if !crate::touch_overlay::active() {
+            return Default::default();
+        }
+        if let Some(state) = &self.window {
+            let aspect = if self.settings.aspect_ratio == AspectRatio::Wide16x9 {
+                16.0 / 9.0
+            } else {
+                4.0 / 3.0
+            };
+            self.touch_overlay
+                .resize(touch_screen(&state.window), aspect);
+        }
+        if !self.touch_controls_visible() {
+            self.touch_overlay.release();
+            return Default::default();
+        }
+        let status = self.runtime.as_ref().map(|runtime| runtime.game_status());
+        let host = crate::touch_context::HostFacts {
+            host_menu: self.title_load_menu.is_some() || self.field_save_menu.is_some(),
+            movie: self.movie_owns_picture(),
+            input_context: context,
+        };
+        self.touch_overlay.set_style(self.settings.touch.style());
+        self.touch_overlay.update(
+            Instant::now(),
+            status.as_ref().map_or(0, |status| status.tick.0),
+            status.and_then(|status| status.touch),
+            host,
+            self.presenter.touch_camp(),
+        );
+        if self.touch_overlay.take_haptic() && self.settings.touch.haptics {
+            #[cfg(target_os = "ios")]
+            lycoris_platform::haptics::tap();
+        }
+        self.touch_overlay.output()
     }
     fn perform_application_action(&mut self, action: ApplicationAction) {
         match action {

@@ -975,6 +975,14 @@ fn draw_character_tag(
             let mut icon = setup.clone();
             let period = f32::from(loop_anim.duration.max(1));
             replay_paf_animation(&mut icon, loop_anim, clock.rem_euclid(period));
+            // The member arrows, L1 and R1, for touch.
+            crate::touch_camp::tag_prompt(
+                [lycoris_engine::pad::L1, lycoris_engine::pad::R1][side & 1],
+                &icon,
+                anchor.position,
+                mode,
+                true,
+            );
             draw_shell_at(
                 items,
                 images,

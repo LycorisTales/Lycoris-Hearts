@@ -193,6 +193,19 @@ title = "Haptic Strength"
 strength = "Strength"
 strength_help = "How strongly HD Haptics plays the game's vibration."
 
+[touch_controls]
+title = "Touch Controls"
+opacity = "Opacity"
+opacity_help = "How strongly the on-screen controls are drawn."
+size = "Size"
+size_help = "How large the on-screen buttons and stick are."
+haptics = "Haptics"
+haptics_help = "A light tap of the phone with each button press."
+left_handed = "Left-handed"
+left_handed_help = "Mirror the layout: the stick on the right, the buttons on the left."
+names = "Button Names"
+names_help = "Show each button's name under it."
+
 [controller]
 title = "Controller"
 none = "No Controller"

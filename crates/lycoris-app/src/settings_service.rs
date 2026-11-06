@@ -87,6 +87,7 @@ pub enum SettingId {
     Vibration,
     DualSenseFeedback,
     HapticStrength,
+    TouchControls,
     DialogueMode,
     MessageFont,
     MessageFontCut,
@@ -102,7 +103,7 @@ pub enum SettingId {
 }
 
 impl SettingId {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::AspectRatio,
         Self::Fullscreen,
         Self::TextureFilter,
@@ -124,6 +125,7 @@ impl SettingId {
         Self::Vibration,
         Self::DualSenseFeedback,
         Self::HapticStrength,
+        Self::TouchControls,
         Self::DialogueMode,
         Self::MessageFont,
         Self::MessageFontCut,
@@ -161,6 +163,7 @@ impl SettingId {
             Self::Vibration => "controls.vibration",
             Self::DualSenseFeedback => "controls.dualsense_feedback",
             Self::HapticStrength => "controls.haptic_strength",
+            Self::TouchControls => "controls.touch",
             Self::DialogueMode => "game.dialogue",
             Self::MessageFont => "game.message_font",
             Self::MessageFontCut => "game.message_font_cut",
@@ -198,7 +201,8 @@ impl SettingId {
             | Self::ControlBindings
             | Self::Vibration
             | Self::DualSenseFeedback
-            | Self::HapticStrength => SettingsTab::Controls,
+            | Self::HapticStrength
+            | Self::TouchControls => SettingsTab::Controls,
             Self::DialogueMode
             | Self::MessageFont
             | Self::MessageFontCut
@@ -1620,6 +1624,7 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
             target.game.dualsense_feedback = source.game.dualsense_feedback;
         }
         SettingId::HapticStrength => target.game.haptic_strength = source.game.haptic_strength,
+        SettingId::TouchControls => target.game.touch = source.game.touch,
         SettingId::BattleCamera => {
             target.game.battle_camera_homing = source.game.battle_camera_homing
         }
@@ -1784,6 +1789,11 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
             "50% / 75% / 100% / 125% / 150%",
             "100%",
         ),
+        SettingId::TouchControls => (
+            "GameSettings.touch",
+            "Opacity 20-100% / Size 70-140% / Haptics, Left-handed, Button names On or Off",
+            "100% / 100% / On / Off / Off",
+        ),
         SettingId::Vibration => (
             "No host preference or verified native motor adapter",
             "Unavailable (intended On / Off)",
@@ -1834,6 +1844,7 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::Vibration => "None; unavailable row cannot edit/save",
         SettingId::DualSenseFeedback => "game-settings.json: dualsense_feedback",
         SettingId::HapticStrength => "game-settings.json: haptic_strength",
+        SettingId::TouchControls => "game-settings.json: touch",
         SettingId::BattleCamera => "Native game configuration and normal save",
     };
     let supported_contexts = match id {
@@ -1930,6 +1941,7 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::DualSenseFeedback | SettingId::HapticStrength => {
             "Game::sync_motor_output reselects haptic or rumble output on the next frame"
         }
+        SettingId::TouchControls => "The touch overlay draws with the new rows on the next frame",
         SettingId::BattleCamera => {
             "Camp completion or F1 input -> recorded Sync -> ConfigState -> BattleCameraControl"
         }

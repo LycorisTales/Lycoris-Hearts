@@ -629,6 +629,22 @@ fn draw_change_icons(
         let loop_anim = source.member(looped)?;
         let period = f32::from(loop_anim.duration.max(1));
         item_window_draw::replay_paf_animation(&mut icon, loop_anim, clock.rem_euclid(period));
+        let translate = [
+            anchor.position[0].saturating_add(list_shift[0]),
+            anchor.position[1].saturating_add(list_shift[1]),
+        ];
+        // The bank arrows, L1 and R1, for touch.
+        crate::touch_camp::tag_prompt(
+            if object == 49 {
+                lycoris_engine::pad::L1
+            } else {
+                lycoris_engine::pad::R1
+            },
+            &icon,
+            translate,
+            mode,
+            true,
+        );
         camp_menu_draw::emit_source_member(
             items,
             images,
@@ -637,10 +653,7 @@ fn draw_change_icons(
             setup,
             sequence,
             911,
-            [
-                anchor.position[0].saturating_add(list_shift[0]),
-                anchor.position[1].saturating_add(list_shift[1]),
-            ],
+            translate,
             mode,
             &[],
             &[],

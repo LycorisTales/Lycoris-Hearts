@@ -327,6 +327,8 @@ pub struct Presenter {
     /// a run whose source could not answer them stays in — and says so.
     script_texture_cache: lycoris_render::script_sprites::TextureCache,
     overlay_assets: Option<std::sync::Arc<crate::live_message::OverlayAssets>>,
+    /// The camp menu last drawn, as touch targets; None off touch platforms.
+    touch_camp: Option<crate::touch_camp::CampTargets>,
     /// The laid page of each Run whose window was open, keyed by tick.
     overlay_channel: Option<std::sync::Arc<crate::live_message::LiveOverlayChannel>>,
     /// The 2-D pass itself, created on the first composited picture and
@@ -706,6 +708,7 @@ impl Default for Presenter {
             capture_after_epoch: None,
             script_texture_cache: Default::default(),
             overlay_assets: None,
+            touch_camp: None,
             overlay_channel: None,
             overlay_pass: None,
             overlay_pictures: 0,
@@ -1385,6 +1388,11 @@ impl Presenter {
     #[must_use]
     pub fn overlay_ready(&self) -> bool {
         self.overlay_assets.is_some()
+    }
+
+    /// The ordinary camp's stops and prompts as last drawn (touch controls).
+    pub(crate) fn touch_camp(&self) -> Option<&crate::touch_camp::CampTargets> {
+        self.touch_camp.as_ref()
     }
 
     /// Composited pictures, items drawn, ticks whose window was open and ticks
@@ -3191,6 +3199,15 @@ impl Presenter {
             }
             return Ok(());
         };
+        let touch_camp = crate::touch_overlay::active()
+            && packet
+                .overlay
+                .camp_menu
+                .as_ref()
+                .is_some_and(|menu| menu.active && menu.kind == 3);
+        if touch_camp {
+            crate::touch_camp::begin_prompts();
+        }
         if packet
             .overlay
             .camp_menu
@@ -3673,6 +3690,24 @@ impl Presenter {
                     "overlay.camp-ctrl-info-unreadable",
                     "source CtrlInfo PAF or Camp texture page unavailable",
                 )?,
+            }
+        }
+        // The camp as drawn, for touch taps (`touch_camp`).
+        self.touch_camp = None;
+        if touch_camp {
+            let prompts = crate::touch_camp::take_prompts();
+            if let (Some(menu), Some(page)) =
+                (packet.overlay.camp_menu.as_ref(), assets.camp_menu.as_ref())
+            {
+                self.touch_camp = Some(crate::touch_camp::targets(
+                    page,
+                    assets.camp_items.as_ref(),
+                    menu,
+                    packet.overlay.camp_presentation.as_ref(),
+                    self.display,
+                    packet.tick.0,
+                    prompts,
+                ));
             }
         }
         for sprite in &packet.overlay.script_sprites {

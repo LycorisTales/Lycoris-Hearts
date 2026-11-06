@@ -347,6 +347,9 @@ pub struct SimulationStatus {
     /// The party, Volty, money and clock the macOS Touch Bar shows. None
     /// without a seeded owner, and always None off macOS.
     pub party: Option<crate::touch_bar_art::PartyFacts>,
+    /// What the touch controls read (`touch_context`). None without touch
+    /// controls.
+    pub touch: Option<crate::touch_context::TouchFacts>,
     /// Actual World map at the completed boundary, independent of the sparse
     /// persistent-state view. None also represents an absent displayed map.
     pub boundary_map: Option<u32>,
@@ -503,6 +506,12 @@ fn controlled_face_of(session: &PlaybackSession) -> Option<(u16, u8)> {
     (character != 0).then_some((character, person.prefix()[0x77]))
 }
 
+/// The touch controls' facts; only touch platforms (and the desktop
+/// preview) read them.
+fn touch_facts_of(session: &PlaybackSession) -> Option<crate::touch_context::TouchFacts> {
+    crate::touch_overlay::active().then(|| crate::touch_context::facts(session.world()))
+}
+
 /// The Touch Bar's facts; only macOS reads them.
 fn party_facts_of(session: &PlaybackSession) -> Option<crate::touch_bar_art::PartyFacts> {
     if !cfg!(target_os = "macos") {
@@ -548,6 +557,7 @@ impl Default for SimulationStatus {
             native_battle_camera_mode: None,
             controlled_face: None,
             party: None,
+            touch: None,
             boundary_map: None,
             boundary_map_tick: None,
             runs_executed: 0,
@@ -1391,6 +1401,7 @@ impl Worker {
         let epoch = self.epoch.load(Ordering::Acquire);
         let controlled_face = self.session.as_ref().and_then(controlled_face_of);
         let party = self.session.as_ref().and_then(party_facts_of);
+        let touch = self.session.as_ref().and_then(touch_facts_of);
         let native_vibration = self.session.as_ref().and_then(|session| {
             session
                 .world()
@@ -1435,6 +1446,7 @@ impl Worker {
             status.native_vibration = native_vibration;
             status.controlled_face = controlled_face;
             status.party = party;
+            status.touch = touch;
             status.native_battle_camera_mode = native_battle_camera_mode;
             status.motor_publication = publication
                 .filter(|_| {
@@ -2484,6 +2496,7 @@ impl Worker {
         let native_save_bgm_state = session.world().native_save_bgm_state();
         let controlled_face = controlled_face_of(session);
         let party = party_facts_of(session);
+        let touch = touch_facts_of(session);
         let native_vibration = session
             .world()
             .session_seed
@@ -2868,6 +2881,7 @@ impl Worker {
             status.native_vibration = native_vibration;
             status.controlled_face = controlled_face;
             status.party = party;
+            status.touch = touch;
             status.native_battle_camera_mode = native_battle_camera_mode;
             status.title_field_task_readiness = title_field_task_readiness;
             status.native_title_reset = native_title_reset;
@@ -3319,6 +3333,7 @@ impl Worker {
             status.native_vibration = None;
             status.controlled_face = None;
             status.party = None;
+            status.touch = None;
             status.native_battle_camera_mode = None;
             status.session_result = None;
             status.live_state = None;
@@ -3421,6 +3436,7 @@ impl Worker {
                 let playback_policy = Arc::new(session.world().policy.clone());
                 let controlled_face = controlled_face_of(&session);
                 let party = party_facts_of(&session);
+                let touch = touch_facts_of(&session);
                 let native_vibration = session
                     .world()
                     .session_seed
@@ -3453,6 +3469,7 @@ impl Worker {
                     status.native_vibration = native_vibration;
                     status.controlled_face = controlled_face;
                     status.party = party;
+                    status.touch = touch;
                     status.native_battle_camera_mode = native_battle_camera_mode;
                     status.publish_boundary(Tick(0), boundary_map);
                     status.runs_executed = 0;
@@ -3706,6 +3723,7 @@ impl Worker {
         let native_save_bgm_state = session.world().native_save_bgm_state();
         let controlled_face = controlled_face_of(session);
         let party = party_facts_of(session);
+        let touch = touch_facts_of(session);
         let native_vibration = session
             .world()
             .session_seed
@@ -3774,6 +3792,7 @@ impl Worker {
             status.native_vibration = native_vibration;
             status.controlled_face = controlled_face;
             status.party = party;
+            status.touch = touch;
             status.native_battle_camera_mode = native_battle_camera_mode;
             status.title_field_task_readiness = title_field_task_readiness;
             status.native_title_reset = native_title_reset;
@@ -3919,6 +3938,7 @@ impl Worker {
             status.native_vibration = None;
             status.controlled_face = None;
             status.party = None;
+            status.touch = None;
             status.native_battle_camera_mode = None;
             // Keep the last session's policy as report evidence until start().
             status.preparation_pending = false;
@@ -4379,6 +4399,7 @@ impl Worker {
         });
         let controlled_face = self.session.as_ref().and_then(controlled_face_of);
         let party = self.session.as_ref().and_then(party_facts_of);
+        let touch = self.session.as_ref().and_then(touch_facts_of);
         let native_vibration = self.session.as_ref().and_then(|session| {
             session
                 .world()
@@ -4406,6 +4427,7 @@ impl Worker {
             status.native_vibration = native_vibration;
             status.controlled_face = controlled_face;
             status.party = party;
+            status.touch = touch;
             status.native_battle_camera_mode = native_battle_camera_mode;
         });
         if !self.playing {

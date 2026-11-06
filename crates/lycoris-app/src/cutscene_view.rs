@@ -67,6 +67,8 @@ pub struct GameControlStatus {
     pub native_vibration: Option<bool>,
     pub native_battle_camera_mode: Option<u8>,
     pub input_context: lycoris_engine::pad::InputContext,
+    /// What the touch controls read; None without them.
+    pub touch: Option<crate::touch_context::TouchFacts>,
     pub music_current: bool,
     pub battle_transition_sequence: u64,
     pub title_flags: lycoris_engine::boot::TitleScriptFlags,
@@ -636,6 +638,7 @@ impl PlaybackRuntime {
             native_vibration: status.native_vibration,
             native_battle_camera_mode: status.native_battle_camera_mode,
             input_context: status.input_context,
+            touch: status.touch,
             music_current: status.music_current,
             battle_transition_sequence: status.battle_transition_sequence,
             title_flags: status.title_flags,

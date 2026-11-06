@@ -6,6 +6,8 @@
 pub mod audio_session;
 pub mod console;
 #[cfg(target_os = "ios")]
+pub mod haptics;
+#[cfg(target_os = "ios")]
 #[allow(unsafe_code)]
 pub mod ios_files;
 #[cfg(target_os = "ios")]

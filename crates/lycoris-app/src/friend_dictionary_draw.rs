@@ -410,6 +410,15 @@ fn change_icon(
     let mut icon = setup.clone();
     let period = f32::from(loop_anim.duration.max(1));
     replay_paf_animation(&mut icon, loop_anim, clock.rem_euclid(period));
+    // The list's L1/R1 sort tabs and the detail's Up/Down arrows, for touch.
+    use lycoris_engine::pad::{DOWN, L1, R1, UP};
+    crate::touch_camp::tag_prompt(
+        [L1, R1, UP, DOWN][kind & 3],
+        &icon,
+        [anchor[0] + offset[0], anchor[1] + offset[1]],
+        lycoris_render::view::DisplayMode::FourThree,
+        false,
+    );
     for p in icon.evaluate(0.0, [0, 0]).primitives {
         sprite(
             items,
