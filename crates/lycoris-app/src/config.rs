@@ -640,15 +640,6 @@ impl AppSettings {
             .unwrap_or_default()
     }
 
-    /// Call after explicit CLI values are installed, before a viewer starts.
-    /// Later GUI saves own edits from this effective snapshot and retain the
-    /// other overrides only for this process.
-    pub(crate) fn mark_session_overrides(&mut self) {
-        let baseline = self.storage_baseline();
-        let changed = crate::settings_service::changed_app_ids(&baseline, self);
-        self.mark_session_overrides_for(changed);
-    }
-
     /// Explicit CLI ownership also matters when its value equals the stored
     /// value: another editor may change that preference before this one saves.
     pub fn mark_session_overrides_for(

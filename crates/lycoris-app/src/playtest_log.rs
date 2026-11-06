@@ -27,7 +27,6 @@ const MAX_AUXILIARY: usize = 128;
 const MAX_CONTEXTS: usize = 128;
 const MAX_COUNTERS: usize = 1024;
 const MAX_PENDING: usize = 8;
-const MAX_CAPTURES: usize = 32;
 const MAX_ATTEMPTS: usize = 64;
 const MAX_AUTOMATIC_CAPTURES: usize = 16;
 const MAX_MANUAL_CAPTURES: usize = 12;
@@ -86,11 +85,10 @@ pub(crate) struct CaptureRequest {
     pub id: u64,
     pub path: PathBuf,
     pub kind: CaptureKind,
+    #[cfg(test)]
     pub issue_ids: Vec<String>,
     pub max_bytes: u64,
-    pub manual_mark_id: Option<u64>,
     pub requested_context: BoundaryContext,
-    pub requested_elapsed_ms: u64,
 }
 
 /// The map is supplied by the current simulation boundary, never an old live hint.
@@ -109,9 +107,7 @@ pub(crate) struct BoundaryContext {
 #[derive(Debug, Clone)]
 pub(crate) struct ScreenshotRequest {
     pub mark_id: u64,
-    pub path: PathBuf,
     pub max_bytes: u64,
-    pub requested_elapsed_ms: u64,
     pub requested_context: BoundaryContext,
 }
 
@@ -372,11 +368,6 @@ pub(crate) fn take_capture_request() -> Option<CaptureRequest> {
     active().lock().ok()?.as_ref()?.take_capture_request()
 }
 
-/// A false return asks the capture owner to retry this completion later.
-pub(crate) fn complete_capture(request: &CaptureRequest, result: Result<(), String>) -> bool {
-    complete_capture_with_context(request, result, BoundaryContext::default())
-}
-
 pub(crate) fn complete_capture_with_context(
     request: &CaptureRequest,
     result: Result<(), String>,
@@ -608,6 +599,7 @@ impl Recorder {
         Some(event)
     }
 
+    #[cfg(test)]
     fn complete_capture(&self, request: &CaptureRequest, result: Result<(), String>) -> bool {
         self.complete_capture_with_context(request, result, BoundaryContext::default())
     }
@@ -1198,16 +1190,6 @@ impl Journal {
         }
     }
 
-    fn record_message(&mut self, message: String, truncated: bool) {
-        let boundary = self
-            .shared
-            .boundary
-            .lock()
-            .map(|value| value.clone())
-            .unwrap_or_default();
-        self.record_message_at(message, truncated, boundary);
-    }
-
     fn record_message_at(&mut self, message: String, truncated: bool, boundary: BoundaryContext) {
         eprintln!("simulation: {message}");
         self.dirty = true;
@@ -1665,13 +1647,7 @@ impl Journal {
             durable_elapsed_ms,
             screenshot: ScreenshotRequest {
                 mark_id: id,
-                path: self
-                    .report
-                    .session_dir
-                    .join("captures")
-                    .join(format!("capture-mark-{id:06}.png")),
                 max_bytes: MAX_SCREENSHOT_BYTES,
-                requested_elapsed_ms,
                 requested_context: context.clone(),
             },
         });
@@ -2046,11 +2022,10 @@ impl Journal {
             id,
             path: path.clone(),
             kind,
+            #[cfg(test)]
             issue_ids: issue_ids.clone(),
             max_bytes: available.min(MAX_STATE_BYTES),
-            manual_mark_id,
             requested_context: requested_context.clone(),
-            requested_elapsed_ms,
         };
         if let Some(mark_id) = manual_mark_id
             && let Some(mut mark) = self.load_mark(mark_id)
@@ -2128,10 +2103,6 @@ impl Journal {
             self.report.captures.remove(index);
             self.report.capture_history_discarded += 1;
         }
-    }
-
-    fn complete(&mut self, id: u64, supplied_path: &Path, result: Result<(), String>) {
-        self.complete_at(id, supplied_path, result, BoundaryContext::default());
     }
 
     fn complete_at(

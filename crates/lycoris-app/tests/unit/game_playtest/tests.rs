@@ -34,9 +34,7 @@ fn readback_failure_remains_specific_and_does_not_claim_a_saved_png() {
     io.pending_screenshots.push_back(PendingScreenshot {
         request: ScreenshotRequest {
             mark_id: 7,
-            path: PathBuf::from("unused-test-root/mark-7.png"),
             max_bytes: 1024,
-            requested_elapsed_ms: 1200,
             requested_context: context(3, 11, 50, 100),
         },
         queued_at: Instant::now(),
@@ -95,9 +93,7 @@ fn pending_screenshot_io() -> PlaytestIo {
     io.pending_screenshots.push_back(PendingScreenshot {
         request: ScreenshotRequest {
             mark_id: 7,
-            path: PathBuf::from("unused-test-root/mark-7.png"),
             max_bytes: 1024,
-            requested_elapsed_ms: 1200,
             requested_context: context(3, 11, 50, 100),
         },
         queued_at: Instant::now(),

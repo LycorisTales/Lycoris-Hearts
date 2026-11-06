@@ -333,8 +333,6 @@ fn hot_plug_follows_a_new_controller_or_the_one_left() {
         available_hats: Vec::new(),
         connected: false,
         kind: lycoris_input_windows::DeviceKind::Generic,
-        vendor_id: None,
-        product_id: None,
     };
     let target = |known: Option<&[&str]>, now: &[&str], selected: Option<&str>| {
         let known = known.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>());

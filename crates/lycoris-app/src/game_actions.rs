@@ -643,6 +643,7 @@ pub(crate) fn conflicts(
         .map(|b| b.action.clone())
         .collect()
 }
+#[cfg(test)]
 pub(crate) fn assign(
     bindings: &mut Vec<ActionBinding>,
     target: &str,
@@ -677,6 +678,7 @@ pub(crate) struct ResolvedInput {
     pub pressure: [u8; 12],
     pub applications: Vec<ApplicationAction>,
 }
+#[cfg(test)]
 pub(crate) fn resolve(
     context: InputContext,
     bindings: &[ActionBinding],
@@ -727,6 +729,7 @@ pub(crate) fn physical_value(
     binding.value(keys, buttons, axes, hats, stick_deadzone, trigger_deadzone)
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_calibrated(
     context: InputContext,
     bindings: &[ActionBinding],
@@ -852,29 +855,6 @@ pub(crate) fn calibrate_sticks(sticks: &mut [f32; 4], deadzone: f32) {
     }
 }
 
-/// Desktop keyboard adaptation for both native free-cursor consumers.
-/// Keep controller D-pad and verification pad samples native: the caller
-/// passes only live, admitted keyboard navigation bits after release gates.
-pub(crate) fn keyboard_cursor_sticks(
-    context: InputContext,
-    keyboard_held: u16,
-    mut sticks: [u8; 4],
-) -> [u8; 4] {
-    if context == InputContext::FreeCursor {
-        for (axis, negative, positive) in [(0, 128, 32), (1, 16, 64)] {
-            if keyboard_held & (negative | positive) != 0 {
-                sticks[axis] = match (keyboard_held & negative != 0, keyboard_held & positive != 0)
-                {
-                    (true, false) => 0,
-                    (false, true) => 255,
-                    _ => 128,
-                };
-            }
-        }
-    }
-    sticks
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InputReleaseGate {
     blocked: bool,
@@ -930,54 +910,6 @@ impl InputReleaseGate {
         }
         allowed
     }
-}
-/// Plain-text prompt metadata preserves the exposed controller model while
-/// native script glyphs remain owned by the engine.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum DeviceFamily {
-    Keyboard,
-    DualShock4,
-    DualSense,
-    Xbox,
-    Generic,
-}
-impl From<lycoris_input_windows::DeviceKind> for DeviceFamily {
-    fn from(kind: lycoris_input_windows::DeviceKind) -> Self {
-        match kind {
-            lycoris_input_windows::DeviceKind::Xbox => Self::Xbox,
-            lycoris_input_windows::DeviceKind::DualShock4 => Self::DualShock4,
-            lycoris_input_windows::DeviceKind::DualSense => Self::DualSense,
-            lycoris_input_windows::DeviceKind::Generic => Self::Generic,
-        }
-    }
-}
-#[derive(Clone, Debug)]
-pub(crate) struct ActionPrompt {
-    pub action: &'static str,
-    pub context: InputContext,
-    pub bindings: Vec<PhysicalBinding>,
-    pub device_family: DeviceFamily,
-    pub binding_revision: u64,
-}
-pub(crate) fn prompt(
-    id: &str,
-    context: InputContext,
-    bindings: &[ActionBinding],
-    device_family: DeviceFamily,
-    revision: u64,
-) -> Option<ActionPrompt> {
-    let a = action(id)?;
-    Some(ActionPrompt {
-        action: a.id,
-        context,
-        bindings: bindings
-            .iter()
-            .find(|b| b.action == id)
-            .map(|b| b.bindings.clone())
-            .unwrap_or_default(),
-        device_family,
-        binding_revision: revision,
-    })
 }
 
 #[cfg(test)]

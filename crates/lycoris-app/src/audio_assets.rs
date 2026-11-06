@@ -625,16 +625,6 @@ fn record_loaded(report: &Mutex<LoaderReport>, event: &AssetEvent, seconds: f64)
     });
 }
 
-/// Read and prepare one asset, or say in one sentence why it will never exist.
-fn load_one(
-    source: Option<&dyn AssetSource>,
-    index: Option<&SoundIndex>,
-    tables: Option<&Arc<lycoris_formats::sac::decoder::Tables>>,
-    demand: &AssetDemand,
-) -> Result<AssetEvent, String> {
-    load_one_with_primary(source, index, tables, demand, None)
-}
-
 /// Whether `demand` is read whole from the primary speech source.
 ///
 /// Native LIP/VSC census confirms every kind1/2 entry is a character vocal

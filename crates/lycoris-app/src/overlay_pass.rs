@@ -102,20 +102,6 @@ impl OverlayTextures {
         }
     }
 
-    /// Publish this frame's images. See the type documentation for the four
-    /// lifetime cases; the live map is replaced wholesale, so an error leaves
-    /// exactly the entries that were successfully processed before it.
-    fn sync(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        layout: &wgpu::BindGroupLayout,
-        samplers: &Samplers<'_>,
-        images: &[OverlayImage],
-    ) -> io::Result<()> {
-        self.sync_used(device, queue, layout, samplers, images, None)
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "borrowed GPU resources and optional frame references"

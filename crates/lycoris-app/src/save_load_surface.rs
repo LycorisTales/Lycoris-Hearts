@@ -5,7 +5,7 @@
 //! images used by the scene presenter; OverlayPass retains the GS equations.
 use crate::overlay_pass::{OverlayDraw, OverlayFrame, OverlayPass};
 use egui_wgpu::{RenderState, wgpu};
-use lycoris_render::overlay::{Aspect, OverlayImage, OverlayItem, Placement};
+use lycoris_render::overlay::{OverlayImage, OverlayItem, Placement};
 use std::io;
 
 pub(crate) struct SaveLoadSurface {
@@ -17,10 +17,6 @@ pub(crate) struct SaveLoadSurface {
 }
 
 impl SaveLoadSurface {
-    pub fn new(render: &RenderState, canvas: [u32; 2], aspect: Aspect) -> io::Result<Self> {
-        Self::with_placement(render, Placement::new(canvas, aspect)?)
-    }
-
     pub fn with_placement(render: &RenderState, placement: Placement) -> io::Result<Self> {
         let [width, height] = placement.canvas;
         let limit = render.device.limits().max_texture_dimension_2d;

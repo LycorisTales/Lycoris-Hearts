@@ -579,34 +579,6 @@ fn tab_plate(
     Ok((base, plate))
 }
 
-pub(crate) fn point_object(
-    source: &CampItemsPage,
-    menu: &CampMenu,
-    point: lycoris_engine::world::game_mode::CampCursorPoint,
-    mode: DisplayMode,
-) -> Option<crate::camp_cursor_draw::CursorObject> {
-    use lycoris_engine::world::game_mode::CampCursorPoint;
-    menu.items.as_ref()?;
-    let (plate, object, alias) = match point {
-        CampCursorPoint::ItemsRow(slot) => (
-            list_plate(source, menu, mode).ok()?,
-            29 + usize::from(slot),
-            source.offset(70, mode)[0],
-        ),
-        CampCursorPoint::ItemsTab(tab) => {
-            let (base, plate) = tab_plate(source, menu, tab, mode).ok()?;
-            (plate, 1, source.offset(base, mode)[0])
-        }
-        _ => return None,
-    };
-    let primitive = plate
-        .evaluate(0.0, [0, 0])
-        .primitives
-        .get(object)
-        .cloned()?;
-    crate::camp_cursor_draw::CursorObject::from_primitive(&primitive, [alias, 0])
-}
-
 #[allow(clippy::too_many_arguments)]
 fn draw_change_icons(
     items: &mut Vec<OverlayItem>,

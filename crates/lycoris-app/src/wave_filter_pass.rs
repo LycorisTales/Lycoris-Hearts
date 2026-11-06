@@ -66,30 +66,6 @@ pub(crate) struct Order {
     pub after: Vec<Command>,
 }
 
-/// Bucket8 is unsorted: MakePaintingList0x00205E34 appends it in creation
-/// order after the shared capture and before buckets9+. Keep every record of
-/// an ordinary object adjacent, including particles submitted in that bucket.
-pub(crate) fn order(objects: &[(u8, u32, u32)], filters: &[FrameFilter<'_>]) -> io::Result<Order> {
-    let keys: Vec<_> = filters
-        .iter()
-        .map(|filter| {
-            Ok((
-                filter.model,
-                u32::try_from(filter.node).map_err(io::Error::other)?,
-            ))
-        })
-        .collect::<io::Result<_>>()?;
-    let objects = objects
-        .iter()
-        .map(|&(bucket, model, node)| (bucket, u64::from(model), node))
-        .collect::<Vec<_>>();
-    let keys = keys
-        .into_iter()
-        .map(|(model, node)| (u64::from(model), node))
-        .collect::<Vec<_>>();
-    Ok(order_keys(&objects, &keys))
-}
-
 pub(crate) fn registered_order(
     objects: &[(u8, u64, u32)],
     filters: &[(u64, u32)],

@@ -253,24 +253,6 @@ impl SettingCapability {
     }
 }
 
-/// The inventory keeps host preferences out of PS2 configuration/save bits.
-#[derive(Clone, Debug)]
-pub(crate) struct SettingInventoryEntry {
-    pub id: SettingId,
-    pub owning_preference: &'static str,
-    pub allowed_values: &'static str,
-    pub default: &'static str,
-    pub supported_contexts: &'static str,
-    pub preview_operation: &'static str,
-    pub apply_operation: &'static str,
-    pub rollback_operation: &'static str,
-    pub persistence_mapping: &'static str,
-    pub apply_boundary: &'static str,
-    /// A new prepared game/playback session, rather than a process restart.
-    pub restart_required: bool,
-    pub capability: SettingCapability,
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SettingsOverrides {
     pub aspect_ratio: Option<AspectRatio>,
@@ -396,7 +378,6 @@ pub(crate) enum SettingsOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CloseRequest {
     Stay,
-    ConfirmBack,
     Save(SettingsOutcome),
     Discard(SettingsOutcome),
     Finish(SettingsOutcome),
@@ -515,6 +496,7 @@ impl SettingsSession {
     pub fn needs_close_confirmation(&self) -> bool {
         self.close_confirmation
     }
+    #[cfg(test)]
     pub fn requested_outcome(&self) -> Option<SettingsOutcome> {
         self.pending_outcome
     }
@@ -575,23 +557,6 @@ impl SettingsSession {
     pub fn confirm_display(&mut self) {
         self.display_confirmation = None;
         self.display_edit_checkpoint = None;
-    }
-
-    /// The presentation asks for confirmation before invoking a reset.
-    pub fn reset_tab(&mut self, tab: SettingsTab) {
-        let defaults = SettingsBundle::default();
-        for id in SettingId::ALL.into_iter().filter(|id| id.tab() == tab) {
-            if matches!(id, SettingId::ControlBindings | SettingId::ControllerDevice) {
-                continue;
-            }
-            copy_setting(id, &defaults, &mut self.draft);
-            self.mark_edited(id);
-        }
-        if tab == SettingsTab::Controls {
-            self.draft.game.restore_controls_defaults(&[]);
-            self.touched.insert(SettingId::ControlBindings);
-        }
-        self.error.clear();
     }
 
     pub fn reset_all(&mut self) {
@@ -732,6 +697,7 @@ impl SettingsService {
             persisted_is_known: true,
         }
     }
+    #[cfg(test)]
     pub fn persisted(&self) -> &SettingsBundle {
         &self.persisted
     }
@@ -1015,12 +981,6 @@ impl SettingsService {
     pub fn set_capability(&mut self, id: SettingId, capability: SettingCapability) {
         self.capabilities.insert(id, capability);
     }
-    pub fn inventory(&self) -> Vec<SettingInventoryEntry> {
-        SettingId::ALL
-            .into_iter()
-            .map(|id| inventory_entry(id, self.capability(id)))
-            .collect()
-    }
 
     pub fn begin_session(&self, caller: SettingsCaller) -> SettingsSession {
         // Pending restart preferences stay visible even though the active
@@ -1087,6 +1047,7 @@ impl SettingsService {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn preview_display(
         &mut self,
         session: &mut SettingsSession,
@@ -1409,15 +1370,6 @@ impl SettingsService {
         Ok(())
     }
 
-    /// Called at a new playback/session boundary, before its resources are
-    /// prepared. The host applies this snapshot and reports any fallback.
-    pub fn promote_pending(&mut self) -> &SettingsBundle {
-        self.effective = self.session_target();
-        self.refresh_pending_restart();
-        self.effective_is_known = true;
-        &self.effective
-    }
-
     /// What a new session boundary can apply. Anti-aliasing is the window
     /// surface's sample count, fixed until the next launch, so it stays
     /// pending rather than being reported as applied.
@@ -1668,368 +1620,6 @@ fn default_capability(id: SettingId) -> SettingCapability {
     }
 }
 
-fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInventoryEntry {
-    let (owner, values, default) = match id {
-        SettingId::AspectRatio => ("GameSettings.aspect_ratio", "4:3 / 16:9", "16:9"),
-        SettingId::Fullscreen => (
-            "GameSettings.fullscreen, exclusive_fullscreen",
-            "Windowed / Borderless Fullscreen / Fullscreen",
-            "Windowed",
-        ),
-        SettingId::TextureFilter => (
-            "AppSettings.texture_filter",
-            "Nearest / Bilinear",
-            "Bilinear",
-        ),
-        SettingId::TextureSampling => (
-            "AppSettings.texture_filtering",
-            "Console / Mipmapped / Anisotropic 2x, 4x, 8x, 16x (Bilinear only)",
-            "Console",
-        ),
-        SettingId::DepthOfField => ("AppSettings.depth_of_field", "On / Off", "On"),
-        SettingId::BlackBars => ("AppSettings.black_bars", "Show / Hide", "Show"),
-        SettingId::AntiAliasing => (
-            "AppSettings.anti_aliasing",
-            "Off / FXAA / MSAA 2x, 4x, 8x",
-            "MSAA 4x",
-        ),
-        SettingId::Resolution => (
-            "AppSettings.resolution",
-            "720p / 1080p / 1440p / 4K",
-            "720p",
-        ),
-        SettingId::AudioEnabled => ("AppSettings.audio.enabled", "On / Off", "On"),
-        SettingId::AudioMute => ("AppSettings.audio.mute", "On / Off", "Off"),
-        SettingId::AudioVolume => ("AppSettings.audio.volume", "0%..100%", "100%"),
-        SettingId::AudioOutput => (
-            "GameSettings.audio_device + AppSettings.audio.device (one logical choice)",
-            "System default / explicit endpoint",
-            "System default",
-        ),
-        SettingId::AudioOutputMode => (
-            "AppSettings.audio.output_mode",
-            "Mono / Stereo / Headphones / Dolby Surround",
-            "Stereo",
-        ),
-        SettingId::SpeakerAngles => (
-            "AppSettings.audio.speaker_angles",
-            "Front 15..75 degrees, rear 95..165 degrees from straight ahead, 5 degree steps",
-            "Front 45, rear 130 (SetDefaultSpeakerAngle)",
-        ),
-        SettingId::AudioLanguage => (
-            "AppSettings.audio.primary_language",
-            "Active game / English / Japanese",
-            "Active game",
-        ),
-        SettingId::AlternateAudioSource => (
-            "AppSettings.audio.alternate_voice_source",
-            "Validated user-supplied ISO / extracted folder",
-            "None",
-        ),
-        SettingId::ControllerDevice => (
-            "GameSettings.selected_device",
-            "Stable controller identity / none",
-            "None",
-        ),
-        SettingId::ControlBindings => (
-            "GameSettings.keyboard_mode/base/actions + profiles mode/base/actions/keyboard_overrides/calibration",
-            "Simple / Advanced; reported buttons/axes/hats/keys; deadzones 0..95%; direction threshold 5..95%",
-            "Simple; keyboard PS2 defaults; recognized controller preset or unmapped; stick 15%, trigger 10%, direction 50%",
-        ),
-        SettingId::DialogueMode => (
-            "AppSettings.dialogue_mode",
-            "Voice Only / Voice + Text / Text Only",
-            "Voice + Text",
-        ),
-        SettingId::MessageFont => (
-            "AppSettings.message_font.mode",
-            "Game glyphs / Tekton Pro (supported English releases)",
-            "Original game glyphs",
-        ),
-        SettingId::MessageFontCut => (
-            "AppSettings.message_font.cut",
-            "Automatic / one of 17 TektonCut variants; menu exposes installed cuts",
-            "Automatic (Bold when installed)",
-        ),
-        SettingId::MessageFontScale => (
-            "AppSettings.message_font.cell_scale",
-            "Automatic (0) / 1x / 2x / 4x / 8x",
-            "Automatic (2x)",
-        ),
-        SettingId::MessageFontPath => (
-            "AppSettings.message_font.path",
-            "Custom font path / automatic",
-            "Automatic",
-        ),
-        SettingId::RememberGameSource => ("GameSettings.remember_boot_source", "On / Off", "On"),
-        SettingId::BootSource => (
-            "GameSettings.boot_source",
-            "User-supplied ISO / extracted folder / none",
-            "None",
-        ),
-        SettingId::SecondVoiceSource => (
-            "AppSettings.audio.voice_source_2",
-            "ISO / folder / none",
-            "None",
-        ),
-        SettingId::SecondAudioOutput => (
-            "AppSettings.audio.device_2",
-            "Explicit endpoint / none",
-            "None",
-        ),
-        SettingId::DualVoiceWait => ("AppSettings.audio.dual_voice_wait", "On / Off", "Off"),
-        SettingId::PreloadTriggerMap => ("AppSettings.preload_trigger_map", "On / Off", "On"),
-        SettingId::DualSenseFeedback => (
-            "GameSettings.dualsense_feedback",
-            "HD Haptics / Classic Rumble",
-            "HD Haptics",
-        ),
-        SettingId::HapticStrength => (
-            "GameSettings.haptic_strength",
-            "50% / 75% / 100% / 125% / 150%",
-            "100%",
-        ),
-        SettingId::TouchControls => (
-            "GameSettings.touch",
-            "Opacity 20-100% / Size 70-140% / Haptics, Left-handed, Button names On or Off",
-            "100% / 100% / On / Off / Off",
-        ),
-        SettingId::Vibration => (
-            "No host preference or verified native motor adapter",
-            "Unavailable (intended On / Off)",
-            "Unavailable; native setting left unchanged",
-        ),
-        SettingId::BattleCamera => (
-            "Native ConfigState byte0 bits6..7",
-            "Manual / Homing",
-            "Current saved game option",
-        ),
-    };
-    let persistence_mapping = match id {
-        SettingId::AspectRatio => "game-settings.json: aspect_ratio",
-        SettingId::Fullscreen => "game-settings.json: fullscreen",
-        SettingId::ControllerDevice => "game-settings.json: selected_device",
-        SettingId::ControlBindings => {
-            "game-settings.json: keyboard_mode, keyboard_base, keyboard_actions, profiles; binding_version/revision are metadata"
-        }
-        SettingId::RememberGameSource => "game-settings.json: remember_boot_source",
-        SettingId::BootSource => "game-settings.json: boot_source",
-        SettingId::AudioOutput => {
-            "game-settings.json: audio_device + settings.txt: audio_device (one transaction)"
-        }
-        SettingId::TextureFilter => "settings.txt: texture_filter",
-        SettingId::TextureSampling => "settings.txt: texture_filtering",
-        SettingId::DepthOfField => "settings.txt: depth_of_field",
-        SettingId::BlackBars => "settings.txt: black_bars",
-        SettingId::AntiAliasing => "settings.txt: anti_aliasing",
-        SettingId::Resolution => "settings.txt: resolution",
-        SettingId::AudioEnabled => "settings.txt: audio_enabled",
-        SettingId::AudioMute => "settings.txt: audio_mute",
-        SettingId::AudioVolume => {
-            "settings.txt: audio_volume, audio_music_volume, audio_effects_volume, audio_voice_volume"
-        }
-        SettingId::AudioOutputMode => "settings.txt: audio_output_mode",
-        SettingId::SpeakerAngles => "settings.txt: audio_speaker_angles",
-        SettingId::AudioLanguage => "settings.txt: audio_primary_language",
-        SettingId::AlternateAudioSource => "settings.txt: audio_alternate_voice_source",
-        SettingId::DialogueMode => "settings.txt: dialogue_mode",
-        SettingId::MessageFont => "settings.txt: message_font",
-        SettingId::MessageFontCut => "settings.txt: message_font_cut",
-        SettingId::MessageFontScale => "settings.txt: message_font_scale",
-        SettingId::MessageFontPath => "settings.txt: message_font_file",
-        SettingId::SecondVoiceSource => "settings.txt: audio_voice_source_2",
-        SettingId::SecondAudioOutput => "settings.txt: audio_device_2",
-        SettingId::DualVoiceWait => "settings.txt: audio_dual_voice_wait",
-        SettingId::PreloadTriggerMap => "settings.txt: preload_trigger_map",
-        SettingId::Vibration => "None; unavailable row cannot edit/save",
-        SettingId::DualSenseFeedback => "game-settings.json: dualsense_feedback",
-        SettingId::HapticStrength => "game-settings.json: haptic_strength",
-        SettingId::TouchControls => "game-settings.json: touch",
-        SettingId::BattleCamera => "Native game configuration and normal save",
-    };
-    let supported_contexts = match id {
-        SettingId::AspectRatio | SettingId::Fullscreen => {
-            "Game display/window; all native menu callers"
-        }
-        SettingId::ControllerDevice | SettingId::ControlBindings => {
-            "Game keyboard/controller input; all native menu callers"
-        }
-        SettingId::MessageFont
-        | SettingId::MessageFontCut
-        | SettingId::MessageFontScale
-        | SettingId::MessageFontPath => {
-            "Game/viewer messages in supported English releases; Japanese uses native glyphs"
-        }
-        SettingId::RememberGameSource | SettingId::BootSource => {
-            "Startup chooser/future boot; edits allowed from any native menu caller"
-        }
-        SettingId::PreloadTriggerMap => "Viewer event launch only; no game-map effect",
-        SettingId::AntiAliasing => "Game picture and window surface; read once at startup",
-        SettingId::Resolution => "Game picture target; the picture view is rebuilt at a new size",
-        SettingId::Vibration => "Unavailable in all contexts",
-        SettingId::DualSenseFeedback | SettingId::HapticStrength => {
-            "Selected DualSense output; all native menu callers"
-        }
-        SettingId::BattleCamera => {
-            "Available from Camp and F1 in an active game, and from New Game for the new configuration"
-        }
-        _ => "Game and viewer presentation/playback; all native menu callers",
-    };
-    let apply_operation = match id {
-        SettingId::AspectRatio => {
-            "Presenter.display + PlaybackRuntime::set_wide_display; refresh paused picture"
-        }
-        SettingId::Fullscreen => {
-            "Window::set_fullscreen (borderless, or exclusive at the monitor's size)"
-        }
-        SettingId::TextureFilter => "Presenter::set_texture_filter; refresh paused picture",
-        SettingId::TextureSampling => {
-            "Presenter::set_texture_filtering; rebuild material sampling and refresh paused picture"
-        }
-        SettingId::DepthOfField => "Presenter.depth_of_field_enabled; refresh paused picture",
-        SettingId::BlackBars => "Presenter.black_bars; refresh paused picture",
-        SettingId::AntiAliasing => {
-            "Picture sample count (capped to the adapter) and window surface at startup; LYCORIS_MSAA overrides"
-        }
-        SettingId::Resolution => "Picture target size, live",
-        SettingId::AudioEnabled | SettingId::AudioMute | SettingId::AudioVolume => {
-            "MediaOutputClient::set_live_settings; output gate/gain preserves playback timeline"
-        }
-        SettingId::AudioOutput => {
-            "Prepare MediaOutputConfig.device at next session; report actual endpoint and retain missing configured choice"
-        }
-        SettingId::AudioOutputMode => {
-            "MediaOutputClient::set_live_settings -> native speaker mode/pan law; authored music/movie stereo retained"
-        }
-        SettingId::SpeakerAngles => {
-            "PlaybackRuntime::set_speaker_angles -> recorded Run boundary -> config+854 angles Calc3DVolume pans between"
-        }
-        SettingId::AudioLanguage | SettingId::AlternateAudioSource => {
-            "Validate source/build/audio assets; resolve_primary_source -> PlaybackRuntime::set_primary_voice_source (recorded Run boundary + audio lane) in a running game, else PlayRequest.primary_voice_source at the next session"
-        }
-        SettingId::ControllerDevice => {
-            "ControllerManager::select_device; clear old-device deliveries and require neutral release"
-        }
-        SettingId::ControlBindings => {
-            "Install GameSettings mapping layers/revision; resolve active contexts, calibration and neutral release before input delivery"
-        }
-        SettingId::DialogueMode => {
-            "PlaybackRuntime::set_dialogue_mode -> native message mode at next Run"
-        }
-        SettingId::MessageFont
-        | SettingId::MessageFontCut
-        | SettingId::MessageFontScale
-        | SettingId::MessageFontPath => {
-            "Preflight GlyphFont and OverlayAssets; Presenter::set_overlay and refresh paused picture"
-        }
-        SettingId::RememberGameSource | SettingId::BootSource => {
-            "Update startup preference metadata; current SourceHandle stays attached"
-        }
-        SettingId::SecondVoiceSource => {
-            "Prepare PlayRequest.voice_source_2 + AudioOptions second voice lane at next session"
-        }
-        SettingId::SecondAudioOutput => {
-            "Prepare MediaOutputConfig.device_2 at next session; absent endpoint renders lane without playback"
-        }
-        SettingId::DualVoiceWait => {
-            "Prepare PlayRequest.dual_voice_wait -> PlaybackPolicy at next session"
-        }
-        SettingId::PreloadTriggerMap => {
-            "Viewer prepares trigger-entry starting map before Play; game always uses native map lifecycle"
-        }
-        SettingId::Vibration => "None; unsupported operation is disabled",
-        SettingId::DualSenseFeedback | SettingId::HapticStrength => {
-            "Game::sync_motor_output reselects haptic or rumble output on the next frame"
-        }
-        SettingId::TouchControls => "The touch overlay draws with the new rows on the next frame",
-        SettingId::BattleCamera => {
-            "Camp completion or F1 input -> recorded Sync -> ConfigState -> BattleCameraControl"
-        }
-    };
-    let rollback_operation = match id {
-        SettingId::AspectRatio | SettingId::Fullscreen => {
-            "Reapply prior display on Revert/timeout/Discard/failure; restore last accepted draft checkpoint"
-        }
-        SettingId::TextureFilter
-        | SettingId::TextureSampling
-        | SettingId::DepthOfField
-        | SettingId::BlackBars => {
-            "Reapply opening presenter preferences and refresh paused picture"
-        }
-        SettingId::AudioEnabled
-        | SettingId::AudioMute
-        | SettingId::AudioVolume
-        | SettingId::AudioOutputMode => {
-            "Reapply opening output gates/gain/native speaker mode without advancing playback"
-        }
-        SettingId::ControllerDevice | SettingId::ControlBindings => {
-            "Restore opening device/mapping layers; neutralize delivered input and require release"
-        }
-        SettingId::DialogueMode => "Queue opening native dialogue mode for next Run",
-        SettingId::SpeakerAngles => "Queue opening speaker angles for next Run",
-        SettingId::MessageFont
-        | SettingId::MessageFontCut
-        | SettingId::MessageFontScale
-        | SettingId::MessageFontPath => {
-            "Reload opening font/overlay snapshot and refresh paused picture"
-        }
-        SettingId::RememberGameSource | SettingId::BootSource => {
-            "Restore opening startup metadata; never detach active source"
-        }
-        SettingId::Vibration => "None; native state was never changed",
-        SettingId::DualSenseFeedback | SettingId::HapticStrength => {
-            "Reapply the opening feedback mode and strength on the next frame"
-        }
-        SettingId::BattleCamera => "Draft discard leaves native configuration unchanged",
-        _ => {
-            "Discard configured draft; active session stays attached; failed save restores both files and opening effective snapshot"
-        }
-    };
-    let apply_boundary = match capability.support {
-        SettingSupport::Unsupported => "Unavailable",
-        SettingSupport::ViewerOnly => "Next viewer Play; no game-runtime effect",
-        SettingSupport::NextBoot => match id {
-            SettingId::RememberGameSource | SettingId::BootSource => {
-                "Future startup source selection"
-            }
-            SettingId::AudioLanguage | SettingId::AlternateAudioSource => {
-                "Next fresh game/playback session; development restore retains recorded spoken sources"
-            }
-            SettingId::AntiAliasing => "Next application launch",
-            _ => "Next prepared game/playback session",
-        },
-        SettingSupport::Live => match id {
-            SettingId::RememberGameSource | SettingId::BootSource => {
-                "Metadata now; source selection at a future boot"
-            }
-            SettingId::DialogueMode => {
-                "Next native Run while paused; presentation resumes with selected mode"
-            }
-            _ => "Current menu preview/commit; no game-session restart",
-        },
-    };
-    SettingInventoryEntry {
-        id,
-        owning_preference: owner,
-        allowed_values: values,
-        default,
-        supported_contexts,
-        preview_operation: if capability.support == SettingSupport::Unsupported {
-            "None; unavailable row has no editable value"
-        } else if capability.preview {
-            apply_operation
-        } else {
-            "No live preview; configured choice remains separate from active effect"
-        },
-        apply_operation,
-        rollback_operation,
-        persistence_mapping,
-        apply_boundary,
-        restart_required: capability.support == SettingSupport::NextBoot,
-        capability,
-    }
-}
-
 fn validate_bundle(bundle: &SettingsBundle) -> io::Result<()> {
     bundle.game.validate()?;
     if !bundle.app.audio.volume.is_finite() || !(0.0..=1.0).contains(&bundle.app.audio.volume) {
@@ -2143,37 +1733,7 @@ pub(crate) fn changed_app_ids(
         .collect()
 }
 
-pub(crate) fn load_game_snapshot() -> GameSettings {
-    SettingsService::load(SettingsOverrides::default())
-        .persisted
-        .game
-}
-
-/// Compatibility adapter for callers deliberately saving a complete game
-/// preference set. Menu editors use the baseline-aware adapter below.
-pub(crate) fn save_game_preferences(settings: &GameSettings) -> io::Result<()> {
-    let dir = config::config_dir().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "No configuration directory is available",
-        )
-    })?;
-    save_game_changes_in(None, settings, &dir)
-}
-
-pub(crate) fn save_game_changes(
-    baseline: &GameSettings,
-    settings: &GameSettings,
-) -> io::Result<()> {
-    let dir = config::config_dir().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "No configuration directory is available",
-        )
-    })?;
-    save_game_changes_in(Some(baseline), settings, &dir)
-}
-
+#[cfg(test)]
 fn save_game_changes_in(
     baseline: Option<&GameSettings>,
     settings: &GameSettings,
@@ -2199,32 +1759,6 @@ fn save_game_changes_in(
         if !latest.game.remember_boot_source {
             latest.game.boot_source = None;
         }
-        persist_bundle_locked(dir, &latest)
-    })
-}
-
-/// Automatic source remembering owns only startup metadata. In particular it
-/// must never serialize session CLI aspect/audio choices into preferences.
-pub(crate) fn save_game_boot_source(remember: bool, path: Option<&Path>) -> io::Result<()> {
-    let dir = config::config_dir().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "No configuration directory is available",
-        )
-    })?;
-    save_game_boot_source_in(remember, path, &dir)
-}
-
-fn save_game_boot_source_in(remember: bool, path: Option<&Path>, dir: &Path) -> io::Result<()> {
-    with_preferences_lock(dir, true, || {
-        recover_locked(dir)?;
-        let (mut latest, _) = read_preferences(dir)?;
-        latest.game.remember_boot_source = remember;
-        latest.game.boot_source = if remember {
-            path.map(Path::to_owned)
-        } else {
-            None
-        };
         persist_bundle_locked(dir, &latest)
     })
 }

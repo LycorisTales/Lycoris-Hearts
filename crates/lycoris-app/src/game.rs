@@ -3686,8 +3686,6 @@ impl Game {
                                 available_hats: device.available_hats,
                                 connected: false,
                                 kind: device.kind,
-                                vendor_id: device.vendor_id,
-                                product_id: device.product_id,
                             })
                             .collect();
                         devices_refreshed = true;

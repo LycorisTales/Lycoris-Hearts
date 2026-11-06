@@ -891,7 +891,7 @@ impl Game {
                     }
                 }
                 CloseRequest::Blocked(reason) => session.error = reason,
-                CloseRequest::Stay | CloseRequest::ConfirmBack => {}
+                CloseRequest::Stay => {}
             }
         }
         self.settings_service = Some(service);

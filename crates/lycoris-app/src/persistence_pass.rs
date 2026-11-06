@@ -50,6 +50,7 @@ pub(crate) struct PersistencePass {
 }
 
 impl PersistencePass {
+    #[cfg(test)]
     pub fn new(device: &wgpu::Device, target: [u32; 2]) -> Result<Self, String> {
         Self::with_samples(device, target, 1)
     }
@@ -265,10 +266,6 @@ impl PersistencePass {
         true
     }
 
-    pub fn initialized(&self) -> bool {
-        self.initialized
-    }
-
     pub fn restarts(&self) -> u32 {
         self.restarts
     }
@@ -293,54 +290,6 @@ impl PersistencePass {
             *self = replacement;
         }
         Ok(())
-    }
-
-    pub fn encode(
-        &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        target_view: &wgpu::TextureView,
-        state: PersistenceState,
-        tex1: u64,
-    ) -> Result<(), String> {
-        self.encode_target(
-            device,
-            encoder,
-            target_view,
-            target_view,
-            None,
-            [0, 0, self.target[0], self.target[1]],
-            state,
-            tex1,
-        )
-    }
-
-    /// Native coordinates stay 576x416 even when the host presents a larger,
-    /// letterboxed or multisampled scene. Read the resolved picture, then
-    /// write every sample of the continuing colour attachment and resolve it.
-    #[allow(clippy::too_many_arguments)]
-    pub fn encode_target(
-        &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        source_view: &wgpu::TextureView,
-        colour_view: &wgpu::TextureView,
-        resolve_view: Option<&wgpu::TextureView>,
-        viewport: [u32; 4],
-        state: PersistenceState,
-        tex1: u64,
-    ) -> Result<(), String> {
-        self.encode_target_with_advance(
-            device,
-            encoder,
-            source_view,
-            colour_view,
-            resolve_view,
-            viewport,
-            state,
-            tex1,
-            true,
-        )
     }
 
     #[allow(clippy::too_many_arguments)]

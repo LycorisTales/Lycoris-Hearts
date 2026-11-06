@@ -26,7 +26,7 @@ pub(crate) struct ControlsBindingRow {
     pub label: String,
     pub controller: String,
     pub keyboard: String,
-    pub controller_inherited: bool,
+    #[cfg(test)]
     pub keyboard_inherited: bool,
     pub controller_editable: bool,
     pub keyboard_editable: bool,
@@ -67,13 +67,6 @@ impl ControlsEditor {
             keys_neutral: true,
             ..Self::default()
         }
-    }
-    pub(crate) fn physical_choices(
-        &self,
-        device: &ControllerDeviceView,
-        analog: bool,
-    ) -> Vec<PhysicalBinding> {
-        physical_choices(device, analog)
     }
     pub(crate) fn capturing(&self) -> bool {
         self.capture.is_some()
@@ -664,6 +657,7 @@ impl ControlsEditor {
         self.pending_conflict = None;
         self.require_release();
     }
+    #[cfg(test)]
     pub(crate) fn reset_current_mode(
         &mut self,
         settings: &mut GameSettings,
@@ -750,7 +744,7 @@ impl ControlsEditor {
                     label: target.label(),
                     controller: label(BindingSource::Controller),
                     keyboard: label(BindingSource::Keyboard),
-                    controller_inherited: false,
+                    #[cfg(test)]
                     keyboard_inherited: false,
                     controller_editable: settings.selected_device.is_some()
                         && !matches!(target, Ps2Target::AxisDirection { .. }),
@@ -777,17 +771,18 @@ impl ControlsEditor {
             .iter()
             .filter(|a| a.group == group)
             .map(|action| {
-                let (controller, controller_inherited) =
+                let (controller, _) =
                     settings.action_assignment(action.id, BindingSource::Controller);
-                let (keyboard, keyboard_inherited) =
-                    settings.action_assignment(action.id, BindingSource::Keyboard);
+                let (keyboard, _) = settings.action_assignment(action.id, BindingSource::Keyboard);
                 ControlsBindingRow {
                     target: BindingEditTarget::Advanced(action.id.into()),
                     label: action.label.into(),
                     controller: binding_list_label(&controller, device),
                     keyboard: binding_list_label(&keyboard, device),
-                    controller_inherited,
-                    keyboard_inherited,
+                    #[cfg(test)]
+                    keyboard_inherited: settings
+                        .action_assignment(action.id, BindingSource::Keyboard)
+                        .1,
                     controller_editable: settings.selected_device.is_some(),
                     keyboard_editable: true,
                     controller_active: controller
@@ -798,58 +793,6 @@ impl ControlsEditor {
                         .any(|binding| self.binding_active(settings, binding, None)),
                 }
             })
-            .collect()
-    }
-    pub(crate) fn pressed_inputs(&self, device: &ControllerDeviceView) -> Vec<String> {
-        let mut feedback = Vec::new();
-        for index in &device.available_buttons {
-            if device.buttons.get(*index).copied().unwrap_or(false) {
-                feedback.push(PhysicalBinding::Button(*index).label_for_device(Some(device)));
-            }
-        }
-        for index in &device.available_hats {
-            if let Some(angle) = device.hats.get(*index).copied().flatten() {
-                for direction in [0, 9000, 18000, 27000] {
-                    let binding = PhysicalBinding::Hat {
-                        index: *index,
-                        direction,
-                    };
-                    if binding.value(&[], &[], &[], &device.hats, 0.15, 0.1) > 0.0 {
-                        feedback.push(binding.label_for_device(Some(device)));
-                    }
-                }
-                let _ = angle;
-            }
-        }
-        for index in &device.available_axes {
-            let Some(value) = device.axes.get(*index).copied().filter(|v| v.is_finite()) else {
-                continue;
-            };
-            if device.kind.trigger_name(*index).is_some() {
-                let pressure = (value.clamp(-1.0, 1.0) + 1.0) * 0.5;
-                if pressure > 0.02 {
-                    feedback.push(format!(
-                        "{} - {:.0}%",
-                        PhysicalBinding::Trigger(*index).label_for_device(Some(device)),
-                        pressure * 100.0
-                    ));
-                }
-            } else if value.abs() > 0.20 {
-                feedback.push(
-                    PhysicalBinding::AxisDirection {
-                        index: *index,
-                        positive: value > 0.0,
-                    }
-                    .label_for_device(Some(device)),
-                );
-            }
-        }
-        feedback
-    }
-    pub(crate) fn pressed_keyboard_inputs(&self) -> Vec<String> {
-        self.observed_keys
-            .iter()
-            .map(|key| PhysicalBinding::Key(key.clone()).label())
             .collect()
     }
     fn binding_active(

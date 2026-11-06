@@ -124,14 +124,6 @@ pub(crate) enum DualSenseFeedback {
     /// The pad's own rumble emulation (output report 0x02).
     Rumble,
 }
-impl DualSenseFeedback {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Haptics => "HD Haptics",
-            Self::Rumble => "Classic Rumble",
-        }
-    }
-}
 pub(crate) const HAPTIC_STRENGTHS: [u8; 5] = [50, 75, 100, 125, 150];
 fn default_haptic_strength() -> u8 {
     100
@@ -142,14 +134,6 @@ pub(crate) enum ControlsMode {
     #[default]
     Simple,
     Advanced,
-}
-impl ControlsMode {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Simple => "Simple",
-            Self::Advanced => "Advanced",
-        }
-    }
 }
 fn default_direction_threshold() -> f32 {
     0.5
@@ -857,9 +841,6 @@ impl Default for GameSettings {
     }
 }
 impl GameSettings {
-    pub(crate) fn load() -> Self {
-        crate::settings_service::load_game_snapshot()
-    }
     pub(crate) fn read(path: &Path) -> io::Result<Self> {
         if fs::metadata(path)?.len() > 256 * 1024 {
             return Err(io::Error::new(
@@ -963,9 +944,6 @@ impl GameSettings {
             }
         }
         Ok(())
-    }
-    pub(crate) fn save(&self) -> io::Result<()> {
-        crate::settings_service::save_game_preferences(self)
     }
     /// Discovery supplies only attached devices: DirectInput uses
     /// DIEDFL_ATTACHEDONLY and XInput requires a successful state query. The
@@ -1177,6 +1155,7 @@ impl GameSettings {
     }
     /// Reset only the active layer. Calibration and the other mode's work stay
     /// intact; recognized presets are applied explicitly by ControlsEditor.
+    #[cfg(test)]
     pub(crate) fn reset_current_controls_mode(&mut self) {
         if let Some(profile) = self.selected_profile_mut() {
             match profile.mode {
@@ -1470,8 +1449,6 @@ pub(crate) struct ControllerDeviceView {
     pub available_hats: Vec<usize>,
     pub connected: bool,
     pub kind: DeviceKind,
-    pub vendor_id: Option<u16>,
-    pub product_id: Option<u16>,
 }
 impl ControllerDeviceView {
     pub(crate) fn friendly_name(&self) -> String {

@@ -171,9 +171,6 @@ impl MyopiaPass {
         self.draws = draws;
         Ok(())
     }
-    pub(crate) fn draw_count(&self) -> usize {
-        self.draws.len()
-    }
     pub(crate) fn encode(
         &self,
         pass: &mut wgpu::RenderPass<'_>,

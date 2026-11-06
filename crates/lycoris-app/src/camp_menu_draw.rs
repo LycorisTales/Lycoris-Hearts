@@ -256,9 +256,6 @@ impl CampMenuPage {
             .find(|(held, _)| *held == slot)
             .map(|(_, image)| image)
     }
-    pub(crate) fn personal(&self) -> Option<&crate::camp_personal_draw::CampPersonalPage> {
-        self.personal.as_ref()
-    }
     pub(crate) fn dynamic(&self) -> Option<&crate::camp_dynamic_draw::CampDynamicPage> {
         self.dynamic.as_ref()
     }
@@ -268,19 +265,6 @@ impl CampMenuPage {
     pub(crate) fn cursor_line(&self) -> (&paf::Paf, &paf::Paf) {
         (&self.cursor_line, &self.cursor_line_anim)
     }
-}
-
-pub(crate) fn top_tag_object(
-    page: &CampMenuPage,
-    menu: &CampMenu,
-    tag: u8,
-    mode: view::DisplayMode,
-) -> Option<crate::camp_cursor_draw::CursorObject> {
-    page.cursor_layout.point_object(
-        menu,
-        lycoris_engine::world::game_mode::CampCursorPoint::TopTag(tag),
-        mode == view::DisplayMode::SixteenNine,
-    )
 }
 
 pub(crate) fn status_card_object(

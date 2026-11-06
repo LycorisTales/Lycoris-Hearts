@@ -241,39 +241,26 @@ fn sony_trigger_button_cannot_bypass_configured_analog_threshold() {
     assert!(profile.mapped_button_down(Ps2Button::R2, &buttons, &axes, &[None]));
 }
 fn controller_fixture(kind: DeviceKind) -> ControllerDeviceView {
-    let (id, name, axes, buttons, vendor, product) = match kind {
+    let (id, name, axes, buttons) = match kind {
         DeviceKind::Xbox => (
             "xinput:0",
             "XInput Controller 1",
             vec![0, 1, 2, 3, 4, 5],
             (0..10).collect(),
-            None,
-            None,
         ),
         DeviceKind::DualShock4 => (
             "directinput:ds4",
             "Wireless Controller",
             vec![0, 1, 2, 3, 4, 5],
             (0..14).collect(),
-            Some(0x054c),
-            Some(0x09cc),
         ),
         DeviceKind::DualSense => (
             "directinput:dualsense",
             "Wireless Controller",
             vec![0, 1, 2, 3, 4, 5],
             (0..15).collect(),
-            Some(0x054c),
-            Some(0x0ce6),
         ),
-        DeviceKind::Generic => (
-            "directinput:sparse",
-            "Custom Pad",
-            vec![0, 5],
-            vec![7],
-            None,
-            None,
-        ),
+        DeviceKind::Generic => ("directinput:sparse", "Custom Pad", vec![0, 5], vec![7]),
     };
     let mut raw_axes = vec![0.0; 8];
     for index in &axes {
@@ -285,8 +272,6 @@ fn controller_fixture(kind: DeviceKind) -> ControllerDeviceView {
         id: id.into(),
         name: name.into(),
         kind,
-        vendor_id: vendor,
-        product_id: product,
         connected: true,
         buttons: vec![false; 128],
         axes: raw_axes,
