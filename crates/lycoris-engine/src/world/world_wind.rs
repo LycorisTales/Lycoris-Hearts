@@ -2,7 +2,7 @@ use super::{EventAssets, World};
 use crate::particles::random::ParticleRandom;
 use std::{io, sync::Arc};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorldWind {
     pub node: usize,
     pub magnitude: f32,
@@ -22,10 +22,12 @@ impl WorldWind {
     }
 }
 
-#[derive(Debug)]
+#[serde_with::serde_as]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct MapWindPack {
     pub map: u32,
     pub winds: Vec<WorldWind>,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub animation: Option<Arc<super::map_particles::PreparedAnimation>>,
 }
 impl MapWindPack {
@@ -38,9 +40,12 @@ impl MapWindPack {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MapWindOwner {
     pub observed_map: Option<u32>,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub pack: Option<Arc<MapWindPack>>,
     pub winds: Vec<WorldWind>,
     pub locals: Vec<lycoris_formats::ssf::TransformChannels>,

@@ -9,7 +9,9 @@ use std::{
 pub const ACTION_KIND: u8 = 7;
 pub const ALGORITHM_KIND: u8 = 8;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct CharacterFileKey {
     pub character: u16,
     pub kind: u8,
@@ -36,17 +38,19 @@ impl CharacterFileKey {
 
 /// Metadata resolved before a new node's packing lookup. The direct disk
 /// region is still required when a matching packed member will supply bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceSpan {
     pub disk: u32,
     pub offset: u64,
     pub length: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PendingSource {
     Packed {
         span: SourceSpan,
+        #[serde_as(as = "crate::snapshot::SharedBytes")]
         bytes: Arc<[u8]>,
         digest: [u8; 32],
     },
@@ -70,20 +74,20 @@ impl PendingSource {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingFile {
     pub key: CharacterFileKey,
     pub incarnation: u64,
     pub source: PendingSource,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LoadRefusal {
     InvalidKind,
     MissingSource,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LoadResult {
     Refused(LoadRefusal),
     Joined {
@@ -105,27 +109,28 @@ impl LoadResult {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Completion {
     Installed,
     Stale,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReleaseResult {
     Stale,
     Retained { references: u32 },
     Removed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FileStatus {
     Missing,
     Pending,
     Ready,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FilePhase {
     Pending {
         source: PendingSource,
@@ -134,6 +139,7 @@ pub enum FilePhase {
     Loaded {
         span: SourceSpan,
         from_packing: bool,
+        #[serde_as(as = "crate::snapshot::SharedBytes")]
         file: Arc<[u8]>,
         digest: [u8; 32],
     },
@@ -142,13 +148,15 @@ pub enum FilePhase {
         from_packing: bool,
         /// Exact loaded Kods allocation. A source row can be replaced while
         /// this Arc and its member Arcs remain resident.
+        #[serde_as(as = "crate::snapshot::SharedBytes")]
         file: Arc<[u8]>,
+        #[serde_as(as = "Vec<Option<crate::snapshot::SharedBytes>>")]
         members: Vec<Option<Arc<[u8]>>>,
         digest: [u8; 32],
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileNode {
     pub incarnation: u64,
     /// Low 31 bits count ordinary users; bit 31 is the native priority flag.
@@ -156,7 +164,7 @@ pub struct FileNode {
     pub phase: FilePhase,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CharacterFiles {
     nodes: BTreeMap<CharacterFileKey, FileNode>,
     next_incarnation: u64,

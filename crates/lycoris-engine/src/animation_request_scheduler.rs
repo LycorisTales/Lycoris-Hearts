@@ -2,13 +2,13 @@
 /// has no priority byte that `GetNext` reads.
 pub type PriorityRequest<T> = (u8, T);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RequestSource {
     Immediate,
     Lasting,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Selected<T> {
     pub source: RequestSource,
     pub request: T,
@@ -68,7 +68,7 @@ pub fn active_resolution(
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BattleMotionPlan {
     pub row: crate::complement::TransitionRow,
     pub group: u8,

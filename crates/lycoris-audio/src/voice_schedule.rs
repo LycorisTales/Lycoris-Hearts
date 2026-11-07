@@ -213,12 +213,6 @@ impl VoiceSchedule {
     pub fn refused(&self) -> u64 {
         self.refused
     }
-    pub(crate) fn discard_from(&mut self, tick: u64) {
-        self.queue.drain(..self.cursor);
-        self.cursor = 0;
-        self.queue
-            .retain(|operation| operation.producer.tick < tick);
-    }
     pub(crate) fn admission_floor(&self, producer: VoiceProducerStamp) -> u64 {
         self.pending()
             .iter()

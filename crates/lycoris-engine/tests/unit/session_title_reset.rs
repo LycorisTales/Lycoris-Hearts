@@ -94,7 +94,7 @@ fn session() -> io::Result<PlaybackSession> {
         session.interpreter.slot_mut(index).unwrap().clear();
     }
     session.state = SessionState::Completed;
-    session.refresh_initial_checkpoint();
+    session.record_inputs(true);
     Ok(session)
 }
 fn stacked(work: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
@@ -105,14 +105,14 @@ fn stacked(work: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result
         .map_err(|_| io::Error::other("native reset title test panicked"))?
 }
 #[test]
-fn title_admission_replays_and_seeks_from_the_completed_reset_cut() -> io::Result<()> {
+fn title_admission_replays_from_the_completed_reset_cut() -> io::Result<()> {
     stacked(|| {
         let mut original = session()?;
         original.start_native_title_after_reset(false)?;
         for _ in 0..3 {
             original.run()?;
         }
-        let transcript = original.export_replay_transcript();
+        let transcript = crate::session::test_replay::recorded(&mut original)?;
         let mut replay = session()?;
         replay.install_replay_transcript(transcript.clone())?;
         while replay.tick().0 < transcript.target_tick {
@@ -123,11 +123,12 @@ fn title_admission_replays_and_seeks_from_the_completed_reset_cut() -> io::Resul
             replay.world.application.reset,
             original.world.application.reset
         );
-        original.seek(Tick(0), |_| false)?;
-        assert!(original.native_title_reset().is_some());
-        original.seek(Tick(3), |_| false)?;
-        assert_eq!(original.last_digest(), transcript.target_digest);
-        assert_eq!(original.world.application.task_readiness(1), 4);
+        let (zero, _) = crate::session::test_replay::replay_to(session()?, &transcript, 0)?;
+        assert!(zero.native_title_reset().is_some());
+        let (replayed, digest) =
+            crate::session::test_replay::replay_to(session()?, &transcript, 3)?;
+        assert_eq!(digest, transcript.target_digest);
+        assert_eq!(replayed.world.application.task_readiness(1), 4);
         Ok(())
     })
 }

@@ -3,14 +3,14 @@ use super::{ConnectParams, signed_arc, sin_cos};
 use crate::{actors::ActorId, dynamics::Matrix};
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CaptureTarget {
     Character { number: u16, variant: u16 },
     Map,
     Camera,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CaptureSample {
     pub matrix: Matrix,
     pub character: Option<ActorId>,
@@ -18,7 +18,7 @@ pub struct CaptureSample {
 
 /// The embedded capture and parameter block, not a second path/Move request.
 /// Clear299CD0 preserves these fields. Type0 clears only the type and priority delta.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovementConnect {
     pub kind: u8,
     pub target: Option<CaptureTarget>,
@@ -51,7 +51,7 @@ impl Default for MovementConnect {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConnectFrame {
     pub sample: Option<CaptureSample>,
     pub self_position: [f32; 3],
@@ -60,7 +60,7 @@ pub struct ConnectFrame {
     pub sync: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ConnectOutcome {
     Idle,
     Disconnected { priority_delta: i8 },

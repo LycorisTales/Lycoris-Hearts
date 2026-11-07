@@ -1,7 +1,7 @@
 //! Immutable main-camp display facts from the current persistent game state.
 //! Art and layout belong to the host; publication performs no resource reads.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampPartyCard {
     pub character: u16,
 
@@ -24,7 +24,7 @@ pub struct CampPartyCard {
     pub ailment: u8,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampPresentation {
     /// Preserve all five configured slots; the native page chooses visible slots.
     pub party: [Option<CampPartyCard>; 5],

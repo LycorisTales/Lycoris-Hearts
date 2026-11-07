@@ -33,7 +33,7 @@ pub const TEXTURE_FILES: [(u16, u16); 3] = [(0x2B, 13), (0x2C, 14), (0x2D, 15)];
 pub const FADE_FRAMES: f32 = 15.0;
 pub const FADE_FLAGS: u32 = 0x10;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampBookStage {
     /// Act +0xF8 set; waiting for the fade to black.
     Opening,
@@ -46,7 +46,7 @@ pub enum CampBookStage {
     Closing,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampBook {
     pub item: u16,
     pub index: u16,
@@ -62,7 +62,7 @@ pub struct CampBook {
 }
 
 /// What one Run asks its owner to do, in order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampBookEffect {
     /// `SetColorFade(from, to, 15, 0x10)`.
     Fade { from: u32, to: u32 },

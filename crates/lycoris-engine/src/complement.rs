@@ -40,7 +40,7 @@ pub mod running_flags {
     pub const FINISHED: u8 = 1 << 6;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationRequest {
     pub index: u32,
     /// `+0x03`: the animation-set slot.
@@ -92,7 +92,8 @@ impl AnimationRequest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Command23 {
     pub animation_word: u32,
     /// The behaviour word; the direct block takes `& 0xFFFF`, the Ez arm
@@ -159,7 +160,7 @@ impl Command23 {
 }
 
 /// The Ez (walk / abstraction) arm: a parked `MOTION_REQUEST`, not a block.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EzRequest {
     pub request: u8,
 
@@ -169,7 +170,7 @@ pub struct EzRequest {
     pub play_speed: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SwitchRequest {
     Direct(AnimationRequest),
 
@@ -180,7 +181,7 @@ pub enum SwitchRequest {
     PlaySpeed(f32),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ParkError {
     SlotOutOfRange,
 
@@ -217,7 +218,8 @@ impl From<ParkError> for io::Error {
 // What the switch reads out of the incoming clip
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ClipFacts {
     pub length: f32,
 
@@ -230,7 +232,7 @@ pub struct ClipFacts {
     pub had_controller: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SwitchArm {
     NothingRunning,
     /// A successor supplied by the finish path after the no-successor
@@ -241,7 +243,7 @@ pub enum SwitchArm {
     ForcedReplace,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TickState {
     /// Nothing is running and nothing is parked.
     Idle,
@@ -256,7 +258,7 @@ pub enum TickState {
 }
 
 /// What [`CharacterAnim::switch`] did.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SwitchOutcome {
     pub arm: SwitchArm,
     /// The block now running.
@@ -276,7 +278,8 @@ pub struct SwitchOutcome {
 // The velocity ramp
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct VelocityRamp {
     points: [([f32; 3], f32); 2],
     count: usize,
@@ -347,7 +350,7 @@ impl VelocityRamp {
 // The character
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct RunningBlock {
     request: AnimationRequest,
     /// `+0xD0` after the clamp against the controller length.
@@ -356,7 +359,8 @@ struct RunningBlock {
     remaining: i32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CharacterAnim {
     ring: [Option<AnimationRequest>; RING_SLOTS],
     read_cursor: usize,
@@ -902,7 +906,7 @@ impl CharacterAnim {
 // The second controller
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SubAnimationData {
     pub index: u32,
     /// The clip word's byte 3, the animation-set slot.
@@ -961,7 +965,7 @@ pub const ATTACH_SUB_ANIMATION_KIND: u32 = 6;
 
 pub const ATTACH_SUB_ANIMATION_INDEX: u32 = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SubParkError {
     NoHandler,
 
@@ -994,7 +998,7 @@ impl From<SubParkError> for io::Error {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SubAdvance {
     pub sample_frame: f32,
 
@@ -1010,7 +1014,7 @@ pub struct SubAdvance {
 
 pub const SUB_WRAP_LIMIT: usize = 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SubAnimation {
     running: Option<SubAnimationData>,
     /// `+0x308`.
@@ -1154,14 +1158,14 @@ impl SubAnimation {
 
 /// One row of a field transition sub-table: the motion actually started, the
 /// blend flags and the blend frame count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TransitionRow {
     pub start_motion: u8,
     pub blend_flags: u8,
     pub blend_frames: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FieldMotionPlan {
     pub row: TransitionRow,
     pub group: u8,

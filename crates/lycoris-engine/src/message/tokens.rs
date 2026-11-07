@@ -4,7 +4,7 @@ use std::io;
 pub const RECORD_LOW_BYTE_MAX: u8 = 0x10;
 
 /// What one stream token is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TokenKind {
     /// A drawn character id, the whole 16-bit word.
     Glyph(u16),

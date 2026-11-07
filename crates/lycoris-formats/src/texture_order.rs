@@ -16,7 +16,7 @@ pub const SCROLL_TABLE_POINTER: usize = 0x44;
 pub const ORDER_RECORD_SIZE: usize = 16;
 pub const SCROLL_RECORD_SIZE: usize = 48;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OrderRecord {
     pub index: usize,
     /// Payload-relative offset of the record.
@@ -29,7 +29,7 @@ pub struct OrderRecord {
     pub unread: [u32; 2],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScrollRecord {
     pub index: usize,
     pub offset: usize,

@@ -38,13 +38,13 @@ pub struct EncodedStream<'a> {
 
 /// Numeric state of a physical stream. The prepared source owner validates the
 /// frame boundary and source identity before importing this cursor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StreamCursor {
     pub offset: u32,
     pub finished: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LoopEntry {
     pub sequence: u16,
     pub sample_offset: usize,
@@ -253,9 +253,12 @@ fn frame_input_at(input: &[u8], mut position: usize) -> io::Result<(usize, &[u8]
 }
 
 /// Fixed probability model loaded by Csd 0x3080..0x31dc.
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProbabilityModel {
+    #[serde_as(as = "[_; 256]")]
     frequencies: [u16; 256],
+    #[serde_as(as = "[_; 257]")]
     cumulative: [u16; 257],
     symbols: Box<[u8]>,
 }
@@ -366,7 +369,7 @@ impl<'a> Frame<'a> {
 }
 
 /// Entropy-expanded channel values, before the VU transforms and PCM conversion.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExpandedChannels {
     pub channels: [Vec<i16>; 2],
     /// Includes the initial four-byte range code, excludes the eight-byte frame header.
@@ -426,7 +429,8 @@ impl ExpandedChannels {
 }
 
 /// First 28 values per channel persist across dependent frames (Csd 0x2b90).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct EntropyHistory {
     values: [[i16; 28]; 2],
 }

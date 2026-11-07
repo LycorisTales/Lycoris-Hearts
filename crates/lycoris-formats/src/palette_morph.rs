@@ -16,7 +16,7 @@ pub const MINIMUM_RECORD: usize = 0x20;
 pub const MORPH_EPSILON: f32 = f32::from_bits(0x3586_37bd);
 
 /// Traversal budgets. A package needing more than this is a finding.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     pub records: usize,
     pub entries: usize,
@@ -34,7 +34,7 @@ impl Default for Limits {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Record {
     pub index: usize,
     /// Payload-relative offset of the record itself.
@@ -80,7 +80,8 @@ impl Record {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Applied {
     pub entries_written: usize,
 
@@ -322,7 +323,20 @@ pub fn apply_with_parameter(
 
 pub const PARAMETER_QUANTISATION: f32 = 1024.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(default)]
 pub struct LiveParameters {
     entries: [(u32, i32); Self::CAPACITY],
     len: u8,
@@ -397,7 +411,9 @@ impl LiveParameters {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct RecordLiveValue {
     pub offset: usize,
     pub value_bits: u32,
@@ -478,7 +494,7 @@ pub fn effective_clut_with_record_values(
     Ok((storage, applied))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClutOverride {
     pub slot: i16,
     pub records: usize,

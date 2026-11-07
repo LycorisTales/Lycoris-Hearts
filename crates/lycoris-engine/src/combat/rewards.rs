@@ -517,21 +517,21 @@ mod tests {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AcquisitionStage {
     Collecting,
     AwaitExperience,
     Complete,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DropSlot {
     pub item: u16,
     pub count: u8,
     pub flags: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DroppedItem {
     pub item: u16,
     pub count: u8,
@@ -540,7 +540,7 @@ pub struct DroppedItem {
     pub source: u16,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeletedRewardCharacter {
     pub identity: EffectActor,
     pub team: u8,
@@ -555,7 +555,8 @@ pub struct DeletedRewardCharacter {
     pub drops: Vec<DropSlot>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PersonalSkillProgress {
     pub row: u8,
     pub level: u8,
@@ -575,7 +576,7 @@ impl PersonalSkillProgress {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RewardParticipant {
     pub identity: EffectActor,
     pub team: u8,
@@ -598,14 +599,14 @@ impl RewardParticipant {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SkillLevelUp {
     pub character: u32,
     pub row: u8,
     pub level: u8,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RewardUpdate {
     Inventory {
         character: u32,
@@ -649,7 +650,8 @@ pub enum RewardUpdate {
     },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SettlementOutput {
     pub updates: Vec<RewardUpdate>,
     pub complete: bool,
@@ -673,7 +675,7 @@ pub struct SettlementInput<'a> {
     pub force_volty: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Acquisition {
     pub stage: AcquisitionStage,
     /// USA383630 caches equipped weapon class in byte+1 (FF when absent).

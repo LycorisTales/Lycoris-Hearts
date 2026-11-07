@@ -3,10 +3,13 @@ use super::{World, game_mode::CampSound};
 use crate::{actors::ActorId, flags::EventFlags, interpreter::Interpreter, pad, rng::EngineRandom};
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalList {
     pub skills: bool,
+    #[serde_as(as = "[_; 40]")]
     pub ids: [u8; 40],
+    #[serde_as(as = "[_; 40]")]
     pub ranks: [u8; 40],
     /// Selected skill's max HP, strength, defense, evasion and luck differences.
     /// Recomputed on cursor changes, never by mutating the live equipped skill.

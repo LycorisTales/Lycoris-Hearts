@@ -293,6 +293,43 @@ impl Mixer {
     }
 }
 
+/// A snapshot saves the voices and the speech mask. The accumulators and the
+/// retired-index list are scratch that every render overwrites before reading,
+/// so a load rebuilds them at the saved block size, as [`Mixer::new`] does.
+impl serde::Serialize for Mixer {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("Mixer", 3)?;
+        state.serialize_field("voices", &self.voices)?;
+        state.serialize_field("speech_mask", &self.speech_mask)?;
+        state.serialize_field("block_frames", &self.block_frames)?;
+        state.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Mixer {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            voices: Vec<Option<Voice>>,
+            speech_mask: u64,
+            block_frames: usize,
+        }
+        let saved = Saved::deserialize(deserializer)?;
+        // A native mixer holds 48 voices and 800-frame blocks; refuse an
+        // extent that would allocate past any mixer this crate builds.
+        if saved.block_frames == 0 || saved.block_frames > 1 << 16 || saved.voices.len() > 1024 {
+            return Err(serde::de::Error::custom(
+                "saved mixer extent is outside its bound",
+            ));
+        }
+        let mut mixer = Self::new(saved.voices.len(), saved.block_frames);
+        mixer.voices = saved.voices;
+        mixer.speech_mask = saved.speech_mask;
+        Ok(mixer)
+    }
+}
+
 /// A mixer clones by value so a timeline checkpoint can reproduce a block
 /// sequence exactly. The accumulator and the retired-index scratch are
 /// preallocated to the same capacities, so a restored mixer allocates nothing

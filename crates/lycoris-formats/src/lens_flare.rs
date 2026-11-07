@@ -18,7 +18,7 @@ fn invalid(message: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LensFlare {
     /// Payload `+0x04` -> `+0x230`, R in the low byte.
     pub colour: u32,
@@ -31,7 +31,7 @@ pub struct LensFlare {
     pub elements: Vec<Element>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Element {
     /// Record `+4` -> element `+0xC`: 0 at the light, 1 at the screen centre.
     pub position: f32,
@@ -40,7 +40,7 @@ pub struct Element {
     pub shape: Shape,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Shape {
     /// Record type 0, 0x28 bytes.
     Circle {
@@ -77,7 +77,7 @@ pub enum Shape {
     Flare(FlareShape),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlareShape {
     /// Element `+0x18`.
     pub centre: u32,

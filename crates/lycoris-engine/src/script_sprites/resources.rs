@@ -2,17 +2,22 @@
 use super::*;
 use crate::world::EventAssets;
 
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct LoadedTexture {
     pub identity: u32,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub image: Arc<paf::TexturePageImage>,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Playback {
     order: u64,
     slot: usize,
+    #[serde_as(as = "crate::snapshot::Shared")]
     archive: Arc<paf::PafArchive>,
     member: u16,
+    #[serde_as(as = "crate::snapshot::Shared")]
     paf: Arc<paf::Paf>,
     group: usize,
     first: usize,

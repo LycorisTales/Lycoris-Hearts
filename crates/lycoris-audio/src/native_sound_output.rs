@@ -15,6 +15,9 @@ pub(crate) struct NativeSoundConsumer {
     last_service: u64,
     last_iop: u64,
     consumed: u64,
+    /// A snapshot-restored lane knows its service cut but not the IOP ordinal
+    /// at it; the first accepted body supplies that, then the chain is strict.
+    iop_unanchored: bool,
 }
 impl NativeSoundConsumer {
     /// An empty lane continuing after `service`/`iop` (a delivery rebind).
@@ -23,6 +26,16 @@ impl NativeSoundConsumer {
             enabled,
             last_service: service,
             last_iop: iop,
+            ..Self::default()
+        }
+    }
+    /// An empty, not yet enabled lane continuing after a restored `service`
+    /// cut with no history before it. Its IOP ordinal is adopted from the
+    /// first body; every later body must continue both chains as usual.
+    pub fn restored(service: u64) -> Self {
+        Self {
+            last_service: service,
+            iop_unanchored: true,
             ..Self::default()
         }
     }
@@ -56,12 +69,11 @@ impl NativeSoundConsumer {
             })
             .sum()
     }
-    pub fn empty(&self) -> bool {
-        self.queue.is_empty()
-    }
-    pub fn accept(&mut self, body: &NativeSoundPcm, discard: bool) -> io::Result<()> {
+    pub fn accept(&mut self, body: &NativeSoundPcm) -> io::Result<()> {
         body.validate()?;
-        if body.service_serial != self.last_service + 1 || body.iop_frame != self.last_iop + 1 {
+        if body.service_serial != self.last_service + 1
+            || (!self.iop_unanchored && body.iop_frame != self.last_iop + 1)
+        {
             return Err(invalid("sound delivery skipped its admitted source credit"));
         }
         if self.queue.len() >= 8 {
@@ -70,19 +82,13 @@ impl NativeSoundConsumer {
             ));
         }
         self.enabled = true;
+        self.iop_unanchored = false;
         self.last_service = body.service_serial;
         self.last_iop = body.iop_frame;
-        if discard {
-            self.consumed = self
-                .consumed
-                .checked_add(body.pcm.len() as u64)
-                .ok_or_else(|| invalid("source sound consumption overflow"))?;
-        } else {
-            self.queue.push_back(Pending {
-                body: body.clone(),
-                offset: 0,
-            });
-        }
+        self.queue.push_back(Pending {
+            body: body.clone(),
+            offset: 0,
+        });
         Ok(())
     }
     /// `speech` receives the dry speech share already inside `primary`.
@@ -186,8 +192,8 @@ mod tests {
     fn fractional_block_prefix_and_checkpoint_keep_primary_and_secondary_synchronized()
     -> io::Result<()> {
         let mut state = NativeSoundConsumer::default();
-        state.accept(&body(1), false)?;
-        state.accept(&body(2), false)?;
+        state.accept(&body(1))?;
+        state.accept(&body(2))?;
         let mut out = vec![0; 1598];
         let mut second = vec![0; 1598];
         assert_eq!(
@@ -202,17 +208,37 @@ mod tests {
         state.read(&mut a, None, None)?;
         replay.read(&mut b, None, None)?;
         assert_eq!(a, b);
-        assert!(state.empty());
+        assert_eq!(state.ready_frames(), 0);
         assert_eq!(state.consumed, 1600);
+        Ok(())
+    }
+    #[test]
+    fn a_restored_lane_adopts_its_first_iop_ordinal_then_stays_strict() -> io::Result<()> {
+        let mut state = NativeSoundConsumer::restored(40);
+        assert!(!state.enabled());
+        let mut first = body(41);
+        first.iop_frame = 900;
+        assert!(state.accept(&body(42)).is_err(), "service gap");
+        state.accept(&first)?;
+        assert!(state.enabled());
+        let mut skipped = body(42);
+        skipped.iop_frame = 902;
+        assert!(state.accept(&skipped).is_err(), "IOP gap after anchoring");
+        let mut next = body(42);
+        next.iop_frame = 901;
+        state.accept(&next)?;
+        assert_eq!(state.ready_frames(), 1600);
         Ok(())
     }
     #[test]
     fn native_credit_is_not_synthesized_twice_or_replaced_by_a_gap() -> io::Result<()> {
         let mut state = NativeSoundConsumer::default();
-        state.accept(&body(1), true)?;
-        assert!(state.accept(&body(1), false).is_err());
-        assert!(state.accept(&body(3), false).is_err());
-        state.accept(&body(2), false)?;
+        state.accept(&body(1))?;
+        assert!(state.accept(&body(1)).is_err());
+        assert!(state.accept(&body(3)).is_err());
+        let mut out = vec![0; 1600];
+        state.read(&mut out, None, None)?;
+        state.accept(&body(2))?;
         assert_eq!(state.ready_frames(), 800);
         assert_eq!(state.consumed, 800);
         Ok(())

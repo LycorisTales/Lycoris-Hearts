@@ -40,7 +40,9 @@ fn fold_textures(textures: &[BattleWindowTexture], fold: &mut impl FnMut(u32)) {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum ResultsPanel {
     Experience,
     Items,
@@ -141,7 +143,7 @@ impl ResultsPanel {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResultDrawValue {
     Packet {
         source: u32,
@@ -172,18 +174,22 @@ pub enum ResultDrawValue {
     },
     Weapon(u8),
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResultDraw {
     pub object: u16,
     pub value: ResultDrawValue,
     pub colour: Option<u32>,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ResultsMenuFrame {
     pub panel: ResultsPanel,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub pose: Arc<Paf>,
     pub draws: Vec<ResultDraw>,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub native: Arc<[u8]>,
+    #[serde_as(as = "BTreeMap<_, crate::snapshot::SharedBytes>")]
     pub text: BTreeMap<u32, Arc<[u8]>>,
     pub cursor_position: Option<[i16; 2]>,
 }
@@ -287,7 +293,8 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResultCharacter {
     pub character: u32,
     pub actor: Option<ActorId>,
@@ -303,16 +310,18 @@ pub struct ResultCharacter {
     pub party_leader: bool,
     /// Index is the current displayed level: GetNextExp(level) addresses the
     /// native threshold for level+1. Level99 is always zero.
+    #[serde_as(as = "[_; 100]")]
     pub next_experience: [i32; 100],
     pub reflection: Option<ReflectionRecord>,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResultDrop {
     pub item: ItemInfo,
     pub unavailable: bool,
     pub caution_eligible: bool,
 }
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ResultsWindowFacts {
     pub money: u32,
     pub experience: u32,
@@ -327,7 +336,7 @@ pub struct ResultsWindowFacts {
     pub learned_attacks: Vec<u8>,
     pub learned_volty: Vec<u8>,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResultsSound {
     Ok,
     Cancel,
@@ -337,7 +346,7 @@ pub enum ResultsSound {
     Learned,
     Level,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResultsCommand {
     PauseByte(u8),
     Recover { character: u32, hp_max: i32 },
@@ -363,7 +372,7 @@ pub trait ResultsPresentationHost {
         actor: Option<ActorId>,
     ) -> io::Result<(bool, i32, u8)>;
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResultsState {
     #[default]
     Init,
@@ -377,7 +386,7 @@ pub enum ResultsState {
     ItemChoice,
     End,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Card {
     source: ResultCharacter,
     level: i32,
@@ -462,7 +471,7 @@ impl Card {
         self.level != previous
     }
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct LevelPanel {
     before_level: i32,
     before: [i32; 5],
@@ -472,7 +481,8 @@ struct LevelPanel {
     timer: f32,
     revealed: bool,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Selection {
     selected: usize,
     first: usize,
@@ -481,12 +491,13 @@ struct Selection {
     cancel: bool,
     scrolling: bool,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct CursorLine {
     target: Option<usize>,
     held: bool,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct ScrollBar {
     current_x: f32,
     current_y: f32,
@@ -504,19 +515,19 @@ struct ScrollBar {
     // object pool. Retain those writes without inventing a drawable object.
     null_slider: Primitive,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct DisplayItem {
     number: u16,
     quantity: u8,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct ClosingPanel {
     panel: ResultsPanel,
     window: BattlePafWindow,
     draws: Vec<ResultDraw>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum SelectionDecision {
     Inventory,
     CancelInventory,
@@ -524,7 +535,8 @@ enum SelectionDecision {
     Finish,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ResultsWindowManager {
     pub shown: bool,
     pub stopped: bool,
@@ -553,8 +565,11 @@ pub struct ResultsWindowManager {
     learn_timer: f32,
     learn_id: u8,
     facts: ResultsWindowFacts,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     native: Arc<[u8]>,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     ailment_native: Arc<[u8]>,
+    #[serde_as(as = "BTreeMap<_, crate::snapshot::SharedBytes>")]
     text: BTreeMap<u32, Arc<[u8]>>,
     display_items: Vec<DisplayItem>,
     item_first: usize,

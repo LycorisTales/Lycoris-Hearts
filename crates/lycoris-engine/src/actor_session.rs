@@ -51,7 +51,7 @@ fn selector_word(entity: u32, variant: u8) -> u32 {
 // The published frame
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActorFrame {
     pub actor: ActorId,
     pub tick: u64,

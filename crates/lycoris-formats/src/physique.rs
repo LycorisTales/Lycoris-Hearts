@@ -267,7 +267,7 @@ pub const MODIFIER_NODE_TYPES: [u8; 7] = [
 
 /// Whole-segment budgets for the modifier readers. A segment that needs more
 /// than these is a finding, not a reason to widen them.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ModifierLimits {
     /// Records or submeshes one modifier may name, bounding the presence mask.
     pub records: usize,
@@ -289,7 +289,7 @@ impl Default for ModifierLimits {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RecordSelection {
     pub count: usize,
     /// Header's second count. Equality with `count` is what the engine tests;
@@ -375,7 +375,7 @@ pub struct ModifierBlock<'a> {
 }
 
 /// One morph entry: two quadwords, read by `Vu0Morpher` as `vf03`/`vf04`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MorphDelta {
     pub position: [f32; 3],
     /// Position quad `w`. No reader found; zero throughout the shipped data.

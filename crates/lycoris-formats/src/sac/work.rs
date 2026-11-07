@@ -41,7 +41,7 @@ pub fn hash(bytes: &[u8]) -> [u8; 32] {
     sha.finish()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceIdentity {
     pub version: u32,
     pub bytes: u32,
@@ -85,6 +85,21 @@ impl SourceIdentity {
 #[derive(Clone)]
 pub struct QualifiedTables {
     pub tables: Arc<decoder::Tables>,
+}
+
+/// Snapshots name the tables rather than store them: a saved decoder always
+/// ran on the built-in ones, which load back as the process-wide shared copy.
+impl serde::Serialize for QualifiedTables {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str("builtin")
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for QualifiedTables {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let _name = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Self::builtin().map_err(serde::de::Error::custom)
+    }
 }
 impl std::fmt::Debug for QualifiedTables {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -478,7 +493,7 @@ impl PreparedSource {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FrameOrigin {
     pub identity: SourceIdentity,
     pub serial: u64,
@@ -486,13 +501,13 @@ pub struct FrameOrigin {
     pub loop_cycle: u64,
     pub marker: OutputMarker,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PcmOrigin {
     pub origin: Option<FrameOrigin>,
     pub start: u16,
     pub frames: u16,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PreparedFrame {
     pub identity: SourceIdentity,
     pub origin: FrameOrigin,
@@ -503,18 +518,18 @@ pub struct PreparedFrame {
     pub parameters: FrameParameters,
     pub physical_bytes: u32,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CellStage {
     Prepared,
     Transferring,
     Transferred,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FrameCell {
     pub frame: PreparedFrame,
     pub stage: CellStage,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProducerState {
     pub cursor: StreamCursor,
     pub entropy: [[i16; 28]; 2],
@@ -525,7 +540,7 @@ pub struct ProducerState {
     /// Native Csd B1; source management/retirement is a separate owner.
     pub eof: bool,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProducerCheckpoint {
     pub identity: SourceIdentity,
     pub producer: ProducerState,
@@ -561,18 +576,21 @@ impl ProducerCheckpoint {
         Ok(())
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReturnBlock {
+    #[serde_as(as = "lycoris_core::snapshot::Shared")]
     pub pcm: Arc<[[i16; 2]]>,
     pub origins: Vec<PcmOrigin>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RingWrite {
     pub offset: u32,
     pub origins: Vec<PcmOrigin>,
 }
 
-#[derive(Clone, Debug)]
+#[serde_with::serde_as]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Checkpoint {
     pub identity: SourceIdentity,
     pub producer: ProducerState,
@@ -585,6 +603,7 @@ pub struct Checkpoint {
     pub transfer_pending: bool,
     pub return_submitted: bool,
     /// Native planar blocks, including initially zeroed unread halves.
+    #[serde_as(as = "lycoris_core::snapshot::SharedBytes")]
     pub ring: Arc<[u8]>,
     pub ring_origins: Vec<RingWrite>,
     pub ring_write: u32,
@@ -974,7 +993,7 @@ impl Checkpoint {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum WorkRequest {
     FillInput { bytes: u32 },
     Prepare { parameters: FrameParameters },
@@ -985,7 +1004,7 @@ pub enum WorkRequest {
     AcceptReturn,
     DmaRead { frames: u32 },
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WorkReceiptKind {
     Blocked,
     InputFilled,
@@ -997,7 +1016,7 @@ pub enum WorkReceiptKind {
     Returned,
     DmaRead,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorkReceipt {
     pub serial: u64,
     pub kind: WorkReceiptKind,
@@ -1006,15 +1025,17 @@ pub struct WorkReceipt {
     pub entropy_bytes: u32,
     pub frames: u32,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RingRead {
     pub ring_before: u32,
     pub ring_after: u32,
     pub source_frame_start: u64,
+    #[serde_as(as = "lycoris_core::snapshot::Shared")]
     pub pcm: Arc<[[i16; 2]]>,
     pub origins: Vec<PcmOrigin>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct WorkStep {
     pub next: Checkpoint,
     pub receipt: WorkReceipt,

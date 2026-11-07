@@ -6,7 +6,7 @@ use lycoris_core::GameBuild;
 use lycoris_formats::save::{self, SaveEncoding};
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeSaveTimestamp {
     pub year: u16,
     pub month: u8,
@@ -17,7 +17,7 @@ pub struct NativeSaveTimestamp {
 }
 
 /// Replayable external inputs to one confirmed native save operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeSaveRequest {
     /// One-based memory-card slot, 1..=99.
     pub slot: u8,
@@ -27,7 +27,7 @@ pub struct NativeSaveRequest {
     pub bgm_state: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeSaveMetadata {
     pub slot: u32,
     pub playtime: u32,

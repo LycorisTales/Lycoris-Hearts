@@ -14,7 +14,8 @@ use crate::{
 use std::collections::BTreeMap;
 use std::io;
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TailRuntime {
     pub effects: TailStore,
     pub textures: TextureRegistry,

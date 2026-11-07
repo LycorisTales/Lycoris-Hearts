@@ -6,7 +6,7 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TechniqueData {
     /// Matched record byte+4; may be zero wildcard rather than requested class.
     pub weapon_selector: u8,

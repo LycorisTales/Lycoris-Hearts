@@ -13,7 +13,7 @@ use std::{collections::BTreeMap, io, mem::size_of};
 /// An owned bound for one generic and one Wave summon per actor slot.
 pub const MAX_FORMATION_HERMITE: usize = ACTOR_SLOTS * 2;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FormationHermitePool {
     next: u32,
     controllers: BTreeMap<u32, Option<Controller>>,
@@ -150,14 +150,14 @@ impl FormationHermitePool {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FormationControlStage {
     Summoning,
     Starting,
     Running,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FormationNavigation {
     pub actor: ActorId,
     pub leader: ActorId,
@@ -197,14 +197,14 @@ pub struct FormationNavigation {
     pub exploded: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NavigatorEffectKind {
     RunLine,
     Sweat,
     AttackRun,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NavigatorActorFacts {
     pub position: [f32; 3],
     pub yaw: f32,
@@ -221,14 +221,14 @@ pub struct NavigatorActorFacts {
     pub combo_accept: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NavigatorCollisionFacts {
     pub actor: ActorId,
     pub position: [f32; 3],
     pub radius: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NavigatorManagerFacts {
     pub members: [Option<ActorId>; 4],
     pub surround_besiege: bool,
@@ -236,7 +236,7 @@ pub struct NavigatorManagerFacts {
     pub ready: [bool; 4],
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum NavigationCommand {
     Target {
         actor: ActorId,
@@ -328,14 +328,14 @@ pub enum NavigationCommand {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum NavigationReply {
     None,
     Effect(Option<u32>),
     Actor(Option<ActorId>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NavigatorExplosionFacts {
     pub contacts: u32,
     pub point: [f32; 3],

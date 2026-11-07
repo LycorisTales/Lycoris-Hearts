@@ -22,7 +22,9 @@ pub const COMP_ROT_SCALE: f32 = f32::from_bits(0x3800_0000);
 
 pub const LOW_COMP_ROT_SCALE: f32 = f32::from_bits(0x3400_0001);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum ControllerClass {
     VectorLinear,
     VectorHermite,
@@ -93,7 +95,9 @@ impl ControllerClass {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum OutOfRange {
     /// Nibble 0.
     Clamp,
@@ -124,7 +128,7 @@ impl OutOfRange {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VectorKey {
     pub value: [f32; 3],
     pub time: f32,
@@ -134,7 +138,7 @@ pub struct VectorKey {
     pub tangent_out: Option<[f32; 4]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FloatKey {
     pub time: f32,
     pub value: f32,
@@ -142,7 +146,7 @@ pub struct FloatKey {
     pub tangent_out: Option<f32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct QuaternionKey {
     pub time: f32,
     pub tangent_in: f32,
@@ -152,7 +156,7 @@ pub struct QuaternionKey {
     pub value: [f32; 4],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SquadKey {
     pub time: f32,
     pub tangent_in: f32,
@@ -163,7 +167,7 @@ pub struct SquadKey {
     pub auxiliary: [f32; 4],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CompRotKey {
     pub components: [i16; 3],
     pub time: i16,
@@ -180,7 +184,7 @@ impl CompRotKey {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LowCompRotKey {
     pub components: [i32; 3],
     pub time: i32,
@@ -197,21 +201,21 @@ impl LowCompRotKey {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NamedKey<'a> {
     pub time: f32,
     /// Sixteen NUL-padded bytes, Shift-JIS in the shipped data.
     pub name: Cow<'a, [u8]>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LookAtBlock<'a> {
     pub name: Cow<'a, [u8]>,
     pub values: [i32; 2],
 }
 
 /// Decoded control points for animation sampling.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Keys<'a> {
     Vector(Vec<VectorKey>),
     Float(Vec<FloatKey>),
@@ -261,7 +265,7 @@ impl Keys<'_> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Channel<'a> {
     /// Package-relative offset of the record.
     pub offset: usize,
@@ -310,7 +314,7 @@ impl Channel<'_> {
 }
 
 /// All channels driving a single named node.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Track<'a> {
     /// Package-relative offset of the record.
     pub offset: usize,
@@ -344,7 +348,7 @@ impl Track<'_> {
 }
 
 /// A decoded FAS/HFAS package.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Animation<'a> {
     /// Package-relative offset of the HFAS segment payload.
     pub header_offset: usize,
@@ -379,7 +383,7 @@ impl Animation<'_> {
 }
 
 /// Bounded allocation for untrusted packages. All four are hard caps, not hints.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     pub tracks: usize,
     /// Channels summed across the whole package.

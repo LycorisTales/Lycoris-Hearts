@@ -2,7 +2,7 @@ use crate::commands::actor_requests::AutoRateChannel;
 use lycoris_formats::{chain, ssf};
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AutoRateNodeClass {
     /// An independently allocated model renderer or particle engine.
     Renderer,
@@ -12,7 +12,7 @@ pub enum AutoRateNodeClass {
     Unqualified { category: u8, node_type: u8 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AutoRateModelNode {
     pub name: [u8; 16],
     pub class: AutoRateNodeClass,
@@ -23,12 +23,13 @@ pub struct AutoRateModelNode {
     pub children: Vec<u32>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AutoRateModelLayout {
     pub nodes: Vec<AutoRateModelNode>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AutoRateSelectionGap {
     pub ordinal: u32,
     pub category: u8,

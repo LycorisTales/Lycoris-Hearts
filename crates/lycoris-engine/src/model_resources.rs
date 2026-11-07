@@ -11,14 +11,16 @@ use std::{io, sync::Arc};
 const LIMIT: usize = 32 * 1024 * 1024;
 const PREFIX: [u16; 4] = [0x400, 0xc00, 0x1400, 0x1800];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Key {
     pub character: u16,
     pub selector: u16,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Source {
     pub span: SourceSpan,
+    #[serde_as(as = "Option<crate::snapshot::SharedBytes>")]
     pub packed: Option<Arc<[u8]>>,
 }
 pub trait Locator {
@@ -46,36 +48,46 @@ impl Locator for SourceLocator<'_> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct File {
     pub incarnation: u64,
     pub source: SourceSpan,
     pub status: u16,
+    #[serde_as(as = "Option<crate::snapshot::SharedBytes>")]
     pub data: Option<Arc<[u8]>>,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationNode {
     pub key: Key,
     pub references: u32,
     pub file: File,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModelNode {
     pub key: Key,
     pub references: u32,
     pub file: File,
+    #[serde_as(as = "Option<crate::snapshot::SharedBytes>")]
     pub attributes: Option<Arc<[u8]>>,
+    #[serde_as(as = "Option<crate::snapshot::SharedBytes>")]
     pub collision: Option<Arc<[u8]>>,
     pub development: Option<ModelDevelopment>,
     work: Work,
 }
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Work {
+    #[serde_as(as = "Option<crate::snapshot::SharedBytes>")]
     model: Option<Arc<[u8]>>,
+    #[serde_as(as = "[Option<crate::snapshot::SharedBytes>; 4]")]
     animations: [Option<Arc<[u8]>>; 4],
     split: Option<(Buffer, SplitDecoder)>,
 }
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ModelResources {
     models: Vec<ModelNode>,
     animations: Vec<AnimationNode>,

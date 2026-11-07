@@ -6,7 +6,7 @@ pub const MISSION_MESSAGE_DATA: u16 = 1;
 pub const MISSION_FLAG_BASE: u32 = 7500;
 pub const LIST_TRANSITION: f32 = 9.0;
 pub const MODAL_TRANSITION: f32 = 11.0;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MissionRow {
     pub mission: u8,
     pub status: u8,
@@ -31,7 +31,7 @@ pub fn ongoing_count(rows: &[MissionRow]) -> u32 {
         .filter(|row| row.mission < 50 && row.status == 1)
         .count() as u32
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MissionPhase {
     Waiting,
     Entering,
@@ -39,14 +39,14 @@ pub enum MissionPhase {
     Exiting,
     Finished,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MissionFocus {
     List,
     TakeAsk,
     EndAsk,
     CurrentDetail,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MissionSnapshot {
     pub rows: Vec<MissionRow>,
     pub cursor: usize,
@@ -83,7 +83,7 @@ impl MissionSnapshot {
         f32::from_bits(self.outgoing_clock_bits)
     }
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MissionWindow {
     pub rows: Vec<MissionRow>,
     pub cursor: usize,

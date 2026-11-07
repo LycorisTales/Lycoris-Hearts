@@ -5,9 +5,13 @@ use super::{
 use crate::actors::ACTOR_SLOTS;
 use std::io;
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ScriptEnvironment {
+    #[serde_as(as = "Option<[_; ACTOR_SLOTS]>")]
     pub(crate) character_halts: Option<[u8; ACTOR_SLOTS]>,
+    #[serde_as(as = "Option<[_; ACTOR_SLOTS]>")]
     pub(crate) character_hidden: Option<[bool; ACTOR_SLOTS]>,
     pub(crate) map_visible: Option<Option<bool>>,
     pub(crate) camera: Option<CampCameraSnapshot>,

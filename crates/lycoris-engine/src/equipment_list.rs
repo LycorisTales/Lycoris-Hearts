@@ -2,7 +2,7 @@ use crate::equipment_element::{EquipmentElement, EquipmentModelOwner, EquipmentR
 use lycoris_formats::item_parameters::ItemParameters;
 use std::io;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EquipmentList<T> {
     elements: Vec<EquipmentElement<T>>,
     pending: Option<EquipmentElement<T>>,
@@ -251,11 +251,18 @@ impl<T: Clone + PartialEq> EquipmentList<T> {
 
 /// Character-manager slot ownership. Empty entries are absent native managers,
 /// not allocated lists; callers must invoke character_created at actual creation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(bound(
+    serialize = "T: serde::Serialize",
+    deserialize = "T: serde::Deserialize<'de>"
+))]
 pub struct EquipmentSlots<T> {
+    #[serde_as(as = "[_; 196]")]
     slots: [Option<EquipmentList<T>>; 196],
     // A temporarily moved list still exists natively. Never mistake its host
     // borrow for an absent manager during a synchronous script callback.
+    #[serde_as(as = "[_; 196]")]
     borrowed: [bool; 196],
     pub attach_fade_bits: u32,
     pub delete_fade_bits: u32,

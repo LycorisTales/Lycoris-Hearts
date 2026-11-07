@@ -3,7 +3,7 @@ use super::*;
 use crate::combat::myopia::{MyopiaCureParameters, MyopiaFrame, MyopiaMosaic};
 use crate::particles::{Matrix, parameters::Volume};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MyopiaFilter {
     pub owner: ActorId,
     /// The controller's effect at construction; NULL does not prevent the
@@ -13,7 +13,7 @@ pub struct MyopiaFilter {
     pub mosaic: MyopiaMosaic,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MyopiaCureSynchronizer {
     pub effect: ActorId,
     /// Handler tree slots remain stable when absolute particle indices retire.
@@ -21,7 +21,8 @@ pub struct MyopiaCureSynchronizer {
     pub selected_emitter: Option<usize>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleMyopia {
     /// Object manager insertion order is also filter submission order.
     pub filters: Vec<MyopiaFilter>,

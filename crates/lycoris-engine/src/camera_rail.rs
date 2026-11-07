@@ -2,7 +2,7 @@ use crate::camera_runtime::PosePair;
 
 pub const RAIL_TRANSITION_DEFAULT_FRAMES: f32 = 60.0;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RailTransition {
     outgoing: PosePair,
     outgoing_fov: f32,
@@ -12,7 +12,7 @@ pub struct RailTransition {
 }
 
 /// The values one call to RailTransition::run writes this Run.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RailTransitionSample {
     pub pose: PosePair,
     pub fov: f32,
@@ -116,13 +116,13 @@ pub const RAIL_DISTANCE_SEED: f32 = f32::from_bits(0x7F7F_FFFF);
 
 pub const RAIL_MAX_ROUNDS: u32 = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RailControlPoint {
     pub position: [f32; 3],
     pub frame: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RailCameraFacts {
     pub index: u8,
     /// `[rail+0x28]`, `[rail+0x30]`: the control points of the **target**
@@ -153,7 +153,8 @@ impl RailCameraFacts {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RailTable {
     pub cameras: Vec<RailCameraFacts>,
 }
@@ -165,7 +166,7 @@ impl RailTable {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RailSolve {
     /// Index into [`RailTable::cameras`] of `[this+0x10]`, the winning rail.
     pub camera: usize,
@@ -202,7 +203,8 @@ pub fn get_near_cp(points: &[RailControlPoint], player: [f32; 3]) -> usize {
     index
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct RailSlot {
     position: [f32; 3],
     frame: f32,
@@ -210,7 +212,7 @@ struct RailSlot {
 }
 
 /// One camera's answer out of the refinement loop.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RailCameraSolve {
     pub frame: f32,
     pub distance: f32,

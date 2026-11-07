@@ -7,7 +7,7 @@ use crate::placement::Vector3;
 
 pub const DEFAULT_SCREEN: [i16; 2] = [576, 416];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DisplayOption {
     pub config_byte: u8,
 }
@@ -68,7 +68,8 @@ impl Default for DisplayOption {
 }
 
 /// Counters a report prints beside the camera results.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CameraStats {
     /// `CameraSystem::run` calls that produced a frame.
     pub frames: u64,
@@ -93,7 +94,7 @@ pub struct CameraStats {
     pub lens_unbound: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SceneCameraName {
     pub selector: u8,
 
@@ -102,7 +103,7 @@ pub struct SceneCameraName {
     pub target: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BoundSceneLens {
     pub name: SceneCameraName,
     pub lens: AuthoredLens,
@@ -110,7 +111,7 @@ pub struct BoundSceneLens {
     pub tick: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CameraCut {
     pub tick: u64,
     pub name: SceneCameraName,
@@ -170,7 +171,7 @@ pub trait CameraSceneSource {
 }
 
 /// A camera record's +0x210 as CreateTree leaves it (23BD08..23BD10).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AuthoredLook {
     /// The record's target is 0, so +0x210 stays the constructor's 0.
     Zero,
@@ -188,7 +189,7 @@ pub enum AuthoredLook {
 /// selection, so a later SelectCamera/SetCameraTarget (GetCameraObject
 /// 27A850 / GetCameraTargetObject 27A790 find the same node by name) gets
 /// it back with every edit made while it was active.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SceneNodeState {
     pub name: SceneCameraName,
     pub object: SceneObject,
@@ -200,7 +201,7 @@ pub struct SceneNodeState {
 }
 
 /// The object a camera's CTargetObject +0x210 points at, by identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LookRef {
     /// CRadiCameraSystem+0x104, the system's own target.
     OwnTarget,
@@ -220,7 +221,7 @@ pub struct CameraScene<'a> {
 
 /// The session's camera: the ported system plus the state a session must hold
 /// for it — which character the capture named, and what the last Run produced.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionCamera {
     pub system: CameraSystem,
 

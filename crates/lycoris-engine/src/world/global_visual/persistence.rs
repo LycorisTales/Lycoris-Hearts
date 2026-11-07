@@ -21,7 +21,7 @@ pub const TAIL_WORDS: usize = 4;
 pub const STATE_WORDS: usize = 38;
 pub const ALPHA_CAP: f32 = f32::from_bits(0x3f7e_353f);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersistenceState {
     pub enabled: bool,
     pub image: bool,
@@ -413,7 +413,8 @@ impl PersistenceState {
 /// 0x156 (FST UV sprites: 207EFC, 208168, 2083F4, 208670) under the
 /// inherited TEX1_1, and the GS picks the filter from LOD, never from the
 /// sprite's size.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SpriteSampling {
     pub linear: bool,
 }
@@ -451,7 +452,8 @@ impl SpriteSampling {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PersistenceLayer {
     pub rgba: u32,
     pub offset_xy: [i32; 2],
@@ -459,7 +461,7 @@ pub struct PersistenceLayer {
 
 /// Execute after buckets0..3, before4..12 (1F1BE8..1F1C30). History is
 /// PSMCT32 128x256; all XY values retain GS four-bit fractional precision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersistencePlan {
     pub enabled: bool,
     pub initialize: bool,

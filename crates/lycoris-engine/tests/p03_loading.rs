@@ -119,22 +119,24 @@ fn active_loading(session: &PlaybackSession) -> TriggerRecord {
 }
 
 #[test]
-fn seek_restores_a_partial_mask_and_its_counter_without_new_account_rows() -> io::Result<()> {
+fn a_replay_restores_a_partial_mask_and_its_counter_without_new_account_rows() -> io::Result<()> {
     let mut straight = authored_session(130)?;
+    straight.record_inputs(true);
     straight.advance(125)?;
     let at_125 = active_loading(&straight);
     assert_eq!(at_125.flags, 0x0008);
     assert_eq!(at_125.loading.held_runs, 124);
     assert_eq!(straight.world().loading.waits().len(), 1);
-    assert!(straight.checkpoints().ticks().contains(&120));
 
     straight.advance(10)?;
     let expected = straight.world().loading.clone();
     let expected_tick = straight.tick();
 
-    let mut replay = authored_session(130)?;
-    replay.advance(135)?;
-    replay.seek(Tick(125), |_| false)?;
+    let (mut replay, _) = common::replay_to(
+        authored_session(130)?,
+        &common::recorded(&mut straight)?,
+        125,
+    )?;
     assert_eq!(active_loading(&replay), at_125);
     assert_eq!(replay.world().loading.waits().len(), 1);
     replay.advance(10)?;

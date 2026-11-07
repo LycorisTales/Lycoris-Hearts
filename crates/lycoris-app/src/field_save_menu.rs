@@ -269,7 +269,7 @@ impl FieldSaveMenu {
             && tick.0 < previous
         {
             return Err(io::Error::other(
-                "field save coordinator requires recreation after seek",
+                "field save coordinator requires recreation after a restore",
             ));
         }
         let delta = self.last_tick.map_or(0, |previous| tick.0 - previous);

@@ -18,7 +18,7 @@ fn invalid(message: &str) -> io::Error {
 }
 
 /// One streak's 17-float record (`CFlare+0x44`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlareStreak {
     /// Record `+0`: the accepted random angle less half the ray fan.
     pub angle: f32,
@@ -28,7 +28,7 @@ pub struct FlareStreak {
     pub widths: [f32; MAX_FLARE_RAYS as usize],
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlareLayout {
     pub streaks: Vec<FlareStreak>,
     /// `CFlare+0x40`: the largest length or width, Render's cull radius.
@@ -96,9 +96,11 @@ pub fn make_flare(shape: &FlareShape, random: &mut EngineRandom) -> FlareLayout 
 }
 
 /// One FSS 0x1E node.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LensFlareOwner {
     pub id: ColourObjectId,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub definition: Arc<LensFlare>,
 }
 
@@ -143,10 +145,13 @@ pub fn owners_from_package(package: &[u8]) -> io::Result<Vec<LensFlareOwner>> {
 
 /// A built CLensFlare: its definition and, per element, the streak layout
 /// MakeFlare drew (`None` for the ghosts, which draw nothing at load).
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LensFlarePresentation {
     pub id: ColourObjectId,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub definition: Arc<LensFlare>,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub streaks: Arc<[Option<FlareLayout>]>,
 }
 

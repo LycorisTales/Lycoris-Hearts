@@ -41,7 +41,7 @@ pub const CHANGE_FADE_FRAMES: f32 = 60.0;
 pub const CHANGE_FADE_END: u32 = 0x8000_0000;
 pub const CHANGE_FADE_FLAGS: u32 = 17;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChangeMapResult {
     Started,
 

@@ -21,14 +21,15 @@ pub type Vector = [f32; 4];
 
 pub type Matrix = [[f32; 4]; 4];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeshVolumeRecord {
     pub flags: u16,
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MeshVolume {
     pub records: Vec<MeshVolumeRecord>,
     /// The polygon object the records belong to, when its tree is known.
@@ -39,7 +40,7 @@ pub struct MeshVolume {
 /// object-space positions, and USA Emit 1FA828..1FA96C births through that
 /// object's world matrix (`+0x90`, transposed into `+0x150`), not the
 /// emitter's.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeshObject {
     /// The object's node in the emitter tree's concatenated node order.
     pub node: usize,
@@ -64,7 +65,8 @@ impl MeshVolume {
 
 /// Everything this port decodes but does not reproduce, named with enough
 /// context to act on. Nothing here is silently defaulted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Diagnostic {
     UnsupportedEmitterVersion {
         version: u8,
@@ -87,7 +89,8 @@ pub enum Diagnostic {
     },
     /// A `Set…`/`Set…WithRange` mode byte outside its own range.
     UnknownRangeMode {
-        field: &'static str,
+        #[serde_as(as = "crate::snapshot::StaticStr")]
+        field: crate::snapshot::StaticName,
         value: u8,
     },
 
@@ -128,7 +131,7 @@ pub enum Diagnostic {
 }
 
 /// One birth, drop or death, in the order the tick produced it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ParticleEvent {
     Born {
         engine: usize,
@@ -152,12 +155,14 @@ pub enum ParticleEvent {
 /// [`Emitter::engine`] of a together emitter whose `+0x3E4` stayed null.
 pub const NO_ENGINE: usize = usize::MAX;
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Emitter {
     /// CParticleEmitter2+4A0 substitutes zero elapsed time while nonzero.
     pub halt_flags_4a0: u8,
     pub parameters: EmitterParameters,
     /// Raw polygon records for volume 11, bound through SSFPARTICLE `+0x10`.
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub mesh: Option<Arc<MeshVolume>>,
     /// Index into [`ParticleWorld::engines`]. A together emitter shares its
     /// partner's, or holds [`NO_ENGINE`] while its `+0x3E4` is null.
@@ -174,7 +179,7 @@ pub struct Emitter {
     pub last_draws: DrawCounts,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Engine {
     pub pool: Pool,
     /// CParticleEngine2+B28, written through emitter+3E4 by
@@ -214,7 +219,7 @@ pub struct Engine {
     pub repeat: Option<InheritBinding>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InheritBinding {
     /// Index into [`ParticleWorld::emitters`].
     pub emitter: usize,
@@ -229,7 +234,8 @@ pub struct InheritBinding {
 }
 
 /// What one tick produced.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TickReport {
     /// Births, drops and deaths in engine order. Within an engine: every
     /// emitter's births in creation order, then the deaths in ascending slot
@@ -239,7 +245,7 @@ pub struct TickReport {
     pub draws: DrawCounts,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpriteElement {
     pub engine: usize,
     pub slot: usize,
@@ -268,7 +274,8 @@ pub struct SpriteElement {
     pub uvs: [[f32; 2]; 4],
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ParticleTreeEmitter {
     pub node_index: usize,
 
@@ -284,6 +291,7 @@ pub struct ParticleTreeEmitter {
     pub sequence: Vec<SpriteRecord>,
     pub loop_mode: LoopMode,
 
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub mesh: Option<Arc<MeshVolume>>,
     pub emitter_matrix: Matrix,
     pub engine_matrix: Matrix,
@@ -291,7 +299,7 @@ pub struct ParticleTreeEmitter {
 }
 
 /// Every emitter and engine of one scene, and the generators they share.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ParticleWorld {
     pub emitters: Vec<Emitter>,
     pub engines: Vec<Engine>,

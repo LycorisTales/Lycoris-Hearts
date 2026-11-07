@@ -2,7 +2,7 @@ use lycoris_engine::{commands::DecodedCommand, script_sprites};
 use std::io;
 
 #[test]
-fn session_dispatch_publishes_and_seeks_the_sprite_animation() -> io::Result<()> {
+fn session_dispatch_publishes_and_replays_the_sprite_animation() -> io::Result<()> {
     use lycoris_engine::session::PlaybackSession;
     let mut words = vec![0, 0];
     for command in [white_sprite(), alpha_move(128.0)] {
@@ -11,11 +11,15 @@ fn session_dispatch_publishes_and_seeks_the_sprite_animation() -> io::Result<()>
     }
     words.extend(super::common::command(0x03, 0, &[1, 1000.0f32.to_bits()]));
     words.extend(super::common::command(0x00, 0, &[]));
-    let mut session = PlaybackSession::start(
-        super::common::prepared(super::common::evd(&words)),
-        Box::new(super::common::FactsAssets::default()),
-        super::common::session_options(),
-    )?;
+    let start = || {
+        PlaybackSession::start(
+            super::common::prepared(super::common::evd(&words)),
+            Box::new(super::common::FactsAssets::default()),
+            super::common::session_options(),
+        )
+    };
+    let mut session = start()?;
+    session.record_inputs(true);
     let mut expected = String::new();
     for _ in 0..61 {
         expected = session.run()?.digest;
@@ -39,8 +43,9 @@ fn session_dispatch_publishes_and_seeks_the_sprite_animation() -> io::Result<()>
         1
     );
     session.advance(80)?;
-    let replay = session.seek(lycoris_core::Tick(61), |_| false)?;
-    assert_eq!(replay.digest, expected);
+    let (session, digest) =
+        super::common::replay_to(start()?, &super::common::recorded(&mut session)?, 61)?;
+    assert_eq!(digest, expected);
     assert_eq!(
         session
             .world()

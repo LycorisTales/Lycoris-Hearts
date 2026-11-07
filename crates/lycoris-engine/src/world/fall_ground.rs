@@ -10,7 +10,7 @@ use crate::{
 };
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GroundBinding {
     pub resource: Option<MapResource>,
     /// Native slot0 status at Background+6; bit6 enables GetHeight/GetCross.
@@ -30,7 +30,7 @@ impl GroundBinding {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GroundAdmission {
     Absent,
     Disabled,
@@ -40,7 +40,7 @@ pub enum GroundAdmission {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GroundSourceIdentity {
     pub resource: MapResource,
     pub archive_digest: [u8; 32],
@@ -69,7 +69,7 @@ impl GroundSourceIdentity {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundPayload {
     pub words_1430_145f: [u32; 12],
     pub rejected_14e0: u32,
@@ -95,13 +95,13 @@ impl BackgroundPayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BackgroundWrite {
     Preserve,
     Replace(BackgroundPayload),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct NativeHeight {
     pub height: f32,
     pub cache_write: BackgroundWrite,
@@ -109,7 +109,8 @@ pub struct NativeHeight {
 }
 
 /// None represents undefined native query memory, rather than a zero group.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BackgroundQueryState {
     pub payload: Option<BackgroundPayload>,
     pub source: Option<GroundSourceIdentity>,
@@ -145,7 +146,7 @@ impl BackgroundQueryState {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct GroundFrame {
     pub animation_frame: Option<f32>,
     pub day: f32,

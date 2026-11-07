@@ -4,7 +4,7 @@
 use crate::actors::ActorId;
 use std::{io, mem::size_of};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TacticsOrder {
     pub id: u8,
     pub sender: ActorId,
@@ -12,7 +12,7 @@ pub struct TacticsOrder {
     pub lifetime: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TacticsHistoryKind {
     Once,
     Time {
@@ -25,7 +25,7 @@ pub enum TacticsHistoryKind {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TacticsBreachCheck {
     None,
     AttackToMyTarget { initialized: bool },
@@ -34,7 +34,7 @@ pub enum TacticsBreachCheck {
     GoToFar { cursor: usize },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TacticsHistory {
     pub serial: u64,
     pub order: TacticsOrder,
@@ -43,7 +43,8 @@ pub struct TacticsHistory {
     pub kind: TacticsHistoryKind,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TacticsActorFacts {
     pub live: bool,
     pub team: u8,
@@ -55,7 +56,7 @@ pub struct TacticsActorFacts {
     pub position: [f32; 3],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TacticsCommand {
     AbortEffectGroup {
         actor: ActorId,
@@ -76,7 +77,7 @@ pub enum TacticsCommand {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TacticsOrderKey {
     pub id: u8,
     pub target: Option<ActorId>,
@@ -90,7 +91,8 @@ pub trait TacticsHost {
     fn execute(&mut self, command: TacticsCommand) -> io::Result<()>;
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TacticsUser {
     next_serial: u64,
     /// Oldest to newest, matching native first/back traversal.

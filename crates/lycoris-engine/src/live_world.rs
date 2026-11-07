@@ -92,7 +92,7 @@ impl<'a> EeImage<'a> {
 // ---------------------------------------------------------------------------
 
 /// The globals a live-world read needs, per build.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct WorldGlobals {
     pub chara_manager_pointer: u32,
 
@@ -170,7 +170,7 @@ pub const RETAIL_PROFILE: BuildProfile = BuildProfile {
 pub const PROFILES: [&BuildProfile; 2] = [&DEBUG_PROFILE, &RETAIL_PROFILE];
 
 /// One build candidate's score against the dump.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BuildProbe {
     pub build: &'static str,
     pub address: u32,
@@ -179,7 +179,7 @@ pub struct BuildProbe {
 }
 
 /// Why the reader concluded which build this dump is.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BuildEvidence {
     pub method: &'static str,
     pub boot_path: &'static str,
@@ -245,7 +245,7 @@ pub fn identify_build(image: &EeImage<'_>) -> io::Result<(&'static BuildProfile,
 // ---------------------------------------------------------------------------
 
 /// The displayed map, read where `savestate-camera` reads it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MapState {
     pub background: u32,
     pub map_id: Option<u16>,
@@ -254,7 +254,7 @@ pub struct MapState {
 }
 
 /// One node of the character manager's circular sub-manager list.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SubManager {
     pub address: u32,
     pub vtable: u32,
@@ -264,7 +264,7 @@ pub struct SubManager {
     pub get_priority: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ManagerState {
     pub address: u32,
     pub class_id: u32,
@@ -277,7 +277,7 @@ pub struct ManagerState {
     pub equipment_manager: Option<u32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CatalogFile {
     pub category: Category,
     pub group: usize,
@@ -298,7 +298,7 @@ pub fn character_file(number: u32) -> Option<CatalogFile> {
         })
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Placement {
     pub node: u32,
     pub node_type: u8,
@@ -320,7 +320,7 @@ pub struct Placement {
     pub pivot_scale: [f32; 4],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AnimationDataSlot {
     pub slot: usize,
     pub data: u32,
@@ -330,7 +330,7 @@ pub struct AnimationDataSlot {
     pub member: u16,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AnimationBlock {
     /// `None` for the running block, which is inline at `anim+0xC0`.
     pub address: Option<u32>,
@@ -351,7 +351,7 @@ pub struct AnimationBlock {
     pub blend_frames: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AnimationState {
     pub address: u32,
     pub flags: u8,
@@ -372,7 +372,7 @@ pub struct AnimationState {
     pub root_rotation_delta: [f32; 4],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EquipmentModel {
     pub element: u32,
     pub index: usize,
@@ -384,7 +384,7 @@ pub struct EquipmentModel {
     pub character_slot: Option<usize>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LiveCharacter {
     pub slot: usize,
     pub address: u32,
@@ -428,13 +428,13 @@ impl LiveCharacter {
 }
 
 /// Something the reader could not do, named rather than silently skipped.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Diagnostic {
     pub code: &'static str,
     pub detail: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LiveWorld {
     pub build: &'static str,
     pub evidence: BuildEvidence,
@@ -856,7 +856,7 @@ fn read_equipment(
 // Projecting a world position through a savestate camera report
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct CameraProjection {
     pub view: [f32; 16],
     pub screen: [f32; 16],
@@ -865,7 +865,7 @@ pub struct CameraProjection {
 }
 
 /// Where one world point lands.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ProjectedPoint {
     pub view: [f32; 3],
     /// GS screen coordinates, the space `XYOFFSET` is expressed in.

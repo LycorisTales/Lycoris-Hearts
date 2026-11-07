@@ -6,10 +6,13 @@ use crate::commands::DecodedCommand as Command;
 use lycoris_formats::evd::Script;
 use std::sync::Arc;
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WarpOwner {
     pub slot: usize,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub invocation: Arc<()>,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub payload: Arc<[u8]>,
     pub start: usize,
     pub opened: u64,

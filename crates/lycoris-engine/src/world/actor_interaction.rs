@@ -8,7 +8,7 @@ use std::{cmp::Ordering, io};
 
 const TALK_MODE: u8 = 0x0d;
 const TALK_MEMBER: u8 = 4;
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct TalkCandidate {
     id: ActorId,
     character: u16,

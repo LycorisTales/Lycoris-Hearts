@@ -20,7 +20,7 @@ pub const PROFILE_VERSION: u32 = 1;
 // Named personal-record fields
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FieldWidth {
     /// One byte.
     U8,
@@ -37,7 +37,9 @@ pub enum FieldWidth {
 /// This is presentation metadata only: it changes no bound, no accessor and no
 /// stored byte. It exists so a UI can group the record into things a player
 /// recognises without inventing a name for a field this port cannot cite.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum FieldGroup {
     /// HP, its cap and the level.
     Vitals,
@@ -76,17 +78,21 @@ impl FieldGroup {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalField {
     /// Stable key in the profile file. Never renamed once written.
-    pub key: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub key: crate::snapshot::StaticName,
     /// The debug Character Parameter Editor's own label where one is proved,
     /// otherwise the field's address.
-    pub label: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub label: crate::snapshot::StaticName,
     /// The game-facing name. Free of addresses and accessor names, so a release
     /// UI can print it directly. A field whose meaning is not recovered is
     /// numbered ("Unnamed value 3") rather than named after its offset.
-    pub display: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub display: crate::snapshot::StaticName,
     /// Which section of a player-facing page this field belongs to.
     pub group: FieldGroup,
     pub offset: usize,
@@ -96,7 +102,8 @@ pub struct PersonalField {
     /// A field whose accessor has no store arm. The editor may show it; a
     /// profile may not set it.
     pub read_only: bool,
-    pub evidence: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub evidence: crate::snapshot::StaticName,
 }
 
 impl PersonalField {
@@ -594,7 +601,7 @@ pub fn write_personal_field(record: &mut PersonalData, spec: &PersonalField, val
 
 /// One inventory row a profile states, in the engine's own `ITEM_POSSESSION`
 /// shape: item, stack count, flag byte (bit 0 equipped).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InventoryRow {
     pub item: u16,
     pub quantity: u8,
@@ -604,10 +611,13 @@ pub struct InventoryRow {
 /// Everything a profile states about one character. Absent entries leave the
 /// base state (the source parameter table, or an imported save) untouched, so
 /// a profile that changes one stat stays one line long.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CharacterProfile {
     /// Named fields by [`PersonalField::key`].
-    pub fields: BTreeMap<&'static str, i64>,
+    #[serde_as(as = "BTreeMap<crate::snapshot::StaticStr, _>")]
+    pub fields: BTreeMap<crate::snapshot::StaticName, i64>,
     /// When present, the character's two item banks are replaced wholesale
     /// (special bank first, then normal bank, each dense and zero-terminated).
     pub special_bank: Option<Vec<InventoryRow>>,
@@ -621,7 +631,7 @@ impl CharacterProfile {
 }
 
 /// The world clock a profile states, in the config's own encoding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClockProfile {
     pub counters: [i32; 2],
     pub selected: u8,
@@ -658,7 +668,8 @@ impl From<ClockProfile> for WorldClock {
 /// default profile is empty and applying it is a no-op. That is what keeps a
 /// headless run's digest identical with and without `--profile` when the file
 /// states nothing.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct GameProfile {
     /// Free-text note carried through the report.
     pub note: String,
@@ -678,7 +689,8 @@ pub struct GameProfile {
 
 /// What applying a profile changed, and everything it asked for that the engine
 /// corrected or refused.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ProfileApplyReport {
     pub flags_set: usize,
     pub flags_cleared: usize,

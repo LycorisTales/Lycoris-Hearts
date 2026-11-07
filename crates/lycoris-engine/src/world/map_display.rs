@@ -5,14 +5,14 @@ use crate::{
 };
 use lycoris_formats::{chain, rta, ssf};
 use std::{io, sync::Arc};
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Node {
     pub data: rta::Node,
     pub name: [u8; 16],
     pub object: Option<usize>,
     pub children: Vec<usize>,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pack {
     pub map: u32,
     pub nodes: Vec<Node>,
@@ -100,12 +100,12 @@ impl Pack {
         }))
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Target {
     Camera,
     Character(u32, u32),
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Config {
     pub target: Target,
     pub index: u32,
@@ -116,15 +116,18 @@ pub struct Config {
 }
 /// One renderer object's retained colour-rate RGB (indices 0..=2 multiplied),
 /// visibility (+0x200) and scale written by the background CAutoRateManager.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ObjectRate {
     pub node: usize,
     pub colour: [f32; 3],
     pub visibility: Option<f32>,
     pub scale: Option<[f32; 3]>,
 }
-#[derive(Debug, Clone, Default, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct State {
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub pack: Option<Arc<Pack>>,
     pub config: Option<Config>,
     pub force_visible: bool,
@@ -138,6 +141,7 @@ pub struct State {
     /// One live grid per `Pack::waves` owner.
     pub waves: Vec<crate::wave_modifier::WaveState>,
     /// The tree's CLensFlare elements, built once per attached map.
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub lens_flares: Option<Arc<[crate::lens_flare::LensFlarePresentation]>>,
 }
 impl State {

@@ -12,7 +12,7 @@ use crate::{
 };
 use std::{io, mem::size_of};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FormationActionFacts {
     pub actor: FormationActor,
     pub attack_refused: bool,
@@ -30,7 +30,7 @@ pub struct FormationActionFacts {
     pub posture: [f32; 3],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FormationEffectFacts {
     pub actor: ActorId,
     pub owner: Option<ActorId>,
@@ -39,13 +39,14 @@ pub struct FormationEffectFacts {
     pub attack_guards: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FormationCameraFacts {
     pub target: Option<ActorId>,
     pub coefficient: f32,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FormationActionFrame {
     pub sync: f32,
     /// USA 3C0F64 reads sp+410 before a local initializing store; DEBUG has
@@ -54,13 +55,13 @@ pub struct FormationActionFrame {
     pub square_accumulator: Option<[f32; 3]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FormationTacticsEnd {
     ArrowScript2,
     SquareStopScript1,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FormationActionCommand {
     FunctionHalt {
         actor: ActorId,
@@ -230,7 +231,7 @@ pub enum FormationActionCommand {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FormationActionReply {
     None,
     Bool(bool),
@@ -250,7 +251,7 @@ pub trait FormationActionHost {
     fn execute(&mut self, command: FormationActionCommand) -> io::Result<FormationActionReply>;
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WaveMemberStage {
     #[default]
     WaitingAttack,
@@ -258,7 +259,7 @@ pub enum WaveMemberStage {
     Summoning,
     Rotating,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WaveSummonStage {
     #[default]
     Delayed,
@@ -266,7 +267,8 @@ pub enum WaveSummonStage {
     Finishing,
     Finished,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WaveSummonState {
     pub stage: WaveSummonStage,
     pub target: [f32; 3],
@@ -276,13 +278,15 @@ pub struct WaveSummonState {
     pub effect: Option<u32>,
     pub posture: [f32; 3],
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WaveMemberState {
     pub stage: WaveMemberStage,
     pub yaw: f32,
     pub summon: Option<WaveSummonState>,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WideMemberState {
     pub stage: u8,
     pub start_yaw: f32,
@@ -290,7 +294,8 @@ pub struct WideMemberState {
     pub effect_count: Option<u8>,
     pub shockwave: bool,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ArrowState {
     pub active: bool,
     pub timer: f32,
@@ -298,14 +303,14 @@ pub struct ArrowState {
     pub rush: Option<ActorId>,
     pub hitmark: Option<ActorId>,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SquareStage {
     #[default]
     Ready,
     Spinning,
     Cooldown,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SquareState {
     pub ready: [bool; 4],
     pub active: [bool; 4],
@@ -334,7 +339,8 @@ impl Default for SquareState {
         }
     }
 }
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FormationActionState {
     pub wave: [WaveMemberState; 4],
     pub wide: [WideMemberState; 4],

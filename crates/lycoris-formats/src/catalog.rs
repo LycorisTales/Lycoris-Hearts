@@ -16,7 +16,7 @@ pub const DATA_INDEX: u32 = 5;
 pub const PACKING_BASE: u32 = 2425;
 
 /// What a disk file is, as the loader that addresses it says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize)]
 pub enum Category {
     Map,
     Character,
@@ -59,7 +59,7 @@ impl Category {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Band {
     /// Group index, the value the loader keeps in `v0` to pick a packing file.
     pub group: usize,

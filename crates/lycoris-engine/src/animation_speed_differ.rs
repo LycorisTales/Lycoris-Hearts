@@ -1,4 +1,5 @@
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AnimationSpeedFromDiffer {
     /// Sub-manager 22's per-character record +0x20.
     pub rate: f32,

@@ -2,7 +2,7 @@
 use crate::gs_tables::{PAGE_POSITION_32, page_offset_4, page_offset_8, page_offset_32};
 use std::io;
 /// Texture alpha expansion state, supplied by the active GS environment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Texa {
     pub ta0: u8,
     pub aem: bool,
@@ -28,7 +28,7 @@ impl Texa {
         [rgb[0], rgb[1], rgb[2], alpha]
     }
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum Layout {
     Psmct32,
     Psmt8,
@@ -100,7 +100,7 @@ impl Clut32 {
             .ok_or_else(|| invalid("read from unloaded CLUT slot"))
     }
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Surface {
     pub width: usize,
     pub height: usize,

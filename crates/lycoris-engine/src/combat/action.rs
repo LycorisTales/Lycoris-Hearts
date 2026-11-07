@@ -81,7 +81,7 @@ pub fn ailment_cure_by_damage(ailment: u8) -> bool {
     matches!(ailment, 2 | 3 | 4 | 5 | 7 | 8)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AttackRequest {
     NextCombo,
     VoltyAttack,
@@ -89,7 +89,8 @@ pub enum AttackRequest {
     Explicit { id: u8, wide_member_zero: bool },
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AttackProperties {
     pub class: u8,
     pub target_filter: u8,
@@ -116,7 +117,8 @@ pub trait ActionSource {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ActionCatalog {
     pub motions: BTreeSet<u8>,
     pub pose_motions: BTreeSet<u8>,
@@ -147,7 +149,7 @@ impl ActionSource for ActionCatalog {
 
 /// Explicit arguments to USA SetMotionDirect2(391380). The base and variant
 /// retain the native u8 encoding; slowdown tests the base before encoding.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DirectMotionRequest {
     pub motion: u8,
     pub variant: u8,
@@ -167,7 +169,7 @@ impl DirectMotionRequest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ActionEffect {
     DirectMotion(DirectMotionRequest),
     /// SetIdleForce stops the real main animation before storing idle.
@@ -249,7 +251,7 @@ pub enum ActionEffect {
 
 /// Native events translated by the source FAS/EVD owner, never by elapsed-time
 /// guesses. Kind values use the 19-byte USA status table, not motion numbers.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ActionAnimationEvent {
     ChangeKind(u8),
     ComboAccept,
@@ -265,7 +267,8 @@ pub enum ActionAnimationEvent {
     Switched(bool),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ActionParameters {
     pub ailment: u8,
     pub luck: u16,
@@ -281,7 +284,7 @@ pub struct ActionParameters {
 /// USA399494..399668 admission reads the live parameter virtuals and the
 /// native retained class pointer. The visual owner supplies presence only
 /// after an actual effect was created; no elapsed-time substitute is valid.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FullVoltyAuraFacts {
     pub team: u8,
     pub volty_percent: f32,
@@ -289,7 +292,8 @@ pub struct FullVoltyAuraFacts {
     pub present: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ActionCapabilities {
     pub can_rotate: bool,
     pub can_first_attack: bool,
@@ -301,7 +305,7 @@ pub struct ActionCapabilities {
     pub can_tactics: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ApproachStatus {
     #[default]
     Moving,
@@ -309,7 +313,7 @@ pub enum ApproachStatus {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActionFrameFacts {
     pub delta: f32,
     pub attach_status: u8,
@@ -352,13 +356,13 @@ impl Default for ActionFrameFacts {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RehitLock {
     pub attacker: ActorId,
     pub remaining: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PendingTactic {
     pub id: u8,
     pub recipient: Option<ActorId>,
@@ -366,19 +370,19 @@ pub struct PendingTactic {
     pub remaining: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GrabState {
     pub victim: ActorId,
     pub remaining: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SuddenDeathTarget {
     pub actor: ActorId,
     pub rate: i32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemUse {
     pub number: u32,
     pub target_type: u8,
@@ -387,7 +391,7 @@ pub struct ItemUse {
     pub revive_identity: Option<(u16, u16)>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActionState {
     pub hero: bool,
     pub kind: u8,
@@ -2224,7 +2228,8 @@ impl ActionState {
 
 /// Native motion-controller facts used by USA391570. Combo compensation is a
 /// separate APC lookup; this function supplies the ordinary motion blends.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MotionBlendFacts {
     pub current_motion: u32,
     pub unfreeze_requested: bool,

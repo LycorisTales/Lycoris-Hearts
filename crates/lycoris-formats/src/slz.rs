@@ -6,7 +6,7 @@ const KEY: [u8; 16] = [
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Header {
     pub encrypted: bool,
     pub mode: u8,

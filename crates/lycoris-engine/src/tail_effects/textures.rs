@@ -6,17 +6,20 @@ use crate::{actors::ActorId, animation_colour::ColourObjectId};
 use lycoris_formats::{chain, fis, fisp, ssf, texture};
 use std::{io, sync::Arc};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NamedTexture {
     pub name: [u32; 2],
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub texture: Arc<TailTexture>,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TextureHandler {
     pub object: ColourObjectId,
     pub textures: Vec<NamedTexture>,
 }
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TextureDatabaseLayout {
     /// CreateTree order, then the handler's forward SPFTEXTURE order.
     pub handlers: Vec<TextureHandler>,
@@ -120,14 +123,15 @@ fn named_texture(bytes: Arc<[u8]>, digest: &str, offset: usize) -> io::Result<Na
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TextureOwner {
     Actor(ActorId),
     Map(u64),
     Tail(u64),
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TextureRegistry {
     // None is an unresolved live renderer at its actual admission position.
     // An older qualified match cannot override a newer unresolved handler.

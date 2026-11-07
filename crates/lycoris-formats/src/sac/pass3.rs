@@ -16,8 +16,10 @@ pub struct ChannelResult {
     pub words: [[i32; 4]; 256],
 }
 
-#[derive(Clone, Debug)]
+#[serde_with::serde_as]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct History {
+    #[serde_as(as = "[[_; 256]; 2]")]
     pub channels: [[[u32; 4]; 256]; 2],
 }
 

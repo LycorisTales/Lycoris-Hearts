@@ -18,7 +18,7 @@ pub const DEBUG_BAND: RangeInclusive<u32> = 7900..=8191;
 /// The last valid configuration event flag.
 pub const LAST_EVENT_FLAG: u32 = 8191;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DebugBandSite {
     pub flag: u32,
     pub writes: bool,
@@ -100,7 +100,7 @@ pub const DEBUG_BAND_SITES: [DebugBandSite; 18] = [
     },
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GateKind {
     Branch,
 
@@ -126,7 +126,7 @@ impl GateKind {
 }
 
 /// One command of a guarded block, as the linear decode found it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BlockCommand {
     pub offset: usize,
     pub opcode: u8,
@@ -144,7 +144,7 @@ impl BlockCommand {
 }
 
 /// How the gate reaches flag 8000.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GateVia {
     FlagRun,
 
@@ -167,7 +167,7 @@ impl GateVia {
 }
 
 /// One flag-8000 gate and, for a forward branch, the block it guards.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DebugGate {
     pub kind: GateKind,
     pub via: GateVia,
@@ -216,7 +216,7 @@ impl DebugGate {
 }
 
 /// How one command touches a config event flag inside [`DEBUG_BAND`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BandAccessKind {
     Condition,
 
@@ -239,7 +239,7 @@ impl BandAccessKind {
 }
 
 /// One command that reaches a flag inside [`DEBUG_BAND`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BandAccess {
     pub kind: BandAccessKind,
     pub offset: usize,
@@ -252,7 +252,8 @@ pub struct BandAccess {
 }
 
 /// What one script's linear decode found.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ScriptScan {
     pub instructions: u64,
     pub gates: Vec<DebugGate>,

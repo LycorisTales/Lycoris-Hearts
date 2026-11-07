@@ -7,7 +7,7 @@ pub const COLOUR_CEILING: f32 = f32::from_bits(0x437f_0000);
 pub const FRAME_DT: f32 = f32::from_bits(0x3c88_8889);
 
 /// Why a particle died, in the order the tests are dispatched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DeathCause {
     TextureLoop,
 

@@ -230,7 +230,7 @@ fn expect(command: &DecodedCommand, opcode: u8) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LoadScriptFile {
     pub id: i32,
     pub high_table: bool,
@@ -251,7 +251,7 @@ pub fn command_06(command: &DecodedCommand) -> io::Result<LoadScriptFile> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EndIf {
     pub condition_id: u8,
     pub condition: Option<u64>,
@@ -270,7 +270,7 @@ pub fn command_05(command: &DecodedCommand) -> io::Result<EndIf> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StartScript {
     pub mode: u8,
     pub condition_id: u8,
@@ -328,7 +328,7 @@ pub fn start_script(command: &DecodedCommand) -> io::Result<StartScript> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StopScript {
     pub mode: u8,
     pub condition_id: u8,
@@ -363,7 +363,7 @@ pub fn command_0b(command: &DecodedCommand) -> io::Result<StopScript> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TriggerAction {
     /// `arg >> 6` of 0 or 1: install into the first free record.
     Install,
@@ -373,7 +373,7 @@ pub enum TriggerAction {
     ClearMatching,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TriggerObjectName {
     Inline([u8; 16]),
 
@@ -382,7 +382,7 @@ pub enum TriggerObjectName {
     Root,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TriggerBuild {
     pub action: TriggerAction,
     pub record: crate::wait::TriggerRecord,
@@ -449,7 +449,7 @@ fn inline_object_name(command: &DecodedCommand, first: usize) -> [u8; 16] {
     name
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MarkerSeek {
     pub selector: u8,
 
@@ -488,7 +488,7 @@ pub fn command_1d(command: &DecodedCommand) -> io::Result<f32> {
     Ok(f32::from_bits(command.word(0)?))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Marker {
     /// Header bits 28-30.
     pub mode: u32,

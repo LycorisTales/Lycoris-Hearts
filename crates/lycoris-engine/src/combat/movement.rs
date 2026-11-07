@@ -12,13 +12,13 @@ use std::io;
 /// iterator snapshot before allocating its line array.
 pub const MAX_BATTLE_LINES: usize = 1_000_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MovementKind {
     Ground,
     Flying,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(i8)]
 pub enum MovementResult {
     Moving = -1,
@@ -28,7 +28,7 @@ pub enum MovementResult {
     TargetHeld = 2,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AttackApproach {
     /// Decoded APC_SET_HEAD +4, not the individual attack's reach.
     pub stop_range: f32,
@@ -38,13 +38,13 @@ pub struct AttackApproach {
     pub weapon_extent: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AttackArea {
     pub range: f32,
     pub angle: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MovementRequest {
     Direction {
         mode: i32,
@@ -137,7 +137,7 @@ impl MovementRequest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovementTarget {
     pub position: [f32; 3],
     /// Native command transmitter is attached (state1 or2).
@@ -148,7 +148,7 @@ pub struct MovementTarget {
     pub holding_target: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SteeringQuery {
     pub owner: ActorId,
     pub position: [f32; 3],
@@ -160,13 +160,14 @@ pub struct SteeringQuery {
     pub exclude_target: Option<ActorId>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Steering {
     pub direction: [f32; 3],
     pub detour_count: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ApproachGeometry {
     /// Target Command_CalcNearPoint(self position, flags0x20).
     pub target_point: [f32; 3],
@@ -192,7 +193,7 @@ pub trait MovementQuery {
     fn floor_height(&self, owner: ActorId, position: [f32; 3]) -> io::Result<f32>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovementFacts {
     pub owner: ActorId,
     pub position: [f32; 3],
@@ -202,7 +203,7 @@ pub struct MovementFacts {
     pub sync: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovementFrame {
     pub desired_move: Option<[f32; 3]>,
     /// Native flying AdjustHeight adds to the pending character-local differ.
@@ -213,7 +214,7 @@ pub struct MovementFrame {
     pub detour_count: u32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovementState {
     /// Native Move+1C, set by Freeze and read independently of the request.
     pub frozen: bool,
@@ -571,7 +572,7 @@ impl MovementState {
 
 /// Match Action.DoMove's magnitude/variant/rate preparation without inventing a
 /// velocity. The action owner still tests IsCanInterrupt and motion presence.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MoveMotion {
     pub variant: u8,
     pub rate: f32,
@@ -607,24 +608,25 @@ pub fn movement_motion(
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WalkCollision {
     pub flags: u32,
     pub radius: f32,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WalkFloorFacts {
     pub bad_height: bool,
     pub flags: u32,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LandscapeLine {
     pub start: [f32; 2],
     pub end: [f32; 2],
     pub attribute: Option<[u8; 2]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LandscapeCross {
     /// The native function counts every accepted crossing, including crossings
     /// farther than the selected line. SpecialStop requires exactly one.
@@ -719,7 +721,7 @@ pub fn special_stop_2d(
 
 /// Exact source walk-circle facts used only by native obstacle steering.
 /// Attack overlap continues to use the live RTA volumes, independently.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SteeringCharacter {
     pub actor: ActorId,
     pub position: [f32; 3],

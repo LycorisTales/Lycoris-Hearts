@@ -2229,6 +2229,11 @@ impl Journal {
         self.dirty = true;
     }
 
+    /// Read the written state (container, gzip CRC, envelope, non-empty
+    /// session snapshot) and check its capture metadata against the
+    /// completion. Installing the snapshot into a fresh session
+    /// (`LycoState::verify_in_fresh_session`) would start a second game
+    /// session beside the one being played, so it is left to explicit checks.
     fn validate_capture(
         &self,
         capture: &CaptureRecord,
@@ -2270,7 +2275,6 @@ impl Journal {
                 .ok_or_else(|| io::Error::other("state capture boundary context is missing"))?,
         )
         .map_err(io::Error::other)?;
-        let transcript = state.transcript()?;
         if actual_boundary.tick != Some(state.saved_tick())
             || actual_boundary.map.is_some() && actual_boundary.map_tick != Some(state.saved_tick())
             || actual_boundary.runtime_epoch != capture.requested_context.runtime_epoch
@@ -2288,7 +2292,7 @@ impl Journal {
             || capture_header
                 .get("generation")
                 .and_then(serde_json::Value::as_u64)
-                != Some(transcript.generation)
+                != Some(state.saved_generation())
             || capture_header
                 .get("epoch")
                 .and_then(serde_json::Value::as_u64)

@@ -7,19 +7,20 @@ const VIB_MAGIC: u32 = 0x0042_4956;
 const ONE: u32 = 1.0f32.to_bits();
 const MAX_RECORDS_PER_RUN: usize = 65_536;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MotorPair {
     pub small: bool,
     pub large: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MotorWrite {
     pub port: u8,
     pub pair: MotorPair,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VibState {
     #[default]
     Stopped,
@@ -27,32 +28,33 @@ pub enum VibState {
     Paused,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct VibDescriptor {
     pub kind: u32,
     pub identity: u16,
     pub variant: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VibStorage {
     Attached,
     Direct,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VibAddress {
     pub storage: VibStorage,
     pub offset: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VibRetention {
     Borrowed,
     DecodedOwned,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VibSourceOwner {
     Character {
         character: u16,
@@ -70,16 +72,20 @@ pub enum VibSourceOwner {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VibAssetKey {
     pub owner: VibSourceOwner,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub address: Arc<str>,
     pub member: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VibAttachment {
     pub key: VibAssetKey,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub bytes: Arc<[u8]>,
     pub digest: [u8; 32],
     pub retention: VibRetention,
@@ -98,14 +104,14 @@ impl VibAttachment {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum QualifiedVibSource {
     Absent,
     Ready(VibAttachment),
     Unsupported(String),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VibrationPlayer {
     pub initialized: bool,
     pub load_flags: u8,
@@ -144,13 +150,15 @@ impl Default for VibrationPlayer {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PadVibrationState {
     pub enabled: bool,
     pub requested: MotorPair,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct VibrationRuntime {
     pub player: VibrationPlayer,
     pub pad0: PadVibrationState,

@@ -57,7 +57,6 @@ pub enum PacingPhase {
     Preparing,
     Playing,
     Paused,
-    Seeking,
     Buffering,
     Completed,
     Stopped,
@@ -71,7 +70,6 @@ impl From<simulation_worker::PresentationPhase> for PacingPhase {
             simulation_worker::PresentationPhase::Preparing => Self::Preparing,
             simulation_worker::PresentationPhase::Playing => Self::Playing,
             simulation_worker::PresentationPhase::Paused => Self::Paused,
-            simulation_worker::PresentationPhase::Seeking => Self::Seeking,
             simulation_worker::PresentationPhase::Buffering => Self::Buffering,
             simulation_worker::PresentationPhase::Completed => Self::Completed,
             simulation_worker::PresentationPhase::Stopped => Self::Stopped,
@@ -124,12 +122,9 @@ pub fn paced_redraw_admission(
     let Some((epoch, phase)) = status else {
         return RedrawAdmission::Wait;
     };
-    // Preparation and seek progress are UI states. They must remain visible
-    // even before the new epoch has a first picture to arm the pacer.
-    if matches!(
-        phase,
-        PacingPhase::Preparing | PacingPhase::Seeking | PacingPhase::Buffering
-    ) {
+    // Preparation progress is a UI state. It must remain visible even
+    // before the new epoch has a first picture to arm the pacer.
+    if matches!(phase, PacingPhase::Preparing | PacingPhase::Buffering) {
         return RedrawAdmission::Ui;
     }
     let due = ready.is_some_and(|(ready_epoch, tick)| {
@@ -144,9 +139,9 @@ pub fn paced_redraw_admission(
             PacingPhase::Playing | PacingPhase::Completed | PacingPhase::Paused
         )
     {
-        // Paused accepts one due packet for Step and the destination of a
-        // completed seek. It then returns to Wait because the tick is no
-        // longer newer than last_picture.
+        // Paused accepts one due packet for Step and a restored boundary. It
+        // then returns to Wait because the tick is no longer newer than
+        // last_picture.
         return RedrawAdmission::Picture;
     }
     RedrawAdmission::Wait

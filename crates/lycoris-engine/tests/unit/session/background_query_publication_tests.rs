@@ -2,7 +2,7 @@ use super::*;
 use crate::world::fall_ground::{BackgroundPayload, BackgroundQueryState, GroundSourceIdentity};
 
 #[test]
-fn retained_background_query_is_published_hashed_and_restored_by_seek() -> io::Result<()> {
+fn retained_background_query_is_published_hashed_and_restored_by_replay() -> io::Result<()> {
     let prepared = PreparedEvent {
         identity: PreparedIdentity {
             source_revision: "retained-background-query-fixture".into(),
@@ -26,7 +26,8 @@ fn retained_background_query_is_published_hashed_and_restored_by_seek() -> io::R
         diagnostics: vec![],
     };
     let options = SessionOptions::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(7));
-    let mut session = PlaybackSession::start(prepared, Box::new(crate::world::NoAssets), options)?;
+    let mut session =
+        PlaybackSession::start(prepared.clone(), Box::new(crate::world::NoAssets), options)?;
     // Shared query memory can outlive the map that wrote it. No actor queries
     // this fixture's absent map, so ordinary Runs must preserve every lane.
     let query = BackgroundQueryState {
@@ -42,7 +43,7 @@ fn retained_background_query_is_published_hashed_and_restored_by_seek() -> io::R
         }),
     };
     session.world.background_query = query.clone();
-    session.refresh_initial_checkpoint();
+    session.record_inputs(true);
     let first = session.run()?;
     let published = session.history.peek(Tick(1)).unwrap().clone();
     assert_eq!(published.background_query, query);
@@ -74,8 +75,15 @@ fn retained_background_query_is_published_hashed_and_restored_by_seek() -> io::R
         published.background_query, query,
         "retained pictures are immutable"
     );
-    let restored = session.seek(Tick(1), |_| false)?;
-    assert_eq!(restored.digest, first.digest);
+    let transcript = crate::session::test_replay::recorded(&mut session)?;
+    let mut fresh = PlaybackSession::start(
+        prepared,
+        Box::new(crate::world::NoAssets),
+        SessionOptions::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(7)),
+    )?;
+    fresh.world.background_query = query.clone();
+    let (session, digest) = crate::session::test_replay::replay_to(fresh, &transcript, 1)?;
+    assert_eq!(digest, first.digest);
     assert_eq!(session.world.background_query, query);
     assert_eq!(
         session.history.peek(Tick(1)).unwrap().background_query,

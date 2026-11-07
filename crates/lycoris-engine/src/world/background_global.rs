@@ -296,17 +296,18 @@ pub const RBAD_HEADER_BYTES: usize = 0x34;
 pub const DAY_TICKS: u32 = 0x004f_1a00;
 pub const DAY_FRAME_DIVISOR: f32 = f32::from_bits(0x472a_2b00);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RbadSource {
     pub sha256: [u8; 32],
     pub byte_len: u32,
     pub initial_scratch: u64,
     pub flags_30: u32,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PreparedRbad {
     Absent,
-    Present(Arc<RbadSource>),
+    Present(#[serde_as(as = "crate::snapshot::Shared")] Arc<RbadSource>),
 }
 
 impl PreparedRbad {
@@ -343,13 +344,15 @@ impl PreparedRbad {
         }
     }
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RbadRuntime {
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub source: Arc<RbadSource>,
     pub scratch: u64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundGlobalOwner {
     pub resource: MapResource,
     pub rbad: Option<RbadRuntime>,
@@ -492,7 +495,7 @@ pub fn primary_owner_mut<'a>(
     Ok(owners.get_mut(&resource.serial))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GlobalWritePlan {
     pub scratch: Option<u64>,
     pub phase_offset: Option<f32>,
@@ -563,7 +566,7 @@ pub fn command_4c(
     Ok(0)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EnvironmentPhases {
     pub background: f32,
     pub ambient: f32,

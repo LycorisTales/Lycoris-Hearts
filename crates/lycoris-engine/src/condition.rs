@@ -7,7 +7,7 @@ use std::io;
 
 pub const BASE_COUNT: u8 = 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConditionBase {
     pub base: u8,
 
@@ -159,7 +159,7 @@ pub fn bases() -> &'static [ConditionBase] {
     &BASES
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Comparator {
     Equal,
     AlwaysFalse,
@@ -208,7 +208,7 @@ impl Comparator {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BaseResult {
     pub control: u8,
     pub left: i32,
@@ -242,7 +242,7 @@ pub fn pack_control(seed: u8, byte3: u8) -> u8 {
 }
 
 /// What a condition evaluation decided, and on what evidence.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ConditionOutcome {
     pub result: bool,
     pub base: u8,

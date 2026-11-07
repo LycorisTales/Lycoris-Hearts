@@ -15,7 +15,8 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ApcCounts {
     pub groups: usize,
     pub sets: usize,
@@ -42,7 +43,7 @@ impl ApcCounts {
 }
 
 /// Counts may be applied to one file or shared across a prepared archive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApcLimits {
     pub groups: usize,
     pub sets: usize,
@@ -78,7 +79,7 @@ impl ApcLimits {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApcAddEffect {
     pub id: u32,
     /// Retained as a word; the effect type determines its eventual interpretation.
@@ -91,7 +92,7 @@ impl ApcAddEffect {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ApcParameter {
     pub index: u8,
     pub value_01: u8,
@@ -123,7 +124,7 @@ impl ApcParameter {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ApcSet {
     pub id: u16,
     /// 5 means the direct attacker's equipment element.
@@ -204,7 +205,7 @@ impl ApcSet {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ApcGroup {
     pub keys: [u8; 3],
     pub first_set: u16,
@@ -231,14 +232,14 @@ impl ApcGroup {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ApcRevengeData {
     /// Authored bytes retained; USA Init does not match these against a tag.
     pub keys: [u8; 3],
     pub rates: [u8; 13],
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ApcFile {
     /// The retail reader checks the upper 24 bits (0x20A), not the low byte.
     pub version: u32,

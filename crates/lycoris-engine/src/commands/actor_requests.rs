@@ -2,7 +2,7 @@ use super::actor_semantics::{ActorRef, NodeName};
 use crate::movement::ConnectParams;
 use crate::placement::Vector3;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AttributeWrite {
     /// Byte offset inside the block.
     pub offset: u16,
@@ -12,7 +12,7 @@ pub struct AttributeWrite {
 }
 
 /// What an [`AttributeWrite`] stores.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AttributeValue {
     F32(f32),
     U16(u16),
@@ -25,7 +25,7 @@ pub enum AttributeValue {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WalkCollisionOverride {
     /// Walk record +0C.
     pub radius: f32,
@@ -37,7 +37,7 @@ pub struct WalkCollisionOverride {
     pub resetup: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AttributeSetup {
     pub actor: ActorRef,
     /// The argument word, `SCR_DATA`'s first handler operand.
@@ -49,7 +49,7 @@ pub struct AttributeSetup {
     pub walk: Option<WalkCollisionOverride>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AutoRateChannel {
     ColorRate,
 
@@ -63,14 +63,14 @@ pub enum AutoRateChannel {
 }
 
 /// A channel's endpoint: one lane or three.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AutoRateValue {
     Scalar(f32),
     Vector(Vector3),
 }
 
 /// One `Play*Anim` call.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AutoRatePlay {
     pub channel: AutoRateChannel,
 
@@ -89,7 +89,7 @@ pub struct AutoRatePlay {
     pub name: NodeName,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AutoRateStop {
     pub channel: AutoRateChannel,
     pub with_child: bool,
@@ -97,13 +97,13 @@ pub struct AutoRateStop {
     pub mode: Option<i32>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AutoRateAction {
     Play(AutoRatePlay),
     Stop(AutoRateStop),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum LifeTrigger {
     Timer {
         seconds: f32,
@@ -116,14 +116,14 @@ pub enum LifeTrigger {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LifeTriggerEntry {
     /// The bit of the mask word this element came from.
     pub bit: u8,
     pub trigger: LifeTrigger,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LifeController {
     pub actor: ActorRef,
     /// Legacy field name: this is the any/all selector, NOT a delete inhibit.
@@ -136,14 +136,14 @@ pub struct LifeController {
     pub triggers: Vec<LifeTriggerEntry>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChrEffectKind {
     Tail,
 
     Mosaic,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TailObjectParam {
     pub zero: u32,
 
@@ -162,7 +162,8 @@ pub struct TailObjectParam {
     pub reserved: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TailSettings {
     pub enabled: Option<bool>,
 
@@ -171,7 +172,8 @@ pub struct TailSettings {
     pub no_draw: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MosaicSettings {
     pub level: Option<u8>,
 
@@ -182,7 +184,7 @@ pub struct MosaicSettings {
     pub field_270: Option<f32>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ChrEffect {
     CreateTail {
         id: u16,
@@ -221,7 +223,7 @@ pub enum ChrEffect {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CaptureOperation {
     Connect {
         target: (u32, u32),
@@ -235,7 +237,7 @@ pub enum CaptureOperation {
     None,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CaptureSetup {
     pub actor: ActorRef,
 
@@ -255,7 +257,7 @@ pub struct CaptureSetup {
     pub operation: CaptureOperation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FallControl {
     FallStart { params: [f32; 4] },
 
@@ -268,7 +270,7 @@ pub enum FallControl {
     FallStartDefault,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ConnectTarget {
     Character { character: (u32, u32) },
 
@@ -277,7 +279,7 @@ pub enum ConnectTarget {
     Camera,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ConnectRotate {
     /// `0`: nothing.
     None,
@@ -287,7 +289,7 @@ pub enum ConnectRotate {
     Stop,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MoveConnect {
     pub actor: ActorRef,
 
@@ -312,7 +314,8 @@ pub struct MoveConnect {
     pub rotate: ConnectRotate,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ConnectWrites {
     pub angle_x: bool,
 
@@ -337,7 +340,7 @@ pub struct ConnectWrites {
 
 /// One semantic record from a handler whose callee the world executor does not
 /// own yet.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ActorRequest {
     AttributeSetup(AttributeSetup),
 

@@ -12,12 +12,12 @@ use lycoris_formats::item_parameters::ItemParameters;
 use std::io;
 
 /// PopParams restores field PMF entry9 independently of the life-data alias.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RestoredEmotion {
     pub value: u8,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleParameters {
     /// Canonical CLifeData prefix plus the native person/enemy tail.
     pub life: Vec<u8>,

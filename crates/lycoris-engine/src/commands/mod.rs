@@ -8,7 +8,7 @@ use lycoris_formats::{evd::Instruction, reader::Reader};
 use std::io;
 
 /// One command as the engine presents it to a handler.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DecodedCommand {
     /// Byte offset of the header word inside the EVD payload.
     pub offset: usize,

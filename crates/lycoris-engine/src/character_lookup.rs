@@ -1,6 +1,6 @@
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CharacterCreationSlot {
     /// Native error01AB, null fallback.
     InvalidNumber,
@@ -72,7 +72,8 @@ pub fn empty_variant(
     Ok((initial & !mask) | candidate)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CharacterIdentity {
     /// Zero denotes an unused slot.
     pub number: u32,

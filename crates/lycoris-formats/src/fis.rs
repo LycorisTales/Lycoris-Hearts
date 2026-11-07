@@ -19,7 +19,7 @@ pub struct Image<'a> {
     pub clut_packet_offset: Option<usize>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClutSelection {
     /// Declared 16-entry slices (PSMT4) or the single 256-entry cache (PSMT8).
     pub variants: usize,
@@ -28,7 +28,7 @@ pub struct ClutSelection {
     pub csa_selected: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AlphaScale {
     /// Alpha bytes exactly as the GS stores them: 0x80 opaque, above it over-bright.
     GsStored,
@@ -51,7 +51,7 @@ impl AlphaScale {
     }
 }
 /// Decoded pixels retain GS alpha bytes; renderer blending is a separate step.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RgbaImage {
     pub dimensions: [u32; 2],
     pub pixels: Vec<[u8; 4]>,

@@ -1,9 +1,27 @@
-//! Portable, source-qualified cold-session saves.
+//! Portable, source-qualified session snapshots.
 //!
-//! A `.lycostate` stores launch inputs, the persistent seed and the engine's
-//! replay transcript. Runtime caches, GPU resources and worker ownership stay
-//! outside the file; restoring prepares the same source and deterministically
-//! replays the transcript to its saved tick.
+//! A `.lycostate` stores the launch inputs, the host's media envelope and the
+//! engine's whole session state at the saved tick (an emulator-style
+//! snapshot). Runtime caches, GPU resources and worker ownership stay outside
+//! the file; restoring prepares the same source, installs the snapshot into
+//! the fresh session and publishes its picture. No input is replayed.
+//!
+//! # File layout
+//!
+//! ```text
+//! magic           12 bytes  "LYCOSTATE\0\r\n"
+//! format version   u32 LE   FORMAT_VERSION
+//! body length      u64 LE   compressed bytes that follow the header
+//! decoded length   u64 LE   MessagePack bytes inside the gzip body
+//! reserved        64 bytes  zero
+//! body                      gzip (fast level) of MessagePack, named fields
+//! ```
+//!
+//! The MessagePack body is [`LycoState`]: the envelope (application build,
+//! source identity, launch, saved tick/digest/generation), the host media as
+//! JSON values, and two raw binary fields: the engine snapshot and the host AA
+//! history's pixels (moved out of the media, where they would otherwise be a
+//! long array of numbers). gzip's CRC32 and length trailer cover the body.
 
 use crate::{
     playback::PlayRequest,
@@ -11,16 +29,9 @@ use crate::{
 };
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use lycoris_core::{GameBuild, digest::Digest};
-use lycoris_engine::{
-    accuracy::UnsupportedBehavior,
-    game_state::{SeedSource, SessionSeed},
-    message::WindowInput,
-    movie::{MovieFeedback, MovieFeedbackKind, MovieInput},
-    pad::Ps2PadState,
-    session::{REPLAY_TRANSCRIPT_VERSION, ReplayBoundary, ReplayTranscript},
-};
+use lycoris_engine::game_state::{SeedSource, SessionSeed};
 use lycoris_session_assets::SourceAssets;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::{
     fs::{self, File, OpenOptions},
@@ -30,11 +41,63 @@ use std::{
 };
 
 const MAGIC: &[u8; 12] = b"LYCOSTATE\0\r\n";
-const FORMAT_VERSION: u32 = 1;
+/// Version 2: session snapshot in gzip(MessagePack). Version 1 (replay
+/// transcripts in gzip(JSON)) is not read.
+pub(crate) const FORMAT_VERSION: u32 = 2;
 const HEADER_BYTES: usize = MAGIC.len() + 4 + 8 + 8 + 64;
-const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_JSON_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_BOUNDARIES: usize = 20_000_000;
+/// Compressed file bound. A snapshot is tens of MB before compression; the
+/// host AA history is at most 64 MiB of RGBA.
+const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+/// Decoded MessagePack bound, so a damaged or hostile length cannot make a
+/// load allocate without limit.
+const MAX_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
+/// Initial decode buffer; larger bodies grow it as they decompress.
+const INITIAL_DECODE_CAPACITY: u64 = 128 * 1024 * 1024;
+
+/// The engine snapshot a worker took at a Run boundary, or the one a load
+/// hands back to a fresh worker.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionSnapshot {
+    pub tick: u64,
+    pub digest: String,
+    /// The session generation the snapshot was taken under (0 when unknown).
+    pub generation: u64,
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for SessionSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionSnapshot")
+            .field("tick", &self.tick)
+            .field("digest", &self.digest)
+            .field("generation", &self.generation)
+            .field("bytes", &self.bytes.len())
+            .finish()
+    }
+}
+
+/// Bytes written as one MessagePack binary value rather than an array of
+/// numbers. Loading also accepts an array (a JSON-built value).
+#[derive(Clone, Default, PartialEq, Eq)]
+struct RawBytes(Vec<u8>);
+
+impl std::fmt::Debug for RawBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RawBytes({} bytes)", self.0.len())
+    }
+}
+
+impl Serialize for RawBytes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for RawBytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        lycoris_core::snapshot::ByteBuf::deserialize(deserializer).map(|bytes| Self(bytes.0))
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LycoState {
@@ -42,10 +105,17 @@ pub struct LycoState {
     application_build: String,
     source: SourceIdentity,
     launch: LaunchDto,
-    transcript: TranscriptDto,
-    media: Value,
     saved_tick: u64,
     saved_digest: String,
+    #[serde(default)]
+    saved_generation: u64,
+    /// The host's own state and media as JSON values. The host AA history's
+    /// pixels are in [`Self::host_aa_pixels`] instead.
+    media: Value,
+    #[serde(default)]
+    host_aa_pixels: Option<RawBytes>,
+    /// The engine's session snapshot (`PlaybackSession::export_snapshot`).
+    snapshot: RawBytes,
     #[serde(skip)]
     loaded_from: Option<PathBuf>,
 }
@@ -67,7 +137,6 @@ struct LaunchDto {
     mode: u8,
     seed: u32,
     fast_seed: Option<u32>,
-    // Older states also carry an `accuracy_preview` key; it is ignored.
     current_character: u16,
     widescreen: bool,
     #[serde(default)]
@@ -109,7 +178,7 @@ struct LaunchDto {
 enum SeedDto {
     None,
     Uninitialized,
-    Ready(Vec<u8>),
+    Ready(RawBytes),
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -123,336 +192,35 @@ enum SeedSourceDto {
     NormalSave,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct TranscriptDto {
-    #[serde(default)]
-    map_readiness: Vec<(u64, u32, u64)>,
-    #[serde(default)]
-    bgm_credits: Vec<(u64, u64, u64, u8, u32)>,
-    version: u32,
-    generation: u64,
-    target_tick: u64,
-    target_digest: String,
-    #[serde(default)]
-    seed_source_revision: Option<String>,
-    initial_config_flags: Vec<(u32, bool)>,
-    #[serde(default)]
-    initial_playtime: Option<u32>,
-    boundaries: Vec<BoundaryDto>,
-    #[serde(default)]
-    accuracy_stop: Option<AccuracyStopDto>,
+/// The result of installing a state into a fresh headless session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotCheck {
+    pub saved_tick: u64,
+    pub saved_digest: String,
+    pub restored_tick: u64,
+    pub restored_digest: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct AccuracyStopDto {
-    finding: String,
-    form: String,
-    tick: u64,
-    opcode: Option<u8>,
-    offset: Option<usize>,
-    slot: Option<usize>,
-    script: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct BoundaryDto {
-    tick: u64,
-    movie_buttons: u16,
-    movie_feedback: Option<MovieFeedbackDto>,
-    pad: Option<PadDto>,
-    dissolve_capture: Option<u64>,
-    #[serde(default)]
-    battle_capture: Option<u64>,
-    wide_display: Option<bool>,
-    #[serde(default)]
-    dialogue_mode: Option<u8>,
-    #[serde(default)]
-    sound_output: Option<u8>,
-    #[serde(default)]
-    battle_camera_homing: Option<bool>,
-    #[serde(default)]
-    settings_completion: Option<SettingsCompletionDto>,
-    #[serde(default)]
-    prepare_normal_save: bool,
-    #[serde(default)]
-    native_save: Option<NativeSaveDto>,
-    #[serde(default)]
-    title_after_reset: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    title_sound_observation: Option<[bool; 3]>,
-    /// A live Audio Language change; `path: None` is the game's own speech.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    primary_voice_source: Option<VoiceSourceSwitchDto>,
-    /// Speaker Settings' angle bits from this Run on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    speaker_angles: Option<[u32; 4]>,
-    window_inputs: Vec<WindowInputDto>,
-    #[serde(default)]
-    save_load_events: Vec<SaveLoadHostEventDto>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct VoiceSourceSwitchDto {
-    path: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SettingsCompletionDto {
-    sequence: u64,
-    opened_tick: u64,
-    outcome: SettingsOutcomeDto,
-    #[serde(default)]
-    vibration: Option<NativeVibrationOptionDto>,
-    #[serde(default)]
-    battle_camera_homing: Option<bool>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-struct NativeVibrationOptionDto {
-    enabled: bool,
-    confirmation: bool,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum SettingsOutcomeDto {
-    End,
-    Back,
-}
-
-impl From<lycoris_engine::world::game_mode::CampSettingsCompletion> for SettingsCompletionDto {
-    fn from(value: lycoris_engine::world::game_mode::CampSettingsCompletion) -> Self {
-        use lycoris_engine::world::game_mode::CampSettingsOutcome;
-        Self {
-            sequence: value.request.sequence,
-            opened_tick: value.request.opened_tick,
-            battle_camera_homing: value.battle_camera_homing,
-            vibration: value.vibration.map(|option| NativeVibrationOptionDto {
-                enabled: option.enabled,
-                confirmation: option.confirmation,
-            }),
-            outcome: match value.outcome {
-                CampSettingsOutcome::End => SettingsOutcomeDto::End,
-                CampSettingsOutcome::Back => SettingsOutcomeDto::Back,
-            },
-        }
+impl SnapshotCheck {
+    #[must_use]
+    pub fn matches(&self) -> bool {
+        self.saved_tick == self.restored_tick && self.saved_digest == self.restored_digest
     }
-}
-
-impl From<SettingsCompletionDto> for lycoris_engine::world::game_mode::CampSettingsCompletion {
-    fn from(value: SettingsCompletionDto) -> Self {
-        use lycoris_engine::world::game_mode::{CampSettingsOutcome, CampSettingsRequest};
-        Self {
-            battle_camera_homing: value.battle_camera_homing,
-            vibration: value.vibration.map(|option| {
-                lycoris_engine::world::game_mode::NativeVibrationOption {
-                    enabled: option.enabled,
-                    confirmation: option.confirmation,
-                }
-            }),
-            request: CampSettingsRequest {
-                sequence: value.sequence,
-                opened_tick: value.opened_tick,
-            },
-            outcome: match value.outcome {
-                SettingsOutcomeDto::End => CampSettingsOutcome::End,
-                SettingsOutcomeDto::Back => CampSettingsOutcome::Back,
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum SaveLoadHostEventDto {
-    Catalog {
-        sequence: u64,
-        result: Result<Vec<u8>, String>,
-        completed: Vec<bool>,
-    },
-    Io {
-        sequence: u64,
-        result: Result<(), String>,
-    },
-    Animation {
-        sequence: u64,
-        settled: bool,
-    },
-    Close {
-        sequence: u64,
-    },
-}
-impl From<lycoris_engine::session::SaveLoadHostEvent> for SaveLoadHostEventDto {
-    fn from(value: lycoris_engine::session::SaveLoadHostEvent) -> Self {
-        use lycoris_engine::{
-            message::save_load_window::SlotKind, session::SaveLoadHostEvent as E,
-        };
-        match value {
-            E::Catalog {
-                sequence,
-                result,
-                completed,
-            } => Self::Catalog {
-                sequence,
-                completed: completed.to_vec(),
-                result: result.map(|slots| {
-                    slots
-                        .into_iter()
-                        .map(|slot| match slot {
-                            SlotKind::Empty => 0,
-                            SlotKind::Ready => 1,
-                            SlotKind::Damaged => 2,
-                        })
-                        .collect()
-                }),
-            },
-            E::Io { sequence, result } => Self::Io { sequence, result },
-            E::Animation { sequence, settled } => Self::Animation { sequence, settled },
-            E::Close { sequence } => Self::Close { sequence },
-        }
-    }
-}
-impl TryFrom<SaveLoadHostEventDto> for lycoris_engine::session::SaveLoadHostEvent {
-    type Error = io::Error;
-    fn try_from(value: SaveLoadHostEventDto) -> io::Result<Self> {
-        use lycoris_engine::message::save_load_window::SlotKind;
-        Ok(match value {
-            SaveLoadHostEventDto::Catalog {
-                sequence,
-                result,
-                completed,
-            } => {
-                let completed: [bool; 99] = completed.try_into().map_err(|_| {
-                    invalid("memory-card replay completed facts must contain99slots")
-                })?;
-                let result = match result {
-                    Err(error) => Err(error),
-                    Ok(slots) => {
-                        if slots.len() != 99 {
-                            return Err(invalid("memory-card replay catalog must contain99slots"));
-                        }
-                        let mut catalog = [SlotKind::Empty; 99];
-                        for (target, source) in catalog.iter_mut().zip(slots) {
-                            *target = match source {
-                                0 => SlotKind::Empty,
-                                1 => SlotKind::Ready,
-                                2 => SlotKind::Damaged,
-                                _ => return Err(invalid("unknown memory-card replay slot kind")),
-                            };
-                        }
-                        Ok(catalog)
-                    }
-                };
-                Self::Catalog {
-                    sequence,
-                    result,
-                    completed,
-                }
-            }
-            SaveLoadHostEventDto::Io { sequence, result } => Self::Io { sequence, result },
-            SaveLoadHostEventDto::Animation { sequence, settled } => {
-                Self::Animation { sequence, settled }
-            }
-            SaveLoadHostEventDto::Close { sequence } => Self::Close { sequence },
-        })
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct NativeSaveDto {
-    slot: u8,
-    year: u16,
-    month: u8,
-    day: u8,
-    hour: u8,
-    minute: u8,
-    second: u8,
-    plaintext: bool,
-    bgm_state: u16,
-}
-impl From<lycoris_engine::normal_save_native::NativeSaveRequest> for NativeSaveDto {
-    fn from(value: lycoris_engine::normal_save_native::NativeSaveRequest) -> Self {
-        let t = value.timestamp;
-        Self {
-            slot: value.slot,
-            year: t.year,
-            month: t.month,
-            day: t.day,
-            hour: t.hour,
-            minute: t.minute,
-            second: t.second,
-            plaintext: value.encoding == lycoris_formats::save::SaveEncoding::Plaintext,
-            bgm_state: value.bgm_state,
-        }
-    }
-}
-impl From<NativeSaveDto> for lycoris_engine::normal_save_native::NativeSaveRequest {
-    fn from(value: NativeSaveDto) -> Self {
-        Self {
-            slot: value.slot,
-            timestamp: lycoris_engine::normal_save_native::NativeSaveTimestamp {
-                year: value.year,
-                month: value.month,
-                day: value.day,
-                hour: value.hour,
-                minute: value.minute,
-                second: value.second,
-            },
-            encoding: if value.plaintext {
-                lycoris_formats::save::SaveEncoding::Plaintext
-            } else {
-                lycoris_formats::save::SaveEncoding::Native
-            },
-            bgm_state: value.bgm_state,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum WindowInputDto {
-    Up,
-    Down,
-    PreviousTab,
-    NextTab,
-    Confirm,
-    Cancel,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct MovieFeedbackDto {
-    generation: u64,
-    serial: u64,
-    kind: MovieFeedbackKindDto,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "frames", rename_all = "snake_case")]
-enum MovieFeedbackKindDto {
-    Started,
-    Presented(u32),
-    NaturalEnd,
-    Omitted,
-    StartFailed,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PadDto {
-    connected: bool,
-    held: u16,
-    pressed: u16,
-    released: u16,
-    sticks: [u8; 4],
-    pressure: [u8; 12],
 }
 
 impl LycoState {
+    /// A state from a worker's snapshot and the host media frozen with it.
+    /// `host_aa_pixels` are the AA history's pixels, taken out of `media`.
     pub fn capture(
         request: &PlayRequest,
-        transcript: ReplayTranscript,
+        session: SessionSnapshot,
         media: Value,
+        host_aa_pixels: Option<Vec<u8>>,
     ) -> io::Result<Self> {
-        validate_transcript(&transcript)?;
+        validate_digest(&session.digest)?;
+        if session.bytes.is_empty() {
+            return Err(invalid("session snapshot is empty"));
+        }
         let (assets, build, revision) = SourceAssets::open(&request.game_path)?;
         let source = SourceIdentity {
             build,
@@ -465,12 +233,14 @@ impl LycoState {
         Ok(Self {
             format_version: FORMAT_VERSION,
             application_build: executable_identity()?,
-            saved_tick: transcript.target_tick,
-            saved_digest: transcript.target_digest.clone(),
             source,
             launch,
-            transcript: transcript.into(),
+            saved_tick: session.tick,
+            saved_digest: session.digest,
+            saved_generation: session.generation,
             media,
+            host_aa_pixels: host_aa_pixels.map(RawBytes),
+            snapshot: RawBytes(session.bytes),
             loaded_from: None,
         })
     }
@@ -511,23 +281,33 @@ impl LycoState {
         Ok((request, build))
     }
 
-    pub fn transcript(&self) -> io::Result<ReplayTranscript> {
-        self.validate_envelope()?;
-        let mut transcript = ReplayTranscript::try_from(self.transcript.clone())?;
-        if transcript.seed_source_revision.is_none() {
-            transcript.seed_source_revision = Some(self.source.revision.clone());
+    /// Move the engine snapshot out for a fresh worker. Afterwards this state
+    /// holds no snapshot and can no longer be written.
+    pub fn take_session_snapshot(&mut self) -> SessionSnapshot {
+        SessionSnapshot {
+            tick: self.saved_tick,
+            digest: self.saved_digest.clone(),
+            generation: self.saved_generation,
+            bytes: std::mem::take(&mut self.snapshot.0),
         }
-        validate_transcript(&transcript)?;
-        if transcript.target_tick != self.saved_tick
-            || transcript.target_digest != self.saved_digest
-        {
-            return Err(invalid(
-                "lycostate saved tick/digest disagree with its transcript",
-            ));
-        }
-        Ok(transcript)
     }
 
+    /// Move the host AA history's pixels out, to re-insert them into the
+    /// media envelope they were taken from.
+    pub fn take_host_aa_pixels(&mut self) -> Option<Vec<u8>> {
+        self.host_aa_pixels.take().map(|pixels| pixels.0)
+    }
+
+    #[must_use]
+    pub fn snapshot_bytes(&self) -> &[u8] {
+        &self.snapshot.0
+    }
+    #[must_use]
+    pub fn host_aa_pixels(&self) -> Option<&[u8]> {
+        self.host_aa_pixels
+            .as_ref()
+            .map(|pixels| pixels.0.as_slice())
+    }
     #[must_use]
     pub fn media(&self) -> &Value {
         &self.media
@@ -540,6 +320,10 @@ impl LycoState {
     pub fn saved_digest(&self) -> &str {
         &self.saved_digest
     }
+    #[must_use]
+    pub fn saved_generation(&self) -> u64 {
+        self.saved_generation
+    }
 
     pub(crate) fn source_hint(&self) -> &Path {
         &self.source.original_hint
@@ -549,23 +333,47 @@ impl LycoState {
         self.source.fingerprint.as_deref()
     }
 
+    /// Check a state the way a load does, without a window or audio: start a
+    /// fresh headless session from the saved launch, install the snapshot,
+    /// publish its picture and compare the digest with the saved one.
+    pub fn verify_in_fresh_session(
+        &self,
+        source_override: Option<&Path>,
+    ) -> io::Result<SnapshotCheck> {
+        let (request, _) = self.restore_request(source_override)?;
+        let (mut session, _) =
+            crate::playback::start_session_with_preparation(&request, || false, None)?;
+        let installed = session.install_snapshot(&self.snapshot.0, lycoris_snapshot::CODEC)?;
+        let published = session.publish_restored_picture()?;
+        if published.target.0 != installed.tick {
+            return Err(invalid(format!(
+                "installed tick {} published tick {}",
+                installed.tick, published.target.0
+            )));
+        }
+        Ok(SnapshotCheck {
+            saved_tick: self.saved_tick,
+            saved_digest: self.saved_digest.clone(),
+            restored_tick: installed.tick,
+            restored_digest: published.digest,
+        })
+    }
+
     fn validate_envelope(&self) -> io::Result<()> {
         if self.format_version != FORMAT_VERSION {
             return Err(invalid("unsupported lycostate format version"));
         }
         if self.application_build != executable_identity()? {
-            // A state still loads in a later build: its replay may reach a
-            // different state (the session reports the digest), but it should
-            // not be refused outright after every rebuild.
+            // The snapshot loads tolerantly in a later build (fields added
+            // since load as their defaults); the load reports the digest.
             eprintln!(
                 "lycostate: written by application build {}; loading in this build",
                 self.application_build
             );
         }
-        if self.transcript.boundaries.len() > MAX_BOUNDARIES {
-            return Err(invalid(
-                "lycostate replay transcript exceeds its boundary budget",
-            ));
+        validate_digest(&self.saved_digest)?;
+        if self.snapshot.0.is_empty() {
+            return Err(invalid("lycostate holds no session snapshot"));
         }
         Ok(())
     }
@@ -605,7 +413,7 @@ impl LaunchDto {
                         "PlayRequest seed provenance does not match its executable source",
                     ));
                 }
-                SeedDto::Ready(encode_profile(seed)?)
+                SeedDto::Ready(RawBytes(encode_profile(seed)?))
             }
         };
         Ok(Self {
@@ -651,7 +459,7 @@ impl LaunchDto {
         let session_seed = match &self.session_seed {
             SeedDto::None => None,
             SeedDto::Uninitialized => Some(SessionSeed::Uninitialized),
-            SeedDto::Ready(bytes) => Some(decode_profile_for_restore(bytes, loaded)?),
+            SeedDto::Ready(bytes) => Some(decode_profile_for_restore(&bytes.0, loaded)?),
         };
         Ok(PlayRequest {
             game_path,
@@ -720,324 +528,72 @@ impl From<SeedSourceDto> for SeedSource {
     }
 }
 
-impl From<ReplayTranscript> for TranscriptDto {
-    fn from(value: ReplayTranscript) -> Self {
-        Self {
-            map_readiness: value
-                .map_readiness
-                .into_iter()
-                .map(|r| (r.tick, r.map, r.serial))
-                .collect(),
-            version: value.version,
-            bgm_credits: value
-                .bgm_credits
-                .into_iter()
-                .map(|span| {
-                    (
-                        span.first_serial,
-                        span.first_tick,
-                        span.first_iop_frame,
-                        match span.kind {
-                            lycoris_engine::bgm_service::BgmCreditKind::BeforeRun => 0,
-                            lycoris_engine::bgm_service::BgmCreditKind::Held => 1,
-                        },
-                        span.count,
-                    )
-                })
-                .collect(),
-            generation: value.generation,
-            target_tick: value.target_tick,
-            target_digest: value.target_digest,
-            seed_source_revision: value.seed_source_revision,
-            initial_config_flags: value.initial_config_flags,
-            initial_playtime: value.initial_playtime,
-            boundaries: value.boundaries.into_iter().map(Into::into).collect(),
-            accuracy_stop: value.accuracy_stop.map(Into::into),
-        }
-    }
-}
-impl TryFrom<TranscriptDto> for ReplayTranscript {
-    type Error = io::Error;
-    fn try_from(value: TranscriptDto) -> io::Result<Self> {
-        if value.boundaries.len() > MAX_BOUNDARIES {
-            return Err(invalid(
-                "lycostate replay transcript exceeds its boundary budget",
-            ));
-        }
-        if value.bgm_credits.len() > lycoris_engine::bgm_service::MAX_BGM_CREDIT_SPANS {
-            return Err(invalid(
-                "lycostate BGM clock journal exceeds its span budget",
-            ));
-        }
-        Ok(Self {
-            map_readiness: value
-                .map_readiness
-                .into_iter()
-                .map(
-                    |(tick, map, serial)| lycoris_engine::session::MapReadiness {
-                        tick,
-                        map,
-                        serial,
-                    },
-                )
-                .collect(),
-            version: value.version,
-            bgm_credits: value
-                .bgm_credits
-                .into_iter()
-                .map(|(first_serial, first_tick, first_iop_frame, kind, count)| {
-                    Ok(lycoris_engine::bgm_service::BgmCreditSpan {
-                        first_serial,
-                        first_tick,
-                        first_iop_frame,
-                        count,
-                        kind: match kind {
-                            0 => lycoris_engine::bgm_service::BgmCreditKind::BeforeRun,
-                            1 => lycoris_engine::bgm_service::BgmCreditKind::Held,
-                            _ => return Err(invalid("lycostate BGM clock origin is unknown")),
-                        },
-                    })
-                })
-                .collect::<io::Result<_>>()?,
-            generation: value.generation,
-            target_tick: value.target_tick,
-            target_digest: value.target_digest,
-            seed_source_revision: value.seed_source_revision,
-            initial_config_flags: value.initial_config_flags,
-            initial_playtime: value.initial_playtime,
-            boundaries: value
-                .boundaries
-                .into_iter()
-                .map(TryInto::try_into)
-                .collect::<io::Result<_>>()?,
-            accuracy_stop: value.accuracy_stop.map(Into::into),
-        })
-    }
-}
-impl From<UnsupportedBehavior> for AccuracyStopDto {
-    fn from(value: UnsupportedBehavior) -> Self {
-        Self {
-            finding: value.finding,
-            form: value.form,
-            tick: value.tick,
-            opcode: value.opcode,
-            offset: value.offset,
-            slot: value.slot,
-            script: value.script,
-        }
-    }
-}
-impl From<AccuracyStopDto> for UnsupportedBehavior {
-    fn from(value: AccuracyStopDto) -> Self {
-        Self {
-            finding: value.finding,
-            form: value.form,
-            tick: value.tick,
-            opcode: value.opcode,
-            offset: value.offset,
-            slot: value.slot,
-            script: value.script,
-        }
-    }
-}
-impl From<ReplayBoundary> for BoundaryDto {
-    fn from(value: ReplayBoundary) -> Self {
-        Self {
-            tick: value.tick,
-            movie_buttons: value.movie_input.buttons,
-            movie_feedback: value.movie_feedback.map(Into::into),
-            pad: value.pad.map(Into::into),
-            dissolve_capture: value.dissolve_capture,
-            battle_capture: value.battle_capture,
-            wide_display: value.wide_display,
-            dialogue_mode: value.dialogue_mode.map(|mode| mode.native_bits()),
-            sound_output: value.sound_output,
-            battle_camera_homing: value.battle_camera_homing,
-            settings_completion: value.settings_completion.map(Into::into),
-            prepare_normal_save: value.prepare_normal_save,
-            native_save: value.native_save.map(Into::into),
-            title_after_reset: value.title_after_reset,
-            title_sound_observation: value.title_sound_observation.map(Into::into),
-            primary_voice_source: value
-                .primary_voice_source
-                .map(|switch| VoiceSourceSwitchDto { path: switch.path }),
-            speaker_angles: value.speaker_angles,
-            window_inputs: value.window_inputs.into_iter().map(Into::into).collect(),
-            save_load_events: value.save_load_events.into_iter().map(Into::into).collect(),
-        }
-    }
-}
-impl TryFrom<BoundaryDto> for ReplayBoundary {
-    type Error = io::Error;
-    fn try_from(value: BoundaryDto) -> io::Result<Self> {
-        Ok(Self {
-            tick: value.tick,
-            movie_input: MovieInput::new(value.movie_buttons),
-            movie_feedback: value.movie_feedback.map(Into::into),
-            pad: value.pad.map(Into::into),
-            dissolve_capture: value.dissolve_capture,
-            battle_capture: value.battle_capture,
-            wide_display: value.wide_display,
-            dialogue_mode: value.dialogue_mode.map(decode_dialogue_mode).transpose()?,
-            sound_output: value.sound_output.map(decode_sound_output).transpose()?,
-            battle_camera_homing: value.battle_camera_homing,
-            settings_completion: value.settings_completion.map(Into::into),
-            prepare_normal_save: value.prepare_normal_save,
-            native_save: value.native_save.map(Into::into),
-            title_after_reset: value.title_after_reset,
-            title_sound_observation: value.title_sound_observation.map(Into::into),
-            primary_voice_source: value
-                .primary_voice_source
-                .map(|switch| lycoris_engine::session::VoiceSourceSwitch { path: switch.path }),
-            speaker_angles: value.speaker_angles,
-            window_inputs: value.window_inputs.into_iter().map(Into::into).collect(),
-            save_load_events: value
-                .save_load_events
-                .into_iter()
-                .map(TryInto::try_into)
-                .collect::<io::Result<_>>()?,
-        })
-    }
-}
-impl From<WindowInput> for WindowInputDto {
-    fn from(value: WindowInput) -> Self {
-        match value {
-            WindowInput::Up => Self::Up,
-            WindowInput::Down => Self::Down,
-            WindowInput::PreviousTab => Self::PreviousTab,
-            WindowInput::NextTab => Self::NextTab,
-            WindowInput::Confirm => Self::Confirm,
-            WindowInput::Cancel => Self::Cancel,
-        }
-    }
-}
-impl From<WindowInputDto> for WindowInput {
-    fn from(value: WindowInputDto) -> Self {
-        match value {
-            WindowInputDto::Up => Self::Up,
-            WindowInputDto::Down => Self::Down,
-            WindowInputDto::PreviousTab => Self::PreviousTab,
-            WindowInputDto::NextTab => Self::NextTab,
-            WindowInputDto::Confirm => Self::Confirm,
-            WindowInputDto::Cancel => Self::Cancel,
-        }
-    }
-}
-impl From<MovieFeedback> for MovieFeedbackDto {
-    fn from(value: MovieFeedback) -> Self {
-        Self {
-            generation: value.generation,
-            serial: value.serial,
-            kind: match value.kind {
-                MovieFeedbackKind::Started => MovieFeedbackKindDto::Started,
-                MovieFeedbackKind::Presented { frames } => MovieFeedbackKindDto::Presented(frames),
-                MovieFeedbackKind::NaturalEnd => MovieFeedbackKindDto::NaturalEnd,
-                MovieFeedbackKind::Omitted => MovieFeedbackKindDto::Omitted,
-                MovieFeedbackKind::StartFailed => MovieFeedbackKindDto::StartFailed,
-            },
-        }
-    }
-}
-impl From<MovieFeedbackDto> for MovieFeedback {
-    fn from(value: MovieFeedbackDto) -> Self {
-        Self {
-            generation: value.generation,
-            serial: value.serial,
-            kind: match value.kind {
-                MovieFeedbackKindDto::Started => MovieFeedbackKind::Started,
-                MovieFeedbackKindDto::Presented(frames) => MovieFeedbackKind::Presented { frames },
-                MovieFeedbackKindDto::NaturalEnd => MovieFeedbackKind::NaturalEnd,
-                MovieFeedbackKindDto::Omitted => MovieFeedbackKind::Omitted,
-                MovieFeedbackKindDto::StartFailed => MovieFeedbackKind::StartFailed,
-            },
-        }
-    }
-}
-impl From<Ps2PadState> for PadDto {
-    fn from(value: Ps2PadState) -> Self {
-        Self {
-            connected: value.connected,
-            held: value.held,
-            pressed: value.pressed,
-            released: value.released,
-            sticks: value.sticks,
-            pressure: value.pressure,
-        }
-    }
-}
-impl From<PadDto> for Ps2PadState {
-    fn from(value: PadDto) -> Self {
-        Self {
-            connected: value.connected,
-            held: value.held,
-            pressed: value.pressed,
-            released: value.released,
-            sticks: value.sticks,
-            pressure: value.pressure,
-        }
-    }
-}
-
 pub fn read(path: &Path) -> io::Result<LycoState> {
     let metadata = fs::metadata(path)?;
     if metadata.len() > MAX_FILE_BYTES {
         return Err(invalid("lycostate exceeds its compressed byte budget"));
     }
-    let bytes = fs::read(path)?;
-    if bytes.len() < HEADER_BYTES || &bytes[..MAGIC.len()] != MAGIC {
-        return Err(invalid("lycostate magic mismatch"));
-    }
-    let mut cursor = MAGIC.len();
-    let version = take_u32(&bytes, &mut cursor)?;
-    if version != FORMAT_VERSION {
-        return Err(invalid("unsupported lycostate container version"));
-    }
-    let compressed_len = take_u64(&bytes, &mut cursor)?;
-    let json_len = take_u64(&bytes, &mut cursor)?;
-    // Reserved; it held a SHA-256 of the payload, which gzip's own CRC32 and
-    // length check already cover (fix log §139).
-    take(&bytes, &mut cursor, 64)?;
-    let compressed = take(
-        &bytes,
-        &mut cursor,
-        usize::try_from(compressed_len).map_err(io::Error::other)?,
-    )?;
-    if cursor != bytes.len() {
-        return Err(invalid("lycostate has trailing container bytes"));
-    }
-    if json_len > MAX_JSON_BYTES {
-        return Err(invalid("lycostate exceeds its decoded byte budget"));
-    }
-    let mut json = Vec::with_capacity(usize::try_from(json_len).map_err(io::Error::other)?);
-    GzDecoder::new(compressed)
-        .take(MAX_JSON_BYTES + 1)
-        .read_to_end(&mut json)?;
-    if json.len() as u64 != json_len {
-        return Err(invalid("lycostate decoded length mismatch"));
-    }
-    let mut state: LycoState = serde_json::from_slice(&json).map_err(io::Error::other)?;
-    if state.transcript.seed_source_revision.is_none() {
-        state.transcript.seed_source_revision = Some(state.source.revision.clone());
-    }
+    let decoded = {
+        let bytes = fs::read(path)?;
+        if bytes.len() < HEADER_BYTES || &bytes[..MAGIC.len()] != MAGIC {
+            return Err(invalid("lycostate magic mismatch"));
+        }
+        let mut cursor = MAGIC.len();
+        let version = take_u32(&bytes, &mut cursor)?;
+        if version != FORMAT_VERSION {
+            return Err(invalid(format!(
+                "unsupported lycostate container version {version} (this build reads {FORMAT_VERSION})"
+            )));
+        }
+        let compressed_len = take_u64(&bytes, &mut cursor)?;
+        let decoded_len = take_u64(&bytes, &mut cursor)?;
+        take(&bytes, &mut cursor, 64)?;
+        let compressed = take(
+            &bytes,
+            &mut cursor,
+            usize::try_from(compressed_len).map_err(io::Error::other)?,
+        )?;
+        if cursor != bytes.len() {
+            return Err(invalid("lycostate has trailing container bytes"));
+        }
+        if decoded_len > MAX_DECODED_BYTES {
+            return Err(invalid("lycostate exceeds its decoded byte budget"));
+        }
+        let mut decoded = Vec::with_capacity(
+            usize::try_from(decoded_len.min(INITIAL_DECODE_CAPACITY)).map_err(io::Error::other)?,
+        );
+        GzDecoder::new(compressed)
+            .take(MAX_DECODED_BYTES + 1)
+            .read_to_end(&mut decoded)?;
+        if decoded.len() as u64 != decoded_len {
+            return Err(invalid("lycostate decoded length mismatch"));
+        }
+        decoded
+    };
+    let mut state: LycoState = rmp_serde::from_slice(&decoded)
+        .map_err(|error| invalid(format!("lycostate body is malformed: {error}")))?;
+    drop(decoded);
     state.loaded_from = Some(path.to_path_buf());
     state.validate_envelope()?;
-    state.transcript()?;
     Ok(state)
 }
 
 pub fn write(path: &Path, state: &LycoState) -> io::Result<()> {
     state.validate_envelope()?;
-    state.transcript()?;
-    let json = serde_json::to_vec(state).map_err(io::Error::other)?;
-    if json.len() as u64 > MAX_JSON_BYTES {
+    let mut body = CountingWriter {
+        inner: GzEncoder::new(Vec::new(), Compression::fast()),
+        count: 0,
+    };
+    rmp_serde::encode::write_named(&mut body, state)
+        .map_err(|error| invalid(format!("lycostate body could not be encoded: {error}")))?;
+    let decoded_len = body.count;
+    if decoded_len > MAX_DECODED_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "lycostate exceeds its decoded byte budget",
         ));
     }
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(&json)?;
-    let compressed = encoder.finish()?;
+    let compressed = body.inner.finish()?;
     let total = HEADER_BYTES
         .checked_add(compressed.len())
         .ok_or_else(|| invalid("lycostate size overflow"))?;
@@ -1051,10 +607,29 @@ pub fn write(path: &Path, state: &LycoState) -> io::Result<()> {
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     bytes.extend_from_slice(&(compressed.len() as u64).to_le_bytes());
-    bytes.extend_from_slice(&(json.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&decoded_len.to_le_bytes());
     bytes.extend_from_slice(&[0; 64]);
     bytes.extend_from_slice(&compressed);
+    drop(compressed);
     atomic_write(path, &bytes)
+}
+
+/// Counts the MessagePack bytes on their way into the gzip encoder, so the
+/// header can state the decoded length without a second copy of the body.
+struct CountingWriter<W> {
+    inner: W,
+    count: u64,
+}
+
+impl<W: Write> Write for CountingWriter<W> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(buffer)?;
+        self.count = self.count.saturating_add(written as u64);
+        Ok(written)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 pub(crate) fn executable_identity() -> io::Result<String> {
@@ -1081,37 +656,10 @@ pub(crate) fn executable_identity() -> io::Result<String> {
         Err(error) => Err(io::Error::other(error.clone())),
     }
 }
-fn validate_transcript(transcript: &ReplayTranscript) -> io::Result<()> {
-    lycoris_engine::bgm_service::BgmCreditJournal::from_spans(
-        transcript.bgm_credits.clone(),
-        transcript.target_tick,
-    )?;
-    lycoris_engine::session::validate_map_readiness(
-        &transcript.map_readiness,
-        transcript.target_tick,
-    )?;
-    if transcript.version != REPLAY_TRANSCRIPT_VERSION {
-        return Err(invalid("unsupported replay transcript version"));
-    }
-    if transcript.boundaries.len() > MAX_BOUNDARIES {
-        return Err(invalid("replay transcript exceeds its boundary budget"));
-    }
-    if transcript.target_digest.len() != 64
-        || !transcript
-            .target_digest
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err(invalid("replay transcript target digest is not SHA-256"));
-    }
-    if transcript
-        .boundaries
-        .iter()
-        .any(|boundary| boundary.tick > transcript.target_tick)
-    {
-        return Err(invalid(
-            "replay transcript contains a boundary after its target tick",
-        ));
+
+fn validate_digest(digest: &str) -> io::Result<()> {
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(invalid("lycostate saved digest is not SHA-256"));
     }
     Ok(())
 }

@@ -46,7 +46,7 @@ pub mod link_flags {
     pub const UNPORTED: u8 = 0;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JointSpec {
     pub node: u32,
 
@@ -69,7 +69,7 @@ pub struct JointSpec {
     pub link_count: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LinkSpec {
     /// Index into the manager's joint table.
     pub source: u32,
@@ -95,7 +95,7 @@ pub struct LinkSpec {
 
 /// The collider payload, keeping an unrecognised subtype's identity rather
 /// than inventing a sphere or a box for it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ColliderKind {
     Capsule {
         radius: f32,
@@ -123,7 +123,7 @@ pub enum ColliderKind {
 }
 
 /// One collider or point-constraint node.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ColliderSpec {
     /// FSS node index carrying the collider.
     pub node: u32,
@@ -132,7 +132,7 @@ pub struct ColliderSpec {
     pub friction: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ManagerSpec {
     /// The FSS node the manager itself hangs from.
     pub node: u32,
@@ -153,7 +153,7 @@ pub struct ManagerSpec {
 }
 
 /// Bounds applied before any table is retained.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     pub max_managers: usize,
     pub max_joints: usize,

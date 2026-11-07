@@ -18,7 +18,7 @@ pub const DEFINED_ACCUMULATED: u8 = 1;
 pub const DEFINED_JUMP_SPEED: u8 = 2;
 pub const DEFINED_JUMP_TERM: u8 = 4;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeQuad(pub [u32; 4]);
 impl NativeQuad {
     pub const ZERO: Self = Self([0; 4]);
@@ -40,7 +40,7 @@ impl NativeQuad {
         self.0[lane] = value.to_bits();
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FallCross {
     pub out: NativeQuad,
     pub accepted: bool,
@@ -51,13 +51,13 @@ pub trait FallQueries {
     fn height(&mut self, point: NativeQuad) -> io::Result<f32>;
     fn cross(&mut self, selector: u32, from: NativeQuad, to: NativeQuad) -> io::Result<FallCross>;
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RigidHandlerFrame {
     pub position: NativeQuad,
     pub yaw: f32,
     pub world_to_local: crate::dynamics::Matrix,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CollisionFallView {
     pub attribute: u32,
     pub group: u8,
@@ -66,7 +66,7 @@ pub struct CollisionFallView {
     pub unlimited_once: bool,
     pub previous_velocity: NativeQuad,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FallContext {
     pub main_counter: f32,
     pub handler: Option<RigidHandlerFrame>,
@@ -85,13 +85,13 @@ impl FallContext {
         self.character_flags08 & (1 << 19) != 0
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AutomaticMotion {
     pub kind: u8,
     /// CMotionAtrb+8 bit0: actual retained active set member14, not HFAS flags.
     pub clip7: Option<bool>,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MotionGroupRequest {
     pub motion: u8,
     pub group: u8,
@@ -112,7 +112,7 @@ impl MotionGroupRequest {
 }
 
 /// Every field that can affect a later FallControl Run is retained.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FallController {
     pub output: NativeQuad,
     pub inertia: NativeQuad,

@@ -9,7 +9,7 @@ use crate::{
 use std::io;
 
 /// One RCAD field a Command31 write lands on, as this session holds it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum RcadField {
     /// +0A bits1..3, the head-look joint count (2D0EDC..2D0F04).
     Joints(u8),

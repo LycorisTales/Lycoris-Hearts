@@ -106,9 +106,9 @@ fn packed_member_uses_its_own_extent_for_inner_vfs_traversal() -> io::Result<()>
 }
 
 #[test]
-fn authored_packing_load_completes_between_runs_and_restores_on_seek() -> io::Result<()> {
+fn authored_packing_load_completes_between_runs_and_restores_from_a_snapshot() -> io::Result<()> {
     use crate::common::{self, command, evd};
-    use lycoris_core::{DiskIndex, GameBuild, Tick};
+    use lycoris_core::{DiskIndex, GameBuild};
     use lycoris_engine::{
         session::PlaybackSession,
         world::{EventAssets, PlaybackPolicy},
@@ -163,20 +163,24 @@ fn authored_packing_load_completes_between_runs_and_restores_on_seek() -> io::Re
         words.extend(command(0x10, 0, &[501 | (1 << 16)])); // observe ready on next Run
         words.extend(command(0x1e, 0x01, &[])); // release row 0
         words.extend(command(0x00, 0, &[]));
-        let mut session = PlaybackSession::start(
-            common::prepared_for(evd(&words), build),
-            Box::new(Assets {
-                bytes,
-                calls: Rc::clone(&calls),
-            }),
-            common::session_options(),
-        )?;
+        let start = || {
+            PlaybackSession::start(
+                common::prepared_for(evd(&words), build),
+                Box::new(Assets {
+                    bytes: Arc::clone(&bytes),
+                    calls: Rc::clone(&calls),
+                }),
+                common::session_options(),
+            )
+        };
+        let mut session = start()?;
         assert_eq!(
             session.world().policy.accuracy,
             PlaybackPolicy::default().accuracy
         );
         session.run()?;
         assert_eq!(session.world().packing_files.load_status(0), 2);
+        let saved = common::save(&mut session)?;
         assert_eq!(session.world().packing_files.pending().count(), 1);
         assert_eq!(calls.borrow().preparations, 0);
         session.run()?;
@@ -213,7 +217,7 @@ fn authored_packing_load_completes_between_runs_and_restores_on_seek() -> io::Re
             ]
         );
 
-        session.seek(Tick(1), |_| false)?;
+        let mut session = common::restore(start()?, &saved)?;
         assert_eq!(session.world().packing_files.load_status(0), 2);
         session.run()?;
         assert_eq!(session.world().packing_files.load_status(0), 4);

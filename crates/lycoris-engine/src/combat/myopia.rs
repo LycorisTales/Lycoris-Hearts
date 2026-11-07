@@ -1,7 +1,8 @@
 //! USA CMosaicFilterForMyopia (0x3B1950 / 0x3B1AE0). The controller
 //! advances once per native Run, independently of the scene Sync value.
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MyopiaFrame {
     pub intensity: f32,
     /// CManager append serial, independent of the owning character slot.
@@ -9,7 +10,9 @@ pub struct MyopiaFrame {
     /// Retained filters continue drawing after controlled-hero changes.
     /// ActorStore bounds one filter per live owner to196, in task order.
     pub extra_count: u8,
+    #[serde_as(as = "[_; crate::actors::ACTOR_SLOTS - 1]")]
     pub extra_intensities: [f32; crate::actors::ACTOR_SLOTS - 1],
+    #[serde_as(as = "[_; crate::actors::ACTOR_SLOTS - 1]")]
     pub extra_registrations: [u64; crate::actors::ACTOR_SLOTS - 1],
 }
 
@@ -62,7 +65,7 @@ impl MyopiaFrame {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MyopiaMosaic {
     elapsed: f32,
     intensity: f32,
@@ -125,7 +128,7 @@ impl MyopiaMosaic {
 
 /// The named cure emitter's constructor parameters. Its rotation and actor
 /// position remain owned by the normal hierarchy and camera tasks.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MyopiaCureParameters {
     pub camera_depth: f32,
     pub emission_extent: [f32; 4],

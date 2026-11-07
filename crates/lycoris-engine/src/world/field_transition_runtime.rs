@@ -8,7 +8,7 @@ use crate::{
 };
 use std::io;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FieldTransition {
     pub state: u8,
     pub staged_map: Option<u32>,
@@ -19,7 +19,8 @@ pub struct FieldTransition {
 
 /// USA equipment manager +330/+33A: five character identities, each owning
 /// two independent counted model and linked-animation references.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PartyWeaponPreload {
     pub character: u16,
     pub weapons: [u16; 2],

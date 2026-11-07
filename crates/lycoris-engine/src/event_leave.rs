@@ -10,10 +10,13 @@ const ATTACHED_DURING_EVENT: u8 = 0x08;
 const DEFERRED: u8 = 0x10;
 const MANAGER_HID: u8 = 0x20;
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EventLeaveManager {
     enter: Vec<(u32, u8)>,
+    #[serde_as(as = "[_; ACTOR_SLOTS]")]
     slots: [u8; ACTOR_SLOTS],
+    #[serde_as(as = "[_; ACTOR_SLOTS]")]
     fade_remaining: [f32; ACTOR_SLOTS],
     fade_mode: bool,
     last_flag: bool,

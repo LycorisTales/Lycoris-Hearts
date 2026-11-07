@@ -22,7 +22,7 @@ pub const SUMMARY_LEVEL_OFFSET: usize = 0x5b;
 pub const SUMMARY_PARTY_OFFSET: usize = 0x5c;
 pub const JAMMING_SEED_OFFSETS: [usize; 3] = [0x70, 0x8f0, 0x2b270];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SaveLayout {
     pub build: GameBuild,
     pub total_size: usize,
@@ -72,7 +72,7 @@ impl SaveLayout {
 
 /// Plaintext retains the native layout and checksums, omitting only jamming.
 /// It is a host editing option; native memory-card output uses `Native`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SaveEncoding {
     #[default]
     Native,

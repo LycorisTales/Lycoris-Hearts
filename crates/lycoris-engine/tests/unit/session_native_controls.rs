@@ -47,7 +47,7 @@ fn control_session() -> io::Result<PlaybackSession> {
         .world
         .fade
         .replace(0, crate::fade::ColorFade::new(0, 0x8000_0000, 60., 0, 0)?)?;
-    session.refresh_initial_checkpoint();
+    session.record_inputs(true);
     Ok(session)
 }
 
@@ -105,7 +105,7 @@ fn native_pause_freezes_gameplay_but_animates_and_replays_the_sign() -> io::Resu
             initial_rng,
             "native scene Random is sampled before IsPause"
         );
-        let paused = session.export_replay_transcript();
+        let paused = crate::session::test_replay::recorded(&mut session)?;
         let mut restored = control_session()?;
         restored.install_replay_transcript(paused.clone())?;
         while restored.tick().0 < paused.target_tick {
@@ -113,9 +113,9 @@ fn native_pause_freezes_gameplay_but_animates_and_replays_the_sign() -> io::Resu
         }
         assert_eq!(restored.last_digest(), paused.target_digest);
         assert_eq!(restored.world.in_game_pause, session.world.in_game_pause);
-        session.seek(Tick(7), |_| false)?;
-        session.seek(Tick(20), |_| false)?;
-        assert_eq!(session.last_digest(), paused.target_digest);
+        let (mut session, digest) =
+            crate::session::test_replay::replay_to(control_session()?, &paused, 20)?;
+        assert_eq!(digest, paused.target_digest);
         press(&mut session, crate::pad::START);
         let resumed = session.run()?;
         assert!(!resumed.audio.pause.scene_held);
@@ -159,7 +159,7 @@ fn paused_gameplay_inputs_do_not_queue_actions_for_resume() -> io::Result<()> {
         assert_eq!(session.world.pad.edge & crate::pad::CROSS, 0);
         assert!(session.world.run_input.is_none());
 
-        let paused = session.export_replay_transcript();
+        let paused = crate::session::test_replay::recorded(&mut session)?;
         let mut restored = control_session()?;
         restored.install_replay_transcript(paused.clone())?;
         while restored.tick().0 < paused.target_tick {
@@ -198,7 +198,7 @@ fn control_free_camera_session() -> io::Result<PlaybackSession> {
     )?;
     session.world.map.world_clock.counters = [500, 700];
     session.world.map.world_clock.running = [true, true];
-    session.refresh_initial_checkpoint();
+    session.record_inputs(true);
     Ok(session)
 }
 
@@ -317,7 +317,7 @@ fn free_camera_fades_reappears_on_paused_movement_and_replays_without_scene_prog
         assert_eq!(session.world.map.world_clock, clock);
         assert_eq!(session.interpreter.slots_snapshot(), slots);
         assert_eq!(session.world.fade_colors, fade);
-        let recorded = session.export_replay_transcript();
+        let recorded = crate::session::test_replay::recorded(&mut session)?;
         let mut restored = control_free_camera_session()?;
         restored.install_replay_transcript(recorded.clone())?;
         while restored.tick().0 < recorded.target_tick {
@@ -325,9 +325,12 @@ fn free_camera_fades_reappears_on_paused_movement_and_replays_without_scene_prog
         }
         assert_eq!(restored.last_digest(), recorded.target_digest);
         assert_eq!(restored.world.debug_runtime, session.world.debug_runtime);
-        session.seek(Tick(45), |_| false)?;
-        session.seek(Tick(recorded.target_tick), |_| false)?;
-        assert_eq!(session.last_digest(), recorded.target_digest);
+        let (mut session, digest) = crate::session::test_replay::replay_to(
+            control_free_camera_session()?,
+            &recorded,
+            recorded.target_tick,
+        )?;
+        assert_eq!(digest, recorded.target_digest);
         assert_eq!(
             session.latest().unwrap().snapshot().debug_free_camera,
             Some(still_paused)

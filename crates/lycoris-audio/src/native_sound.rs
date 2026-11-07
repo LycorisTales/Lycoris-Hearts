@@ -40,12 +40,13 @@ const VOCAL_PROGRAMS: [u16; 4] = [4133, 4134, 4135, 4136];
 /// The families are the ones the spoken-language route selects: battle voice
 /// banks (kinds 0/4 in slots 1..=7), PlaySe -1/-2/-3 file vocals and page
 /// dialogue (kinds 1..=3), and the crowd-vocal programs of the event banks.
-#[derive(Clone, Debug)]
+#[serde_with::serde_as]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 enum Speech {
     None,
     All,
     /// Zone bodies of the vocal programs, by byte offset into the bank.
-    Bodies(Arc<[usize]>),
+    Bodies(#[serde_as(as = "lycoris_core::snapshot::Shared")] Arc<[usize]>),
 }
 
 impl Speech {
@@ -74,7 +75,7 @@ impl Speech {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Binding {
     slot: i32,
     kind: u8,
@@ -115,20 +116,20 @@ fn effective_bank_identity(bytes: &Arc<Vec<u8>>, admission: &NativeSoundBankAdmi
     hash.finish()
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct DeferredPlay {
     serial: u64,
     admin: u64,
     request: NativeSePlay,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct DeferredBankLoad {
     serial: u64,
     request: NativeBankLoad,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct SoundLane {
     banks: SeBankSet,
     bindings: Vec<Binding>,
@@ -549,6 +550,14 @@ impl SoundLane {
         }
     }
 
+    /// Extents a loaded lane must keep before any sample indexes them.
+    fn validate_restored(&self) -> io::Result<()> {
+        for core in &self.cores {
+            core.validate_restored()?;
+        }
+        self.validate_bindings()
+    }
+
     fn validate_bindings(&self) -> io::Result<()> {
         if self.bindings.len() > BANKS
             || self.banks.index_capacity() > BANKS
@@ -577,7 +586,7 @@ impl SoundLane {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct DmaClear {
     core: u8,
     descriptor: u8,
@@ -628,7 +637,11 @@ impl DmaClear {
     }
 }
 
-#[derive(Clone, Debug)]
+/// The driver's whole state is its snapshot: [`NativeSoundWork::snapshot`]
+/// encodes every field, bound bank bodies included, and
+/// [`NativeSoundWork::restore_snapshot`] decodes it on a cold driver of the
+/// same qualified profile.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct NativeSoundDriver {
     profile: NativeSoundProfile,
     primary: SoundLane,
@@ -1499,6 +1512,26 @@ impl NativeSoundWork for NativeSoundDriver {
             ));
         }
         Ok(())
+    }
+    fn snapshot(&self) -> io::Result<Vec<u8>> {
+        lycoris_core::snapshot::encode(self)
+    }
+    /// Rebuild a saved driver. The cold driver only qualifies it: a driver
+    /// saved under another sound profile is refused, and every bound bank
+    /// body comes from the snapshot itself.
+    fn restore_snapshot(&self, bytes: &[u8]) -> io::Result<Arc<dyn NativeSoundWork>> {
+        let saved: Self = lycoris_core::snapshot::decode(bytes, None)?;
+        if saved.profile != self.profile {
+            return Err(invalid(
+                "saved native sound driver belongs to another qualified sound profile",
+            ));
+        }
+        saved.primary.validate_restored()?;
+        if let Some(lane) = &saved.secondary {
+            lane.validate_restored()?;
+        }
+        saved.validate()?;
+        Ok(Arc::new(saved))
     }
 }
 

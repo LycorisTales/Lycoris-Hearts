@@ -133,7 +133,7 @@ pub mod offsets {
     pub const RECORD_STEP: usize = 0x24a;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Volume {
     Point,
 
@@ -200,7 +200,7 @@ impl Volume {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Launch {
     Constant,
 
@@ -247,7 +247,7 @@ impl Launch {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Acceleration {
     Constant,
 
@@ -274,7 +274,7 @@ impl Acceleration {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ColourMode {
     Constant,
     ConstantWithRange,
@@ -292,7 +292,7 @@ impl ColourMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ColourAcceleration {
     Constant,
     RelativeToInitialSpeed,
@@ -310,7 +310,7 @@ impl ColourAcceleration {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RangeMode {
     Constant,
     WithRange,
@@ -328,7 +328,7 @@ impl RangeMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Life {
     /// Runtime 0: the compare chain has no arm, so the particle never dies.
     Never,
@@ -372,7 +372,7 @@ impl Life {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Renderer {
     /// 0 — `vu1_dotparticle_renderer` (program 3), `PRIM` POINT.
     Dot,
@@ -435,7 +435,8 @@ impl Renderer {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Inherit {
     pub node: Option<i32>,
     /// `SetEmitNumber` / `SetRepeatEmitNumber`, the count handed to `Emit`.
@@ -456,7 +457,8 @@ impl Inherit {
 
 /// Birth attenuation installed by USA CreateParticles234AE8..234B70.
 /// Source flags are retained even when the channel gate skips both setters.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ColourAttenuation {
     /// Authored RGB enable, alpha enable, distance mode and spot enable.
     pub source_flags: [u8; 4],
@@ -483,7 +485,7 @@ impl ColourAttenuation {
 }
 
 /// One decoded `SSFPARTICLE`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EmitterParameters {
     pub partner_node: i32,
     /// The pool's inherit bindings: what this emitter's own particles emit into

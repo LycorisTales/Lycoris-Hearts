@@ -141,7 +141,7 @@ pub fn reflect_armor_model(
     write_personal_model(parameter.modeling_value() as u8)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EquipmentEffect {
     Abort {
         id: u16,
@@ -227,7 +227,7 @@ pub fn set_equipped_index(
     Ok(0)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EquipmentRequest {
     pub character: u16,
     pub variant: u16,

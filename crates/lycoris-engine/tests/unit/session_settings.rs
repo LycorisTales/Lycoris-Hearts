@@ -58,7 +58,7 @@ fn settled_camp_session() -> io::Result<PlaybackSession> {
         crate::world::map_animation::HALT_SCENE_ENVIRONMENT,
         crate::world::map_animation::HALT_SCENE_ENVIRONMENT,
     );
-    session.refresh_initial_checkpoint();
+    session.record_inputs(true);
     Ok(session)
 }
 
@@ -70,7 +70,7 @@ fn settings_session() -> io::Result<PlaybackSession> {
         .fade
         .replace(0, crate::fade::ColorFade::new(0, 0x8000_0000, 0.0, 17, 0)?)?;
     assert!(session.world.game_mode.menu.admit_settings(0, 3).is_some());
-    session.refresh_initial_checkpoint();
+    session.record_inputs(true);
     Ok(session)
 }
 
@@ -128,7 +128,7 @@ fn native_camp_settings_transition_runs_only_modal_ticks_and_replays_the_return(
         assert_eq!(session.world.game_mode.menu.settings_stage, None);
         assert_eq!(session.world.game_mode.menu.selection, 5);
         assert!(session.world.game_mode.owns_field_halt());
-        let transcript = session.export_replay_transcript();
+        let transcript = crate::session::test_replay::recorded(&mut session)?;
         let target = session.tick();
         let mut restored = settled_camp_session()?;
         restored.install_replay_transcript(transcript.clone())?;
@@ -139,13 +139,15 @@ fn native_camp_settings_transition_runs_only_modal_ticks_and_replays_the_return(
         assert_eq!(restored.world.game_mode.menu.selection, 5);
         assert_eq!(restored.world.game_mode.menu.settings_stage, None);
         assert_eq!(restored.interpreter.slots_snapshot(), script_slots);
-        session.seek(Tick(11), |_| false)?;
+        let (at_fade, _) =
+            crate::session::test_replay::replay_to(settled_camp_session()?, &transcript, 11)?;
         assert_eq!(
-            session.world.game_mode.menu.settings_stage,
+            at_fade.world.game_mode.menu.settings_stage,
             Some(CampSettingsStage::FadingOut)
         );
-        session.seek(target, |_| false)?;
-        assert_eq!(session.last_digest(), transcript.target_digest);
+        let (_, digest) =
+            crate::session::test_replay::replay_to(settled_camp_session()?, &transcript, target.0)?;
+        assert_eq!(digest, transcript.target_digest);
         Ok(())
     })
 }
@@ -200,14 +202,6 @@ fn settings_hold_refuses_run_and_queued_input_without_advancing_world() -> io::R
             "completion applies only at Sync"
         );
         assert!(session.settings_input_release);
-        assert_eq!(
-            session.seek(Tick(2), |_| true).unwrap_err().kind(),
-            io::ErrorKind::Interrupted
-        );
-        assert!(
-            session.settings_input_release,
-            "refused seek retains the neutral input gate"
-        );
         assert!(session.pending_settings_completion.is_some());
         assert!(
             session
@@ -245,7 +239,7 @@ fn settings_completion_is_journalled_and_replayed_with_both_outcomes() -> io::Re
                 Some(crate::world::game_mode::CampSettingsStage::Returning)
             );
             assert_eq!(session.world.fade.get(0).unwrap().working(), 1);
-            let transcript = session.export_replay_transcript();
+            let transcript = crate::session::test_replay::recorded(&mut session)?;
             assert_eq!(transcript.boundaries.len(), 1);
             assert_eq!(
                 transcript.boundaries[0].dialogue_mode,
@@ -298,7 +292,7 @@ fn source_control_settings_session() -> io::Result<PlaybackSession> {
         })
         .map_err(io::Error::other)?;
     session.world.audio.native_bgm = Some(control);
-    session.refresh_initial_checkpoint();
+    session.record_inputs(true);
     Ok(session)
 }
 
@@ -331,10 +325,6 @@ fn application_camera_setting_without_camp_commits_at_sync_and_survives_seek_rep
                 .battle_camera_mode(),
             original
         );
-        assert_eq!(
-            session.seek(Tick(3), |_| true).unwrap_err().kind(),
-            io::ErrorKind::Interrupted
-        );
         assert_eq!(session.pending_battle_camera_homing, Some(true));
         session.run()?;
         assert_eq!(
@@ -348,7 +338,7 @@ fn application_camera_setting_without_camp_commits_at_sync_and_survives_seek_rep
                 .battle_camera_mode(),
             2
         );
-        let transcript = session.export_replay_transcript();
+        let transcript = crate::session::test_replay::recorded(&mut session)?;
         assert!(
             transcript
                 .boundaries
@@ -375,7 +365,11 @@ fn application_camera_setting_without_camp_commits_at_sync_and_survives_seek_rep
             2
         );
         assert_eq!(restored.last_digest(), transcript.target_digest);
-        session.seek(Tick(1), |_| false)?;
+        let (session, _) = crate::session::test_replay::replay_to(
+            source_control_settings_session()?,
+            &transcript,
+            1,
+        )?;
         assert_eq!(
             session
                 .world
@@ -387,7 +381,11 @@ fn application_camera_setting_without_camp_commits_at_sync_and_survives_seek_rep
                 .battle_camera_mode(),
             original
         );
-        session.seek(Tick(2), |_| false)?;
+        let (session, _) = crate::session::test_replay::replay_to(
+            source_control_settings_session()?,
+            &transcript,
+            2,
+        )?;
         assert_eq!(
             session
                 .world

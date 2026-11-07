@@ -147,47 +147,6 @@ fn interleaved_normal_and_held_batches_retain_then_apply_in_credit_order_once() 
 }
 
 #[test]
-fn canonical_reconstruction_requires_credit_one_and_consumes_the_complete_prefix() -> io::Result<()>
-{
-    let first = batch(9, 1, 1, Vec::new());
-    let second = batch(9, 2, 1, vec![span(9, 2, 1, 1, 800)]);
-    let cut = BgmConsumerCut {
-        ee_tick: 1,
-        service_serial: 2,
-        span_serial: 1,
-    };
-    let mut cold = NativeBgmConsumer::new(9, 48000)?;
-    cold.begin_reconstruction(9, 1);
-    let initial = cold.inspection();
-    assert!(
-        cold.apply(&second).is_err(),
-        "credit 2 cannot stand for the missing credit 1"
-    );
-    assert_eq!(cold.inspection(), initial);
-    assert!(cold.finish_reconstruction(9, cut).is_err());
-    cold.apply(&first)?;
-    cold.apply(&second)?;
-    assert_eq!(cold.inspection().consumed_source_frames, 800);
-    assert!(cold.inspection().pending.is_empty());
-    cold.finish_reconstruction(9, cut)?;
-    let mut reference = NativeBgmConsumer::new(1, 48000)?;
-    for original in [&first, &second] {
-        let mut original = original.clone();
-        original.session_generation = 1;
-        reference.apply(&original)?;
-    }
-    let mut discarded = [[0; 2]; 800];
-    reference.read_into(1, &mut discarded);
-    assert_eq!(cold.inspection().digest, reference.inspection().digest);
-    let next = batch(9, 3, 2, vec![span(9, 3, 2, 2, 800)]);
-    cold.apply(&next)?;
-    let mut output = [[0; 2]; 800];
-    assert_eq!(cold.read_into(2, &mut output), 800);
-    assert_eq!(&output, &*next.output[0].pcm);
-    Ok(())
-}
-
-#[test]
 fn partial_span_checkpoint_shares_body_and_restores_exact_future() -> io::Result<()> {
     let first = batch(1, 1, 1, vec![span(1, 1, 1, 1, 1024)]);
     let mut running = NativeBgmConsumer::new(1, 48000)?;
@@ -338,5 +297,111 @@ fn rebind_after_an_overrun_resumes_sound_at_the_producer_cut() -> io::Result<()>
         ([2, 1], 800)
     );
     assert!(primary.chunks_exact(2).all(|pair| pair == [41, -43]));
+    Ok(())
+}
+
+// A snapshot load restores the source owner at its saved cut under a new
+// attachment, with nothing held: the consumer starts there, not at credit 1.
+#[test]
+fn a_restored_consumer_continues_after_its_cut_with_no_history() -> io::Result<()> {
+    let cut = BgmConsumerCut {
+        ee_tick: 300,
+        service_serial: 40,
+        span_serial: 76,
+    };
+    let next = batch(5, 41, 301, vec![span(5, 41, 301, 77, 800)]);
+    let mut fresh = NativeBgmConsumer::new(5, 48_000)?;
+    fresh.apply(&next)?;
+    assert_eq!(
+        fresh.inspection().staged.len(),
+        1,
+        "a cold consumer waits for credit 1"
+    );
+
+    let mut restored = NativeBgmConsumer::restored(5, 48_000, cut)?;
+    assert_eq!(restored.inspection().cut, cut);
+    assert!(restored.render_ready(800), "nothing is owed before a batch");
+    assert_eq!(
+        restored.apply(&next)?.disposition,
+        BgmDeliveryDisposition::Accepted
+    );
+    let future = restored.inspection();
+    assert!(future.staged.is_empty() && future.overrun.is_none());
+    assert_eq!(
+        (future.cut.service_serial, future.cut.span_serial),
+        (41, 77)
+    );
+    let mut output = [[0; 2]; 800];
+    assert_eq!(restored.read_into(301, &mut output), 800);
+    assert_eq!(&output, &*next.output[0].pcm);
+    let before = restored.inspection();
+    let reused_span = batch(5, 42, 302, vec![span(5, 42, 302, 77, 800)]);
+    assert!(
+        restored.apply(&reused_span).is_err(),
+        "spans continue after the cut"
+    );
+    assert_eq!(restored.inspection(), before);
+
+    // The source sound lane knows the restored service credit, not its IOP
+    // ordinal: the first body supplies it, and the chain is strict after.
+    let mut sounding = NativeBgmConsumer::restored(5, 48_000, cut)?;
+    assert!(!sounding.has_native_sound());
+    let mut first = sound_batch(5, 41, 301, [17, -23], None);
+    let mut second = sound_batch(5, 42, 302, [17, -23], None);
+    let mut skipped = sound_batch(5, 42, 302, [17, -23], None);
+    for (value, iop) in [
+        (&mut first, 9_041),
+        (&mut second, 9_042),
+        (&mut skipped, 9_043),
+    ] {
+        if let Some(body) = value.sound_output.as_mut() {
+            body.iop_frame = iop;
+        }
+    }
+    sounding.apply(&first)?;
+    assert!(sounding.has_native_sound());
+    assert!(sounding.apply(&skipped).is_err(), "IOP gap after anchoring");
+    assert_eq!(
+        sounding.apply(&second)?.disposition,
+        BgmDeliveryDisposition::Accepted
+    );
+    assert_eq!(sounding.sound.ready_frames(), 1600);
+    Ok(())
+}
+
+// A held credit of the restored owner can reach the cold service before the
+// restore: it is staged (and acknowledged) waiting for credit 1. The restore
+// carries it over as the continuation of its cut instead of losing it.
+#[test]
+fn credits_staged_before_a_restore_continue_the_restored_cut() -> io::Result<()> {
+    let mut timeline = crate::timeline::AudioTimeline::try_new(48000, 60, 1, 800)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let pristine = timeline.checkpoint();
+    let early = batch(5, 41, 301, vec![span(5, 41, 301, 77, 800)]);
+    assert_eq!(
+        timeline.commit_bgm(&early, 5)?.disposition,
+        BgmDeliveryDisposition::Accepted
+    );
+    assert_eq!(timeline.bgm_consumer_inspection().unwrap().staged.len(), 1);
+    let cut = BgmConsumerCut {
+        ee_tick: 300,
+        service_serial: 40,
+        span_serial: 76,
+    };
+    timeline.restart_from_snapshot(&pristine, 300, Some((5, cut)))?;
+    assert_eq!(timeline.clock().tick(), 300);
+    let future = timeline.bgm_consumer_inspection().unwrap();
+    assert!(future.staged.is_empty());
+    assert_eq!(future.cut.service_serial, 41);
+    let banks = crate::bank::SeBankSet::new();
+    let mut output = [0i16; 1600];
+    let report = timeline.render_tick(&banks, &mut output)?;
+    assert_eq!((report.tick, report.start_sample), (300, 240_000));
+    let expected: Vec<i16> = early.output[0]
+        .pcm
+        .iter()
+        .flat_map(|frame| frame.map(|sample| ((i32::from(sample) * 0x7ffe) >> 15) as i16))
+        .collect();
+    assert_eq!(output.as_slice(), expected);
     Ok(())
 }

@@ -35,9 +35,11 @@ pub mod camp_state {
 // The per-class manager programs
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampCardSpec {
-    pub class: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub class: crate::snapshot::StaticName,
     pub setup_paf: u16,
     pub entry_paf: u16,
     pub exit_paf: u16,
@@ -45,7 +47,7 @@ pub struct CampCardSpec {
     pub se_id: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampFinish {
     CardDwell,
 
@@ -92,10 +94,12 @@ impl CampFinish {
 }
 
 /// One camp-style window class's manager, as data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampProgram {
     pub window: u32,
-    pub manager: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub manager: crate::snapshot::StaticName,
     pub paf_slot: u16,
     pub paf_id: u16,
     pub finish: CampFinish,
@@ -103,7 +107,8 @@ pub struct CampProgram {
     pub loading_result: Option<i32>,
     pub run_result: Option<i32>,
     pub card: Option<CampCardSpec>,
-    pub content: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub content: crate::snapshot::StaticName,
 }
 
 /// The camp-style classes the shipped corpus reaches, transcribed.
@@ -234,7 +239,33 @@ pub fn program(window: u32) -> Option<&'static CampProgram> {
     CAMP_PROGRAMS.iter().find(|row| row.window == window)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// A snapshot stores a program as its window id and resolves it in
+/// [`CAMP_PROGRAMS`] on load.
+mod program_by_window {
+    use super::{CampProgram, program};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        value: &Option<&'static CampProgram>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.map(|program| program.window).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<&'static CampProgram>, D::Error> {
+        let window: Option<u32> = Deserialize::deserialize(deserializer)?;
+        match window {
+            None => Ok(None),
+            Some(window) => program(window).map(Some).ok_or_else(|| {
+                serde::de::Error::custom(format!("no camp program for window {window}"))
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum BaseState {
     #[default]
     Init,
@@ -255,13 +286,13 @@ impl BaseState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampPafDuration {
     pub entry: u16,
     pub exit: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampCard {
     /// `card+0xD4`, the dwell clock, held as bits so the state is `Eq`.
     clock_bits: u32,
@@ -318,7 +349,8 @@ impl CampCard {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampStyleWindow {
     /// `+0x0C`.
     pub show: i32,
@@ -343,6 +375,7 @@ pub struct CampStyleWindow {
 
     pub(super) manager_retiring: u8,
     /// The transcribed manager program, when this port has one for the id.
+    #[serde(with = "program_by_window")]
     pub program: Option<&'static CampProgram>,
 
     pub has_manager: bool,
@@ -447,11 +480,14 @@ pub struct CampStyleWindow {
     /// Config's fifth party word is outside the retail selector's four rows.
     pub party_extra: u16,
 
+    #[serde_as(as = "[_; 305]")]
     pub recruited: [u16; 305],
 
+    #[serde_as(as = "[_; 305]")]
     pub recruited_raw: [u16; 305],
     pub recruited_len: u16,
     /// Live drawn values and native non-drawn sort keys, indexed by character.
+    #[serde_as(as = "[_; 305]")]
     pub party_roster: [super::camp_windows::PartyRosterEntry; 305],
     /// Absolute cursor index in the candidate list, including Remove at zero.
     pub selector_index: u16,
@@ -2736,7 +2772,8 @@ pub const MAP_NAME_DEFAULT_Y: i16 = -208;
 
 pub const MAP_NAME_DEFAULT_FRAMES: u32 = 120;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MapNameWindow {
     pub visible: bool,
 
@@ -2830,7 +2867,7 @@ pub mod name_plate {
     pub const MAP_FILE_BASE: u32 = 206;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum NamePlatePhase {
     #[default]
     Dead,
@@ -2858,7 +2895,7 @@ impl NamePlatePhase {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapNameSnapshot {
     pub map: u32,
     pub phase: NamePlatePhase,

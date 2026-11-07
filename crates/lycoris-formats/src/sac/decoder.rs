@@ -10,23 +10,26 @@ pub struct Tables {
 
 /// Values must come from verified host/VU setup. They are not stream-header
 /// defaults. Cross-channel register continuity remains the caller's obligation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FrameParameters {
     pub gain: i16,
     pub pass1_entry_vf1: [[u32; 4]; 2],
     pub pass3_entry_vf2: [[u32; 4]; 2],
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct State {
     pub entropy: EntropyHistory,
     pub synthesis: pass3::History,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DecodedFrame {
     pub sequence: u16,
     /// Original packed channel blocks. No interleaving or device conversion.
+    #[serde_as(as = "[serde_with::Bytes; 2]")]
     pub channels: [[u8; 2048]; 2],
     pub entropy_bytes_consumed: usize,
 }

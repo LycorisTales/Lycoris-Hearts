@@ -15,8 +15,10 @@ pub fn boot_seed(count: u32) -> u32 {
 ///
 /// Cloneable so a `SessionCheckpoint` can store it by value; there is no
 /// interior mutability and no global, unlike the engine's own file-scope pair.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EngineRandom {
+    #[serde_as(as = "[_; TABLE_WORDS]")]
     table: [u32; TABLE_WORDS],
     position: u32,
 }

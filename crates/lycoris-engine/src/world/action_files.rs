@@ -3,7 +3,7 @@ use super::*;
 use crate::character_files::{CharacterFileKey, LoadResult};
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ActionBinding {
     pub key: CharacterFileKey,
     pub pending: bool,

@@ -3,7 +3,7 @@
 use crate::rng::EngineRandom;
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AiGlobals {
     pub hero: Option<u32>,
     pub battle_frames: f32,
@@ -13,7 +13,7 @@ pub struct AiGlobals {
     pub deleted_by_team: [u32; 16],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AiLastAdInfo {
     pub other: Option<u32>,
     /// Native AD+4 owner, used ahead of AD+0 for rear-hit weakness.
@@ -24,7 +24,7 @@ pub struct AiLastAdInfo {
     pub extra: i32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiAttackChoice {
     pub id: i16,
     pub category: u8,
@@ -33,7 +33,7 @@ pub struct AiAttackChoice {
 }
 
 /// Values from the source-backed `CBtlAttackSelectInfo`, not guessed actions.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiAttackSelect {
     pub entries: Vec<AiAttackChoice>,
     /// Low-byte effect IDs visited by InitParameter's complete parameter walk,
@@ -65,7 +65,7 @@ impl Default for AiAttackSelect {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiTactics {
     pub id: u8,
     pub target: Option<u32>,
@@ -73,7 +73,7 @@ pub struct AiTactics {
 
 /// A factual snapshot at the time a command reads the battle plugins.
 /// `yaw` is in radians; positions/radius retain the native world units.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AiCharacter {
     pub handle: u32,
     pub slot: u16,
@@ -153,7 +153,7 @@ impl AiCharacter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum AiStatusParam {
     HpPercent = 0,
@@ -226,7 +226,7 @@ impl AiStatusParam {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AiStatusContext {
     pub sender_timer: f32,
     pub combo_branch_taken: bool,
@@ -235,20 +235,20 @@ pub struct AiStatusContext {
     pub navigator_active: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AiStandPosition {
     pub position: [f32; 3],
     pub yaw: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AiLocalFacts {
     pub cure_target: Option<u32>,
     pub decoy_time: Option<f32>,
     pub weak_triggers: [u8; 4],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AiHostQuery {
     StatusParam {
         character: u32,
@@ -268,7 +268,7 @@ pub enum AiHostQuery {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AiHostAnswer {
     Status([i32; 2]),
     Stand(Option<AiStandPosition>),
@@ -278,7 +278,7 @@ pub enum AiHostAnswer {
 
 /// Each variant corresponds to a real action/param/movement plugin call.
 /// The host returns the native call result (negative means action refused).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AiAction {
     StopAllMove,
     StopNavigator,

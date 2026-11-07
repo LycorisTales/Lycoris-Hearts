@@ -7,7 +7,7 @@ use crate::animation_texture_modifier::TextureModifierLayout;
 use lycoris_formats::{chain, model, physique, ssf};
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ModifierValue {
     Morph {
         id: u32,
@@ -20,26 +20,27 @@ pub enum ModifierValue {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModifierOwner {
     pub mesh: ColourObjectId,
     pub modifier: ColourObjectId,
     pub value: ModifierValue,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ModifierModelLayout {
     pub owners: Vec<ModifierOwner>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModifierEntryBinding {
     pub track: usize,
     pub channel: usize,
     pub owner: ModifierOwner,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PreparedNativeModifierRow {
     pub controller: PreparedColourControllerRow,
     pub modifiers: Vec<ModifierEntryBinding>,
@@ -283,7 +284,8 @@ pub fn prepare_native_modifier_row(
 
 /// Live modifier object fields, separate from immutable selected-model IDOM
 /// identity. The actor owns this across main/sub switches and checkpoints.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ModifierRuntimeState {
     installed: bool,
     owners: Vec<ModifierOwner>,
@@ -294,7 +296,7 @@ pub struct ModifierRuntimeState {
     sub_axes: Vec<(usize, usize, u8)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ModifierEntryStamp {
     Scalar(f32),
     Vector([f32; 3]),

@@ -5,11 +5,14 @@ use crate::vibration::{
     VibSourceOwner,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PreparedVibMember {
     Absent,
     Ready {
+        #[serde_as(as = "crate::snapshot::Shared")]
         address: Arc<str>,
+        #[serde_as(as = "crate::snapshot::SharedBytes")]
         bytes: Arc<[u8]>,
         retention: VibRetention,
     },
@@ -89,7 +92,7 @@ impl PreparedVibMember {
 }
 /// USA GetVibrationFileDatas2A9A90 for one Command80 number, answered from
 /// the resident DataIndex (disk 5) without I/O.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GlobalVibLookup {
     /// DataIndex member 8 is the Kods sentinel 0xFFFFFFFF, which
     /// Rel2AbsKodsAddr3049C0..304A6C keeps (the USA and ReMiX indices).
@@ -171,7 +174,8 @@ pub fn global_vibration_offset(
     })
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct VibrationSources {
     /// CRadiDataCenter+58 CFileObject::GetLoadStatus (raw ushort+18).
     /// Its constructor2AD620 initializes zero; only Command80's LoadFile
@@ -184,10 +188,12 @@ pub struct VibrationSources {
     pub scripts: std::collections::BTreeMap<u32, RetainedScriptVib>,
     pub next_script_incarnation: u64,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RetainedScriptVib {
     pub file: i32,
     pub incarnation: u64,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub archive: Arc<[u8]>,
     pub member: PreparedVibMember,
 }
@@ -552,7 +558,8 @@ impl World {
             .vibration_sources
             .scripts
             .get(&script)
-            .is_some_and(|s| s.file == file && Arc::ptr_eq(&s.archive, &archive))
+            // Content, not allocation: a loaded snapshot holds its own copy.
+            .is_some_and(|s| s.file == file && s.archive == archive)
         {
             return Ok(());
         }

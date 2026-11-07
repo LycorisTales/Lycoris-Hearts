@@ -64,7 +64,8 @@ pub fn stream_header_gain(register: i32, ramp: i32) -> i16 {
         .clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BgmInfo {
     pub bank: i32,
     pub music: u32,
@@ -75,7 +76,7 @@ pub struct BgmInfo {
     pub flags: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BgmRequest {
     Set(BgmInfo),
     Play { bank: i32 },
@@ -132,7 +133,8 @@ impl BgmRequest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BgmBank {
     pub flags: u32,
     pub music: u32,
@@ -142,7 +144,7 @@ pub struct BgmBank {
     pub paused: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmPending {
     pub bank: i32,
     pub music: u32,
@@ -152,7 +154,7 @@ pub struct BgmPending {
     pub flags: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VolumeRamp {
     pub elapsed: f32,
     pub duration: f32,
@@ -178,7 +180,7 @@ impl VolumeRamp {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VolumeRampBits {
     pub elapsed: u32,
     pub duration: u32,
@@ -210,7 +212,7 @@ impl From<VolumeRampBits> for VolumeRamp {
 }
 
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BgmPhase {
     Idle = 0,
     FadeOld = 1,
@@ -222,7 +224,7 @@ pub enum BgmPhase {
     AwaitPlayedPublication = 7,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QualifiedBgmInit {
     pub version: u32,
     pub manager_disabled: bool,
@@ -242,7 +244,8 @@ impl QualifiedBgmInit {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BgmOrigin {
     pub session: u64,
     pub tick: u64,
@@ -250,7 +253,7 @@ pub struct BgmOrigin {
     pub serial: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BgmSourceCommand {
     Sound(crate::native_sound::NativeSoundCommand),
     EnsurePrepared {
@@ -290,7 +293,7 @@ pub enum BgmSourceCommand {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StampedBgmSourceCommand {
     pub serial: u64,
     pub origin: BgmOrigin,
@@ -298,7 +301,7 @@ pub struct StampedBgmSourceCommand {
     pub command: BgmSourceCommand,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BgmReceiptKind {
     Sound(crate::native_sound::NativeSoundReceipt),
     Prepared { music: u32 },
@@ -311,7 +314,7 @@ pub enum BgmReceiptKind {
     Unsupported { reason: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmReceipt {
     pub serial: u64,
     pub token: BgmToken,
@@ -320,7 +323,7 @@ pub struct BgmReceipt {
     pub kind: BgmReceiptKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BgmEffect {
     Register { register: i32 },
     Push { handle: i32 },
@@ -330,7 +333,7 @@ pub enum BgmEffect {
     Reset { previous_reset: u64 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StampedBgmEffect {
     pub effect_serial: u64,
     pub origin: BgmOrigin,
@@ -339,14 +342,14 @@ pub struct StampedBgmEffect {
     pub effect: BgmEffect,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BgmCommandOutcome {
     Accepted,
     Ignored,
     Refused,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmUnsupported {
     pub reason: String,
 }
@@ -357,7 +360,7 @@ impl fmt::Display for BgmUnsupported {
 }
 impl std::error::Error for BgmUnsupported {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmReceiptError {
     pub reason: String,
 }
@@ -368,7 +371,7 @@ impl fmt::Display for BgmReceiptError {
 }
 impl std::error::Error for BgmReceiptError {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmManagerSlot {
     pub music: u32,
     pub token: BgmToken,
@@ -381,7 +384,7 @@ pub struct BgmManagerSlot {
     pub source_retired: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmPlayedQuery {
     pub token: BgmToken,
     pub command_serial: u64,
@@ -390,7 +393,7 @@ pub struct BgmPlayedQuery {
     pub completed: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmRetainedSelection {
     pub music: u32,
     pub token: BgmToken,
@@ -398,7 +401,7 @@ pub struct BgmRetainedSelection {
 
 /// An immutable-source preparation completion, not an admitted IOP lifetime.
 /// A superseded pending selector still owns this exact callback until it arrives.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmPreparationCallback {
     pub token: BgmToken,
     pub music: u32,
@@ -406,7 +409,7 @@ pub struct BgmPreparationCallback {
     pub origin: BgmOrigin,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmEeManagerSnapshot {
     pub slots: Vec<BgmManagerSlot>,
     pub pending_count: u32,
@@ -424,7 +427,7 @@ pub struct BgmEeManagerSnapshot {
     pub published_played: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmControlSnapshot {
     pub profile: QualifiedBgmInit,
     pub banks: [BgmBank; 3],
@@ -455,14 +458,14 @@ pub struct BgmControlSnapshot {
     pub last_boundary: BgmBoundary,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmControlStep {
     pub commands: Vec<StampedBgmSourceCommand>,
     pub effects: Vec<StampedBgmEffect>,
     pub snapshot: BgmControlSnapshot,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmController {
     state: BgmControlSnapshot,
 }

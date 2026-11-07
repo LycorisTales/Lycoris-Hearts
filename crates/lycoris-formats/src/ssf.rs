@@ -10,7 +10,8 @@ pub struct Node<'a> {
     pub name: Option<&'a [u8]>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MultipassMembership {
     pub direct_pass: u8,
     pub clone_passes: u32,
@@ -30,7 +31,7 @@ impl MultipassMembership {
 }
 
 /// One active entry of FSS opcode 6's fixed 32-by-8-byte context table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MultipassContext {
     pub one_based_index: u8,
     pub camera_node: usize,
@@ -48,14 +49,14 @@ pub const OBJECT_FORCED_TRANSPARENT: u16 = 0x1000;
 
 pub const SUPPRESS_TREE_FOG: u32 = 0x0000_0004;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TransformChannels {
     pub rotation: [f32; 4],
     pub position: [f32; 3],
     pub scale: [f32; 3],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VolumeShadowParameters {
     pub caster_node: i32,
     pub flag_91: bool,

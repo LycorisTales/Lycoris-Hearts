@@ -27,7 +27,7 @@ fn floats<const N: usize>(reader: Reader<'_>, offset: usize) -> io::Result<[f32;
     Ok(result)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Node {
     pub offset: usize,
     /// `+0x00`, a file offset before relocation; zero for a leaf.
@@ -75,7 +75,7 @@ impl<'a> Name<'a> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Volume {
     pub offset: usize,
     /// `+0x00` box half-extent (shape kind 0).

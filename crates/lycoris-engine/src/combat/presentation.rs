@@ -5,7 +5,7 @@ use crate::rng::EngineRandom;
 use lycoris_formats::paf::{self, Paf};
 use std::{io, sync::Arc};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleInVertex {
     pub position: [f32; 2],
     pub uv: [f32; 2],
@@ -16,7 +16,7 @@ pub struct BattleInVertex {
 /// CrossFaderBase::PrepareForRendering_Blur (USA 0x27E8D0). The renderer
 /// keeps the captured picture and previous completed blur output separately.
 /// `restore_scene` selects the live incoming scene instead of the capture.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleInFrame {
     pub id: u64,
     pub sequence: u64,
@@ -93,7 +93,7 @@ impl BattleInFrame {
 
 /// CRadiBattleInFade / CrossFaderBase. `SetParam(kind & 3 != 0)` releases
 /// the existing hold, while kind zero captures a new outgoing picture.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleInFade {
     id: u64,
     sequence: u64,
@@ -375,7 +375,7 @@ fn native_byte(value: f32) -> u8 {
 }
 
 /// Independent state retained by the World battle owner.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BattlePresentation {
     pub battle_in: Option<BattleInFade>,
     generation: u64,
@@ -705,7 +705,7 @@ impl BattlePresentation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum TargetCursorState {
     Create,
@@ -714,7 +714,7 @@ pub enum TargetCursorState {
 }
 
 /// CBtlTargetCursor's flags are inverted: hidden=true is native +14/+15=1.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TargetCursor {
     pub number: u32,
     pub actor: Option<crate::actors::ActorId>,
@@ -752,7 +752,8 @@ impl TargetCursor {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleWindow {
     pub shown: bool,
     pub stopped: bool,
@@ -773,7 +774,7 @@ impl BattleWindow {
 }
 
 /// CBattleMain::RunScreenFlash USA3CEBA0. A blocked request is consumed.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScreenFlash {
     pub color: u32,
     pub duration: f32,
@@ -828,9 +829,11 @@ impl ScreenFlash {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct PafTrack {
     id: u16,
+    #[serde_as(as = "crate::snapshot::Shared")]
     source: Arc<Paf>,
     clock: f32,
     next: Option<usize>,
@@ -843,7 +846,7 @@ struct PafTrack {
 /// Battle CCampWindow primitive pool; warning tracks may restart/pingpong.
 /// Slots and boundary sampling match CPrimAnim_Seq/BaseRun, and Play executes
 /// the first Run immediately. Sixteen native handles bound concurrent tracks.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattlePafWindow {
     pool: paf::Sequence,
     tracks: Vec<PafTrack>,
@@ -1192,13 +1195,13 @@ fn paf_heap(paf: &Paf) -> usize {
             .sum::<usize>()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeroHudData {
     pub hp: u32,
     pub hp_max: u32,
     pub volty: u32,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HeroHudAnimation {
     Play(u16),
     Stop(u16),
@@ -1206,7 +1209,8 @@ pub enum HeroHudAnimation {
 
 /// CbtlChrStatusWindowManager owns the six values separately from the
 /// CHeroStatusWindow. Closing and recreating the HUD does not reset trails.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct HeroHudMeters {
     pub hp: u32,
     pub hp_before: u32,
@@ -1215,7 +1219,8 @@ pub struct HeroHudMeters {
     pub volty_before: u32,
     pub volty_max: u32,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct HeroHudChanges {
     pub hp_damage: bool,
     pub volty_damage: bool,
@@ -1257,7 +1262,7 @@ impl HeroHudMeters {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HeroHud {
     pub window: BattlePafWindow,
     pub hp: u32,
@@ -1506,8 +1511,10 @@ fn native_unsigned_float(value: u32) -> f32 {
 
 /// Hero CAMPWINDAT custom objects are 6..9 gauges,10/11 HP pair digits4,
 /// 12/13 Volty digits3 (hidden exactly at100). Objects use one-based ids.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleHudFrame {
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub pose: Arc<Paf>,
     pub hp: u32,
     pub hp_before: u32,
@@ -1523,13 +1530,14 @@ pub struct BattleHudFrame {
 
 /// CBtlCharaColorRateController USA3938A0: death(0), damage flash(1),
 /// rebirth(2). Pending modes have lower priority than an active lower index.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleColourController {
     pub modes: [u8; 3],
     pub stage: u8,
     pub timer: f32,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum BattleColourCommand {
     Colour {
         to: [f32; 3],
@@ -1645,7 +1653,8 @@ impl BattleColourController {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ConversationFence {
     pub requested: bool,
     pub remaining: Option<f32>,
@@ -1760,13 +1769,15 @@ impl ConversationFence {
 /// A live source primitive sequence. Positions already contain native
 /// sequence offsets; the renderer uses the prepared texture slot encoded by
 /// each primitive. Visibility is the owning helper's rendering-enable bit.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattlePrimitiveFrame {
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub pose: Arc<Paf>,
     pub visible: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleDamageRequest {
     pub actor: crate::actors::ActorId,
     pub value: i32,
@@ -1786,7 +1797,8 @@ impl BattleDamageRequest {
         fold(self.capture_time.to_bits());
     }
 }
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleDamageSlot {
     pub pending: Option<BattleDamageRequest>,
     pub live: Option<BattleDamageNumber>,
@@ -1805,7 +1817,7 @@ impl BattleDamageSlot {
 }
 /// CbtlWindowDmg SetData3E4C20 / Event_UpDate3E4A60. Numeric art is a
 /// paired four-digit pool, while MISS uses the distinct authored member C.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BattleDamageNumber {
     pub request: BattleDamageRequest,
     pub window: BattlePafWindow,
@@ -1936,7 +1948,7 @@ impl BattleDamageNumber {
 /// CStatusIconWindow owns one authored A4 motion plus optional A8 wink.
 /// SetType stops the wink, shows object(type+2), and preserves old objects
 /// exactly as the native implementation does.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BattleStatusIcon {
     pub actor: crate::actors::ActorId,
     pub kind: u8,
@@ -2068,7 +2080,8 @@ impl BattleStatusIcon {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleVoltyParameter {
     pub amount: u16,
     pub style: u8,
@@ -2076,7 +2089,7 @@ pub struct BattleVoltyParameter {
 
 /// CBtlVoltyDamage USA3EFDE0/3F0140. The eight number objects retain their
 /// authored positions, scale, origin and alpha while their glyphs are rebuilt.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BattleVoltyDamage {
     pub window: BattlePafWindow,
     pub total: u16,

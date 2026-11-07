@@ -24,7 +24,9 @@ pub const DECODE_LIMIT: usize = 16 * 1024 * 1024;
 pub const MARKER_LIMIT: usize = 4096;
 
 /// The command that carried a condition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Carrier {
     /// An EVD command opcode (0x01, 0x02, 0x04, 0x05 or 0x0B).
     Command(u8),
@@ -33,7 +35,7 @@ pub enum Carrier {
 }
 
 /// One condition operand found in shipped data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConditionSite {
     /// Byte offset of the carrying command (EVD payload) or record (packet).
     pub offset: usize,
@@ -55,7 +57,8 @@ impl ConditionSite {
 }
 
 /// What one script's linear walk found.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ScriptConditions {
     pub sites: Vec<ConditionSite>,
     pub commands: usize,
@@ -260,7 +263,9 @@ pub fn message_conditions(container: &[u8]) -> io::Result<Vec<ConditionSite>> {
 /// One handler path: the base (`CheckCondition_NN`, NN = base in decimal)
 /// and the operand field that selects a distinct arm inside it. `path` is
 /// base-specific; [`ConditionForm::label`] spells it out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct ConditionForm {
     pub base: u8,
     pub path: u32,
@@ -506,7 +511,7 @@ pub fn reference_class(number: u32) -> &'static str {
 }
 
 /// A used form the port does not answer yet, and why.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConditionException {
     pub form: ConditionForm,
     pub reason: &'static str,

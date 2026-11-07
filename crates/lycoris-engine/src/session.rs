@@ -10,9 +10,9 @@
 //!   commands", executing **every** engine Run at the established rate.
 //! * `TickSnapshot`/`TickLease` — immutable, tick-tagged presentation state,
 //!   published once per Run into the bounded history of [`crate::history`].
-//! * `SessionCheckpoint` — restorable state every 120 ticks
-//!   ([`crate::checkpoint`]), and a seek that restores and replays rather than
-//!   changing an animation frame.
+//! * `SessionCheckpoint` — complete restorable state ([`crate::checkpoint`]),
+//!   the base of a saved session snapshot. The session keeps no history: a
+//!   host that rewinds records inputs and replays them from a snapshot.
 //! * `SessionGeneration` — the invalidation token every lease and every queued
 //!   piece of work carries.
 //!
@@ -26,8 +26,12 @@
 //! that accepts one.
 #[path = "session_bgm.rs"]
 mod bgm;
+#[path = "session_snapshot.rs"]
+mod snapshot_state;
 #[path = "session_title_reset.rs"]
 mod title_reset;
+
+pub use snapshot_state::{SessionSnapshot, SessionSnapshotExport, SnapshotCodec, SnapshotInstall};
 
 use crate::{
     actors::{ActorId, ActorStore, FaceState},
@@ -35,7 +39,7 @@ use crate::{
         AnimationLimits, AnimationStats, ClipAddress, ENGINE_STAGES, TRACK_NAME_BYTES, TrackPose,
     },
     camera_runtime::CameraFrame,
-    checkpoint::{CheckpointLimits, CheckpointStore, SessionCheckpoint},
+    checkpoint::SessionCheckpoint,
     commands::{DecodedCommand, table},
     complement::CharacterAnim,
     flags::EventFlags,
@@ -213,7 +217,7 @@ fn drain_entry_setup_starts(
 // Rate
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TickRate {
     pub numerator: u32,
     pub denominator: u32,
@@ -243,7 +247,7 @@ impl TickRate {
 // Execution order
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RunPhase {
     /// Latch `gfSyncCount` for this Run.
     Sync,
@@ -360,13 +364,15 @@ pub const RUN_ORDER: [RunPhase; 21] = [
 
 /// Cache identity. Plan section 3: "Include source revision, game build,
 /// semantic version and prepared-layout/compiler version in cache identity."
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PreparedIdentity {
     /// The `AssetSource` revision this was prepared against.
     pub source_revision: String,
     pub build: GameBuild,
     /// This crate's semantic version.
-    pub semantic_version: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub semantic_version: crate::snapshot::StaticName,
     /// The prepared-layout version, bumped whenever the shape of
     /// [`Dependencies`] or [`TickSnapshot`] changes.
     pub layout_version: u32,
@@ -376,7 +382,7 @@ pub struct PreparedIdentity {
 pub const LAYOUT_VERSION: u32 = 17;
 
 /// Which script a session starts.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EventEntry {
     pub file: i32,
     pub script: u32,
@@ -387,7 +393,9 @@ pub struct EventEntry {
 }
 
 /// A dependency the discovery walk found, with the operand that named it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct DependencyRef {
     pub opcode: u8,
     /// The literal operand value.
@@ -397,7 +405,8 @@ pub struct DependencyRef {
 }
 
 /// Everything a session needs loaded before it plays.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Dependencies {
     pub maps: Vec<DependencyRef>,
 
@@ -411,7 +420,8 @@ pub struct Dependencies {
 }
 
 /// What the bounded discovery walk did, and what it refused.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DiscoveryReport {
     pub scripts_walked: usize,
     pub bytes_walked: usize,
@@ -428,7 +438,7 @@ pub struct DiscoveryReport {
 
 /// Bounds on discovery. The legacy `manifest_for` used 64 scripts and 4 MiB;
 /// those are carried as configuration, not re-hard-coded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiscoveryLimits {
     pub scripts: usize,
     pub bytes: usize,
@@ -445,7 +455,9 @@ impl Default for DiscoveryLimits {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct NestedScript {
     pub file: Option<i32>,
     /// The displayed map a mode-3 start resolves in; `None` for other modes.
@@ -455,11 +467,13 @@ pub struct NestedScript {
 }
 
 /// An immutable prepared event.
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PreparedEvent {
     pub identity: PreparedIdentity,
     pub entry: EventEntry,
     /// The entry script's `EVD` payload.
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub payload: Arc<[u8]>,
     pub dependencies: Dependencies,
     pub discovery: DiscoveryReport,
@@ -866,7 +880,7 @@ fn collect(
 // Publication
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SubAnimationPresentation {
     /// `+0x310`, `(slot << 24) | index`.
     pub clip_word: u32,
@@ -895,7 +909,7 @@ pub struct SubAnimationPresentation {
 }
 
 /// One drawable model node's effective programmable colour/alpha rate.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NodeColourRatePresentation {
     pub node: u32,
     pub value: [f32; 4],
@@ -903,7 +917,7 @@ pub struct NodeColourRatePresentation {
 
 /// One attached SPF palette animation's live +0x5C, identified by its
 /// owning FSS mesh and FPS record address. Duplicate IDs remain independent.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NodePaletteMorphPresentation {
     pub mesh: crate::animation_colour::ColourObjectId,
     pub segment_offset: usize,
@@ -916,7 +930,7 @@ pub struct NodePaletteMorphPresentation {
 
 /// One attached FPS/IDOM modifier's retained live field, preserving native
 /// attachment order and record identity for duplicate slots and names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NodeTextureModifierPresentation {
     pub mesh: crate::animation_colour::ColourObjectId,
     pub segment_offset: usize,
@@ -966,7 +980,8 @@ fn fold_texture_modifier_value(
 /// Plan section 3: "Publish only dynamic presentation inputs; reference
 /// immutable assets." The entity id and disk file are references; no package
 /// bytes, no hierarchy and no material state cross this boundary.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActorPresentation {
     pub id: ActorId,
     pub object_registration: u64,
@@ -1032,6 +1047,7 @@ pub struct ActorPresentation {
     /// The model's wave modifier grids, as this Run's Apply writes them.
     pub waves: Vec<crate::wave_modifier::WavePresentation>,
     /// The model's CLensFlare elements, with their MakeFlare streaks.
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub lens_flares: Arc<[crate::lens_flare::LensFlarePresentation]>,
 
     pub palette_morph: lycoris_formats::palette_morph::LiveParameters,
@@ -1059,7 +1075,9 @@ pub struct ActorPresentation {
 /// Ordinary model handler camera ownership. AttachData binds only authored
 /// SSF+8C bit0 objects; a clone inherits the camera pointer, while its renderer
 /// constructor clears +20E low3 instead of copying the source bucket bits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum ModelCameraBinding {
     Attached,
     Inherited,
@@ -1085,7 +1103,7 @@ impl ActorPresentation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NodeVisibilityPresentation {
     pub node: u32,
     pub value: f32,
@@ -1137,7 +1155,7 @@ fn node_visibility_rows(actor: &crate::actors::Actor) -> Vec<NodeVisibilityPrese
     rows
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NodeScalePresentation {
     pub node: u32,
     pub value: [f32; 3],
@@ -1149,7 +1167,8 @@ pub struct NodeScalePresentation {
 /// emitter's `Emit` precede every engine's integration, so births and deaths
 /// are properties of the tick. The per-element rows are
 /// [`TickSnapshot::sprites`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ParticlePresentation {
     pub emitters: usize,
 
@@ -1166,7 +1185,7 @@ pub struct ParticlePresentation {
     pub knuth_draws: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeadLookPresentation {
     /// `[option+0x04]`: bit 0 IK, bit 1 ease, bit 2 a capture is armed.
     pub flags: u8,
@@ -1191,7 +1210,7 @@ pub struct HeadLookPresentation {
 }
 
 /// The master's solved local quaternions in nearest-first LOOK parent order.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CopiedLookChain {
     pub len: u8,
     pub rotations: [[f32; 4]; crate::head_look::MAX_JOINTS],
@@ -1210,14 +1229,14 @@ impl CopiedLookChain {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LookChain {
     pub joints: u8,
     pub weights: [f32; crate::head_look::MAX_JOINTS],
     pub axis_z: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedTrack {
     pub name: [u8; TRACK_NAME_BYTES],
     pub pose: TrackPose,
@@ -1253,7 +1272,7 @@ impl PublishedTrack {
 /// and the present lanes' bit patterns — so "absent" and "sampled to exactly
 /// zero" stay different digests, which is the distinction the pose store exists
 /// to keep.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PosePage {
     tracks: Vec<PublishedTrack>,
     morph_writes: Vec<crate::animation_driver::TrackMorphWrite>,
@@ -1266,7 +1285,7 @@ pub struct PosePage {
 /// Native hierarchy object channels retained between controller stores. USA
 /// SetValues2201C8..D4 skips apply-once entries after controller+6A is set;
 /// that is a no-store, not a restoration of the model's authored transform.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedLocalTransform {
     pub object: crate::animation_colour::ColourObjectId,
     pub name: [u8; TRACK_NAME_BYTES],
@@ -1277,7 +1296,7 @@ pub struct PublishedLocalTransform {
 
 /// Retained IDOM kind-6 multiplier, independent of the current SAF write list.
 /// Both identities refer to the selected model's exact FSS objects.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedRgbaModifier {
     pub mesh: crate::animation_colour::ColourObjectId,
     pub modifier: crate::animation_colour::ColourObjectId,
@@ -1286,7 +1305,7 @@ pub struct PublishedRgbaModifier {
 
 /// Native hierarchy object+0x200, retained independently of the current SAF
 /// write list and keyed by exact selected-model identity.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedObjectVisibility {
     pub object: crate::animation_colour::ColourObjectId,
     pub name: [u8; TRACK_NAME_BYTES],
@@ -1537,7 +1556,8 @@ impl std::ops::Deref for PosePage {
 /// rate — so a consumer with the FSS tree binds names to nodes and applies each
 /// row. The published form is per **track**, not per node, because the session
 /// owns no tree and inventing a node index would be inventing a binding.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActorPosePresentation {
     pub actor: ActorId,
     pub clip: Option<ClipAddress>,
@@ -1558,6 +1578,7 @@ pub struct ActorPosePresentation {
     /// The published rows, shared with every other tick whose rows are
     /// identical. It derefs to `&[PublishedTrack]`, so a consumer reads it
     /// exactly as it read the owned vector it replaces.
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub tracks: Arc<PosePage>,
     /// Persistent object+0x208 parent candidates, keyed by exact model object.
     /// They remain published when a later clip has no type-26 track.
@@ -1577,7 +1598,7 @@ pub struct ActorPosePresentation {
     pub truncated: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedLinkParent {
     pub object: crate::animation_colour::ColourObjectId,
     pub node_name: [u8; TRACK_NAME_BYTES],
@@ -1606,7 +1627,7 @@ pub(crate) fn publish_link_parents(
 }
 
 /// One native object+0x214 value, including a write retained across clips.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedTargetRoll {
     pub object: crate::animation_colour::ColourObjectId,
     pub name: [u8; TRACK_NAME_BYTES],
@@ -1639,7 +1660,7 @@ pub(crate) fn publish_target_rolls(
         .collect()
 }
 /// One ordinary renderer object's retained colour, qualified by source identity.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedObjectColour {
     pub object: crate::animation_colour::ColourObjectId,
     pub name: [u8; TRACK_NAME_BYTES],
@@ -1677,7 +1698,7 @@ pub(crate) fn publish_object_colours(
 }
 
 /// One billboard node's final local quaternion for this Run.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedBillboardRotation {
     pub node: u32,
     pub name: [u8; TRACK_NAME_BYTES],
@@ -1685,7 +1706,7 @@ pub struct PublishedBillboardRotation {
 }
 
 /// One connect-dynamics node's already-composed hierarchy output.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedDynamicsMatrix {
     pub node: u32,
     /// The provider tree's sixteen-byte node identity, checked by the renderer.
@@ -1697,7 +1718,7 @@ pub struct PublishedDynamicsMatrix {
 }
 
 /// The camera half of a snapshot.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CameraPresentation {
     pub position: Vector3,
     pub target: Vector3,
@@ -1712,7 +1733,7 @@ pub struct CameraPresentation {
 /// [`TickSnapshot::message`] is the full `MessageSnapshot` the runtime owns;
 /// this stays because the window list is what an overlay pass asks the *world*
 /// for, and it is what the digest already covered.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MessagePresentation {
     pub open_windows: Vec<u32>,
     pub unresolved_commands: u64,
@@ -1722,7 +1743,8 @@ pub struct MessagePresentation {
 ///
 /// Not `Eq`: [`MapPresentation::animation`] carries the map animation
 /// counter, which is a float.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MapPresentation {
     pub displayed: Option<u32>,
     pub object_registration: u64,
@@ -1750,6 +1772,7 @@ pub struct MapPresentation {
     /// The map tree's wave modifier grids, as this Run's Apply writes them.
     pub waves: Vec<crate::wave_modifier::WavePresentation>,
     /// The map tree's CLensFlare elements, with their MakeFlare streaks.
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub lens_flares: Arc<[crate::lens_flare::LensFlarePresentation]>,
     pub object_animation: crate::world::map_object_animation::State,
 
@@ -1797,14 +1820,16 @@ impl MapPresentation {
 
 /// One map particle engine's immutable material selection. Together emitters
 /// share this engine and never publish a duplicate draw binding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ParticleEngineBinding {
     pub engine: usize,
     pub material: usize,
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MapParticlePresentation {
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub pack: Arc<crate::world::MapParticlePack>,
     pub bindings: Vec<ParticleEngineBinding>,
 }
@@ -1824,7 +1849,8 @@ impl MapParticlePresentation {
     }
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ActorParticlePresentation {
     /// The character slot this tree belongs to, so a report can name which
     /// actor an engine's elements came from.
@@ -1833,6 +1859,7 @@ pub struct ActorParticlePresentation {
     /// disk index for an actor package).
     pub disk: lycoris_core::DiskIndex,
     pub selector: Option<u8>,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub pack: Arc<crate::world::MapParticlePack>,
     pub bindings: Vec<ParticleEngineBinding>,
 
@@ -1875,7 +1902,7 @@ impl ActorParticlePresentation {
 }
 
 /// Immutable, tick-tagged presentation state.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TickSnapshot {
     pub tick: Tick,
     pub generation: SessionGeneration,
@@ -2886,7 +2913,6 @@ pub struct SessionOptions {
     pub random: EngineRandom,
     pub policy: PlaybackPolicy,
     pub history: HistoryLimits,
-    pub checkpoints: CheckpointLimits,
     pub rate: TickRate,
     /// Preset global event values, applied before the entry script starts.
     pub event_values: Vec<(i32, u32)>,
@@ -2901,7 +2927,6 @@ impl SessionOptions {
             random,
             policy: PlaybackPolicy::default(),
             history: HistoryLimits::default(),
-            checkpoints: CheckpointLimits::default(),
             rate: TickRate::default(),
             event_values: Vec::new(),
             playtime: None,
@@ -2910,7 +2935,7 @@ impl SessionOptions {
 }
 
 /// What one Run did.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RunOutcome {
     pub tick: Tick,
     /// This Run's audio remains deliverable even when picture history is full.
@@ -2935,14 +2960,11 @@ pub struct RunOutcome {
     pub finished: bool,
 }
 
-/// What a seek did.
-#[derive(Debug, Clone)]
-pub struct SeekReport {
+/// A picture published between Runs: the entry picture, or the one a
+/// snapshot install restored.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PictureReport {
     pub target: Tick,
-    /// The checkpoint the replay started from.
-    pub from: Tick,
-    /// Runs executed silently to reach the target.
-    pub replayed: u64,
     pub digest: String,
     pub generation: SessionGeneration,
 }
@@ -2950,7 +2972,7 @@ pub struct SeekReport {
 /// Lifecycle. A closed or failed session refuses further work and releases its
 /// resources exactly once — the requirement kept from the six unretained
 /// legacy thread-affinity guards.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SessionState {
     Running,
     /// No script slot is live.
@@ -2963,7 +2985,7 @@ pub enum SessionState {
 // script retirement and polar hit launch. These change simulation/replay
 // behavior, not ordinary game-save bytes or the BGS2 runtime fingerprint.
 // Older transcripts are rejected by the ordinary exact-version guard.
-pub const REPLAY_TRANSCRIPT_VERSION: u32 = 83;
+pub const REPLAY_TRANSCRIPT_VERSION: u32 = 84;
 
 /// Reported diagnostics a session keeps after a trim. Each non-silent Run
 /// appends what the world reported; nothing simulated reads them back, so a
@@ -2988,7 +3010,7 @@ pub(crate) fn append_reported_diagnostics(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapReadiness {
     pub tick: u64,
     pub map: u32,
@@ -3007,7 +3029,7 @@ struct PreparedMapAdmissions {
     )>,
 }
 
-pub fn validate_map_readiness(records: &[MapReadiness], target: u64) -> io::Result<()> {
+pub fn validate_map_readiness(records: &[MapReadiness], base: u64, target: u64) -> io::Result<()> {
     if records.len() > 262_144 {
         return Err(io::Error::other("map readiness journal exceeds bound"));
     }
@@ -3015,7 +3037,7 @@ pub fn validate_map_readiness(records: &[MapReadiness], target: u64) -> io::Resu
     let mut admitted = std::collections::BTreeSet::new();
     for record in records {
         let key = (record.tick, record.serial);
-        if record.tick == 0
+        if record.tick <= base
             || record.tick > target
             || record.serial == 0
             || record.map >= 1000
@@ -3033,11 +3055,14 @@ pub fn validate_map_readiness(records: &[MapReadiness], target: u64) -> io::Resu
 }
 
 /// External Window19 service facts, applied only at a journalled Run boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SaveLoadHostEvent {
     Catalog {
         sequence: u64,
+        #[serde_as(as = "Result<[_; 99], _>")]
         result: Result<[crate::message::save_load_window::SlotKind; 99], String>,
+        #[serde_as(as = "[_; 99]")]
         completed: [bool; 99],
     },
     Io {
@@ -3076,7 +3101,7 @@ impl SaveLoadHostEvent {
 }
 
 /// One complete set of host observations consumed at an engine Run boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReplayBoundary {
     pub tick: u64,
     pub movie_input: MovieInput,
@@ -3108,15 +3133,20 @@ pub struct ReplayBoundary {
 /// The primary spoken-audio source a live Audio Language change selects;
 /// `None` returns speech to the game's own source. Voice lengths time native
 /// page waits, so the switch is a recorded host boundary like Dialogue Mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VoiceSourceSwitch {
     pub path: Option<std::path::PathBuf>,
 }
 
-/// Portable deterministic inputs needed to reconstruct a running session from
-/// the same prepared event, launch options and persistent seed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Recorded inputs ([`PlaybackSession::take_recorded_inputs`]) that carry a
+/// session from `base_tick` to `target_tick`: from a fresh start of the same
+/// prepared event and launch options (base 0), or from a snapshot of the same
+/// session at `base_tick`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReplayTranscript {
+    /// The tick the inputs follow.
+    #[serde(default)]
+    pub base_tick: u64,
     pub map_readiness: Vec<MapReadiness>,
     /// Exact portable IOP/DMA inputs, losslessly encoded across ordinary Runs
     /// and fixed-EE host holds. Source work must still execute during replay.
@@ -3126,6 +3156,7 @@ pub struct ReplayTranscript {
     /// Session ownership token used by movie/audio/dissolve publications.
     pub generation: u64,
     pub target_tick: u64,
+    /// The session digest at `target_tick`; empty skips the check.
     pub target_digest: String,
     /// Original seed qualification folded into the saved digest. A restored
     /// session starts against its local source revision, then transcript install
@@ -3135,6 +3166,74 @@ pub struct ReplayTranscript {
     pub initial_config_flags: Vec<(u32, bool)>,
     pub initial_playtime: Option<u32>,
     pub boundaries: Vec<ReplayBoundary>,
+}
+
+impl ReplayTranscript {
+    /// The same inputs ending at `tick`, inside this transcript's span:
+    /// boundaries and map readiness after it are dropped, and of the music
+    /// credits only those before it and its own Run's are kept, so a replay
+    /// lands right after Run `tick`. The target digest is cleared unless
+    /// `tick` is the current target.
+    pub fn until(&self, tick: u64) -> io::Result<Self> {
+        if tick < self.base_tick || tick > self.target_tick {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a replay transcript can only be cut inside its own span",
+            ));
+        }
+        let mut cut = self.clone();
+        cut.boundaries.retain(|boundary| boundary.tick <= tick);
+        cut.map_readiness.retain(|record| record.tick <= tick);
+        let held = crate::bgm_service::BgmCreditKind::Held;
+        let mut spans = Vec::new();
+        for span in &self.bgm_credits {
+            let mut kept = 0u32;
+            while kept < span.count {
+                let credit = span.credit(kept)?;
+                if credit.ee_tick > tick || (credit.ee_tick == tick && span.kind == held) {
+                    break;
+                }
+                kept += 1;
+            }
+            if kept > 0 {
+                spans.push(crate::bgm_service::BgmCreditSpan {
+                    count: kept,
+                    ..*span
+                });
+            }
+            if kept < span.count {
+                break;
+            }
+        }
+        cut.bgm_credits = spans;
+        if tick != self.target_tick {
+            cut.target_digest.clear();
+        }
+        cut.target_tick = tick;
+        Ok(cut)
+    }
+
+    /// Continue with the segment recorded after this one (`next` follows
+    /// this transcript's target): one transcript from this base to `next`'s
+    /// target.
+    pub fn append(&mut self, next: Self) -> io::Result<()> {
+        if next.base_tick != self.target_tick
+            || next.generation != self.generation
+            || next.version != self.version
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "replay transcript segments must follow each other in one session",
+            ));
+        }
+        self.boundaries.extend(next.boundaries);
+        self.map_readiness.extend(next.map_readiness);
+        self.bgm_credits.extend(next.bgm_credits);
+        self.accuracy_stop = next.accuracy_stop;
+        self.target_tick = next.target_tick;
+        self.target_digest = next.target_digest;
+        Ok(())
+    }
 }
 
 type MovieBoundaryRecord = ReplayBoundary;
@@ -3148,19 +3247,13 @@ pub struct PlaybackSession {
     world: World,
     assets: Box<dyn EventAssets>,
     history: TickHistory,
-    checkpoints: CheckpointStore,
     /// The per-actor published pose pages. It is a cache of what publication
     /// already produced, never a second copy of world state: a page is rebuilt
     /// the moment the rows it holds stop matching the actor's own pose.
     publication: PublicationCache,
     state: SessionState,
     accuracy_stop: Option<crate::accuracy::UnsupportedBehavior>,
-    /// A silent replay publishes no snapshot and emits no diagnostic: it is
-    /// re-deriving state that was already reported once.
-    silent: bool,
     transcript_replay: bool,
-    /// Seeking reuses the input journal until a new host input branches it.
-    replaying_recorded_inputs: bool,
     replay_target: Option<(u64, String)>,
     /// Transcript Runs short of the target skip their digest; callers that
     /// read only the target's (restore, research replays) opt in.
@@ -3172,8 +3265,9 @@ pub struct PlaybackSession {
     deferred_digest: Option<String>,
     replay_accuracy_stop: Option<crate::accuracy::UnsupportedBehavior>,
     replay_boundary_cursor: usize,
-    replay_pad_state: Option<crate::pad::Ps2PadState>,
-    replay_pad_directions: u16,
+    /// The latest pad sample a Run boundary applied, and its tick. A later
+    /// Run without a new sample keeps it held with no edges.
+    held_pad: Option<(crate::pad::Ps2PadState, u64)>,
     initial_config_flags: Vec<(u32, bool)>,
     initial_playtime: Option<u32>,
     /// The newest reported diagnostics, at most [`SESSION_DIAGNOSTICS_KEPT`]
@@ -3193,9 +3287,9 @@ pub struct PlaybackSession {
     pending_dialogue_mode: Option<crate::game_state::DialogueMode>,
     pending_primary_voice_source: Option<VoiceSourceSwitch>,
     pending_speaker_angles: Option<[u32; 4]>,
-    /// The spoken-audio source attached before the first Run, which every
-    /// recorded switch is relative to when a seek restores an earlier tick.
-    initial_primary_voice_source: Option<std::path::PathBuf>,
+    /// The spoken-audio source in effect: the launch source until a Run
+    /// boundary applies a live Audio Language change.
+    voice_source: Option<std::path::PathBuf>,
     pending_sound_output: Option<u8>,
     pending_battle_camera_homing: Option<bool>,
     pending_settings_completion: Option<crate::world::game_mode::CampSettingsCompletion>,
@@ -3209,11 +3303,19 @@ pub struct PlaybackSession {
     prepared_reset_title: Option<title_reset::PreparedResetTitle>,
     native_save_result: Option<io::Result<Vec<u8>>>,
     normal_save_result: Option<io::Result<crate::normal_save::SaveGame>>,
-    /// External observations already applied to this timeline, for exact seek
-    /// replay between checkpoints.
+    /// Run-boundary inputs and map readiness: while [`Self::record_inputs`]
+    /// is on, the ones recorded since `recorded_from`; during a transcript
+    /// replay, the installed ones. Otherwise empty: the game keeps no history.
     movie_boundaries: Vec<MovieBoundaryRecord>,
     map_readiness: Vec<MapReadiness>,
     map_readiness_tip: u64,
+    /// Whether Runs record their inputs for [`Self::take_recorded_inputs`].
+    recording: bool,
+    /// The tick a snapshot install restored; its picture may be published
+    /// before the next Run.
+    restored_tick: Option<u64>,
+    /// The tick the recorded (or installed) inputs follow.
+    recorded_from: u64,
     bgm_service: Option<std::sync::Arc<dyn crate::bgm_service::BgmServicePort>>,
     bgm_run_base: Option<crate::bgm_service::BgmFrozenCut>,
     bgm_staged_run: Option<crate::bgm_service::BgmStagedRun>,
@@ -3221,8 +3323,9 @@ pub struct PlaybackSession {
     bgm_replay_credits: Option<crate::bgm_service::BgmCreditJournal>,
     bgm_last_run_credit: u64,
     bgm_attachment: u64,
-    bgm_reserved_attachment: Option<u64>,
-    bgm_branch_pending: bool,
+    /// The music cut at session start, before any held credit: the entry
+    /// picture's digest describes it.
+    entry_bgm_cut: Option<crate::bgm_service::BgmFrozenCut>,
     bgm_replay_sink:
         Option<Arc<dyn Fn(&crate::bgm_service::BgmCommittedBatch) -> io::Result<()> + Send + Sync>>,
     bgm_replay_delivery_error: Option<String>,
@@ -3373,7 +3476,6 @@ impl PlaybackSession {
             random,
             policy,
             history,
-            checkpoints,
             rate,
             event_values,
             playtime,
@@ -3430,7 +3532,7 @@ impl PlaybackSession {
         }
         world.event_file = Some(prepared.entry.file);
         world.script_files.seed(world.event_file);
-        let initial_primary_voice_source = assets.primary_voice_source();
+        let voice_source = assets.primary_voice_source();
         let mut session = Self {
             options_rate: rate,
             generation: SessionGeneration(1),
@@ -3438,21 +3540,17 @@ impl PlaybackSession {
             world,
             assets,
             history: TickHistory::new(history),
-            checkpoints: CheckpointStore::new(checkpoints),
             publication: PublicationCache::default(),
             state: SessionState::Running,
             accuracy_stop: None,
-            silent: false,
             transcript_replay: false,
-            replaying_recorded_inputs: false,
             replay_target: None,
             skip_unread_replay_digests: false,
             defer_unread_live_digests: false,
             deferred_digest: None,
             replay_accuracy_stop: None,
             replay_boundary_cursor: 0,
-            replay_pad_state: None,
-            replay_pad_directions: 0,
+            held_pad: None,
             initial_config_flags: Vec::new(),
             initial_playtime: playtime,
             diagnostics: Vec::new(),
@@ -3465,7 +3563,7 @@ impl PlaybackSession {
             pending_dialogue_mode: None,
             pending_primary_voice_source: None,
             pending_speaker_angles: None,
-            initial_primary_voice_source,
+            voice_source,
             pending_sound_output: None,
             pending_battle_camera_homing: None,
             pending_settings_completion: None,
@@ -3484,9 +3582,11 @@ impl PlaybackSession {
             movie_boundaries: Vec::new(),
             map_readiness: Vec::new(),
             map_readiness_tip: 0,
+            recording: false,
+            restored_tick: None,
+            recorded_from: 0,
             bgm_attachment: u64::from(bgm_service.is_some()),
-            bgm_reserved_attachment: None,
-            bgm_branch_pending: false,
+            entry_bgm_cut: None,
             bgm_service,
             bgm_run_base: None,
             bgm_staged_run: None,
@@ -3645,15 +3745,7 @@ impl PlaybackSession {
             session.accuracy_stop = Some(fault);
         }
         session.collect_visual_map_dependencies();
-        // The initial state is retained unconditionally, so a seek is always
-        // correct however much of the checkpoint budget is later reclaimed.
-        let checkpoint = SessionCheckpoint::capture(
-            session.generation,
-            &session.interpreter,
-            &session.world,
-            "",
-        );
-        session.checkpoints.insert(checkpoint);
+        session.entry_bgm_cut = session.world.bgm_work.clone();
         Ok(session)
     }
 
@@ -4182,14 +4274,12 @@ impl PlaybackSession {
         }
         self.initial_playtime = Some(seconds);
         self.world.playtime = Some(crate::playtime::PlayTime::new(seconds));
-        self.refresh_initial_checkpoint();
         Ok(())
     }
     /// Queue a service reply without mutating the live window until Sync.
     /// Validate the pending batch on a clone: stale/duplicate replies fail now.
     pub fn queue_save_load_event(&mut self, event: SaveLoadHostEvent) -> io::Result<()> {
         if self.transcript_replay
-            || self.silent
             || matches!(self.state, SessionState::Closed | SessionState::Failed)
         {
             return Err(io::Error::new(
@@ -4259,7 +4349,6 @@ impl PlaybackSession {
             ));
         }
         if self.transcript_replay
-            || self.silent
             || matches!(self.state, SessionState::Closed | SessionState::Failed)
             || self.pending_settings_completion.is_some()
             || self.world.camp_settings_request() != Some(request)
@@ -4311,12 +4400,6 @@ impl PlaybackSession {
         }
         self.set_config_event_flag(930, false);
         self.set_config_event_flag(931, true);
-        self.checkpoints.refresh_initial(SessionCheckpoint::capture(
-            self.generation,
-            &self.interpreter,
-            &self.world,
-            "",
-        ));
         Ok(())
     }
 
@@ -4340,12 +4423,6 @@ impl PlaybackSession {
         self.set_config_event_flag(929, flags.selection & 2 != 0);
         self.set_config_event_flag(930, flags.progress & 1 != 0);
         self.set_config_event_flag(931, flags.progress & 2 != 0);
-        self.checkpoints.refresh_initial(SessionCheckpoint::capture(
-            self.generation,
-            &self.interpreter,
-            &self.world,
-            "",
-        ));
         Ok(())
     }
 
@@ -4363,12 +4440,6 @@ impl PlaybackSession {
         }
         self.set_config_event_flag(928, available);
         self.set_config_event_flag(929, false);
-        self.checkpoints.refresh_initial(SessionCheckpoint::capture(
-            self.generation,
-            &self.interpreter,
-            &self.world,
-            "",
-        ));
         Ok(())
     }
     pub fn session_seed(&self) -> Option<&crate::game_state::ReadySessionSeed> {
@@ -4424,9 +4495,6 @@ impl PlaybackSession {
     }
     pub fn history_mut(&mut self) -> &mut TickHistory {
         &mut self.history
-    }
-    pub fn checkpoints(&self) -> &CheckpointStore {
-        &self.checkpoints
     }
     pub fn stats(&self) -> WorldStats {
         self.world.stats()
@@ -4517,7 +4585,7 @@ impl PlaybackSession {
         }
     }
     /// Focus/pause boundary: discard pending edges and release persistent held
-    /// input at the next Sync, retaining that release in seek history.
+    /// input at the next Sync, where it is a recorded input like any other.
     pub fn flush_pad_state(&mut self) {
         self.pending_pad_state = Some(crate::pad::Ps2PadState::default());
         self.pending_movie_input = MovieInput::default();
@@ -4562,7 +4630,6 @@ impl PlaybackSession {
         self.resolve_deferred_digest();
         if self.interpreter.tick() != 0
             || self.transcript_replay
-            || self.silent
             || matches!(self.state, SessionState::Closed | SessionState::Failed)
         {
             return Err(io::Error::new(
@@ -4571,26 +4638,14 @@ impl PlaybackSession {
             ));
         }
         self.world.set_speaker_angles(angles);
-        self.refresh_initial_checkpoint();
         Ok(())
     }
 
-    /// The source recorded switches select at `tick`, or the launch source.
-    fn primary_voice_source_at(&self, tick: u64) -> Option<std::path::PathBuf> {
-        self.movie_boundaries
-            .iter()
-            .rev()
-            .find(|record| record.tick <= tick && record.primary_voice_source.is_some())
-            .and_then(|record| record.primary_voice_source.clone())
-            .map_or_else(
-                || self.initial_primary_voice_source.clone(),
-                |switch| switch.path,
-            )
-    }
-
-    fn sync_primary_voice_source(&mut self, tick: u64) -> io::Result<()> {
-        let path = self.primary_voice_source_at(tick);
-        self.assets.set_primary_voice_source(path.as_deref())
+    /// Hand the provider the spoken-audio source in effect, after a rollback
+    /// or a snapshot install replaced the session's own.
+    fn sync_primary_voice_source(&mut self) -> io::Result<()> {
+        self.assets
+            .set_primary_voice_source(self.voice_source.as_deref())
     }
 
     /// The native config menu records output changes at Sync. Csm applies
@@ -4600,12 +4655,11 @@ impl PlaybackSession {
     }
 
     /// Host Settings keeps the same native bit owner as Camp. Its accepted
-    /// edit is journaled at Sync so pauses, seeks, and portable replay agree.
+    /// edit is journaled at Sync so pauses and replays agree.
     pub fn set_battle_camera_homing(&mut self, homing: bool) -> io::Result<()> {
         self.resolve_deferred_digest();
         if self.world.session_seed.is_none()
             || self.transcript_replay
-            || self.silent
             || matches!(self.state, SessionState::Closed | SessionState::Failed)
         {
             return Err(io::Error::new(
@@ -4622,7 +4676,6 @@ impl PlaybackSession {
         if mode > 3
             || self.interpreter.tick() != 0
             || self.transcript_replay
-            || self.silent
             || matches!(self.state, SessionState::Closed | SessionState::Failed)
         {
             return Err(io::Error::new(
@@ -4639,20 +4692,19 @@ impl PlaybackSession {
         } else {
             self.world.set_sound_output(mode)?;
         }
-        self.refresh_initial_checkpoint();
         Ok(())
     }
 
     /// The source-qualified launch baseline owns the entry configuration.
-    /// Install it before an initial picture or Run so a tick-zero seek cannot
-    /// discard it as a later live preference. Portable launch DTOs retain it.
+    /// Install it before an initial picture or Run so a replay from tick zero
+    /// cannot discard it as a later live preference. Portable launch DTOs
+    /// retain it.
     pub fn configure_entry_dialogue_mode(
         &mut self,
         mode: crate::game_state::DialogueMode,
     ) -> io::Result<()> {
         if self.interpreter.tick() != 0
             || self.transcript_replay
-            || self.silent
             || matches!(self.state, SessionState::Closed | SessionState::Failed)
         {
             return Err(io::Error::new(
@@ -4661,7 +4713,6 @@ impl PlaybackSession {
             ));
         }
         self.world.set_dialogue_mode(mode);
-        self.refresh_initial_checkpoint();
         Ok(())
     }
 
@@ -4674,7 +4725,6 @@ impl PlaybackSession {
             ));
         }
         if self.transcript_replay
-            || self.silent
             || matches!(self.state, SessionState::Closed | SessionState::Failed)
         {
             return Err(io::Error::new(
@@ -4705,7 +4755,6 @@ impl PlaybackSession {
             ));
         }
         if self.transcript_replay
-            || self.silent
             || matches!(self.state, SessionState::Closed | SessionState::Failed)
         {
             return Err(io::Error::new(
@@ -4774,11 +4823,8 @@ impl PlaybackSession {
         self.pending_map_loads.clear();
         self.assets.reset_map_preparation();
         self.transcript_replay = false;
-        self.replaying_recorded_inputs = false;
         self.replay_target = None;
         self.replay_boundary_cursor = 0;
-        self.replay_pad_state = None;
-        self.replay_pad_directions = 0;
     }
 
     /// Close the session. The history stops accepting appends and existing
@@ -4865,6 +4911,7 @@ impl PlaybackSession {
                 self.abort_native_bgm_run()?;
             } else {
                 self.finish_native_bgm_run()?;
+                self.release_unrecorded_bgm_journal();
             }
             return result;
         }
@@ -4897,9 +4944,8 @@ impl PlaybackSession {
         );
         let replay = (
             self.replay_boundary_cursor,
-            self.replay_pad_state,
-            self.replay_pad_directions,
-            self.replaying_recorded_inputs,
+            self.held_pad,
+            self.voice_source.clone(),
             self.field_pad,
             self.settings_input_release,
         );
@@ -4907,32 +4953,6 @@ impl PlaybackSession {
         let map_readiness = self.map_readiness.clone();
         let map_readiness_tip = self.map_readiness_tip;
         let pending_maps = self.pending_map_loads.clone();
-        let branching = self.pending_movie_input != MovieInput::default()
-            || self.pending_movie_feedback.is_some()
-            || self.pending_pad_state.is_some()
-            || self.pending_dissolve_capture.is_some()
-            || self.pending_battle_capture.is_some()
-            || self.pending_wide_display.is_some()
-            || self.pending_dialogue_mode.is_some()
-            || self.pending_primary_voice_source.is_some()
-            || self.pending_speaker_angles.is_some()
-            || self.pending_sound_output.is_some()
-            || self.pending_battle_camera_homing.is_some()
-            || self.pending_settings_completion.is_some()
-            || !self.pending_window_inputs.is_empty()
-            || !self.pending_save_load_events.is_empty()
-            || self.pending_normal_save
-            || self.pending_native_save.is_some()
-            || self.pending_title_after_reset.is_some()
-            || self.pending_title_sound_observation.is_some();
-        let checkpoints = (self.tick().0 == 0
-            || ((branching || (self.bgm_service.is_some() && self.replaying_recorded_inputs))
-                && self
-                    .checkpoints
-                    .ticks()
-                    .iter()
-                    .any(|tick| *tick > self.tick().0)))
-        .then(|| self.checkpoints.clone());
         let digest_before = self
             .defer_unread_live_digests
             .then(|| (self.deferred_digest.clone(), self.last_digest.clone()));
@@ -4984,9 +5004,8 @@ impl PlaybackSession {
                 self.native_save_result = None;
                 (
                     self.replay_boundary_cursor,
-                    self.replay_pad_state,
-                    self.replay_pad_directions,
-                    self.replaying_recorded_inputs,
+                    self.held_pad,
+                    self.voice_source,
                     self.field_pad,
                     self.settings_input_release,
                 ) = replay;
@@ -4994,24 +5013,15 @@ impl PlaybackSession {
                 self.map_readiness = map_readiness;
                 self.map_readiness_tip = map_readiness_tip;
                 self.pending_map_loads = pending_maps;
-                self.sync_primary_voice_source(self.tick().0)?;
-                if let Some(checkpoints) = checkpoints {
-                    self.checkpoints = checkpoints;
-                }
+                self.sync_primary_voice_source()?;
                 self.accuracy_stop = Some(fault.clone());
                 self.abort_native_bgm_run()?;
                 Err(fault.into_error())
             }
             Ok((outcome, mut timings)) => {
                 self.finish_native_bgm_run()?;
-                drop((
-                    world,
-                    interpreter,
-                    pending,
-                    boundaries,
-                    pending_maps,
-                    checkpoints,
-                ));
+                self.release_unrecorded_bgm_journal();
+                drop((world, interpreter, pending, boundaries, pending_maps));
                 let overhead = transaction_started.elapsed().saturating_sub(timings.total);
                 timings.epilogue = timings.epilogue.saturating_add(overhead);
                 timings.total = timings.total.saturating_add(overhead);
@@ -5341,21 +5351,18 @@ impl PlaybackSession {
             self.resolve_deferred_digest();
         }
         if let Some(save_available) = title_after_reset {
-            // A tick-zero fixture/portable origin still owns the pre-admission
-            // World. OpeningTitleInit belongs to Run1, not that checkpoint.
-            self.refresh_initial_checkpoint();
             self.admit_native_title_after_reset(save_available)?;
         }
         if let Some(request) = self.world.camp_settings_request() {
-            let recorded_completion =
-                (self.transcript_replay || self.silent || self.replaying_recorded_inputs)
-                    .then(|| {
-                        self.movie_boundaries
-                            .iter()
-                            .find(|record| record.tick == self.tick().0.saturating_add(1))
-                            .and_then(|record| record.settings_completion)
-                    })
-                    .flatten();
+            let recorded_completion = self
+                .transcript_replay
+                .then(|| {
+                    self.movie_boundaries
+                        .iter()
+                        .find(|record| record.tick == self.tick().0.saturating_add(1))
+                        .and_then(|record| record.settings_completion)
+                })
+                .flatten();
             if self
                 .pending_settings_completion
                 .or(recorded_completion)
@@ -5614,12 +5621,6 @@ impl PlaybackSession {
             probe.mark("task-and-model-resources");
         }
         self.world.storage_queue_idle = self.assets.storage_queue_idle();
-        if title_after_reset.is_none() {
-            self.refresh_initial_checkpoint();
-        }
-        if let Some(probe) = &mut preparation_probe {
-            probe.mark("initial-checkpoint");
-        }
         if self.world.event_file_ready_tick == u64::MAX
             && let Some(file) = self.world.event_file
         {
@@ -5726,32 +5727,6 @@ impl PlaybackSession {
                             self.replay_boundary_cursor += 1;
                         }
                         boundary
-                    } else if self.silent
-                        || (self.replaying_recorded_inputs
-                            && self.pending_movie_input == MovieInput::default()
-                            && self.pending_movie_feedback.is_none()
-                            && self.pending_pad_state.is_none()
-                            && self.pending_dissolve_capture.is_none()
-                            && self.pending_battle_capture.is_none()
-                            && self.pending_wide_display.is_none()
-                            && self.pending_dialogue_mode.is_none()
-                            && self.pending_primary_voice_source.is_none()
-                            && self.pending_speaker_angles.is_none()
-                            && self.pending_sound_output.is_none()
-                            && self.pending_battle_camera_homing.is_none()
-                            && self.pending_settings_completion.is_none()
-                            && self.pending_window_inputs.is_empty()
-                            && self.pending_save_load_events.is_empty()
-                            && !self.pending_normal_save
-                            && self.pending_native_save.is_none()
-                            && self.pending_title_after_reset.is_none()
-                            && self.pending_title_sound_observation.is_none()
-                            && !self.bgm_branch_pending)
-                    {
-                        self.movie_boundaries
-                            .binary_search_by_key(&boundary_tick, |record| record.tick)
-                            .ok()
-                            .map(|index| self.movie_boundaries[index].clone())
                     } else {
                         let input = std::mem::take(&mut self.pending_movie_input);
                         let feedback = self.pending_movie_feedback.take();
@@ -5787,15 +5762,7 @@ impl PlaybackSession {
                             || !save_load_events.is_empty()
                             || self.pending_normal_save
                             || self.pending_native_save.is_some()
-                            || self.bgm_branch_pending
                         {
-                            self.replaying_recorded_inputs = false;
-                            let keep = self
-                                .movie_boundaries
-                                .partition_point(|record| record.tick < boundary_tick);
-                            self.checkpoints
-                                .truncate_after(boundary_tick.saturating_sub(1));
-                            self.movie_boundaries.truncate(keep);
                             let record = MovieBoundaryRecord {
                                 tick: boundary_tick,
                                 movie_input: input,
@@ -5817,7 +5784,9 @@ impl PlaybackSession {
                                 title_after_reset,
                                 title_sound_observation,
                             };
-                            self.movie_boundaries.push(record.clone());
+                            if self.recording {
+                                self.movie_boundaries.push(record.clone());
+                            }
                             Some(record)
                         } else {
                             None
@@ -5858,6 +5827,7 @@ impl PlaybackSession {
                     {
                         self.assets
                             .set_primary_voice_source(switch.path.as_deref())?;
+                        self.voice_source.clone_from(&switch.path);
                     }
                     if let Some(mode) = boundary.as_ref().and_then(|record| record.sound_output) {
                         self.world.set_sound_output(mode)?;
@@ -5929,28 +5899,10 @@ impl PlaybackSession {
                         .map_or_else(MovieInput::default, |record| record.movie_input);
                     let mut camp_window_directions = 0u16;
                     let mut camp_window_edges = 0u16;
-                    let replay_pad = if self.transcript_replay {
-                        if let Some(pad) = boundary.as_ref().and_then(|record| record.pad) {
-                            self.replay_pad_directions = self
-                                .replay_pad_state
-                                .map_or(0, crate::pad::Ps2PadState::native_direction_bits);
-                            self.replay_pad_state = Some(pad);
-                            Some((pad, boundary_tick, self.replay_pad_directions))
-                        } else {
-                            self.replay_pad_state.map(|mut pad| {
-                                pad.pressed = 0;
-                                pad.released = 0;
-                                (pad, 0, self.replay_pad_directions)
-                            })
-                        }
-                    } else {
-                        self.movie_boundaries
-                            .iter()
-                            .rev()
-                            .find(|record| record.tick <= boundary_tick && record.pad.is_some())
-                            .and_then(|record| record.pad.map(|pad| (pad, record.tick, 0)))
-                    };
-                    if let Some((mut pad, pad_tick, _)) = replay_pad {
+                    if let Some(pad) = boundary.as_ref().and_then(|record| record.pad) {
+                        self.held_pad = Some((pad, boundary_tick));
+                    }
+                    if let Some((mut pad, pad_tick)) = self.held_pad {
                         if pad_tick != boundary_tick {
                             pad.pressed = 0;
                             pad.released = 0;
@@ -6300,28 +6252,22 @@ impl PlaybackSession {
                         probe.mark(7);
                     }
                     // A transcript Run short of its target publishes a digest
-                    // nothing reads: the target Run compares its own, and a
-                    // checkpoint tick still stores one for later seeks.
+                    // nothing reads: the target Run compares its own.
                     let tick = self.interpreter.tick();
                     let digest_unread = self.skip_unread_replay_digests
                         && self.transcript_replay
                         && self
                             .replay_target
                             .as_ref()
-                            .is_some_and(|(target, _)| tick < *target)
-                        && !self.checkpoints.is_capture_tick(tick);
+                            .is_some_and(|(target, _)| tick < *target);
                     // An ordinary live Run's digest is read only if the host
                     // saves this tick before the next Run. The seeded fold is
                     // most of a field Run's publication cost, so a host that
                     // opts in keeps the snapshot digest and folds it on demand
                     // from this Run's unchanged world (see
                     // `resolve_deferred_digest`).
-                    let defer_seeded = !digest_unread
-                        && self.defer_unread_live_digests
-                        && !self.transcript_replay
-                        && !self.silent
-                        && !self.replaying_recorded_inputs
-                        && !self.checkpoints.is_capture_tick(tick);
+                    let defer_seeded =
+                        !digest_unread && self.defer_unread_live_digests && !self.transcript_replay;
                     let snapshot_digest = (!digest_unread).then(|| snapshot.digest());
                     if let Some(probe) = &mut publication_probe {
                         probe.mark(8);
@@ -6344,14 +6290,7 @@ impl PlaybackSession {
                     if let Some(probe) = &mut publication_probe {
                         probe.mark(10);
                     }
-                    // A silent replay normally publishes nothing. Its one
-                    // terminal Run is different when the requested tick lies
-                    // past the script's end: there will be no later target
-                    // Run, so retain that actual endpoint picture rather than
-                    // reporting success with only a hash and an empty history.
-                    if (!self.silent || report.active.is_empty())
-                        && let Err(error) = self.history.append(snapshot)
-                    {
+                    if let Err(error) = self.history.append(snapshot) {
                         publication_refused = Some(error);
                     }
                     if let Some(probe) = &mut publication_probe {
@@ -6395,27 +6334,8 @@ impl PlaybackSession {
             }
         }
         let tick = self.interpreter.tick();
-        if !self.silent {
-            let taken = std::mem::take(&mut self.world.take_diagnostics());
-            append_reported_diagnostics(
-                &mut self.diagnostics,
-                &mut self.diagnostics_trimmed,
-                taken,
-            );
-        } else {
-            // A silent replay re-derives state that was already reported; its
-            // diagnostics would be duplicates of the first pass.
-            let _ = self.world.take_diagnostics();
-        }
-        if self.checkpoints.is_capture_tick(tick) {
-            let checkpoint = SessionCheckpoint::capture(
-                self.generation,
-                &self.interpreter,
-                &self.world,
-                &digest,
-            );
-            self.checkpoints.insert(checkpoint);
-        }
+        let taken = std::mem::take(&mut self.world.take_diagnostics());
+        append_reported_diagnostics(&mut self.diagnostics, &mut self.diagnostics_trimmed, taken);
         let finished = self.world.native_title_reset().is_some()
             || (report.active.is_empty()
                 && !self.is_field()
@@ -6428,11 +6348,7 @@ impl PlaybackSession {
         let world_events = self.world.take_events();
         self.queue_map_load_requests(&world_events);
         self.collect_visual_map_dependencies();
-        let events = if self.silent {
-            Vec::new()
-        } else {
-            world_events
-        };
+        let events = world_events;
         self.map_readiness_tip = self.map_readiness_tip.max(tick);
         Ok((
             RunOutcome {
@@ -6447,9 +6363,9 @@ impl PlaybackSession {
                 movie,
                 finished,
             },
-            // The epilogue above — draining diagnostics and events, and the
-            // 120-tick checkpoint capture — belongs to no plan stage, so it is
-            // the remainder rather than being charged to publication.
+            // The epilogue above — draining diagnostics and events — belongs
+            // to no plan stage, so it is the remainder rather than being
+            // charged to publication.
             timer.finish(),
         ))
     }
@@ -6495,28 +6411,7 @@ impl PlaybackSession {
         use crate::world::MapPreparation;
         self.pending_map_loads.clear();
         let tick = self.tick().0 + 1;
-        let replay = tick <= self.map_readiness_tip
-            && (self.transcript_replay
-                || self.silent
-                || (self.replaying_recorded_inputs
-                    && self.pending_movie_input == MovieInput::default()
-                    && self.pending_movie_feedback.is_none()
-                    && self.pending_pad_state.is_none()
-                    && self.pending_dissolve_capture.is_none()
-                    && self.pending_battle_capture.is_none()
-                    && self.pending_wide_display.is_none()
-                    && self.pending_dialogue_mode.is_none()
-                    && self.pending_primary_voice_source.is_none()
-                    && self.pending_speaker_angles.is_none()
-                    && self.pending_sound_output.is_none()
-                    && self.pending_battle_camera_homing.is_none()
-                    && self.pending_settings_completion.is_none()
-                    && self.pending_window_inputs.is_empty()
-                    && self.pending_save_load_events.is_empty()
-                    && !self.pending_normal_save
-                    && self.pending_native_save.is_none()
-                    && self.pending_title_after_reset.is_none()
-                    && self.pending_title_sound_observation.is_none()));
+        let replay = tick <= self.map_readiness_tip && self.transcript_replay;
         let mut admissions = PreparedMapAdmissions {
             tick,
             replay,
@@ -6577,9 +6472,6 @@ impl PlaybackSession {
             recorded,
             observations,
         } = admissions;
-        // A held music credit can fork the clock while immutable map I/O is
-        // in progress. Select eligibility only after that service has joined.
-        let replay = replay && !self.bgm_branch_pending;
         let live: Vec<_> = self
             .world
             .map
@@ -6645,7 +6537,7 @@ impl PlaybackSession {
         }
         self.world.map.ready_maps.retain(|r| live.contains(r));
         for resource in resources {
-            if !replay {
+            if !replay && self.recording {
                 self.map_readiness.push(MapReadiness {
                     tick,
                     map: resource.map,
@@ -6848,42 +6740,104 @@ impl PlaybackSession {
         Ok(snapshot)
     }
 
-    /// Export every external Run-boundary observation needed to reconstruct the
-    /// current tick from an equivalent freshly started session.
+    /// Record each Run's host inputs, map readiness and music credits for
+    /// [`Self::take_recorded_inputs`], from the current tick on. Off by
+    /// default: a session keeps no input history. A host that rewinds (the
+    /// viewer) turns it on and pairs each take with [`Self::export_snapshot`].
+    pub fn record_inputs(&mut self, on: bool) {
+        if on == self.recording {
+            return;
+        }
+        self.recording = on;
+        if !self.transcript_replay && self.replay_target.is_none() {
+            self.movie_boundaries.clear();
+            self.map_readiness.clear();
+            self.recorded_from = self.interpreter.tick();
+        }
+    }
+
+    /// Whether Runs record their inputs ([`Self::record_inputs`]).
     #[must_use]
-    pub fn export_replay_transcript(&self) -> ReplayTranscript {
-        ReplayTranscript {
-            map_readiness: self
-                .map_readiness
-                .iter()
-                .filter(|record| record.tick <= self.interpreter.tick())
-                .copied()
-                .collect(),
-            bgm_credits: self.export_bgm_credits(),
+    pub fn records_inputs(&self) -> bool {
+        self.recording
+    }
+
+    /// Hand over the inputs recorded since recording started, the previous
+    /// take or a snapshot install, whichever was last, and release them. The
+    /// result replays on a session restored at its
+    /// [`ReplayTranscript::base_tick`] ([`Self::install_replay_transcript`]).
+    ///
+    /// Joins music at a Save barrier like [`Self::export_snapshot`]; the
+    /// caller resumes it with [`Self::resume_bgm_after_export`].
+    pub fn take_recorded_inputs(&mut self) -> io::Result<ReplayTranscript> {
+        self.resolve_deferred_digest();
+        if !self.recording
+            || self.transcript_replay
+            || self.replay_target.is_some()
+            || self.state == SessionState::Closed
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a session records inputs only while recording is on and no replay runs",
+            ));
+        }
+        let bgm_credits = match self.bgm_service.clone() {
+            Some(port) => {
+                let cut = port.freeze(crate::bgm_service::BgmBarrierKind::Save)?;
+                let spans = port.journal_through(cut.cut.accepted_credit)?;
+                self.world.bgm_work = Some(cut);
+                spans
+            }
+            None => Vec::new(),
+        };
+        if self.tick().0 == 0 && self.last_digest.is_empty() {
+            self.publish_initial_picture()?;
+        }
+        let tick = self.interpreter.tick();
+        let base = self.recorded_from;
+        let later = self
+            .movie_boundaries
+            .partition_point(|record| record.tick <= tick);
+        let mut boundaries = std::mem::take(&mut self.movie_boundaries);
+        self.movie_boundaries = boundaries.split_off(later);
+        let later = self
+            .map_readiness
+            .partition_point(|record| record.tick <= tick);
+        let mut map_readiness = std::mem::take(&mut self.map_readiness);
+        self.map_readiness = map_readiness.split_off(later);
+        let transcript = ReplayTranscript {
+            base_tick: base,
+            map_readiness,
+            bgm_credits,
             accuracy_stop: self.accuracy_stop.clone(),
             version: REPLAY_TRANSCRIPT_VERSION,
             generation: self.generation.0,
-            target_tick: self.interpreter.tick(),
+            target_tick: tick,
             target_digest: self.bgm_current_digest(),
             seed_source_revision: self
                 .world
                 .session_seed
                 .as_ref()
                 .map(|seed| seed.provenance.source_revision.clone()),
-            initial_config_flags: self.initial_config_flags.clone(),
+            initial_config_flags: if base == 0 {
+                self.initial_config_flags.clone()
+            } else {
+                Vec::new()
+            },
             initial_playtime: self.initial_playtime,
-            boundaries: self
-                .movie_boundaries
-                .iter()
-                .filter(|boundary| boundary.tick <= self.interpreter.tick())
-                .cloned()
-                .collect(),
-        }
+            boundaries,
+        };
+        self.recorded_from = tick;
+        self.release_bgm_journal_through_cut();
+        Ok(transcript)
     }
 
-    /// Install a portable transcript on a freshly reconstructed session.
-    /// [`Self::replay_transcript_step`] then advances one normally published Run
-    /// at a time, allowing host audio and presentation services to rebuild too.
+    /// Install recorded inputs on a session that has not run since it started
+    /// (base tick 0) or since [`Self::install_snapshot`] restored the tick the
+    /// inputs follow. [`Self::replay_transcript_step`] then advances one
+    /// normally published Run at a time, allowing host audio and presentation
+    /// services to rebuild too. A non-empty target digest is checked at the
+    /// target Run.
     pub fn install_replay_transcript(&mut self, transcript: ReplayTranscript) -> io::Result<()> {
         self.resolve_deferred_digest();
         if transcript.version != REPLAY_TRANSCRIPT_VERSION {
@@ -6895,19 +6849,30 @@ impl PlaybackSession {
                 ),
             ));
         }
-        if self.interpreter.tick() != 0 {
+        let base = transcript.base_tick;
+        if self.interpreter.tick() != base
+            || self.recorded_from != base
+            || self.transcript_replay
+            || self.replay_target.is_some()
+            || !self.movie_boundaries.is_empty()
+            || !self.map_readiness.is_empty()
+            || matches!(self.state, SessionState::Closed | SessionState::Failed)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "a replay transcript can only be installed on a fresh session",
+                "a replay transcript installs only where its inputs begin, before any Run",
             ));
         }
-        validate_map_readiness(&transcript.map_readiness, transcript.target_tick)?;
-        let mut previous = 0u64;
-        for (index, boundary) in transcript.boundaries.iter().enumerate() {
-            if boundary.tick == 0
-                || boundary.tick > transcript.target_tick
-                || (index != 0 && boundary.tick <= previous)
-            {
+        if transcript.target_tick < base {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "replay transcript target precedes its base",
+            ));
+        }
+        validate_map_readiness(&transcript.map_readiness, base, transcript.target_tick)?;
+        let mut previous = base;
+        for boundary in &transcript.boundaries {
+            if boundary.tick <= previous || boundary.tick > transcript.target_tick {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "replay transcript boundaries must be strictly ordered inside the target",
@@ -6937,11 +6902,23 @@ impl PlaybackSession {
                 "replay transcript config flag is outside 0..8192",
             ));
         }
-        self.install_bgm_replay_credits(&transcript.bgm_credits, transcript.target_tick)?;
+        if base == 0 {
+            self.install_bgm_replay_credits(&transcript.bgm_credits, transcript.target_tick)?;
+        } else {
+            if transcript.generation != self.generation.0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "replay transcript belongs to another session generation",
+                ));
+            }
+            self.install_bgm_replay_credits_after_cut(
+                &transcript.bgm_credits,
+                transcript.target_tick,
+            )?;
+        }
         self.generation = SessionGeneration(transcript.generation);
-        // A fresh launch can carry current host preferences. Captured replay
-        // boundaries own configuration until verification finishes; discard
-        // launch-time pending preferences instead of applying them afterward.
+        // The recorded boundaries own configuration until the target: drop
+        // launch-time host preferences instead of applying them afterward.
         self.pending_dialogue_mode = None;
         self.pending_primary_voice_source = None;
         self.pending_speaker_angles = None;
@@ -6950,38 +6927,41 @@ impl PlaybackSession {
         self.pending_settings_completion = None;
         self.pending_title_sound_observation = None;
         self.settings_input_release = false;
-        if let Some(source_revision) = transcript.seed_source_revision.as_ref()
-            && let Some(seed) = self.world.session_seed.as_mut()
-        {
-            seed.provenance.source_revision.clone_from(source_revision);
-        }
-        self.initial_playtime = transcript.initial_playtime;
-        self.world.playtime = transcript
-            .initial_playtime
-            .map(crate::playtime::PlayTime::new);
-        self.initial_config_flags.clear();
-        for (index, value) in transcript.initial_config_flags.iter().copied() {
-            if !self.set_config_event_flag(index, value) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("replay transcript config flag {index} is outside 0..8192"),
-                ));
+        if base == 0 {
+            if let Some(source_revision) = transcript.seed_source_revision.as_ref()
+                && let Some(seed) = self.world.session_seed.as_mut()
+            {
+                seed.provenance.source_revision.clone_from(source_revision);
+            }
+            // The fresh start already carries its own launch playtime; only a
+            // different recorded one replaces it.
+            if transcript.initial_playtime != self.initial_playtime {
+                self.initial_playtime = transcript.initial_playtime;
+                self.world.playtime = transcript
+                    .initial_playtime
+                    .map(crate::playtime::PlayTime::new);
+            }
+            self.initial_config_flags.clear();
+            for (index, value) in transcript.initial_config_flags.iter().copied() {
+                if !self.set_config_event_flag(index, value) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("replay transcript config flag {index} is outside 0..8192"),
+                    ));
+                }
             }
         }
-        self.refresh_initial_checkpoint();
         self.movie_boundaries = transcript.boundaries;
         self.map_readiness = transcript.map_readiness;
         self.map_readiness_tip = transcript.target_tick;
         self.assets.reset_map_preparation();
         self.world.warp_preparation_owner = None;
         self.replay_boundary_cursor = 0;
-        self.replay_pad_state = None;
-        self.replay_pad_directions = 0;
         self.replay_accuracy_stop = transcript.accuracy_stop;
-        if transcript.target_tick == 0 {
+        if transcript.target_tick == base {
             // A stopped first Run may have published only its unchanged entry
             // picture for inspection. Rebuild that picture before comparing.
-            if !transcript.target_digest.is_empty() && self.last_digest.is_empty() {
+            if base == 0 && !transcript.target_digest.is_empty() && self.last_digest.is_empty() {
                 self.publish_initial_picture()?;
             }
             self.transcript_replay = true;
@@ -6989,22 +6969,57 @@ impl PlaybackSession {
             self.transcript_replay = false;
             held_result?;
             self.check_bgm_replay_delivery()?;
-            if transcript.target_digest != self.bgm_current_digest() {
+            if !transcript.target_digest.is_empty()
+                && transcript.target_digest != self.bgm_current_digest()
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "tick-zero replay transcript digest does not match the fresh session",
+                    "replay transcript digest does not match the session at its base",
                 ));
             }
-            self.replay_target = None;
-            self.accuracy_stop = self.replay_accuracy_stop.take();
+            self.finish_transcript();
         } else {
             self.replay_target = Some((transcript.target_tick, transcript.target_digest));
         }
         Ok(())
     }
 
+    /// The installed inputs are spent: release them, and record (when on)
+    /// from the tick replay reached.
+    fn finish_transcript(&mut self) {
+        self.replay_target = None;
+        self.accuracy_stop = self.replay_accuracy_stop.take();
+        self.movie_boundaries.clear();
+        self.map_readiness.clear();
+        self.map_readiness_tip = self.interpreter.tick();
+        self.replay_boundary_cursor = 0;
+        self.bgm_replay_credits = None;
+        self.recorded_from = self.interpreter.tick();
+        self.release_bgm_journal_through_cut();
+    }
+
+    /// Forget the music service's accepted-credit journal through the current
+    /// cut. Only recorded inputs read it, so a session that records nothing
+    /// releases it after every Run.
+    fn release_bgm_journal_through_cut(&self) {
+        if let (Some(port), Some(cut)) = (&self.bgm_service, &self.world.bgm_work)
+            && cut.cut.accepted_credit > 0
+        {
+            // Memory bound only: a port that keeps its journal costs memory,
+            // never correctness.
+            let _ = port.forget_journal_before(cut.cut.accepted_credit);
+        }
+    }
+
+    pub(super) fn release_unrecorded_bgm_journal(&self) {
+        if !self.recording {
+            self.release_bgm_journal_through_cut();
+        }
+    }
+
     /// Replay exactly one installed transcript Run and publish its ordinary
-    /// outcome. The target Run verifies the saved digest before control returns.
+    /// outcome. The target Run checks the recorded digest (when the transcript
+    /// carries one) before control returns.
     pub fn replay_transcript_step(&mut self) -> io::Result<RunOutcome> {
         let Some((target, expected)) = self.replay_target.clone() else {
             return Err(io::Error::new(
@@ -7034,7 +7049,7 @@ impl PlaybackSession {
         self.check_bgm_replay_delivery()?;
         if outcome.tick.0 == target {
             outcome.digest = self.bgm_current_digest();
-            if outcome.digest != expected {
+            if !expected.is_empty() && outcome.digest != expected {
                 let message = format!(
                     "replay transcript digest mismatch at tick {target}: expected {expected}, got {}",
                     outcome.digest
@@ -7043,9 +7058,8 @@ impl PlaybackSession {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, message));
                 }
                 // Preview: this build replays the recorded inputs to a
-                // different state, as after any engine change since the save.
-                // Continue from the state it reached and say so.
-                eprintln!("lycostate: {message}; continuing from the replayed state (preview)");
+                // different state. Continue from the state it reached and
+                // say so.
                 self.world.note(
                     lycoris_core::Severity::Warning,
                     "session.replay.digest_mismatch",
@@ -7053,8 +7067,7 @@ impl PlaybackSession {
                     None,
                 );
             }
-            self.replay_target = None;
-            self.accuracy_stop = self.replay_accuracy_stop.take();
+            self.finish_transcript();
         }
         Ok(outcome)
     }
@@ -7068,10 +7081,10 @@ impl PlaybackSession {
 
     /// Opt in to deferring the seeded digest of ordinary live Runs, the
     /// largest part of a Run's publication cost. Their outcomes then carry an
-    /// empty digest. A save, a seek and every other entry point that can
-    /// change digested state between Runs completes the deferred digest
-    /// first, so saved states carry exactly the digest replay reproduces.
-    /// Checkpoint ticks, replays and silent Runs always compute theirs.
+    /// empty digest. A save, a take of recorded inputs and every other entry
+    /// point that can change digested state between Runs completes the
+    /// deferred digest first, so saved states carry exactly the digest replay
+    /// reproduces. Replays always compute theirs.
     pub fn defer_unread_live_digests(&mut self, defer: bool) {
         self.resolve_deferred_digest();
         self.defer_unread_live_digests = defer;
@@ -7097,338 +7110,6 @@ impl PlaybackSession {
     #[must_use]
     pub fn replay_transcript_target(&self) -> Option<u64> {
         self.replay_target.as_ref().map(|(tick, _)| *tick)
-    }
-
-    /// Restore the nearest retained checkpoint and replay silently to `tick`.
-    ///
-    /// Plan section 3: "Seeking restores state and replays simulation; it does
-    /// not merely change the animation frame", and "Restore the nearest
-    /// retained checkpoint and replay without audible output to the requested
-    /// tick." The replay publishes nothing and emits no diagnostics, so a seek
-    /// leaves neither a duplicate history nor a duplicate report; the
-    /// destination tick is published once, at the end.
-    ///
-    /// `cancel` is polled at replay boundaries, including after the final Run's
-    /// finite service work, before replacing the visible timeline.
-    pub fn seek(&mut self, tick: Tick, cancel: impl FnMut(u64) -> bool) -> io::Result<SeekReport> {
-        self.resolve_deferred_digest();
-        if let Some(fault) = &self.accuracy_stop
-            && !(tick.0 == 0 && self.tick().0 == 0)
-        {
-            return Err(fault.clone().into_error());
-        }
-        self.prepare_bgm_seek()?;
-        let bgm_rollback_journal = self
-            .bgm_service
-            .as_ref()
-            .zip(self.world.bgm_work.as_ref())
-            .map(|(port, cut)| port.journal_through(cut.cut.accepted_credit))
-            .transpose()?;
-        let bgm_last_run_credit = self.bgm_last_run_credit;
-        let world = self.world.clone();
-        let interpreter = self.interpreter.clone();
-        let checkpoints = self.checkpoints.clone();
-        let state = self.state;
-        let digest = self.last_digest.clone();
-        let pending = (
-            self.pending_movie_feedback,
-            self.pending_movie_input,
-            self.pending_pad_state,
-            self.pending_dissolve_capture,
-            self.pending_battle_capture,
-            self.pending_wide_display,
-            self.pending_dialogue_mode,
-            self.pending_primary_voice_source.clone(),
-            self.pending_speaker_angles,
-            self.pending_sound_output,
-            self.pending_battle_camera_homing,
-            self.pending_settings_completion,
-            self.pending_window_inputs.clone(),
-            self.pending_save_load_events.clone(),
-            self.pending_map_loads.clone(),
-            self.pending_title_after_reset,
-            self.pending_title_sound_observation,
-        );
-        let replay = (
-            self.replaying_recorded_inputs,
-            self.field_pad,
-            self.silent,
-            self.settings_input_release,
-        );
-        let readiness = (self.map_readiness.clone(), self.map_readiness_tip);
-        let limits = self.history.limits();
-        let mut history = std::mem::replace(&mut self.history, TickHistory::new(limits));
-        match self.seek_inner(tick, cancel) {
-            Err(error) => {
-                // A refused replay must not replace the visible complete timeline
-                // with an empty history or a partially reconstructed world.
-                self.world = world;
-                self.restore_bgm_checkpoint_with_journal(bgm_rollback_journal.as_deref())?;
-                self.bgm_last_run_credit = bgm_last_run_credit;
-                self.interpreter = interpreter;
-                self.checkpoints = checkpoints;
-                self.state = state;
-                self.last_digest = digest;
-                (
-                    self.pending_movie_feedback,
-                    self.pending_movie_input,
-                    self.pending_pad_state,
-                    self.pending_dissolve_capture,
-                    self.pending_battle_capture,
-                    self.pending_wide_display,
-                    self.pending_dialogue_mode,
-                    self.pending_primary_voice_source,
-                    self.pending_speaker_angles,
-                    self.pending_sound_output,
-                    self.pending_battle_camera_homing,
-                    self.pending_settings_completion,
-                    self.pending_window_inputs,
-                    self.pending_save_load_events,
-                    self.pending_map_loads,
-                    self.pending_title_after_reset,
-                    self.pending_title_sound_observation,
-                ) = pending;
-                (
-                    self.replaying_recorded_inputs,
-                    self.field_pad,
-                    self.silent,
-                    self.settings_input_release,
-                ) = replay;
-                (self.map_readiness, self.map_readiness_tip) = readiness;
-                self.assets.reset_map_preparation();
-                self.assets.set_packing_files(&self.world.packing_files);
-                self.sync_primary_voice_source(self.tick().0)?;
-                self.history.retire();
-                self.history = history;
-                self.publication = PublicationCache::default();
-                Err(error)
-            }
-            result => {
-                history.retire();
-                result
-            }
-        }
-    }
-
-    fn seek_inner(
-        &mut self,
-        tick: Tick,
-        mut cancel: impl FnMut(u64) -> bool,
-    ) -> io::Result<SeekReport> {
-        if let Some(fault) = &self.accuracy_stop
-            && !(tick.0 == 0 && self.tick().0 == 0)
-        {
-            return Err(fault.clone().into_error());
-        }
-        if matches!(self.state, SessionState::Closed | SessionState::Failed) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "a closed or failed session refuses a seek",
-            ));
-        }
-        self.refresh_initial_checkpoint();
-        // A positive target must execute its own Run so the new history owns
-        // an authoritative target snapshot. Restoring a checkpoint *at* the
-        // target and returning only its stored digest leaves the retired
-        // history empty and gives the presenter no picture to lease. Starting
-        // strictly before costs one checkpoint interval (120 Runs) on exact
-        // boundaries while that preceding checkpoint is retained. Under
-        // budget eviction it can replay farther from the unconditionally
-        // retained initial state, affecting time but never correctness.
-        let checkpoint_target = if self.bgm_service.is_some() {
-            // Until engine/audio checkpoint cuts are co-indexed, reconstruct
-            // the exact bounded native PCM/resampler prefix from its origin.
-            0
-        } else {
-            tick.0.saturating_sub(1)
-        };
-        let Some(mut checkpoint) = self
-            .checkpoints
-            .nearest_at_or_before(checkpoint_target)
-            .cloned()
-        else {
-            return Err(io::Error::other(
-                "no checkpoint at or before the requested tick; the initial state should always \
-                be retained",
-            ));
-        };
-        // A checkpoint captured on the terminal Run has no live slot to
-        // advance. For a request beyond it, start from the preceding retained
-        // state so replay can reproduce and publish the real terminal Run.
-        if tick.0 > checkpoint.tick
-            && checkpoint.tick > 0
-            && checkpoint.slots.iter().all(|slot| !slot.live())
-            && let Some(previous) = self
-                .checkpoints
-                .nearest_at_or_before(checkpoint.tick - 1)
-                .cloned()
-        {
-            checkpoint = previous;
-        }
-        if checkpoint.generation != self.generation {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the nearest checkpoint belongs to a retired session generation",
-            ));
-        }
-        let from = checkpoint.tick;
-        checkpoint.restore(&mut self.interpreter, &mut self.world)?;
-        self.sync_primary_voice_source(from)?;
-        self.restore_bgm_checkpoint()?;
-        self.assets.reset_map_preparation();
-        self.world.warp_preparation_owner = None;
-        self.assets.set_packing_files(&self.world.packing_files);
-        self.replaying_recorded_inputs = true;
-        // field_pad is host-side state, not part of WorldState. Restore held
-        // input at the checkpoint and never leak a later host pad backwards.
-        self.field_pad = self
-            .movie_boundaries
-            .iter()
-            .rev()
-            .find(|record| record.tick <= from && record.pad.is_some())
-            .and_then(|record| record.pad)
-            .unwrap_or_default();
-        self.field_pad.pressed = 0;
-        self.field_pad.released = 0;
-        self.pending_map_loads.clear();
-        self.pending_movie_feedback = None;
-        self.pending_dissolve_capture = None;
-        self.pending_battle_capture = None;
-        self.pending_wide_display = None;
-        self.pending_dialogue_mode = None;
-        self.pending_primary_voice_source = None;
-        self.pending_speaker_angles = None;
-        self.pending_sound_output = None;
-        self.pending_battle_camera_homing = None;
-        self.pending_settings_completion = None;
-        self.settings_input_release = false;
-        self.pending_window_inputs.clear();
-        self.pending_save_load_events.clear();
-        self.pending_normal_save = false;
-        self.normal_save_result = None;
-        self.pending_native_save = None;
-        self.native_save_result = None;
-        self.pending_movie_input = MovieInput::default();
-        self.pending_title_after_reset = None;
-        self.pending_title_sound_observation = None;
-        self.pending_pad_state = None;
-        self.state = SessionState::Running;
-        // The old timeline is retired: its ticks are about to be re-derived,
-        // and republishing over them would break the history's strict ordering.
-        // Leases already taken keep their own bytes.
-        self.history.retire();
-        self.interpreter.clear_trace();
-        if tick.0 == 0 {
-            if cancel(self.interpreter.tick()) {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "the seek to tick 0 was cancelled",
-                ));
-            }
-            let report = self.publish_initial_picture()?;
-            if cancel(self.interpreter.tick()) {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "the seek to tick 0 was cancelled",
-                ));
-            }
-            return Ok(report);
-        }
-        // Replay silently to the tick *before* the destination; the
-        // destination's own Run then executes normally and publishes itself, so
-        // the leased snapshot at the target is produced by a real Run with a
-        // real `RunReport` — not by a synthetic republication whose command
-        // count would differ from uninterrupted playback's.
-        self.silent = true;
-        let mut replayed = 0u64;
-        let mut terminal_digest = None;
-        let mut result = Ok(());
-        while self.interpreter.tick().saturating_add(1) < tick.0 {
-            if cancel(self.interpreter.tick()) {
-                result = Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    format!("the seek to tick {} was cancelled", tick.0),
-                ));
-                break;
-            }
-            match self.run() {
-                Ok(outcome) => {
-                    if let Err(error) = self.check_bgm_replay_delivery() {
-                        result = Err(error);
-                        break;
-                    }
-                    replayed += 1;
-                    if outcome.finished && !self.has_recorded_title_continuation() {
-                        terminal_digest = Some(outcome.digest);
-                        break;
-                    }
-                }
-                Err(error) => {
-                    result = Err(error);
-                    break;
-                }
-            }
-        }
-        self.silent = false;
-        result?;
-        if cancel(self.interpreter.tick()) {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                format!("the seek to tick {} was cancelled", tick.0),
-            ));
-        }
-        let digest = if self.interpreter.tick() < tick.0
-            && (matches!(self.state, SessionState::Running)
-                || self.has_recorded_title_continuation())
-        {
-            let outcome = self.run()?;
-            self.check_bgm_replay_delivery()?;
-            replayed += 1;
-            outcome.digest
-        } else {
-            terminal_digest.unwrap_or_else(|| checkpoint.digest.clone())
-        };
-        // The final Run may have joined a source/IOP job while a host cancel
-        // arrived. Its provisional picture and service cut must still roll
-        // back with the rest of this seek, just like an earlier replay Run.
-        if cancel(self.interpreter.tick()) {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                format!("the seek to tick {} was cancelled", tick.0),
-            ));
-        }
-        Ok(SeekReport {
-            target: Tick(self.interpreter.tick()),
-            from: Tick(from),
-            replayed,
-            digest,
-            generation: self.generation,
-        })
-    }
-
-    fn refresh_initial_checkpoint(&mut self) {
-        if self.interpreter.tick() != 0 {
-            return;
-        }
-        // Entry configuration belongs to tick zero even though its host
-        // boundary remains recorded for the first Run. Later changes still
-        // apply only at Sync and replay at their original tick.
-        if let Some(on) = self.pending_wide_display {
-            self.world.set_wide_display(on);
-        }
-        let mut checkpoint =
-            SessionCheckpoint::capture(self.generation, &self.interpreter, &self.world, "");
-        // Held IOP work before Run 1 is replay input, not a replacement for
-        // the source origin needed to reconstruct that input.
-        if let Some(origin) = self
-            .checkpoints
-            .nearest_at_or_before(0)
-            .and_then(|checkpoint| checkpoint.world.bgm_work.as_ref())
-            && origin.cut.accepted_credit == 0
-        {
-            checkpoint.world.bgm_work = Some(origin.clone());
-        }
-        self.checkpoints.refresh_initial(checkpoint);
     }
 }
 
@@ -7827,7 +7508,8 @@ fn actor_particles(world: &crate::world::World) -> Vec<ActorParticlePresentation
 /// `rotated + reused` is the number of actors published with a pose, so the
 /// pair says directly how much of a snapshot was copied and hashed and how much
 /// was an `Arc` clone.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PublicationStats {
     /// Pages built this session: a pose whose rows differ from the page the
     /// actor last published.
@@ -8213,3 +7895,38 @@ mod model_camera_publication_tests;
 #[cfg(test)]
 #[path = "../tests/unit/session/seeded_event_visual_bootstrap_tests.rs"]
 mod seeded_event_visual_bootstrap_tests;
+
+/// Rewinds for the engine's unit tests, the way a host does them now that a
+/// session keeps no history.
+#[cfg(test)]
+pub(crate) mod test_replay {
+    use super::*;
+
+    /// Everything `session` recorded since `record_inputs(true)` (or its last
+    /// take), with music resumed afterwards.
+    pub(crate) fn recorded(session: &mut PlaybackSession) -> io::Result<ReplayTranscript> {
+        let transcript = session.take_recorded_inputs()?;
+        session.resume_bgm_after_export()?;
+        Ok(transcript)
+    }
+
+    /// Replay `recorded` (inputs recorded since tick 0) on `fresh`, an
+    /// identically started session, up to `target`. Returns the replayed
+    /// session and the digest of its picture at `target`.
+    pub(crate) fn replay_to(
+        mut fresh: PlaybackSession,
+        recorded: &ReplayTranscript,
+        target: u64,
+    ) -> io::Result<(PlaybackSession, String)> {
+        fresh.install_replay_transcript(recorded.until(target)?)?;
+        if target == 0 {
+            let digest = fresh.publish_initial_picture()?.digest;
+            return Ok((fresh, digest));
+        }
+        let mut digest = String::new();
+        while fresh.replay_target.is_some() {
+            digest = fresh.replay_transcript_step()?.digest;
+        }
+        Ok((fresh, digest))
+    }
+}

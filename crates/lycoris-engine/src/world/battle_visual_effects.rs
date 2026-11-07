@@ -13,7 +13,7 @@ fn unsupported(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, message)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VisualNode {
     pub actor: ActorId,
     /// None is the actual hierarchy root; named nodes fall back only where
@@ -37,7 +37,7 @@ impl VisualNode {
 
 /// Exact independent PRS links and extra fields of native synchronizer +20..
 /// +71. Class-specific ailment owners may modify offset/frame/turn directly.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectSynchronizer {
     pub position: Option<VisualNode>,
     pub height: Option<VisualNode>,
@@ -67,7 +67,7 @@ impl Default for EffectSynchronizer {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VisualEffect {
     pub owner: ActorId,
     pub synchronizer: Option<EffectSynchronizer>,
@@ -100,7 +100,7 @@ impl VisualEffect {
 
 /// USA38CEB0 snapshots the four manager members and named model links once.
 /// Alpha target/duration are synchronizer+C4/C8 and outlive the heap class.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SurroundAreaSynchronizer {
     pub members: [Option<ActorId>; 4],
     pub nodes: [Option<[u8; 16]>; 4],
@@ -169,7 +169,7 @@ fn surround_member_points(
     Some((centre, points))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VisualClassKind {
     RunLine,
     Sweat,
@@ -182,7 +182,7 @@ pub enum VisualClassKind {
 /// Heap effect classes have their own identity, independently of their model
 /// actor. Summon+14 is initialized to zero by USA3C065C and advances only from
 /// the caller's real Process, not the general model or PRS task.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VisualClass {
     pub kind: VisualClassKind,
     pub owner: ActorId,
@@ -190,7 +190,8 @@ pub struct VisualClass {
     pub countdown: f32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleVisualEffects {
     pub effects: BTreeMap<ActorId, VisualEffect>,
     /// USA39B440 appends task4 owners. Each task retires after its first Run.

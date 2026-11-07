@@ -8,10 +8,12 @@ use crate::{
     world::{application::TaskArtifact, application_reset::TitleResetReceipt},
 };
 
-#[derive(Clone)]
+#[serde_with::serde_as]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct PreparedResetTitle {
     requested_tick: u64,
     tasks: [TaskArtifact; 3],
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     script: Arc<[u8]>,
 }
 
@@ -108,7 +110,7 @@ impl PlaybackSession {
     }
 
     pub(super) fn recorded_title_after_reset(&self, tick: u64) -> Option<bool> {
-        (self.transcript_replay || self.silent || self.replaying_recorded_inputs)
+        self.transcript_replay
             .then(|| {
                 self.movie_boundaries
                     .binary_search_by_key(&tick, |record| record.tick)
@@ -116,13 +118,6 @@ impl PlaybackSession {
                     .and_then(|index| self.movie_boundaries[index].title_after_reset)
             })
             .flatten()
-    }
-
-    pub(super) fn has_recorded_title_continuation(&self) -> bool {
-        self.world.native_title_reset().is_some()
-            && self
-                .recorded_title_after_reset(self.tick().0.saturating_add(1))
-                .is_some()
     }
 
     pub(super) fn admit_native_title_after_reset(

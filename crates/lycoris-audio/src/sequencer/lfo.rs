@@ -7,7 +7,8 @@ use super::PITCH_TABLE;
 
 /// Module BSS +6A4C/+6A4E, not the gameplay random stream. 50F0 uses a signed
 /// i16 remainder; a zero limit returns without advancing either halfword.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct CsmRandom {
     pub(super) previous: u16,
     pub(super) current: u16,
@@ -30,7 +31,8 @@ impl CsmRandom {
 
 /// Voice +06/+08 retain the latest ordinary pitch and folded table index;
 /// +0C/+0E/+12 retain LFO phase, remaining delay and depth fade progress.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct LfoState {
     pub(super) base_pitch: u16,
     pub(super) pitch_note: u8,

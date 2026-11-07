@@ -115,7 +115,8 @@ pub fn icon_source_uv(icon: u16) -> [u16; 2] {
 
 // ------------------------------------------------------------------- the row --
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RowLayout {
     pub icon_x: i32,
     /// Its sprite y delta, always [`ICON_Y_LIFT`].
@@ -179,7 +180,8 @@ pub fn row_layout_for_build(
 
 // -------------------------------------------------------------- the snapshot --
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ItemGetSnapshot {
     pub item: u16,
 

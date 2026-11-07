@@ -7,7 +7,8 @@ use crate::{
 use lycoris_formats::evd::{ENTRY_OFFSET, Script};
 use std::io;
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AnimationScript {
     slot: Option<ScriptSlot>,
     switches: u64,

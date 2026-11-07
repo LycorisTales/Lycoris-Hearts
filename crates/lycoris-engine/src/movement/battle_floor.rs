@@ -6,7 +6,7 @@ use super::{Diagnostics, FOLLOW_OFF_HEIGHT, FloorFollow, FloorInput, FloorOutcom
 use crate::combat::movement::LandscapeLine;
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FloorSnapshot {
     pub position: [f32; 3],
     pub payload: [u32; 12],
@@ -23,7 +23,8 @@ impl Default for FloorSnapshot {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleFloorState {
     /// Collision+10..3F; its first three words also have the public Field views.
     pub payload: [u32; 12],
@@ -57,7 +58,7 @@ impl BattleFloorState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleHeight {
     pub height: f32,
     pub accepted: bool,
@@ -79,7 +80,7 @@ pub trait BattleGroundQuery {
     fn battle_height(&mut self, point: [f32; 3]) -> io::Result<BattleHeight>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleBody {
     pub slot: usize,
     pub position: [f32; 3],
@@ -261,7 +262,7 @@ fn slip_once(lines: &[LandscapeLine], from: [f32; 3], to: &mut [f32; 3], radius:
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Correction {
     status: i8,
     point: [f32; 3],

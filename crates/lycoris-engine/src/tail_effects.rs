@@ -17,7 +17,7 @@ pub const MOSAIC_TEXEL_MASKS: [u16; 3] = [0x1FD, 0x1F8, 0x3F0];
 /// CMosaicEffectRadi from `CChrEffectManager::CreateMosaicFilter` (2BACF0):
 /// a CMosaicFilter whose `InitObject(shape)` (306610) built a 16-segment
 /// fan (0) or a rectangle (1), anchored on a character node (+0x278).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CharacterMosaic {
     pub owner: ActorId,
     /// +0x28A, the Command37 id the settings and delete arms search.
@@ -106,7 +106,7 @@ impl CharacterMosaic {
 }
 
 /// One drawable character mosaic, as `PrepareForRendering` (306080) emits it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MosaicDraw {
     pub owner: ActorId,
     pub id: u16,
@@ -122,7 +122,7 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TailLimits {
     pub effects: usize,
     pub points_per_effect: usize,
@@ -140,8 +140,10 @@ impl Default for TailLimits {
 
 /// Immutable FIS selected by the native global texture database. An absent
 /// lookup is an untextured tail, rather than a placeholder texture.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TailTexture {
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub bytes: Arc<[u8]>,
     pub content_digest: String,
     pub fis_offset: usize,
@@ -157,7 +159,7 @@ impl TailTexture {
 
 /// Bound SearchName result. Detaching the model releases its effect group;
 /// names alone never rebind an old tail to a replacement model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TailAnchor {
     pub object: ColourObjectId,
     pub node: u32,
@@ -184,7 +186,7 @@ impl TailAnchor {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TailParameters {
     pub width: u8,
     pub subdivisions: u8,
@@ -219,7 +221,8 @@ impl TailParameters {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TailSettings {
     /// Native Radi +850, command word bits26..27.
     pub delete_when_invisible: Option<bool>,
@@ -229,7 +232,7 @@ pub struct TailSettings {
     pub forced_transparent: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TailFrame {
     pub root: [f32; 3],
     pub points: [[f32; 3]; 2],
@@ -241,7 +244,7 @@ pub struct TailFrame {
     pub owner_no_render: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TailVertex {
     pub position: [f32; 3],
     pub uv: [f32; 2],
@@ -249,12 +252,14 @@ pub struct TailVertex {
     pub rgba: [u8; 4],
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TailDraw {
     pub owner: ActorId,
     pub serial: u64,
     pub id: u16,
     pub vertices: Vec<TailVertex>,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub texture: Option<Arc<TailTexture>>,
     pub transparent_mode: u8,
     pub fog: bool,
@@ -291,7 +296,7 @@ impl TailDraw {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct TailHistory {
     centre: [f32; 3],
     points: Vec<[[f32; 3]; 2]>,
@@ -447,13 +452,15 @@ fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| a[i] + b[i])
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TailEffect {
     pub owner: ActorId,
     pub serial: u64,
     pub id: u16,
     pub anchors: [TailAnchor; 2],
     pub parameters: TailParameters,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub texture: Option<Arc<TailTexture>>,
     pub delete_when_invisible: bool,
     pub fog: bool,
@@ -721,7 +728,8 @@ fn fold_vertex(vertex: TailVertex, fold: &mut impl FnMut(u32)) {
     fold(u32::from_le_bytes(vertex.rgba));
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TailStore {
     effects: Vec<TailEffect>,
     next_serial: u64,

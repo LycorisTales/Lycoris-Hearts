@@ -7,16 +7,18 @@
 use super::*;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ActorRegistration {
     actor: ActorId,
     serial: u64,
     shadow_sorted: bool,
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ObjectRegistration {
     next: u64,
+    #[serde_as(as = "[_; crate::actors::ACTOR_SLOTS]")]
     actors: [Option<ActorRegistration>; crate::actors::ACTOR_SLOTS],
     maps: BTreeMap<u64, u64>,
     map_renderer_constructor_flags: BTreeMap<u64, u8>,

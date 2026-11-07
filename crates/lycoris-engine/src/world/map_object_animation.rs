@@ -1,19 +1,19 @@
 use std::{io, sync::Arc};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Object {
     pub name: [u8; 16],
     pub eligible: bool,
     pub children: Vec<usize>,
     pub sections: Vec<(f32, f32)>,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pack {
     pub map: u32,
     pub duration: f32,
     pub objects: Vec<Object>,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     pub node: usize,
     pub flags: u16,
@@ -24,16 +24,19 @@ pub struct Entry {
     pub speed: f32,
     pub sync_character: Option<(u32, u32)>,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
     pub node: usize,
     pub name: [u8; 16],
     pub frame: f32,
     pub written_this_run: bool,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct State {
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub pack: Option<Arc<Pack>>,
+    #[serde_as(as = "[_; 63]")]
     pub entries: [Option<Entry>; 63],
     pub frames: Vec<Frame>,
 }

@@ -110,17 +110,6 @@ fn interactive_pacer_separates_ui_transport_and_due_pictures() {
         decide(
             false,
             true,
-            Some(PacingPhase::Seeking),
-            Some(8),
-            Some((7, 10)),
-            None
-        ),
-        RedrawAdmission::Ui
-    );
-    assert_eq!(
-        decide(
-            false,
-            true,
             Some(PacingPhase::Playing),
             Some(7),
             Some((7, 10)),
@@ -173,7 +162,7 @@ fn interactive_pacer_separates_ui_transport_and_due_pictures() {
             Some((8, Tick(21)))
         ),
         RedrawAdmission::Picture,
-        "Step and a completed seek may publish one picture while paused"
+        "Step and a restored boundary may publish one picture while paused"
     );
     assert_eq!(
         decide(
@@ -210,7 +199,7 @@ fn paused_step_and_completed_drain_poll_until_their_picture_is_painted() {
         epoch: 8,
         tick: Tick(tick),
         runs_executed: runs,
-        seek_reports: 0,
+        boundary_reports: 0,
         step_runs_pending: 0,
         step_target_runs: step,
         preparation_pending: false,

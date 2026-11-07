@@ -14,7 +14,8 @@ use std::{io, sync::Arc};
 pub const MAX_PACKET_TOKENS: usize = 16_384;
 
 /// Counters a report prints beside the message results.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MessageStats {
     pub windows_opened: u64,
 
@@ -36,7 +37,7 @@ pub struct MessageStats {
 
 /// `CTalk::CalcuCamSide` 0x2EB8B0's inputs as rmf start found them, held
 /// until this Run's camera supplies the look that `MakeCameraMatrix` gives.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PendingCameraSide {
     /// The camera world matrix translation (0x2EB91C..0x2EB930).
     pub eye: [f32; 3],
@@ -44,9 +45,11 @@ pub struct PendingCameraSide {
     pub speakers: Vec<Option<[f32; 3]>>,
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TalkState {
     pub runtime: TalkRuntime,
+    #[serde_as(as = "Option<crate::snapshot::SharedBytes>")]
     pub packet_bytes: Option<Arc<[u8]>>,
     /// The selected packet's same-RMF name packets and local glyph tiles.
     /// Every owned byte is behind an `Arc`, so world checkpoints retain one

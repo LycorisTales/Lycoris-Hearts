@@ -1,5 +1,5 @@
 /// Where a table row's stand number came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum StandSource {
     RbadEntrance,
 
@@ -18,7 +18,7 @@ impl StandSource {
 }
 
 /// Which mechanism arms the map script that launches the event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TriggerKind {
     Init,
     /// Scripts 100-199, the contact scripts the field arms; each polls a
@@ -29,7 +29,7 @@ pub enum TriggerKind {
 }
 
 /// The external field mechanism that can start an event directly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum EntrySource {
     /// One of the displayed map's own scripts launches the event.
     #[default]
@@ -82,7 +82,8 @@ impl TriggerKind {
 
 /// One row of the trigger-map table: what the chain says about the field state
 /// an event's launching trigger implies.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TriggerMapEntry {
     /// The independently observed mechanism that starts this event from the
     /// field. A row exists only when such a direct origin was found.
@@ -148,7 +149,8 @@ impl TriggerMapEntry {
 }
 
 /// Field state proved for one selected source map.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TriggerMapOrigin {
     pub map: u32,
     /// Kind of the deterministic selected launch alternative.
@@ -170,7 +172,7 @@ pub struct TriggerMapOrigin {
 }
 
 /// One command in an event's entry payload that can put a map on screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapDisplayCommand {
     /// Offset in the EVD payload.
     pub offset: usize,
@@ -183,7 +185,7 @@ pub struct MapDisplayCommand {
     pub debug_gated: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AuthoredPreviewPose {
     pub offset: usize,
     pub position: [f32; 3],
@@ -197,7 +199,7 @@ impl MapDisplayCommand {
 }
 
 /// What the entry payload says about the event owning a map of its own.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum OwnMapPath {
     /// No command in the payload can display a map.
     None,
@@ -552,7 +554,7 @@ pub fn entry_map_with_override(
 }
 
 /// A starting-map override contradicted all source-valid launch maps.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EntryMapError {
     pub requested: u32,
     pub candidates: Vec<u32>,
@@ -575,7 +577,8 @@ pub const DECODE_LIMIT: usize = 16 * 1024 * 1024;
 /// The marker bound the debug-block census already uses.
 pub const MARKER_LIMIT: usize = 4096;
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct StandPose {
     pub authored: [f32; 3],
     /// Euler angles in radians.
@@ -586,7 +589,8 @@ pub struct StandPose {
 
 pub const STAND_ROTATION_SCALE_BITS: u32 = 0x3AC9_0FDB;
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct EntryContext {
     /// `[cfg+0x84A]`: the map in bits 0-9, the stand in bits 10-15.
     pub word: u16,
@@ -624,7 +628,8 @@ impl EntryContext {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Command1c {
     pub map: Option<u16>,
 
@@ -677,7 +682,7 @@ pub fn command_1c(argument: u8, operands: &[u32]) -> Command1c {
 
 pub const ABSTRACTION_STAND_BASE: u32 = 1000;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EntryStand {
     pub character: u32,
     /// The stand number this pose came from.

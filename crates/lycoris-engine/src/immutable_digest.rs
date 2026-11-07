@@ -8,8 +8,10 @@ use std::{
 
 const MAX_ENTRIES: usize = 4096;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct ImmutableDigestCache {
+    #[serde(skip)]
     entries: BTreeMap<usize, (Weak<[u8]>, [u8; 32])>,
 }
 

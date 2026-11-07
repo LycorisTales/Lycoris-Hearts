@@ -3,19 +3,19 @@
 //! and3ADB54 publishes the result. Completing a file write never closes it.
 use super::super::save_load_window::{self as model, Mode, SaveLoadWindow, SlotKind, State};
 use std::io;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SaveLoadHostRequestKind {
     ReadCatalog,
     Save { slot: u8, overwrite: bool },
     Load { slot: u8 },
     Close { result: i32 },
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SaveLoadHostRequest {
     pub sequence: u64,
     pub kind: SaveLoadHostRequestKind,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SaveLoadRuntime {
     pub model: SaveLoadWindow,
     pub pending: Option<SaveLoadHostRequest>,

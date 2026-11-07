@@ -1,19 +1,23 @@
 use lycoris_formats::paf::{self, Paf};
 use std::{collections::VecDeque, sync::Arc};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Animation {
     id: u16,
+    #[serde_as(as = "crate::snapshot::Shared")]
     source: Arc<Paf>,
     clock_bits: u32,
     pending: usize,
     finished: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampPafWindow {
     pose: Paf,
     playing: Vec<Animation>,
+    #[serde_as(as = "VecDeque<(_, crate::snapshot::Shared)>")]
     queued: VecDeque<(u16, Arc<Paf>)>,
 }
 
@@ -195,14 +199,14 @@ impl CampPafWindow {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RowAnimationRequest {
     pub tag: u8,
     pub member: u16,
     pub wait: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PartyCardRequest {
     Focus(u8),
     Release(u8),

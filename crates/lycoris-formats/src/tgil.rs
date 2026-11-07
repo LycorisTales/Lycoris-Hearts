@@ -2,7 +2,7 @@
 use crate::reader::Reader;
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LightRecord {
     pub kind: u8,
     pub per_object_direction: u8,

@@ -16,7 +16,7 @@ const PARAMS: [u32; 27] = [
     0x001e3101, 0x00b41415, 0x00b41416,
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConversationParam {
     /// The native list sorts ascending: a smaller number is nearer its head.
     pub priority: u8,
@@ -51,7 +51,7 @@ pub fn ailment_can_speak(ailment: u8) -> bool {
     matches!(ailment, 0 | 1 | 4 | 6 | 7 | 8 | 9 | 10)
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct SpeakerFacts {
     pub team: u8,
     pub attached: bool,
@@ -68,7 +68,8 @@ pub struct SpeakerFacts {
     pub current_hero: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ConversationFrame {
     pub sync: f32,
     pub paused: bool,
@@ -98,7 +99,7 @@ pub trait ConversationHost {
     fn portrait_exists(&self, speaker: ActorId) -> bool;
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConversationRequest {
     pub speaker: ActorId,
     pub id: u16,
@@ -107,7 +108,7 @@ pub struct ConversationRequest {
     pub portrait_countdown: u8,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConversationManager {
     requests: Vec<ConversationRequest>,
     pub showing_time: f32,

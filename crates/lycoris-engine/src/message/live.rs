@@ -122,7 +122,7 @@ impl<'a> EeMemory<'a> {
 
 /// One `PR_SPRT` as the GS would read it: two `XYZ` and two `UV` in 12.4, plus
 /// the `RGBAQ` the vertices carry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LiveSprite {
     pub address: u32,
     /// `+0x38` / `+0x3A`, GS 12.4 including `XYOFFSET`.
@@ -214,7 +214,7 @@ fn read_sprites(
 // ---------------------------------------------------------------------------
 
 /// One live `_MES_DATA`, field for field.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LiveMessageData {
     pub slot: usize,
     pub address: u32,
@@ -346,7 +346,7 @@ impl LiveMessageData {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LiveTalk {
     pub address: u32,
     pub vtable: u32,
@@ -406,7 +406,7 @@ impl LiveTalk {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LiveTalkControl {
     pub address: u32,
 
@@ -449,7 +449,7 @@ impl LiveTalkControl {
 // The name window
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LiveNameWindow {
     pub address: u32,
     /// `+0x04`, the priority-97 plate helper.
@@ -546,7 +546,7 @@ pub fn roster_name(memory: &EeMemory<'_>, character: u32) -> Option<Vec<u16>> {
 // The bust-up control
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LiveBustupControl {
     pub address: u32,
 
@@ -605,7 +605,7 @@ impl LiveBustupControl {
 // The attached RMF
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LiveRmf {
     pub address: u32,
     /// `+0x10`.
@@ -691,7 +691,7 @@ impl LiveRmf {
 // ---------------------------------------------------------------------------
 
 /// Everything one savestate says about the live message runtime.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LiveMessageState {
     pub talk: Option<LiveTalk>,
     pub control: Option<LiveTalkControl>,
@@ -707,7 +707,7 @@ pub struct LiveMessageState {
 }
 
 /// Bounds for one reading, so a corrupt dump cannot allocate without limit.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct LiveLimits {
     pub max_sprites: usize,
     pub max_rmf_bytes: usize,
@@ -833,7 +833,7 @@ pub const FILE_OBJECT_BYTES: u32 = 32;
 
 pub const LIVE_SPRITE_G_BYTES: usize = 0x34;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LivePafSlot {
     pub slot: usize,
     pub address: u32,
@@ -847,7 +847,7 @@ pub struct LivePafSlot {
     pub data: Option<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LivePrimAnim {
     pub address: u32,
     /// `+0x00`, the next node.
@@ -933,7 +933,7 @@ impl LivePrimAnim {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LiveSpriteG {
     pub address: u32,
     /// `+0x00`, the class stride the sequence walk indexes with.

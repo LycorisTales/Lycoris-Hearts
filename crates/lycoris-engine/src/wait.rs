@@ -7,7 +7,8 @@ pub const TRIGGER_SLOTS: usize = 8;
 pub const DEFAULT_UNRESOLVED_HOST_TRIGGERS_HOLD: bool = false;
 
 /// The native fields of `RVTC_DATA`, plus host-only per-record progress.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TriggerRecord {
     /// Byte `+0`. Zero is the free marker, never a type.
     pub kind: u8,
@@ -22,7 +23,8 @@ pub struct TriggerRecord {
     pub loading: LoadingProgress,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct LoadingProgress {
     pub held_runs: u32,
     pub last_held_tick: Option<u64>,
@@ -62,7 +64,8 @@ impl TriggerRecord {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CharacterWaitPredicates {
     pub main_animation: Option<bool>,
     pub movement: Option<bool>,
@@ -115,7 +118,7 @@ pub fn character_wait_pending_with(
     if unresolved { None } else { Some(false) }
 }
 /// The decoded form of a type-7 record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptQuery {
     pub script: Option<u16>,
     pub mode: Option<u8>,
@@ -124,7 +127,7 @@ pub struct ScriptQuery {
     pub selector: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TriggerKind {
     pub kind: u8,
     pub name: &'static str,
@@ -217,7 +220,7 @@ pub fn kinds() -> &'static [TriggerKind] {
     KINDS
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckOutcome {
     /// `true` = still waiting, the engine's own sense.
     pub waiting: bool,
@@ -324,7 +327,7 @@ pub fn checking(record: &mut TriggerRecord, sync: f32, host: &mut dyn TriggerHos
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WaitState {
     /// Nothing pending.
     Idle = 0,
@@ -334,7 +337,7 @@ pub enum WaitState {
     Blocked = 2,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WaitReport {
     pub state: WaitState,
 

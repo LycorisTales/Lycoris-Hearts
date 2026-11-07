@@ -3,7 +3,8 @@ use std::io;
 
 const BITS_PER_WORD: usize = 64;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TrailVertex {
     pub position: Vector,
     pub colour: Vector,
@@ -15,7 +16,7 @@ pub struct TrailVertex {
 pub const MAX_CAPACITY: usize = 1 << 16;
 
 /// Why a spawn produced no particle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DropReason {
     PoolFull,
 
@@ -23,7 +24,7 @@ pub enum DropReason {
 }
 
 /// Contiguous, reusable element storage plus the used-flag bit array.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Pool {
     capacity: usize,
 

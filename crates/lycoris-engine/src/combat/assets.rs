@@ -7,17 +7,26 @@
 use lycoris_formats::apc::{ApcFile, ApcGroup};
 use std::{collections::BTreeMap, io, sync::Arc};
 
-#[derive(Debug, Clone, Default)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleSourceTables {
     pub source_revision: String,
     /// Content digest of the admitted tables and their native addressing.
     pub content_digest: [u8; 32],
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub person_parameters: Arc<[u8]>,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub enemy_parameters: Arc<[u8]>,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub item_parameters: Arc<[u8]>,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub experience_growth: Arc<[u8]>,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub item_attacks: Arc<[u8]>,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub tactics: Arc<[u8]>,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub skill_effects: Arc<[[u32; 6]]>,
     pub hero_weapon_thresholds: [[u16; 11]; 4],
     /// Resident step0_00 USA 0x372680: four rows of five u16 flag bases.
@@ -28,18 +37,24 @@ pub struct BattleSourceTables {
     /// weight selector. Rows11..15 retain its actual adjacent-data reads.
     pub fall_coefficients: [[u32; 2]; 16],
     /// USA step1_02 3F2E08..3F2F20: native battle window object descriptors.
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub battle_window_descriptors: Arc<[u8]>,
     /// USA step1_02 3F2CC0..3F3D68: battle UI literals and pointer tables.
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub battle_window_native: Arc<[u8]>,
     /// USA disc31 step2_01 401480..401680: Results descriptors and state PMFs.
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub results_window_native: Arc<[u8]>,
     /// Decoded native OtherData4 member2, the Results skill-name RMF container.
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub results_skill_names: Arc<[u8]>,
     /// USA step1_02 3F1CB0: MakePutEffect's seven immutable descriptors.
     pub put_effect_descriptors: [[u32; 4]; 7],
     /// Original OtherData2 members used by battle menus and descriptions.
+    #[serde_as(as = "BTreeMap<_, crate::snapshot::SharedBytes>")]
     pub battle_window_text: BTreeMap<u16, Arc<[u8]>>,
     /// Original disc-183 Kods slot numbering, including holes and aliases.
+    #[serde_as(as = "Vec<Option<crate::snapshot::Shared>>")]
     pub attacks: Vec<Option<Arc<ApcFile>>>,
 }
 

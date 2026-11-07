@@ -8,8 +8,10 @@ use std::{io, sync::OnceLock};
 pub const PERSONAL_BYTES: usize = 0x23c;
 pub const PERSONAL_COUNT: usize = 305;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalData {
+    #[serde_as(as = "[_; 0x84]")]
     prefix: [u8; 0x84],
     pub inventory: PersonalInventory,
 }
@@ -141,13 +143,14 @@ fn native_layout(build: GameBuild) -> io::Result<SaveLayout> {
 
 /// All305 personal blocks cleared by PersonManager::Initialize2B3580.
 /// Other person fields, schedule release and save population are not modeled here.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PersonalStore {
     records: Vec<PersonalData>,
     /// SHA-256 of the complete 305-record byte image. Playback publishes the
     /// same personal state on almost every Run; retaining the digest here keeps
     /// that publication from re-encoding and re-hashing 174,460 immutable
     /// bytes every time. Every mutable entry point clears it before returning.
+    #[serde(skip)]
     digest: OnceLock<[u8; 32]>,
 }
 

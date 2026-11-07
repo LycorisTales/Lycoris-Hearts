@@ -336,9 +336,10 @@ fn the_page_digest_covers_the_names_and_keeps_absent_apart_from_zero() -> io::Re
 /// restored world while uninterrupted playback has been re-publishing pages it
 /// already held.
 #[test]
-fn a_seek_reproduces_the_digest_the_uninterrupted_run_published() -> io::Result<()> {
+fn a_replay_reproduces_the_digest_the_uninterrupted_run_published() -> io::Result<()> {
     for motion in [Motion::Still, Motion::Moving] {
         let mut session = session(motion, 60)?;
+        session.record_inputs(true);
         let mut digest_at_target = String::new();
         let target = Tick(9);
         for _ in 0..24 {
@@ -351,10 +352,14 @@ fn a_seek_reproduces_the_digest_the_uninterrupted_run_published() -> io::Result<
             !digest_at_target.is_empty(),
             "the target tick was published"
         );
-        let report = session.seek(target, |_| false)?;
+        let (_, digest) = common::replay_to(
+            self::session(motion, 60)?,
+            &common::recorded(&mut session)?,
+            target.0,
+        )?;
         assert_eq!(
-            report.digest, digest_at_target,
-            "{motion:?}: the seek reproduces the published digest"
+            digest, digest_at_target,
+            "{motion:?}: the replay reproduces the published digest"
         );
     }
     Ok(())

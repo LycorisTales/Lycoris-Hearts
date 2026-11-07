@@ -534,7 +534,9 @@ fn session_with(payload: Vec<u8>, assets: TestAssets) -> io::Result<PlaybackSess
         hero_loaded_at_entry: false,
         ..PlaybackPolicy::default()
     };
-    PlaybackSession::start(prepared(payload), Box::new(assets), options)
+    let mut session = PlaybackSession::start(prepared(payload), Box::new(assets), options)?;
+    session.record_inputs(true);
+    Ok(session)
 }
 
 const EVENT_SET: u32 = (5 << ANIM_KIND_SHIFT) | 2;
@@ -737,17 +739,22 @@ fn field_walk_uses_presence_and_finishes_its_cycle_without_repeated_commands() -
         words.extend(command(0x0f, 0, &[]));
     }
     words.extend(command(0, 0, &[]));
-    let mut assets = TestAssets::with_lengths(&[(1, 100.0), (3, 8.0), (4, 9.0)]);
-    assets.ez_idle = true;
-    let mut options = common::session_options();
-    // Same single-actor fixture rule as `session_with`: no session-entry hero.
-    options.policy = PlaybackPolicy {
-        hero_loaded_at_entry: false,
-        ..PlaybackPolicy::default()
+    let start = || {
+        let mut assets = TestAssets::with_lengths(&[(1, 100.0), (3, 8.0), (4, 9.0)]);
+        assets.ez_idle = true;
+        let mut options = common::session_options();
+        // Same single-actor fixture rule as `session_with`: no session-entry hero.
+        options.policy = PlaybackPolicy {
+            hero_loaded_at_entry: false,
+            ..PlaybackPolicy::default()
+        };
+        PlaybackSession::start(prepared(evd(&words)), Box::new(assets), options)
     };
-    options.checkpoints.interval = 10;
-    let mut session = PlaybackSession::start(prepared(evd(&words)), Box::new(assets), options)?;
-    session.advance(35)?;
+    let mut session = start()?;
+    session.advance(30)?;
+    // A saved state in the middle of the lasting walk.
+    let mid_walk = common::save(&mut session)?;
+    session.advance(5)?;
     let moving_at = |tick: u64, animation: Option<u32>| {
         let Some(current) = session.history().peek(Tick(tick)) else {
             return false;
@@ -836,12 +843,8 @@ fn field_walk_uses_presence_and_finishes_its_cycle_without_repeated_commands() -
     assert_eq!(actor.anim.running().map(|block| block.index), Some(1));
     let settled = actor.animation.clone();
     assert_eq!(session.world().animation.stats().clips_unresolved, 0);
-    let seek = session.seek(Tick(35), |_| false)?;
-    assert_eq!(
-        seek.from,
-        Tick(30),
-        "restore a checkpoint with an active lasting walk"
-    );
+    let mut session = common::restore(start()?, &mid_walk)?;
+    session.advance(5)?;
     let restored = session
         .world()
         .actors
@@ -1292,11 +1295,15 @@ fn a_checkpoint_round_trip_restores_the_ring_cursors_and_complement() -> io::Res
     assert_eq!(restored.4, capture.4);
     assert_eq!(restored.5, capture.5, "the complement snapshot is restored");
     assert_eq!(restored.6, capture.6);
-    // And the seek the session performs reproduces the digest uninterrupted
+    // And a replay of the recording reproduces the digest uninterrupted
     // execution published at that tick — with the animation state in the
-    // digest, so a seek into a blend has to reproduce the blended pose too.
-    let report = session.seek(Tick(8), |_| false)?;
-    assert_eq!(report.digest, digest_at_capture);
+    // digest, so a replay into a blend has to reproduce the blended pose too.
+    let fresh = session_with(
+        evd(&words),
+        TestAssets::with_lengths(&[(2, 60.0), (4, 60.0)]),
+    )?;
+    let (_, digest) = common::replay_to(fresh, &common::recorded(&mut session)?, 8)?;
+    assert_eq!(digest, digest_at_capture);
     Ok(())
 }
 

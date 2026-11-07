@@ -7,7 +7,6 @@ use lycoris_core::{GameBuild, SessionGeneration, Tick};
 use lycoris_engine::{
     actors::{ActorStore, CreateOutcome},
     animation_driver::{TRACK_NAME_BYTES, TrackPose},
-    checkpoint::{CHECKPOINT_BUDGET_BYTES, CHECKPOINT_INTERVAL},
     history::{HISTORY_BYTES, HISTORY_TICKS, HistoryError, HistoryLimits, TickHistory},
     placement::{Placement, Vector3},
     session::{
@@ -22,6 +21,7 @@ use std::{io, sync::Arc};
 use common::FactsAssets as TestAssets;
 
 use common::prepared;
+use common::{recorded, replay_to};
 
 fn session(payload: Vec<u8>) -> io::Result<PlaybackSession> {
     session_with(payload, TestAssets::default(), PlaybackPolicy::default())
@@ -508,7 +508,7 @@ fn selection_never_returns_a_future_tick() -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Checkpoints and seeking — plan section 3
+// Recorded inputs and replay
 // ---------------------------------------------------------------------------
 
 /// A synthetic script that keeps changing world state for 260 Runs: it creates
@@ -532,9 +532,21 @@ fn seeking_script() -> Vec<u8> {
     evd(&words)
 }
 
-/// A portable transcript reconstructs a cold session at the exact saved digest,
-/// including boundary-latched controls, and leaves held-pad state ready for
-/// deterministic continuation after the load completes.
+/// A recording session, run `ticks` Runs, and every Run's digest by tick.
+fn recorded_run(ticks: u64) -> io::Result<(PlaybackSession, Vec<String>)> {
+    let mut session = session(seeking_script())?;
+    session.record_inputs(true);
+    let digests = session
+        .advance(ticks)?
+        .into_iter()
+        .map(|outcome| outcome.digest)
+        .collect();
+    Ok((session, digests))
+}
+
+/// Recorded inputs reconstruct a cold session at the exact digest, including
+/// boundary-latched controls, and leave held-pad state ready for
+/// deterministic continuation.
 #[test]
 fn replay_transcript_reconstructs_and_continues_a_cold_session() -> io::Result<()> {
     use lycoris_engine::{
@@ -544,6 +556,7 @@ fn replay_transcript_reconstructs_and_continues_a_cold_session() -> io::Result<(
     };
 
     let mut original = session(seeking_script())?;
+    original.record_inputs(true);
     assert!(original.set_config_event_flag(8000, true));
     let held_right = Ps2PadState {
         connected: true,
@@ -567,7 +580,8 @@ fn replay_transcript_reconstructs_and_continues_a_cold_session() -> io::Result<(
         }
         original.run()?;
     }
-    let transcript = original.export_replay_transcript();
+    let transcript = recorded(&mut original)?;
+    assert_eq!((transcript.base_tick, transcript.target_tick), (0, 48));
     let saved_digest = original.last_digest().to_owned();
 
     let mut restored = session(seeking_script())?;
@@ -597,17 +611,12 @@ fn replay_transcript_reconstructs_and_continues_a_cold_session() -> io::Result<(
     Ok(())
 }
 
-/// Transcript Runs short of the target skip the digest nothing reads. The
-/// checkpoint tick and the target still produce the uninterrupted digests, and
-/// a later seek through the replayed checkpoint lands on the same picture.
+/// Transcript Runs short of the target skip the digest nothing reads; the
+/// target still produces the uninterrupted digest.
 #[test]
-fn replay_transcript_skips_unread_digests_but_not_checkpoints_or_the_target() -> io::Result<()> {
-    let mut original = session(seeking_script())?;
-    let mut digests = Vec::new();
-    for _ in 0..130 {
-        digests.push(original.run()?.digest);
-    }
-    let transcript = original.export_replay_transcript();
+fn replay_transcript_skips_unread_digests_but_not_the_target() -> io::Result<()> {
+    let (mut original, digests) = recorded_run(130)?;
+    let transcript = recorded(&mut original)?;
 
     let mut restored = session(seeking_script())?;
     restored.install_replay_transcript(transcript)?;
@@ -615,263 +624,190 @@ fn replay_transcript_skips_unread_digests_but_not_checkpoints_or_the_target() ->
     while restored.replay_transcript_target().is_some() {
         let outcome = restored.replay_transcript_step()?;
         let expected = match outcome.tick.0 {
-            120 | 130 => digests[outcome.tick.0 as usize - 1].as_str(),
+            130 => digests[129].as_str(),
             _ => "",
         };
         assert_eq!(outcome.digest, expected, "tick {}", outcome.tick.0);
     }
     assert_eq!(restored.last_digest(), digests[129]);
-    assert_eq!(restored.seek(Tick(125), |_| false)?.digest, digests[124]);
     Ok(())
 }
 
-/// A backward seek must retain future control samples, including a sample on
-/// its published destination tick. Replaying then crossing later checkpoints
-/// must recover the original continuous pad rather than the last host value.
+/// Replays to earlier targets reproduce the continuous pad that was held
+/// there, including a sample on the replay's own target tick.
 #[test]
-fn seeks_preserve_future_continuous_pad_until_a_new_host_branch() -> io::Result<()> {
-    use lycoris_engine::pad::{DOWN, LEFT, Ps2PadState, RIGHT, UP};
+fn replays_reproduce_the_continuous_pad_at_every_target() -> io::Result<()> {
+    use lycoris_engine::pad::{DOWN, Ps2PadState, RIGHT, UP};
     let pad = |held| Ps2PadState {
         connected: true,
         held,
         pressed: held,
         ..Ps2PadState::default()
     };
-    let mut seeking = session(seeking_script())?;
+    let mut original = session(seeking_script())?;
+    original.record_inputs(true);
     let mut expected = std::collections::BTreeMap::new();
     for tick in 1..=300 {
         if tick == 3 {
-            seeking.set_pad_state(pad(UP));
+            original.set_pad_state(pad(UP));
         }
         if tick == 130 {
-            seeking.set_pad_state(pad(DOWN));
+            original.set_pad_state(pad(DOWN));
         }
         if tick == 250 {
-            seeking.set_pad_state(pad(RIGHT));
+            original.set_pad_state(pad(RIGHT));
         }
-        let outcome = seeking.run()?;
+        let outcome = original.run()?;
         expected.insert(tick, outcome.digest);
     }
-    for target in [130, 270, 0, 270, 2, 270] {
-        let report = seeking.seek(Tick(target), |_| false)?;
-        if target != 0 {
-            assert_eq!(report.digest, expected[&target]);
-        }
-        if target == 270 {
-            assert_eq!(seeking.world().pad.held & RIGHT, RIGHT);
-        }
-    }
-    let transcript = seeking.export_replay_transcript();
+    let transcript = recorded(&mut original)?;
     assert!(
         transcript
             .boundaries
             .iter()
             .any(|record| record.tick == 250 && record.pad.is_some_and(|p| p.held == RIGHT))
     );
-    seeking.seek(Tick(130), |_| false)?;
-    let bytes_before_branch = seeking.checkpoints().retained_bytes();
-    assert!(seeking.checkpoints().ticks().iter().any(|tick| *tick > 130));
-    seeking.set_pad_state(pad(LEFT));
-    seeking.run()?;
-    assert!(
-        seeking
-            .checkpoints()
-            .ticks()
-            .iter()
-            .all(|tick| *tick <= 131)
-    );
-    assert!(seeking.checkpoints().retained_bytes() < bytes_before_branch);
-    seeking.seek(Tick(270), |_| false)?;
-    assert_eq!(seeking.world().pad.held & LEFT, LEFT);
-    assert_eq!(seeking.world().pad.held & RIGHT, 0);
-    let branched = seeking.export_replay_transcript();
-    assert!(!branched.boundaries.iter().any(|record| record.tick == 250));
-    assert!(
-        branched
-            .boundaries
-            .iter()
-            .any(|record| record.tick == 131 && record.pad.is_some_and(|p| p.held == LEFT))
-    );
-    Ok(())
-}
-
-/// Plan section 3: checkpoints every 120 ticks under a separate 256 MiB budget,
-/// with the initial state retained.
-#[test]
-fn checkpoints_are_captured_every_hundred_and_twenty_ticks() -> io::Result<()> {
-    assert_eq!(CHECKPOINT_INTERVAL, 120);
-    assert_eq!(CHECKPOINT_BUDGET_BYTES, 256 * 1024 * 1024);
-    let mut session = session(seeking_script())?;
-    session.advance(300)?;
-    assert_eq!(session.checkpoints().ticks(), vec![0, 120, 240]);
-    assert!(session.checkpoints().initial().is_some());
-    assert!(session.checkpoints().retained_bytes() < CHECKPOINT_BUDGET_BYTES);
-    assert_eq!(session.checkpoints().limits().interval, CHECKPOINT_INTERVAL);
-    Ok(())
-}
-
-/// "Verify that seeking to a tick produces the same state and picture as
-/// uninterrupted playback." The digest covers every published field, so an
-/// equal digest is an equal published state.
-#[test]
-fn seeking_reproduces_uninterrupted_execution() -> io::Result<()> {
-    let mut straight = session(seeking_script())?;
-    let outcomes = straight.advance(260)?;
-    let expected: Vec<(u64, String)> = outcomes
-        .iter()
-        .map(|outcome| (outcome.tick.0, outcome.digest.clone()))
-        .collect();
-
-    let mut seeking = session(seeking_script())?;
-    seeking.advance(260)?;
-    for target in [125u64, 180, 240, 259] {
-        let report = seeking.seek(Tick(target), |_| false)?;
-        let want = expected
-            .iter()
-            .find(|(tick, _)| *tick == target)
-            .map(|(_, digest)| digest.clone())
-            .ok_or_else(|| io::Error::other("the straight run never reached the target"))?;
-        assert_eq!(report.target, Tick(target), "landed on the wrong tick");
-        assert_eq!(report.digest, want, "seek to {target} diverged");
-        // The nearest retained checkpoint at or before the target was used.
-        assert!(report.from.0 <= target);
-        assert!(report.from.0 == 0 || report.from.0 % 120 == 0);
+    for target in [130, 270, 2, 5, 250] {
+        let (replayed, digest) = replay_to(session(seeking_script())?, &transcript, target)?;
+        assert_eq!(digest, expected[&target], "replay to {target}");
+        let held = replayed.world().pad.held & (UP | DOWN | RIGHT);
+        match target {
+            2 => assert_eq!(held, 0, "no pad was sampled before tick 3"),
+            5 => assert_eq!(held, UP),
+            130 => assert_eq!(held & DOWN, DOWN),
+            _ => assert_eq!(held & RIGHT, RIGHT),
+        }
     }
     Ok(())
 }
 
-/// A positive seek that lands exactly on a checkpoint starts strictly before
-/// it and regenerates the destination's real snapshot. Returning only the
-/// stored digest would leave the retired history without a picture to lease.
+/// The game keeps no input history: a session records only when asked, and
+/// a take hands over and releases what was recorded.
 #[test]
-fn seeking_to_a_checkpoint_tick_republishes_the_real_target_picture() -> io::Result<()> {
-    let mut straight = session(seeking_script())?;
-    let outcomes = straight.advance(260)?;
-    let want = outcomes
-        .iter()
-        .find(|outcome| outcome.tick.0 == 120)
-        .map(|outcome| outcome.digest.clone())
-        .ok_or_else(|| io::Error::other("tick 120 was never run"))?;
-    let expected = straight
+fn a_session_records_inputs_only_when_asked_and_a_take_releases_them() -> io::Result<()> {
+    let mut quiet = session(seeking_script())?;
+    quiet.advance(30)?;
+    assert!(!quiet.records_inputs());
+    assert!(quiet.take_recorded_inputs().is_err());
+
+    let (mut recording, _) = recorded_run(40)?;
+    let first = recorded(&mut recording)?;
+    assert_eq!((first.base_tick, first.target_tick), (0, 40));
+    recording.advance(20)?;
+    let second = recorded(&mut recording)?;
+    assert_eq!((second.base_tick, second.target_tick), (40, 60));
+    let mut joined = first.clone();
+    joined.append(second.clone())?;
+    assert_eq!((joined.base_tick, joined.target_tick), (0, 60));
+    assert!(first.clone().append(first).is_err());
+    Ok(())
+}
+
+/// "Verify that replaying to a tick produces the same state and picture as
+/// uninterrupted playback." The digest covers every published field, so an
+/// equal digest is an equal published state.
+#[test]
+fn replaying_recorded_inputs_reproduces_uninterrupted_execution() -> io::Result<()> {
+    let (mut original, digests) = recorded_run(260)?;
+    let transcript = recorded(&mut original)?;
+    for target in [125u64, 180, 240, 259] {
+        let (replayed, digest) = replay_to(session(seeking_script())?, &transcript, target)?;
+        assert_eq!(replayed.tick(), Tick(target), "landed on the wrong tick");
+        assert_eq!(
+            digest,
+            digests[target as usize - 1],
+            "replay to {target} diverged"
+        );
+    }
+    Ok(())
+}
+
+/// A replay's target Run executes and publishes its real snapshot.
+#[test]
+fn a_replay_publishes_the_real_target_picture() -> io::Result<()> {
+    let (mut original, digests) = recorded_run(260)?;
+    let expected = original
         .history()
         .peek(Tick(120))
         .cloned()
         .ok_or_else(|| io::Error::other("tick 120 has no uninterrupted picture"))?;
-    let mut seeking = session(seeking_script())?;
-    seeking.advance(260)?;
-    let report = seeking.seek(Tick(120), |_| false)?;
-    assert_eq!(report.replayed, 120);
-    assert_eq!(report.from, Tick(0));
-    assert_eq!(report.digest, want);
-    let actual = seeking
+    let transcript = recorded(&mut original)?;
+    let (replayed, digest) = replay_to(session(seeking_script())?, &transcript, 120)?;
+    assert_eq!(digest, digests[119]);
+    let actual = replayed
         .history()
         .peek(Tick(120))
-        .ok_or_else(|| io::Error::other("the exact seek published no target picture"))?;
+        .ok_or_else(|| io::Error::other("the replay published no target picture"))?;
     assert_eq!(actual, &expected);
     assert_eq!(
-        seeking
+        replayed
             .interpreter()
-            .signal_digest(seeking.world().seeded_digest(actual.digest())),
-        report.digest
+            .signal_digest(replayed.world().seeded_digest(actual.digest())),
+        digest
     );
     Ok(())
 }
 
-/// Entry-time flags and display settings are installed after session
-/// construction. Tick zero must restore that final entry state, publish one
-/// zero-sync picture with the live slot list, and advance no simulation Run.
+/// Entry-time flags are part of a recording from tick zero. A replay to zero
+/// restores them, publishes one zero-sync picture with the live slot list,
+/// and advances no simulation Run.
 #[test]
-fn seeking_zero_restores_entry_settings_and_publishes_a_zero_sync_picture() -> io::Result<()> {
-    let mut session = session(seeking_script())?;
-    assert!(session.set_config_event_flag(8000, true));
-    session.set_wide_display(true);
-    session.advance(130)?;
+fn replaying_to_zero_restores_entry_flags_and_publishes_a_zero_sync_picture() -> io::Result<()> {
+    let mut original = session(seeking_script())?;
+    original.record_inputs(true);
+    assert!(original.set_config_event_flag(8000, true));
+    original.advance(130)?;
+    let transcript = recorded(&mut original)?;
 
-    let report = session.seek(Tick(0), |_| false)?;
-    assert_eq!(report.target, Tick(0));
-    assert_eq!(report.from, Tick(0));
-    assert_eq!(report.replayed, 0);
-    assert!(session.interpreter().flags.get(8000));
-    let snapshot = session
+    let (replayed, digest) = replay_to(session(seeking_script())?, &transcript, 0)?;
+    assert_eq!(replayed.tick(), Tick(0));
+    assert!(replayed.interpreter().flags.get(8000));
+    let snapshot = replayed
         .history()
         .peek(Tick(0))
-        .ok_or_else(|| io::Error::other("seek zero published no initial picture"))?;
+        .ok_or_else(|| io::Error::other("the replay to zero published no initial picture"))?;
     assert_eq!(snapshot.tick, Tick(0));
     assert_eq!(snapshot.sync, 0.0);
-    assert_eq!(snapshot.generation, session.generation());
-    assert!(session.world().display_option().widescreen());
-
+    assert_eq!(snapshot.generation, replayed.generation());
     assert!(snapshot.camera_frame.is_none());
-    assert!(!snapshot.camera.widescreen);
-    assert_eq!(snapshot.active_slots, session.interpreter().active_slots());
+    assert_eq!(snapshot.active_slots, replayed.interpreter().active_slots());
     assert_eq!(snapshot.commands, 0);
     assert_eq!(
-        session
+        replayed
             .interpreter()
-            .signal_digest(session.world().seeded_digest(snapshot.digest())),
-        report.digest
+            .signal_digest(replayed.world().seeded_digest(snapshot.digest())),
+        digest
     );
     Ok(())
 }
 
-/// A long seek is cancellable, and a cancelled seek is an error rather than a
-/// silently truncated one.
+/// A replay to the terminal Run reproduces uninterrupted completion.
 #[test]
-fn a_seek_can_be_cancelled() -> io::Result<()> {
-    let mut session = session(seeking_script())?;
-    session.advance(260)?;
-    let before = session.history().peek(session.tick()).cloned();
-    let ticks = session.history().ticks().collect::<Vec<_>>();
-    let error = session.seek(Tick(250), |tick| tick > 130).err();
-    let error = error.ok_or_else(|| io::Error::other("the cancel was ignored"))?;
-    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-    assert!(matches!(session.state(), SessionState::Running));
-    assert_eq!(session.tick(), Tick(260));
-    assert_eq!(session.history().ticks().collect::<Vec<_>>(), ticks);
-    assert_eq!(session.history().peek(Tick(260)), before.as_ref());
-    Ok(())
-}
-
-/// A request beyond the event clamps to the real terminal Run. That silent
-/// Run is the only replay Run retained because no later destination Run exists;
-/// its picture and digest must equal uninterrupted completion.
-#[test]
-fn seeking_past_completion_returns_the_real_terminal_picture() -> io::Result<()> {
-    let mut straight = session(seeking_script())?;
-    let outcomes = straight.advance(500)?;
+fn replaying_to_completion_returns_the_real_terminal_picture() -> io::Result<()> {
+    let mut original = session(seeking_script())?;
+    original.record_inputs(true);
+    let outcomes = original.advance(500)?;
     let terminal = outcomes
         .last()
         .ok_or_else(|| io::Error::other("the uninterrupted event ran no ticks"))?;
     assert!(terminal.finished);
     let terminal_tick = terminal.tick;
     let terminal_digest = terminal.digest.clone();
-    let terminal_picture = straight
+    let terminal_picture = original
         .history()
         .peek(terminal_tick)
         .cloned()
         .ok_or_else(|| io::Error::other("uninterrupted completion has no picture"))?;
+    let transcript = recorded(&mut original)?;
 
-    let mut seeking = session(seeking_script())?;
-    seeking.advance(500)?;
-    let report = seeking.seek(Tick(1_000), |_| false)?;
-    assert_eq!(report.target, terminal_tick);
-    assert_eq!(report.digest, terminal_digest);
-    assert!(matches!(seeking.state(), SessionState::Completed));
-    let actual = seeking
+    let (replayed, digest) = replay_to(session(seeking_script())?, &transcript, terminal_tick.0)?;
+    assert_eq!(digest, terminal_digest);
+    assert!(matches!(replayed.state(), SessionState::Completed));
+    let actual = replayed
         .history()
         .peek(terminal_tick)
-        .ok_or_else(|| io::Error::other("terminal seek retained no endpoint picture"))?;
+        .ok_or_else(|| io::Error::other("the terminal replay retained no endpoint picture"))?;
     assert_eq!(actual, &terminal_picture);
-    assert_eq!(
-        seeking
-            .interpreter()
-            .signal_digest(seeking.world().seeded_digest(actual.digest())),
-        report.digest
-    );
-    assert_eq!(
-        seeking.history().ticks().collect::<Vec<_>>(),
-        [terminal_tick]
-    );
     Ok(())
 }
 
@@ -1009,7 +945,7 @@ fn a_closed_session_refuses_further_runs() -> io::Result<()> {
         .ok_or_else(|| io::Error::other("nothing published"))?;
     session.close();
     assert!(session.run().is_err());
-    assert!(session.seek(Tick(2), |_| false).is_err());
+    assert!(session.take_recorded_inputs().is_err());
     // Closing keeps the lease readable.
     assert_eq!(lease.snapshot().tick, Tick(5));
     Ok(())
@@ -1175,25 +1111,26 @@ fn persistent_object_colour_changes_snapshot_digest_and_heap_accounting() {
 }
 
 #[test]
-fn p26_playtime_replay_seek_and_fractional_checkpoint() -> io::Result<()> {
+fn p26_playtime_replay_and_fractional_continuation() -> io::Result<()> {
     let mut original = session(seeking_script())?;
+    original.record_inputs(true);
     original.set_initial_playtime(123)?;
     original.advance(179)?;
     let clock = original.world().playtime.unwrap();
     assert_eq!(clock.seconds(), 125);
     assert_eq!(clock.subsecond(), 59);
     assert!(original.set_initial_playtime(0).is_err());
-    let transcript = original.export_replay_transcript();
+    let transcript = recorded(&mut original)?;
     let mut restored = session(seeking_script())?;
-    restored.install_replay_transcript(transcript)?;
+    restored.install_replay_transcript(transcript.clone())?;
     while restored.replay_transcript_target().is_some() {
         restored.replay_transcript_step()?;
     }
     assert_eq!(restored.world().playtime, Some(clock));
     assert_eq!(restored.run()?.digest, original.run()?.digest);
     assert_eq!(original.world().playtime.unwrap().seconds(), 126);
-    restored.seek(Tick(179), |_| false)?;
-    assert_eq!(restored.world().playtime, Some(clock));
-    assert_eq!(restored.run()?.digest, original.last_digest());
+    let (mut replayed, _) = replay_to(session(seeking_script())?, &transcript, 179)?;
+    assert_eq!(replayed.world().playtime, Some(clock));
+    assert_eq!(replayed.run()?.digest, original.last_digest());
     Ok(())
 }

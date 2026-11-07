@@ -1,6 +1,7 @@
 use crate::{commands::actor_semantics::AnimDatCopies, interpreter::ScriptSlot};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AnimDatContext {
     pub event_words: [u32; 10],
 

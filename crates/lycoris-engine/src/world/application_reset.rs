@@ -5,7 +5,7 @@
 use super::*;
 use crate::{game_state::ConfigState, interpreter::Interpreter};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TitleResetReceipt {
     pub reason: u32,
     pub requested_tick: u64,
@@ -29,7 +29,7 @@ impl TitleResetReceipt {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApplicationReset {
     pub reason: u32,
     pub requested_tick: u64,

@@ -1,7 +1,7 @@
 use lycoris_formats::slz;
 use std::io;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SplitDecoder {
     payload: Vec<u8>,
     output: Vec<u8>,

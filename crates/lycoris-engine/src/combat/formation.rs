@@ -26,14 +26,15 @@ pub const SLOT_FLAGS: [[u32; 4]; 10] = [
     [0x622, 0x625, 0x628, 0x62b],
 ];
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FormationDamage {
     pub time: f32,
     pub damage: i32,
     pub kind: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FormationActor {
     pub identity: EffectActor,
     pub team: u8,
@@ -65,7 +66,8 @@ pub struct FormationActor {
     pub model_motion_running: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FormationMemberRules {
     pub formation_member: bool,
     pub used_formation: bool,
@@ -123,7 +125,7 @@ pub fn member_effects(id: i32, leader: bool) -> &'static [(u32, u32)] {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FormationCommand {
     Action(super::formation_actions::FormationActionCommand),
     Control {
@@ -243,13 +245,14 @@ pub enum FormationCommand {
     },
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FormationOutput {
     pub commands: Vec<FormationCommand>,
     pub accepted: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FormationState {
     Summoning,
     Ready,
@@ -258,7 +261,7 @@ pub enum FormationState {
     Broken,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FormationManager {
     pub id: i32,
     pub leader: EffectActor,
@@ -291,12 +294,13 @@ pub struct FormationManager {
     pub actions: super::formation_actions::FormationActionState,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FormationController {
     pub managers: Vec<FormationManager>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct FormationFrame {
     pub sync: f32,
     pub battle_halting: bool,

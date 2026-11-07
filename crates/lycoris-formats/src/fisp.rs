@@ -43,7 +43,7 @@ pub const SPRITE_STRIDE: usize = 0x50;
 pub const TICKS_PER_SECOND: f32 = 60.0;
 
 /// Traversal budgets. A pack that needs more than these is a finding.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     /// Chunks followed along one chain.
     pub chunks: usize,
@@ -62,7 +62,7 @@ impl Default for Limits {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Chunk {
     pub offset: usize,
     pub magic: [u8; 4],
@@ -101,7 +101,7 @@ pub fn walk_chunks(package: &[u8], start: usize, limits: Limits) -> io::Result<V
 }
 
 /// One 5-quadword `ANIMATION_DATA_PSIF` entry: one animation frame of one pass.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpriteRecord {
     pub p0: [f32; 4],
     /// `+0x10`. `xy` is the opposite corner; `w` is read by no code found.
@@ -144,7 +144,7 @@ impl SpriteRecord {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LoopMode {
     Restart,
 
@@ -281,7 +281,7 @@ impl Element<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Selection {
     /// A real element.
     Element(usize),
@@ -430,7 +430,7 @@ pub fn parse(package: &[u8], offset: usize, limits: Limits) -> io::Result<Pack<'
 }
 
 /// Where an emitter's texture-reference block says its chunk chain begins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PackSource {
     Inline(usize),
 
@@ -440,7 +440,7 @@ pub enum PackSource {
 }
 
 /// The texture reference of one `LCTP` emitter, before the chain is walked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EmitterTexture {
     /// Package offset of the emitter payload (`SSFPARTICLE`).
     pub emitter: usize,

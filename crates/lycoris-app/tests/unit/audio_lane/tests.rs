@@ -248,6 +248,79 @@ fn audio_off_is_a_named_refusal_not_a_silent_one() {
     assert!(status.notes[0].contains("--play-audio off"));
 }
 
+/// A snapshot load re-primes the lane's cold service at the restored tick
+/// with no history. The restored session's next publication (its own
+/// generation on the record) is stamped with the new one and accepted, and
+/// the legacy music its logical state says is playing is started again once.
+#[test]
+fn a_snapshot_restore_accepts_the_next_publication_and_restarts_legacy_music() -> io::Result<()> {
+    let (sender, source, link) = session_publication_channel(1);
+    let service = AudioPlaybackService::start(
+        ServiceConfig {
+            block_frames: BLOCK_FRAMES,
+            ..ServiceConfig::default()
+        },
+        AudioAssets::default(),
+        source,
+        EndpointProbe::new(1),
+    )?;
+    let mut lane = AudioLane::from_test_service(service, sender, link);
+    let seek = lane
+        .control_handle()
+        .ok_or_else(|| io::Error::other("seeker absent"))?;
+    let generation = seek.restore_snapshot(90_000, None)?;
+    assert_eq!(generation, 2);
+    let counters = lane.counters();
+    assert_eq!(counters.state, "paused");
+    assert_eq!(counters.diagnostics.snapshot_restores, 1);
+
+    let mut publication = lycoris_engine::world::audio::AudioPublication {
+        tick: 90_001,
+        generation: 1,
+        sync: 1.0,
+        ..Default::default()
+    };
+    publication.state.bgm_playing_bank = Some(0);
+    publication.state.bgm[0].staged_music = Some(7);
+    publication.state.bgm[0].staged_volume = 100;
+    publication.state.bgm[0].committed = true;
+    let sender = lane
+        .sender()
+        .ok_or_else(|| io::Error::other("sender absent"))?;
+    sender.publish(&publication)?;
+    assert_eq!(lane.published_bgm_bank()?, Some(0));
+    publication.tick = 90_002;
+    sender.publish(&publication)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while lane.status().publication.consumed < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "restored publications were not consumed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let publication_stats = lane.status().publication;
+    assert_eq!(
+        (
+            publication_stats.published,
+            publication_stats.requests_published,
+            publication_stats.flushed_stale,
+            publication_stats.generation,
+        ),
+        (2, 2, 0, 2),
+        "only the first publication restarts the music"
+    );
+    drop(sender);
+    lane.finish();
+    let report = lane
+        .test_service_report()
+        .ok_or_else(|| io::Error::other("service report absent"))?;
+    assert_eq!(report.final_generation, 2);
+    assert_eq!(report.diagnostics.stale_batches_refused, 0);
+    assert_eq!(report.diagnostics.blocks_replayed_silently, 0);
+    Ok(())
+}
+
 #[test]
 fn pictures_wait_for_at_most_fifty_milliseconds_of_output_latency() {
     // A wired delay is followed exactly.

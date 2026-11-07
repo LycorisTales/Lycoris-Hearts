@@ -5,7 +5,7 @@ use crate::animation_colour::ColourObjectId;
 use lycoris_formats::{chain, fps, palette_morph, ssf, texture_order, uv_shift_modifier};
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TextureModifierValue {
     Scroll { counters: [i32; 2] },
 
@@ -16,7 +16,7 @@ pub enum TextureModifierValue {
     UvShift { lanes: [u32; 2] },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TextureModifierOwner {
     pub mesh: ColourObjectId,
     pub segment_offset: usize,
@@ -29,7 +29,8 @@ pub struct TextureModifierOwner {
     pub scroll_record: Option<texture_order::ScrollRecord>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TextureModifierLayout {
     pub owners: Vec<TextureModifierOwner>,
     /// A relocated kind-5 SPFTEXTURE name could not be resolved from bytes.
@@ -229,7 +230,7 @@ impl TextureModifierLayout {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PaletteLiveValue {
     pub mesh: ColourObjectId,
     pub segment_offset: usize,
@@ -244,7 +245,7 @@ pub struct PaletteLiveValue {
 /// identity distinguishes duplicate slot/name attachments; `initial` is the
 /// constructor value and `value` is the retained live field after SAF or
 /// named script writes. UV records come from IDOM, with record_offset zero.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TextureLiveValue {
     pub mesh: ColourObjectId,
     pub segment_offset: usize,
@@ -257,7 +258,7 @@ pub struct TextureLiveValue {
     pub scroll_record: Option<texture_order::ScrollRecord>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TextureModifierEntryBinding {
     pub track: usize,
     pub channel: usize,
@@ -267,7 +268,8 @@ pub struct TextureModifierEntryBinding {
 
 /// Runtime fields are separate from immutable package records. Cloning this
 /// owner carries both the current values and main/sub controller pointers.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TextureModifierRuntimeState {
     installed: bool,
     layout: TextureModifierLayout,

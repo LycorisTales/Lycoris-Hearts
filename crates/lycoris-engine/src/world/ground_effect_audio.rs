@@ -41,13 +41,13 @@ fn jumping_or_falling(actor: &crate::actors::Actor) -> bool {
 
 /// ChrGroundEffectRun2946F0..294750 captures the current world position and
 /// local yaw once, before audio and effect callbacks can alter actor state.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct GroundEffectOrigin {
     pub position: crate::placement::Vector3,
     pub posture: crate::placement::Posture,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Candidate {
     actor: ActorId,
     previous: u8,
@@ -61,7 +61,7 @@ struct Candidate {
     context: GroundContext,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ContactResult {
     airborne: u8,
     landed: u8,

@@ -18,7 +18,7 @@ fn footstep_token(actor: crate::actors::ActorId, lane: u8) -> u64 {
         | u64::from(lane)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Source {
     map: u32,
     actor: Option<crate::actors::ActorId>,
@@ -36,7 +36,7 @@ struct Source {
 /// CRadiSound+70's CCharacterCapture behind listener modes 1..3, and mode 4
 /// with argument 0x40 (USA SetListenerPointByCharaObject 2DE950,
 /// ByMapObject 2DE880, ByCamera 2DEA40).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ListenerCapture {
     target: CaptureTarget,
     /// +90, strncpy'd to 15 bytes; all zero selects the character root.
@@ -51,7 +51,7 @@ struct ListenerCapture {
 /// The listener pose before any capture: origin, identity posture.
 const UNIT_POSE: [u32; 7] = [0, 0, 0, 0, 0, 0, 0x3f80_0000];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct State {
     // 1/2: character, 3: map object, 4: camera, 5: direct.
     listener: u8,

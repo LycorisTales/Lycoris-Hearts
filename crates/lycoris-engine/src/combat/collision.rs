@@ -10,7 +10,7 @@ use crate::{actors::ActorId, rng::EngineRandom};
 use lycoris_formats::apc::{ApcAddEffect, ApcParameter, ApcSet};
 use std::io;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeAttack {
     pub damage: DamageAttack,
     /// APC_ONE+0x0E, retained at native AP+0x21. A0 derives collision
@@ -170,14 +170,15 @@ impl RuntimeAttack {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CollisionKind {
     #[default]
     Character,
     Shot,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CollisionState {
     pub kind: CollisionKind,
     /// Native +0x24 ==2 means another character provides the attack parameter.
@@ -214,14 +215,14 @@ impl CollisionState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CollisionSource {
     pub actor: ActorId,
     pub state: CollisionState,
     pub position: [f32; 3],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HitCandidate {
     pub victim: ActorId,
     pub point: [f32; 3],
@@ -340,7 +341,7 @@ pub fn collect_candidates(
     Ok(candidates)
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Reaction {
     #[default]
     None,
@@ -350,7 +351,8 @@ pub enum Reaction {
     FireJump,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ReactionMotions {
     pub bend: [bool; 2],
     pub guard_break: bool,
@@ -361,7 +363,7 @@ pub struct ReactionMotions {
     pub damage_down_compensation: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HitFacts {
     pub victim_move_available: bool,
     pub victim_collision_available: bool,
@@ -388,7 +390,7 @@ impl Default for HitFacts {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HitRequest {
     pub attacker: ActorId,
     pub victim: ActorId,
@@ -399,7 +401,7 @@ pub struct HitRequest {
     pub equipment_effects: Vec<ApcAddEffect>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HitEffectRequest {
     pub effect: ApcAddEffect,
     pub attacker: ActorId,
@@ -436,7 +438,7 @@ impl HitEffects for NoHitEffects {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum HitEvent {
     DamageNumber {
         victim: ActorId,
@@ -504,7 +506,7 @@ pub enum HitEvent {
     HitStop(f32),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HitDisposition {
     #[default]
     Hit,
@@ -513,7 +515,7 @@ pub enum HitDisposition {
     Miss,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HitOutcome {
     pub disposition: HitDisposition,
     pub damage: u32,

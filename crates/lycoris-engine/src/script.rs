@@ -3,10 +3,10 @@ use lycoris_formats::evd::{
 };
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cursor(pub Option<usize>);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum EntryDiagnostic {
     NoMarkerAtOrBelow {
         schedule_percent: f32,
@@ -19,7 +19,7 @@ pub enum EntryDiagnostic {
 }
 
 /// Where a freshly started script begins, and why.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptEntry {
     pub cursor: Cursor,
     pub walk: MarkerWalk,
@@ -46,7 +46,7 @@ pub fn entry(script: &Script<'_>, schedule_percent: f32) -> io::Result<ScriptEnt
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StepEnd {
     Yielded,
     Stopped,
@@ -54,7 +54,7 @@ pub enum StepEnd {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StepReport {
     pub executed: usize,
     pub end: StepEnd,

@@ -1,6 +1,6 @@
 use std::{fmt, ops::Range};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReadError {
     pub offset: usize,
     pub length: usize,

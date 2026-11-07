@@ -1,7 +1,8 @@
 use crate::source::AssetSource;
 use std::io;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ComparisonProgress {
     pub files_complete: usize,
     pub files_total: usize,

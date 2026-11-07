@@ -2,7 +2,7 @@
 use lycoris_formats::{evd::Instruction, reader::Reader};
 use std::io;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptDefaults {
     pub status: u8,
     pub character: u16,

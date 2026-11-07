@@ -1,7 +1,7 @@
 use super::window::WindowInput;
 use crate::rng::EngineRandom;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LotteryPhase {
     Waiting,
     Entering,
@@ -11,14 +11,15 @@ pub enum LotteryPhase {
     Exiting,
     Finished,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LotterySound {
     Open,
     Reveal,
     Win,
     Lose,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct LotteryEffects {
     /// Apply once to native config +0x57C, saturating at i32::MAX.
     pub played: bool,
@@ -26,7 +27,7 @@ pub struct LotteryEffects {
     pub won: bool,
     pub sound: Option<LotterySound>,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LotteryWindow {
     pub shown: bool,
     pub suspended: bool,

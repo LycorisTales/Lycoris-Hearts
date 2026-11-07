@@ -1,7 +1,7 @@
 use lycoris_formats::rta;
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CollisionNode {
     pub name: [u8; 16],
     pub volume_index: i16,
@@ -29,7 +29,8 @@ impl Default for CollisionNode {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CollisionControllerLayout {
     /// A selected collision handler may be absent even with a model handler.
     pub handler_present: bool,
@@ -40,7 +41,7 @@ pub struct CollisionControllerLayout {
     pub volume_words: Vec<[u32; 8]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CollisionResolvedTarget {
     pub node: usize,
     pub volume: usize,
@@ -162,21 +163,21 @@ impl CollisionControllerLayout {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CollisionWriteValue {
     Scalar(f32),
     Vector([f32; 3]),
     Quaternion([f32; 4]),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CollisionWrite {
     pub track: usize,
     pub channel: usize,
     pub value: CollisionWriteValue,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CollisionEntryBinding {
     pub track: usize,
     pub channel: usize,
@@ -185,7 +186,8 @@ pub struct CollisionEntryBinding {
 
 /// RTA volumes are actor-local mutable fields. The selected layout and both
 /// controller binding lists survive checkpoints; model detach discards them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CollisionRuntimeState {
     installed: bool,
     layout: CollisionControllerLayout,

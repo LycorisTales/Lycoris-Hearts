@@ -284,14 +284,14 @@ impl SpecialEffectCollection {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InventoryBank {
     Special,
     Normal,
 }
 
 /// A compact index alone cannot bind a native four-byte possession row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseInventoryRow {
     pub index: u8,
     pub bank: InventoryBank,
@@ -326,7 +326,7 @@ impl CampUseInventoryRow {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseSelection {
     pub inventory_owner: u32,
     pub current_selector: u16,
@@ -420,7 +420,8 @@ impl CampUseSelection {
 
 /// CRadiCampBasic Init411424..14B0 retains a first-positive prefix of four
 /// config party words. Its vtable164020+20/+28 returns count and indexed IDs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CampUseProvider {
     pub characters: [u32; CAMP_USE_CAPACITY],
     pub count: u8,
@@ -459,7 +460,7 @@ impl CampUseProvider {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseLife {
     pub hp: i32,
     pub base: i32,
@@ -510,7 +511,7 @@ impl CampUseLife {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseHpPatch {
     pub character: u32,
     pub before: i32,
@@ -518,14 +519,17 @@ pub struct CampUseHpPatch {
 }
 
 /// Non-0x16 field writers lease each whole personal prefix they changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUsePersonPatch {
     pub character: u32,
+    #[serde_as(as = "[_; 0x84]")]
     pub before: [u8; 0x84],
+    #[serde_as(as = "[_; 0x84]")]
     pub after: [u8; 0x84],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseApplied {
     pub token: u64,
     pub patches: Vec<CampUseHpPatch>,
@@ -643,7 +647,7 @@ impl CampUseApplied {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampUsePhase {
     Selecting,
     Asking,
@@ -660,9 +664,11 @@ pub enum CampUsePhase {
 
 /// Only immutable, source-qualified tracks are retained here. No later global
 /// cache is consulted when a checkpoint restores this child.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct CampUseGeometry {
     digest: [u8; 32],
+    #[serde_as(as = "Vec<(_, crate::snapshot::Shared)>")]
     tracks: Vec<(u16, Arc<Paf>)>,
     anchor_alias: i16,
     card_alias: i16,
@@ -767,7 +773,7 @@ impl CampUseGeometry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseTargetCard {
     pub character: u32,
     pub eligible: bool,
@@ -795,7 +801,7 @@ pub const HP_GROW_COLOUR: u32 = 0x8000_0000;
 /// Grow-mode object13 (HP "cur/max", 4 digits): SetNumber2(+140, +144, 4,
 /// colour) after the base Update. CCampNumberObject::ReflectSpriteState
 /// 322330 keeps the template alpha and takes RGB from `colour`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseHpNumber {
     pub hp: i32,
     pub max: i32,
@@ -832,7 +838,7 @@ impl CampUseTargetCard {
 pub const STAT_LOWERED_COLOUR: u32 = 0x8050_0A00;
 
 /// One of objects 6..9 (3 digits) as SetNumber left it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseStatNumber {
     pub value: i32,
     pub colour: u32,
@@ -861,7 +867,7 @@ pub fn ability_stats(
 /// evasion and luck rows for the selected card's character. Init40C9F0 runs
 /// SetBeforeStatus, Setup 0x1C2, entry 0x1C4 and Update; a card move or the
 /// PartyStatus DeleteThis deletes it (DeleteThis40C610: exit 0x1C6).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseAbility {
     pub character: u32,
     /// The card whose PartyStatus object (slot + 5) placed the window.
@@ -921,7 +927,7 @@ impl CampUseAbility {
 
 /// Native battle target rows are retained independently of persistent cards.
 /// Enemy uses numberFFFFFFFF; its actual number supplies the dynamic label.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BattleCampTarget {
     pub actor: Option<ActorId>,
     pub character: u32,
@@ -930,7 +936,7 @@ pub struct BattleCampTarget {
     pub enemy: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseLastAsk {
     pub yes: bool,
     pub result: u8,
@@ -938,7 +944,7 @@ pub struct CampUseLastAsk {
     pub window: CampPafWindow,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampItemUse {
     pub selection: CampUseSelection,
     pub token: u64,

@@ -26,7 +26,8 @@ fn fold_sound_bank_request(word: &mut dyn FnMut(u32), request: SoundBankRequest)
 /// `p6` at `+0x27` (level), `p7` at `+0x2C` (pan around `0x40`), `p8` at
 /// `+0x1A` (pitch offset). `p5` is carried because a report shows it; the
 /// module's track record has no field for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SeParams {
     pub p5: i32,
     pub p6: u8,
@@ -35,7 +36,8 @@ pub struct SeParams {
 }
 
 /// Native packed stereo channel magnitudes, before the IOP track level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SpatialVolume {
     pub token: u64,
     pub left: i16,
@@ -46,7 +48,7 @@ pub struct SpatialVolume {
 
 /// The three schedules a published request belongs to, for the per-family
 /// counters a report prints.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AudioFamily {
     Se,
     /// `0x70`-`0x73`.
@@ -71,7 +73,7 @@ impl AudioFamily {
 }
 
 /// One executed audio request, in the engine's own arguments.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AudioRequestKind {
     SePlay {
         bank: i32,
@@ -201,7 +203,7 @@ impl AudioRequestKind {
 /// that no further request for *T* will arrive, and every batch carries the
 /// session generation that produced it, because that is what invalidates
 /// queued work after a seek.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AudioRequestRecord {
     pub tick: u64,
     pub generation: u64,
@@ -213,7 +215,7 @@ pub struct AudioRequestRecord {
 /// Native scene pause holds EE sound control, while IOP playback keeps running.
 /// USA `PauseProcess` (0x002C47A8) ducks core-1 master to 0x17FF;
 /// scene Run (0x002C50B0) restores 0x3FFF after the final pause bit clears.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InGameAudioPause {
     pub scene_held: bool,
     pub master_volume: u16,
@@ -229,7 +231,8 @@ impl Default for InGameAudioPause {
 }
 
 /// Everything one Run published, plus the logical state it left behind.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AudioPublication {
     pub tick: u64,
     pub generation: u64,
@@ -405,7 +408,7 @@ fn fold_params(word: &mut dyn FnMut(u32), params: SeParams) {
 }
 
 /// What one audio-family command decoded to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Decoded {
     Requests(Vec<AudioRequestKind>),
     /// `0x78`/`0x79`/`0x7A`: decoded, and D005 keeps them unapplied.
@@ -423,7 +426,8 @@ pub enum Decoded {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ScriptIdentity {
     pub mode: u8,
 
@@ -665,7 +669,8 @@ pub fn decode(command: &DecodedCommand, identity: ScriptIdentity) -> Decoded {
 // Logical state
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BgmBankState {
     /// The music id the last `set_bgm` staged, and its script volume.
     pub staged_music: Option<u32>,
@@ -680,7 +685,8 @@ pub struct BgmBankState {
     pub paused: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct VoiceChannelState {
     /// The kind-3 alias the slot carries, when one is allocated.
     pub alias: Option<u32>,
@@ -730,7 +736,7 @@ impl VoiceChannelState {
 
 /// One kind-3 voice body's length, as a provider reads it out of the sound
 /// index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VoiceLength {
     /// Decoded samples in the body the zone points at.
     pub samples: u64,
@@ -739,9 +745,12 @@ pub struct VoiceLength {
     pub sample_rate: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VoiceLipEnvelope {
+    #[serde_as(as = "crate::snapshot::Shared")]
     keys: Arc<[u16]>,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     values: Arc<[u8]>,
 }
 
@@ -803,7 +812,7 @@ impl VoiceLength {
 /// Checkpoints clone positional emitter bindings along with channel state.
 /// One native SE source request. The serial identifies its exact retained
 /// incarnation; completion of an older load cannot release a later wait.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SoundBankRequest {
     /// Resident banks1..7, map bank8, event SE selector9 (physical bank1).
     pub slot: i32,
@@ -823,7 +832,7 @@ impl SoundBankRequest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SoundBankSource {
     pub request: SoundBankRequest,
     pub content_digest: [u8; 32],
@@ -834,7 +843,7 @@ pub struct SoundBankSource {
 /// Native AttachData_Main member9. None at the provider boundary means no
 /// qualified answer; Absent is a proved missing Kods member, never a decode
 /// failure. Only immutable metadata crosses into World.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MapSoundBank {
     Absent,
     Bank {
@@ -864,7 +873,8 @@ impl MapSoundBank {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AudioState {
     pub requests_seen: u64,
     pub unresolved_commands: u64,
@@ -931,7 +941,7 @@ pub struct AudioState {
 
 /// Script-visible EE manager fields read from the authoritative retained title
 /// sound service. This is a per-Run observation, never a command/controller owner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TitleSoundObservation {
     pub sound_loading: bool,
     pub music_transition: bool,
@@ -1437,7 +1447,7 @@ impl AudioState {
 // ---------------------------------------------------------------------------
 
 /// A behaviour the voice channel reports rather than inventing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AudioNote {
     VoiceBaseUnset {
         page_voice: u16,

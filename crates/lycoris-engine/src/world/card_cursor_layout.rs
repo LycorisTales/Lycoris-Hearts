@@ -5,7 +5,7 @@ use crate::message::{camp_windows as law, window::WindowProcessState};
 use lycoris_formats::paf::{self, Paf, PafArchive};
 use std::{collections::BTreeMap, io};
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct CardCursorLayout {
     members: BTreeMap<u16, Paf>,
     aliases: Vec<i16>,

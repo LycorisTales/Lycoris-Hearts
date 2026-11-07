@@ -16,31 +16,31 @@ pub const PAGE_CURSOR_FRAMES: u32 = 6;
 pub const PORTRAIT_REFRESH_TICKS: u32 = 2;
 pub const REPEAT_DELAY: u32 = 12;
 pub const REPEAT_INTERVAL: u32 = 3;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     Save,
     Load,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SlotKind {
     Empty,
     Ready,
     Damaged,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Confirmation {
     NewSave,
     Overwrite,
     Load,
     ExitUnsaved,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LoadChoice {
     Continue,
     StrongFromStart,
     Cancel,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum State {
     Reading,
     Select,
@@ -53,14 +53,14 @@ pub enum State {
     Error(String),
     Exit,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Request {
     Save { slot: u8, overwrite: bool },
     Load { slot: u8 },
     Cancel,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Sound {
     Cursor,
     Decide,
@@ -79,7 +79,8 @@ impl Sound {
         }
     }
 }
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Input {
     /// Newly pressed buttons, distinct from repeat; only a fresh boundary press wraps.
     pub pressed: u16,
@@ -88,15 +89,18 @@ pub struct Input {
     /// Both PAF motion and window state transition have settled (3B0BB8..BE4).
     pub animation_settled: bool,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SaveLoadWindow {
     mode: Mode,
     state: State,
+    #[serde_as(as = "[_; SLOT_COUNT]")]
     slots: [SlotKind; SLOT_COUNT],
     selected: u8,
     first: u8,
     saved: bool,
     catalog_available: bool,
+    #[serde_as(as = "[_; SLOT_COUNT]")]
     completed_slots: [bool; SLOT_COUNT],
     load_choice: LoadChoice,
     sounds: Vec<Sound>,

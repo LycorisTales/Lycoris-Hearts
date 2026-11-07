@@ -1,10 +1,11 @@
 //! Host admission for the engine-owned native BGM service.
 //!
 //! A held EE receives explicit 60 Hz IOP credits. The physical audio endpoint
-//! does not determine this clock; every accepted credit remains in the engine
-//! journal so cold replay can execute the same input without host time.
+//! does not determine this clock. A loaded state restores the owner at its
+//! saved cut with no journal before it, and the consumer is re-primed there
+//! (see `BgmBridge::begin_reconstruction`).
 
-use crate::audio_lane::AudioSeek;
+use crate::audio_lane::AudioControl;
 use lycoris_audio::playback_service::{
     BgmConsumerCut, BgmDeliveryDisposition, BgmDeliveryReceipt, SessionPublicationSender,
 };
@@ -327,7 +328,6 @@ fn run_driver(service: &dyn HeldService, shared: &SharedControl) {
 }
 
 const DELIVERY_ADMISSION_TIMEOUT: Duration = Duration::from_millis(250);
-const RECONSTRUCTION_ADMISSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PredecessorDeadline {
@@ -410,7 +410,7 @@ const REBIND_RETRY: Duration = Duration::from_secs(1);
 pub(crate) struct BgmBridge {
     port: Arc<dyn BgmServicePort>,
     sender: Option<SessionPublicationSender>,
-    audio: Option<AudioSeek>,
+    audio: Option<AudioControl>,
     delivery: Mutex<DeliveryState>,
 }
 
@@ -423,7 +423,7 @@ impl NativeBgm {
     pub(crate) fn attach(
         port: Arc<dyn BgmServicePort>,
         sender: Option<SessionPublicationSender>,
-        audio: Option<AudioSeek>,
+        audio: Option<AudioControl>,
     ) -> io::Result<Self> {
         let bridge = Arc::new(BgmBridge {
             port,
@@ -458,6 +458,9 @@ impl NativeBgm {
 }
 
 impl BgmBridge {
+    /// Hold physical delivery while the consumer is moved to a loaded state's
+    /// restored cut.
+    /// [`Self::finish_reconstruction`] releases it once the consumer is there.
     pub(crate) fn begin_reconstruction(&self) {
         let mut delivery = self
             .delivery
@@ -483,23 +486,6 @@ impl BgmBridge {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .reconstructing
-    }
-
-    pub(crate) fn detach_reconstruction(
-        &self,
-        attachment: u64,
-        cut: BgmConsumerCut,
-    ) -> io::Result<()> {
-        let mut delivery = self
-            .delivery
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        delivery.reconstructing = true;
-        delivery.detached = Some("canonical BGM seek did not complete".into());
-        if let Some(audio) = &self.audio {
-            delivery.detach_completion = Some(audio.detach_bgm_delivery(attachment, cut)?);
-        }
-        Ok(())
     }
 
     /// The contract's explicit rebind after a physical delivery overrun. Once
@@ -546,41 +532,6 @@ impl BgmBridge {
         })
     }
 
-    pub(crate) fn reconstruction_sink(
-        self: &Arc<Self>,
-    ) -> Arc<dyn Fn(&BgmCommittedBatch) -> io::Result<()> + Send + Sync> {
-        let bridge = Arc::clone(self);
-        Arc::new(move |batch| bridge.deliver_reconstruction(batch))
-    }
-
-    fn deliver_reconstruction(&self, batch: &BgmCommittedBatch) -> io::Result<()> {
-        let Some(sender) = &self.sender else {
-            return Ok(());
-        };
-        let receipt = sender
-            .publish_bgm_service(batch)?
-            .recv_timeout(RECONSTRUCTION_ADMISSION_TIMEOUT)
-            .map_err(|error| {
-                io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("native BGM prefix admission did not finish: {error}"),
-                )
-            })??;
-        if receipt.session_generation != batch.session_generation
-            || receipt.service_serial != batch.service_serial
-            || !matches!(
-                receipt.disposition,
-                BgmDeliveryDisposition::Accepted | BgmDeliveryDisposition::Duplicate
-            )
-        {
-            return Err(io::Error::other(format!(
-                "native BGM prefix service {} was not retained: {:?}",
-                batch.service_serial, receipt.disposition,
-            )));
-        }
-        Ok(())
-    }
-
     /// Drain older held batches before the next ordinary batch is sent. This
     /// waits only for atomic retention and never for physical sample delivery.
     pub(crate) fn flush_prior(&self, normal_serial: u64) -> io::Result<()> {
@@ -608,7 +559,7 @@ impl BgmBridge {
             let consumer_paused = self
                 .audio
                 .as_ref()
-                .is_some_and(AudioSeek::bgm_delivery_paused);
+                .is_some_and(AudioControl::bgm_delivery_paused);
             let paused = status.frozen || consumer_paused;
             waited.observe(Instant::now(), paused);
             if let Some(deadline) = predecessor_deadline(
@@ -730,7 +681,7 @@ impl BgmBridge {
             || self
                 .audio
                 .as_ref()
-                .is_some_and(AudioSeek::bgm_delivery_paused);
+                .is_some_and(AudioControl::bgm_delivery_paused);
         if let Some(pending) = &mut delivery.pending {
             pending.wait.observe(Instant::now(), receipt_paused);
             let result = pending.completion.try_recv();
@@ -855,7 +806,7 @@ impl RetainedTitleSound {
             .bridge
             .audio
             .as_ref()
-            .map(AudioSeek::retain_host_work)
+            .map(AudioControl::retain_host_work)
             .transpose()?;
         native.set_held(false);
         let cut = native.bridge.port.cut()?;

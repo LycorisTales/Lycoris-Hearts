@@ -13,6 +13,8 @@ step2-debug = []
 lycoris-core.workspace = true
 lycoris-formats.workspace = true
 rapidhash = { version = "=4.5.1", default-features = false }
+serde.workspace = true
+serde_with.workspace = true
 [lints]
 workspace = true
 

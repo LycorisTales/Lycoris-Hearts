@@ -17,7 +17,7 @@ use lycoris_engine::{
     rng::EngineRandom,
     session::{
         EventEntry, LAYOUT_VERSION, PlaybackSession, PreparedEvent, PreparedIdentity,
-        SessionOptions,
+        ReplayTranscript, SessionOptions, SessionSnapshotExport, SnapshotCodec,
     },
     world::{EventAssets, PackageFacts, PlaybackPolicy},
 };
@@ -149,4 +149,56 @@ impl EventAssets for FactsAssets {
     ) -> io::Result<Option<ClipFacts>> {
         Ok(self.clips)
     }
+}
+
+/// Everything `session` recorded since `record_inputs(true)` (or its last
+/// take), with music resumed afterwards.
+pub fn recorded(session: &mut PlaybackSession) -> io::Result<ReplayTranscript> {
+    let transcript = session.take_recorded_inputs()?;
+    session.resume_bgm_after_export()?;
+    Ok(transcript)
+}
+
+/// Rewind the way a host does now that a session keeps no history: replay
+/// `recorded` (inputs recorded since tick 0) on `fresh`, an identically
+/// started session, up to `target`. Returns the replayed session and the
+/// digest of its picture at `target`.
+pub fn replay_to(
+    mut fresh: PlaybackSession,
+    recorded: &ReplayTranscript,
+    target: u64,
+) -> io::Result<(PlaybackSession, String)> {
+    fresh.install_replay_transcript(recorded.until(target)?)?;
+    if target == 0 {
+        let digest = fresh.publish_initial_picture()?.digest;
+        return Ok((fresh, digest));
+    }
+    let mut digest = String::new();
+    while fresh.replay_transcript_target().is_some() {
+        digest = fresh.replay_transcript_step()?.digest;
+    }
+    Ok((fresh, digest))
+}
+
+/// The game's snapshot codec (`lycoris-snapshot` depends on the engine, so
+/// the tests instantiate the same functions here).
+pub const CODEC: SnapshotCodec = SnapshotCodec {
+    encode: |snapshot| lycoris_engine::snapshot::encode(snapshot),
+    decode: |bytes, sound| lycoris_engine::snapshot::decode_session(bytes, sound),
+};
+
+/// Save `session` at its current tick, with music resumed afterwards.
+pub fn save(session: &mut PlaybackSession) -> io::Result<SessionSnapshotExport> {
+    let saved = session.export_snapshot(CODEC)?;
+    session.resume_bgm_after_export()?;
+    Ok(saved)
+}
+
+/// `fresh`, an identically started session, restored to `saved`.
+pub fn restore(
+    mut fresh: PlaybackSession,
+    saved: &SessionSnapshotExport,
+) -> io::Result<PlaybackSession> {
+    fresh.install_snapshot(&saved.bytes, CODEC)?;
+    Ok(fresh)
 }

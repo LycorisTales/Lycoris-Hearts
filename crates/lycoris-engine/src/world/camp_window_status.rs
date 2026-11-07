@@ -1,7 +1,7 @@
 use super::World;
 use crate::message::{OBI_WINDOW, window::message};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampWindowStatus {
     statuses: Vec<(u32, u8)>,
 }

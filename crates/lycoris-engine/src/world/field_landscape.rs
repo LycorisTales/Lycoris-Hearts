@@ -2,19 +2,19 @@ use super::{EventAssets, MapResource, World};
 use lycoris_formats::ssf::TransformChannels;
 use std::{collections::BTreeMap, io};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Group {
     pub flags: u16,
     pub origin: [f32; 3],
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct HeightGrid {
     pub node: usize,
     pub world: [[f32; 4]; 4],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Runtime {
     pub resource: MapResource,
     /// Prepared content for this current terrain incarnation. Historical

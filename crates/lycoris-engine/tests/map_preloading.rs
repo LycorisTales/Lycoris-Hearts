@@ -2,7 +2,7 @@
 use crate::common::{self, command, evd};
 use lycoris_core::Tick;
 use lycoris_engine::{
-    session::PlaybackSession,
+    session::{PlaybackSession, ReplayTranscript},
     world::{EventAssets, MapPreparation, MapResource},
 };
 use std::{
@@ -83,11 +83,20 @@ fn session(transport: Arc<Mutex<Transport>>, strict_failure: bool) -> io::Result
     )
 }
 
+fn readiness(transcript: &ReplayTranscript) -> Vec<(u64, u32)> {
+    transcript
+        .map_readiness
+        .iter()
+        .map(|r| (r.tick, r.map))
+        .collect()
+}
+
 #[test]
-fn readiness_pending_reversed_completion_warm_cold_and_seek_share_the_recorded_runs()
+fn readiness_pending_reversed_completion_warm_cold_and_rewound_share_the_recorded_runs()
 -> io::Result<()> {
     let control = Arc::new(Mutex::new(Transport::default()));
     let mut original = session(control.clone(), false)?;
+    original.record_inputs(true);
     let mut digests = Vec::new();
     for tick in 1..=150 {
         control.lock().unwrap().tick = tick;
@@ -98,15 +107,8 @@ fn readiness_pending_reversed_completion_warm_cold_and_seek_share_the_recorded_r
             assert_ne!(original.world().map.slots.slots()[2].status & 3, 0);
         }
     }
-    let transcript = original.export_replay_transcript();
-    assert_eq!(
-        transcript
-            .map_readiness
-            .iter()
-            .map(|r| (r.tick, r.map))
-            .collect::<Vec<_>>(),
-        [(5, 507), (9, 504)]
-    );
+    let transcript = common::recorded(&mut original)?;
+    assert_eq!(readiness(&transcript), [(5, 507), (9, 504)]);
     for warm in [true, false] {
         let transport = Arc::new(Mutex::new(Transport {
             warm,
@@ -123,13 +125,23 @@ fn readiness_pending_reversed_completion_warm_cold_and_seek_share_the_recorded_r
             if warm { 0 } else { 2 }
         );
     }
-    control.lock().unwrap().cold = true;
-    assert_eq!(original.seek(Tick(130), |_| false)?.digest, digests[129]);
-    assert_eq!(original.seek(Tick(4), |_| false)?.digest, digests[3]);
-    for expected in &digests[4..12] {
-        assert_eq!(&original.run()?.digest, expected);
+    // A host rewinds by replaying the recording on a fresh session; live play
+    // then continues with the provider's own readiness.
+    let cold = Arc::new(Mutex::new(Transport {
+        cold: true,
+        ..Default::default()
+    }));
+    let (_, digest) = common::replay_to(session(cold.clone(), false)?, &transcript, 130)?;
+    assert_eq!(digest, digests[129]);
+    assert_eq!(cold.lock().unwrap().forced.len(), 2);
+    let live = Arc::new(Mutex::new(Transport::default()));
+    let (mut rewound, digest) = common::replay_to(session(live.clone(), false)?, &transcript, 4)?;
+    assert_eq!(digest, digests[3]);
+    for (tick, expected) in (5..=12).zip(&digests[4..12]) {
+        live.lock().unwrap().tick = tick;
+        assert_eq!(&rewound.run()?.digest, expected);
     }
-    assert!(control.lock().unwrap().resets >= 2);
+    assert!(live.lock().unwrap().resets >= 1);
     Ok(())
 }
 
@@ -137,27 +149,24 @@ fn readiness_pending_reversed_completion_warm_cold_and_seek_share_the_recorded_r
 fn strict_failure_rolls_back_readiness_admitted_before_the_failed_run() -> io::Result<()> {
     let transport = Arc::new(Mutex::new(Transport::default()));
     let mut session = session(transport.clone(), true)?;
+    session.record_inputs(true);
     for tick in 1..=8 {
         transport.lock().unwrap().tick = tick;
         session.run()?;
     }
-    let before = session.export_replay_transcript();
     transport.lock().unwrap().tick = 9;
     assert_eq!(
         session.run().unwrap_err().kind(),
         io::ErrorKind::Unsupported
     );
     assert_eq!(session.tick(), Tick(8));
-    assert_eq!(
-        session.export_replay_transcript().map_readiness,
-        before.map_readiness
-    );
+    assert_eq!(readiness(&common::recorded(&mut session)?), [(5, 507)]);
     assert_ne!(session.world().map.slots.slots()[1].status & 3, 0);
     Ok(())
 }
 
 #[test]
-fn seek_past_recorded_tip_admits_new_loads_without_requiring_new_pad_input() -> io::Result<()> {
+fn a_rewound_session_admits_new_loads_live() -> io::Result<()> {
     let mut words = vec![0, 0];
     for _ in 0..15 {
         words.extend(command(0x0f, 0, &[]));
@@ -166,45 +175,32 @@ fn seek_past_recorded_tip_admits_new_loads_without_requiring_new_pad_input() -> 
     for _ in 0..50 {
         words.extend(command(0x0f, 0, &[]));
     }
-    let transport = Arc::new(Mutex::new(Transport {
-        warm: true,
-        ..Default::default()
-    }));
-    let mut session = PlaybackSession::start(
-        common::prepared_usa(evd(&words)),
-        Box::new(Assets(transport)),
-        common::session_options(),
-    )?;
-    session.advance(10)?;
-    let before = session.export_replay_transcript();
-    assert_eq!(
-        session
-            .seek(Tick(40), |tick| tick >= 23)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::Interrupted
-    );
-    assert_eq!(
-        session.export_replay_transcript(),
-        before,
-        "cancelled future seek rolls back the readiness journal and its horizon"
-    );
-    session.seek(Tick(3), |_| false)?;
-    session.advance(25)?;
-    assert_eq!(session.world().map.slots.slots()[1].status & 3, 0);
-    assert_eq!(
-        session
-            .export_replay_transcript()
-            .map_readiness
-            .iter()
-            .map(|r| (r.tick, r.map))
-            .collect::<Vec<_>>(),
-        [(17, 504)]
-    );
-    let expected = session.last_digest().to_owned();
-    session.seek(Tick(3), |_| false)?;
-    session.advance(25)?;
-    assert_eq!(session.last_digest(), expected);
+    let start = || {
+        PlaybackSession::start(
+            common::prepared_usa(evd(&words)),
+            Box::new(Assets(Arc::new(Mutex::new(Transport {
+                warm: true,
+                ..Default::default()
+            })))),
+            common::session_options(),
+        )
+    };
+    let mut original = start()?;
+    original.record_inputs(true);
+    original.advance(10)?;
+    let transcript = common::recorded(&mut original)?;
+    assert!(transcript.map_readiness.is_empty());
+    let (mut rewound, _) = common::replay_to(start()?, &transcript, 3)?;
+    rewound.record_inputs(true);
+    rewound.advance(25)?;
+    assert_eq!(rewound.world().map.slots.slots()[1].status & 3, 0);
+    let branch = common::recorded(&mut rewound)?;
+    assert_eq!(branch.base_tick, 3);
+    assert_eq!(readiness(&branch), [(17, 504)]);
+    let expected = rewound.last_digest().to_owned();
+    let (mut again, _) = common::replay_to(start()?, &transcript, 3)?;
+    again.advance(25)?;
+    assert_eq!(again.last_digest(), expected);
     Ok(())
 }
 
@@ -212,26 +208,24 @@ fn seek_past_recorded_tip_admits_new_loads_without_requiring_new_pad_input() -> 
 fn preparation_io_failure_then_retry_preserves_every_replay_admission() -> io::Result<()> {
     let transport = Arc::new(Mutex::new(Transport::default()));
     let mut original = session(transport.clone(), false)?;
+    original.record_inputs(true);
     original.advance(3)?;
-    let before = original.export_replay_transcript();
+    let mut transcript = common::recorded(&mut original)?;
     {
         let mut t = transport.lock().unwrap();
         t.warm = true;
         t.fail_once = Some(507);
     }
     assert_eq!(original.run().unwrap_err().kind(), io::ErrorKind::Other);
-    assert_eq!(original.export_replay_transcript(), before);
+    let failed = common::recorded(&mut original)?;
+    assert_eq!((failed.base_tick, failed.target_tick), (3, 3));
+    assert!(failed.map_readiness.is_empty() && failed.boundaries.is_empty());
     assert!(original.world().map.ready_maps.is_empty());
+    transcript.append(failed)?;
     original.advance(5)?;
-    let transcript = original.export_replay_transcript();
-    assert_eq!(
-        transcript
-            .map_readiness
-            .iter()
-            .map(|r| (r.tick, r.map))
-            .collect::<Vec<_>>(),
-        [(4, 504), (4, 507)]
-    );
+    let retried = common::recorded(&mut original)?;
+    assert_eq!(readiness(&retried), [(4, 504), (4, 507)]);
+    transcript.append(retried)?;
     let mut replay = session(
         Arc::new(Mutex::new(Transport {
             cold: true,
@@ -253,8 +247,11 @@ fn deferred_live_digests_resolve_to_the_eager_digest_and_replay() -> io::Result<
     let deferred_control = Arc::new(Mutex::new(Transport::default()));
     let mut eager = session(eager_control.clone(), false)?;
     let mut deferred = session(deferred_control.clone(), false)?;
+    eager.record_inputs(true);
+    deferred.record_inputs(true);
     deferred.defer_unread_live_digests(true);
     let mut skipped = 0;
+    let mut transcript: Option<ReplayTranscript> = None;
     for tick in 1..=150 {
         eager_control.lock().unwrap().tick = tick;
         deferred_control.lock().unwrap().tick = tick;
@@ -263,20 +260,25 @@ fn deferred_live_digests_resolve_to_the_eager_digest_and_replay() -> io::Result<
         if outcome.digest.is_empty() {
             skipped += 1;
         } else {
-            // Checkpoint ticks always compute their digest.
             assert_eq!(outcome.digest, expected);
         }
         if tick % 7 == 0 {
-            // A save reads a still-deferred digest through its transcript.
+            // A take reads a still-deferred digest.
+            let segment = common::recorded(&mut deferred)?;
             assert_eq!(
-                deferred.export_replay_transcript().target_digest,
-                eager.export_replay_transcript().target_digest
+                segment.target_digest,
+                common::recorded(&mut eager)?.target_digest
             );
+            match transcript.as_mut() {
+                Some(joined) => joined.append(segment)?,
+                None => transcript = Some(segment),
+            }
         }
         assert_eq!(deferred.resolved_digest(), expected);
     }
     assert!(skipped > 100, "only {skipped} live digests were deferred");
-    let transcript = deferred.export_replay_transcript();
+    let mut transcript = transcript.ok_or_else(|| io::Error::other("nothing was taken"))?;
+    transcript.append(common::recorded(&mut deferred)?)?;
     let mut replay = session(
         Arc::new(Mutex::new(Transport {
             cold: true,

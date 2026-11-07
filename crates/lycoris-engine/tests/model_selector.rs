@@ -118,7 +118,8 @@ fn session_and_log(words: &[u32]) -> io::Result<(PlaybackSession, AskLog)> {
     let asked = Arc::clone(&assets.asked);
     let mut options = common::session_options();
     options.policy = PlaybackPolicy::default();
-    let session = PlaybackSession::start(prepared(evd(words)), Box::new(assets), options)?;
+    let mut session = PlaybackSession::start(prepared(evd(words)), Box::new(assets), options)?;
+    session.record_inputs(true);
     Ok((session, asked))
 }
 
@@ -281,11 +282,15 @@ fn a_checkpoint_round_trip_preserves_the_model_and_its_facts() -> io::Result<()>
     assert_eq!(restored.floor.attribute, before.floor.attribute);
     assert!(restored.floor.landscape_follow);
 
-    // And the session's own seek back to the capture tick reproduces the digest
+    // And a replay of the recording to the capture tick reproduces the digest
     // uninterrupted execution published there, model included.
-    let report = session.seek(tick_at_capture, |_| false)?;
-    assert_eq!(report.digest, digest_at_capture);
-    let sought = session
+    let (replayed, digest) = common::replay_to(
+        session_with(&words)?,
+        &common::recorded(&mut session)?,
+        tick_at_capture.0,
+    )?;
+    assert_eq!(digest, digest_at_capture);
+    let sought = replayed
         .world()
         .actors
         .iter()

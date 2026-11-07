@@ -4,7 +4,7 @@ use super::*;
 use crate::combat::ailments::{AilmentControl, AilmentOp};
 use crate::dynamics::{Matrix, transform_point};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MidgetFall {
     pub effect: ActorId,
     pub node: [u8; 16],
@@ -13,7 +13,8 @@ pub struct MidgetFall {
     pub remainder: f32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AilmentVisualTasks {
     pub confusion_falls: Vec<MidgetFall>,
 }

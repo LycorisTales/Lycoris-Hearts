@@ -1,12 +1,16 @@
 use crate::interpreter::ScriptSlot;
 use std::{collections::BTreeMap, sync::Arc};
 pub const PERSON_COUNT: usize = 0x131;
-#[derive(Debug, Clone, Default, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ScheduleAssets {
+    #[serde_as(as = "BTreeMap<_, crate::snapshot::SharedBytes>")]
     pub selection: BTreeMap<u32, Arc<[u8]>>,
+    #[serde_as(as = "BTreeMap<_, crate::snapshot::SharedBytes>")]
     pub lists: BTreeMap<(u16, u16), Arc<[u8]>>,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Person {
     pub number: u16,
     pub phase: u16,
@@ -109,13 +113,15 @@ impl Person {
         }
     }
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Selection {
     pub person: u16,
     pub slot: Option<usize>,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PersonManager {
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub assets: Option<Arc<ScheduleAssets>>,
     pub people: Vec<Person>,
     pub selection: Vec<Selection>,

@@ -109,7 +109,7 @@ fn texture_name_in(
     Ok(None)
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct TransparencyHeader {
     pub field_04: u32,
     pub kind_3c: u8,
@@ -168,7 +168,7 @@ pub struct Geometry {
 
 /// One FPS record's VU1 skin inputs. Shipping records carry two palette
 /// addresses and two IEEE-f32 coefficients per vertex.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RecordSkin {
     pub slots: Vec<[usize; 2]>,
     pub weights: Vec<[f32; 2]>,
@@ -344,7 +344,7 @@ pub fn draw_records<'a>(segment: &Segment<'a>, limit: usize) -> io::Result<Vec<D
     }
     Ok(output)
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DrawBinding {
     Listed(usize),
 

@@ -1,6 +1,6 @@
 use crate::animation_colour::{ControllerInterface, ControllerTarget, ModelColourState};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PublicationFlags91(u8);
 
 impl Default for PublicationFlags91 {
@@ -39,7 +39,7 @@ impl PublicationFlags91 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PublicationAction {
     FullList {
         frame: f32,
@@ -54,7 +54,7 @@ pub(crate) enum PublicationAction {
 
 pub(crate) type RootEntry = (usize, usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum RootEntryError {
     MetadataUnavailable,
     EntryOutsideMetadata,

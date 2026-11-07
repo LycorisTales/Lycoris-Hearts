@@ -7,7 +7,7 @@ pub const NORMAL_BANK_CAPACITY: usize = 100;
 
 pub const MAX_STACK: u32 = 99;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemInfo(pub [u8; 4]);
 
 impl ItemInfo {
@@ -52,9 +52,11 @@ fn item_individual(table: &ItemParameters<'_>, item: u32) -> io::Result<bool> {
     Ok(table.record(item)?.bytes()[0x16] & 0x10 != 0)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalInventory {
     pub first: [ItemInfo; 10],
+    #[serde_as(as = "[_; 100]")]
     pub second: [ItemInfo; 100],
 }
 
@@ -365,7 +367,7 @@ impl PersonalInventory {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Command19Mode {
     Add,
 
@@ -390,7 +392,7 @@ impl Command19Mode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Command19Fields {
     pub character_word: u32,
     pub mode: Command19Mode,
@@ -436,7 +438,7 @@ pub fn decode_command_19(argument: u8, operands: &[u32], slot_character: u16) ->
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Command19Outcome {
     pub result: i32,
 

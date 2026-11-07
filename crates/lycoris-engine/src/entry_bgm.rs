@@ -10,7 +10,7 @@ use std::{collections::BTreeSet, io, sync::Arc};
 
 const WALK_LIMIT: usize = 4_096;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EntryBgm {
     pub set_offset: usize,
     pub play_offset: usize,
@@ -39,16 +39,18 @@ impl EntryBgm {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AmbiguousEntryBgm {
     pub offset: usize,
     pub opcode: u8,
     pub argument: u8,
     pub operands: Vec<u32>,
-    pub reason: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub reason: crate::snapshot::StaticName,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EntryBgmScan {
     Absent,
     Ready(EntryBgm),

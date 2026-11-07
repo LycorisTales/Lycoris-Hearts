@@ -6,7 +6,7 @@ pub const LCG_INCREMENT: u32 = 0x3c6e_f35f;
 
 pub const LCG_MANTISSA_MASK: u32 = 0x007f_ffff;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FastRandom {
     seed: u32,
 }
@@ -42,7 +42,8 @@ pub fn with_range(base: f32, range: f32, unit: f32) -> f32 {
 /// The plan's correctness gate asks for exact births and deaths *and* the RNG
 /// sequence, so the two streams are counted separately: they are independent,
 /// and interleaving between them is not observable.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DrawCounts {
     /// `gdwFastRandomSeed` advances.
     pub fast: u32,
@@ -61,7 +62,7 @@ impl DrawCounts {
 /// generator for standalone fixtures, an exclusive borrow during a session
 /// particle task, or `None` in the persistent session particle state. A session
 /// checkpoint therefore stores exactly one Knuth table in its interpreter.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ParticleRandom<K = EngineRandom> {
     fast: FastRandom,
     knuth: K,

@@ -4,7 +4,19 @@
 //! the shadow branch. CHR_ATTR byte9 bit5 sets both force-volume and
 //! group-volume globals for that admission (281E24..281EC8).
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum ShadowClass {
     #[default]
     Ordinary,
@@ -30,7 +42,7 @@ pub const fn shadow_class(source_node_type: u8, flags: u32, force_volume: bool) 
 /// One admitted shadow object. `primary` is its own node for an independent
 /// object, or the first grouped volume in the same CreateTree invocation.
 /// Children are not inserted in the global object manager (23AE94..23AEB4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ShadowObject {
     pub tree_offset: usize,
     pub node: usize,
@@ -40,7 +52,8 @@ pub struct ShadowObject {
 
 /// Retained actor-side CreateTree facts. Empty objects are a factual empty
 /// handler; inspection has no publication and resolves its source tree.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ShadowPublication {
     pub registration: u64,
     pub sorted_at_map_attach: bool,
@@ -49,7 +62,8 @@ pub struct ShadowPublication {
 
 /// The local first-primary pointer remains set when command11 is switched
 /// off and on again. It resets only on another CreateTree (23A54C..554).
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ShadowAdmission {
     primary: Option<usize>,
 }

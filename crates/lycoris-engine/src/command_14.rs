@@ -15,7 +15,7 @@ pub const FLOAT_SLOT_OFFSET: u32 = 0x60;
 /// `SCR_DATA+0x70`, the four words store kind 5 selector 1013 writes.
 pub const ANGLE_SLOT_OFFSET: u32 = 0x70;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Operator {
     Assign,
 
@@ -86,7 +86,7 @@ impl Operator {
 }
 
 /// Which of the two ladders decoded an operand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Role {
     /// The second operand word, read at `sp+0xF8` and stored back.
     Destination,
@@ -104,7 +104,7 @@ impl Role {
 }
 
 /// One decoded operand, in the direction its ladder decoded it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Operand {
     ConfigFlags {
         first: u32,
@@ -232,7 +232,7 @@ impl Operand {
 }
 
 /// Why an operand did not reach real state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GapReason {
     /// A parameter table the interpreter does not own.
     Unowned,
@@ -255,7 +255,7 @@ impl GapReason {
 }
 
 /// One operand this port decoded but could not execute.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Gap {
     pub role: Role,
     pub operand: Operand,
@@ -275,7 +275,7 @@ pub struct Command14State<'a> {
     pub angle_slot: &'a mut [u32; 4],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Outcome {
     /// The destination's pre-read value.
     pub left: u32,
@@ -290,7 +290,7 @@ pub struct Outcome {
 }
 
 /// The whole command, decoded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Command14 {
     pub control: u32,
     pub destination_word: u32,
@@ -386,7 +386,7 @@ fn read(
 }
 
 /// What the store switch did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Store {
     /// Reached state this port owns.
     Done,

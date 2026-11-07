@@ -76,8 +76,6 @@ fn strict_missing_commands_stop_at_last_complete_run_and_remain_inspectable() ->
         assert!(!session.interpreter().flags.get(502));
         let digest = session.last_digest().to_owned();
         let history = session.history().ticks().collect::<Vec<_>>();
-        let checkpoint = session.checkpoints().initial().expect("initial checkpoint");
-        assert_eq!(checkpoint.tick, 0);
 
         let error = session
             .run()
@@ -97,7 +95,6 @@ fn strict_missing_commands_stop_at_last_complete_run_and_remain_inspectable() ->
         assert_eq!(session.history().ticks().collect::<Vec<_>>(), history);
         assert!(session.interpreter().flags.get(501));
         assert!(!session.interpreter().flags.get(502));
-        assert!(session.checkpoints().initial().is_some());
         assert!(
             session.latest().is_some(),
             "last completed picture remains inspectable"
@@ -152,12 +149,13 @@ fn strict_same_run_missing_command_rolls_back_earlier_valid_mutation() -> io::Re
 fn stopped_fault_survives_transcript_reconstruction() -> io::Result<()> {
     let commands = [flag(501), command(0x1f, 0, &[0]), flag(502)];
     let mut original = session(commands.clone(), AccuracyPolicy::Strict)?;
+    original.record_inputs(true);
     original.run()?;
     let stopped = original
         .run()
         .expect_err("pause gate lacks its native owner");
     let fault = unsupported(&stopped).clone();
-    let transcript = original.export_replay_transcript();
+    let transcript = crate::common::recorded(&mut original)?;
     assert_eq!(transcript.accuracy_stop.as_ref(), Some(&fault));
 
     let mut restored = session(commands, AccuracyPolicy::Strict)?;
@@ -220,6 +218,7 @@ fn deferred_mode_one_slot_survives_transcript_until_provider_ready() -> io::Resu
         child: Arc::from(script([flag(505), command(0x00, 0, &[])])),
     };
     let mut original = readiness_session(assets.clone())?;
+    original.record_inputs(true);
     for _ in 0..4 {
         original.run()?;
     }
@@ -232,7 +231,7 @@ fn deferred_mode_one_slot_survives_transcript_until_provider_ready() -> io::Resu
             .iter()
             .any(|slot| slot.script_number == 2 && slot.defaults.status & 0x40 != 0)
     );
-    let transcript = original.export_replay_transcript();
+    let transcript = crate::common::recorded(&mut original)?;
 
     let mut restored = readiness_session(assets)?;
     restored.install_replay_transcript(transcript)?;
@@ -269,6 +268,7 @@ fn deferred_mode_one_slot_survives_transcript_until_provider_ready() -> io::Resu
 fn asynchronous_consumer_stop_is_sticky_and_survives_capture() -> io::Result<()> {
     let commands = vec![flag(501), flag(502)];
     let mut original = session(commands.clone(), AccuracyPolicy::Strict)?;
+    original.record_inputs(true);
     original.run()?;
     let fault = UnsupportedBehavior::new("MA05", "sequence channel 2 unsupported modulation", 1);
     original.halt_for_accuracy(fault.clone());
@@ -277,7 +277,7 @@ fn asynchronous_consumer_stop_is_sticky_and_survives_capture() -> io::Result<()>
     assert_eq!(unsupported(&original.run().unwrap_err()), &fault);
     assert_eq!(original.tick().0, 1);
     assert!(!original.interpreter().flags.get(502));
-    let transcript = original.export_replay_transcript();
+    let transcript = crate::common::recorded(&mut original)?;
     let mut restored = session(commands.clone(), AccuracyPolicy::Strict)?;
     restored.install_replay_transcript(transcript)?;
     while restored.replay_transcript_target().is_some() {

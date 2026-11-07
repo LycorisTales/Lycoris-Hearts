@@ -25,14 +25,14 @@ pub const ORDINARY_USA_HOST_AA: [u8; 32] = *b"USA host AA MainLoop v1         ";
 pub const ORDINARY_USA_PERSISTENCE: [u8; 32] = *b"USA CPersistence MainLoop v1    ";
 
 /// CPU CSystem/CDB dimensions, independent from the optional AA copy owner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeDimensions {
     pub draw: [u16; 2],
     pub display: [u16; 2],
     pub progressive: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CopyConfig {
     pub antialias_buffer: bool,
     pub progressive: bool,
@@ -87,7 +87,8 @@ impl CopyConfig {
 
 /// Exact GS12.4 XY and UV endpoints, relative to XYOFFSET. UV is not a
 /// uniform whole-target rescale: each 32-texel strip has its own XY slope.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CopyStrip {
     pub x0: i32,
     pub x1: i32,
@@ -95,7 +96,7 @@ pub struct CopyStrip {
     pub u1: i32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CopyPlan {
     pub generation: u64,
     pub packet_bank: u8,
@@ -196,7 +197,7 @@ fn positive_rtz(value: f64) -> f32 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RebuildResult {
     NotRequested,
     Built { generation: u64, bank: u8 },
@@ -205,7 +206,7 @@ pub enum RebuildResult {
 /// CPU MainLoop transition, before OnPaint and the task callback.
 /// `swap_plan` is the OLD active packet Swap queues; the host AA picture
 /// reads its enable and coefficient.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MainLoopPlan {
     pub serial: u64,
     pub swap_plan: Option<CopyPlan>,
@@ -213,7 +214,8 @@ pub struct MainLoopPlan {
 }
 
 /// CPU state only. The host AA and persistence passes own their pixels.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct GlobalVisualState {
     pub blend_bits: u32,
     pub enabled: bool,

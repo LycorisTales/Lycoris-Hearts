@@ -6,7 +6,7 @@ use super::pool::DropReason;
 use super::random::ParticleRandom;
 use super::{Diagnostic, Matrix, MeshVolume, MeshVolumeRecord, Vector};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct BirthFrame {
     pub emitter: Matrix,
     pub engine_inverse: Matrix,
@@ -38,7 +38,8 @@ impl BirthFrame {
 }
 
 /// Everything one spawn produces, before it is written into a pool slot.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Spawned {
     pub position: Vector,
     pub orbit: Option<super::orbit::Orbit>,
@@ -556,7 +557,8 @@ pub enum SpawnOutcome {
     },
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Overrides {
     pub position: Option<Vector>,
 

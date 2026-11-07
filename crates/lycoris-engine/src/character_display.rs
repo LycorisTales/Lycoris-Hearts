@@ -1,4 +1,4 @@
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CharacterWalk {
     pub height: f32,
     pub radius: f32,
@@ -52,7 +52,7 @@ pub fn take_instant(bits: &mut InstantBits, slot: usize) -> bool {
 }
 
 /// Programmable colour slot 2's camera fade.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CameraFade {
     pub value: f32,
     start: f32,

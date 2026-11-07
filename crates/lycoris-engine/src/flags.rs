@@ -23,8 +23,10 @@ pub const COMMAND_0A_DEBUG: u32 = 0x002e_b390;
 
 pub const GAME_MODE_CHANGED_FLAG: u32 = 99;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EventFlags {
+    #[serde_as(as = "[_; 256]")]
     words: [u32; 256],
 }
 
@@ -81,7 +83,8 @@ pub const fn command_10_count(argument: u8) -> u32 {
     (argument as u32 & 0xf) + 1
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FlagWriteCensus {
     /// Scripts whose payload decoded far enough to be scanned.
     pub scripts: u64,

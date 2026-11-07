@@ -107,7 +107,7 @@ fn assert_camp_handoff_preserves_pcm(
         assets
     };
     let (mut caller, pcm) = captured_lane(make_assets())?;
-    let control = caller.seeker().unwrap();
+    let control = caller.control_handle().unwrap();
     let sender = caller.sender().unwrap();
     // The original TopConfirm is published on the original caller before the
     // authored twenty-tick outgoing Camp fade. Nothing is removed or replayed.
@@ -116,7 +116,7 @@ fn assert_camp_handoff_preserves_pcm(
         std::thread::sleep(cadence);
     }
     control.pause();
-    control.host_holds()?;
+    await_paused(&control)?;
     let before_publication = caller.status().publication;
     let (menu_lane, menu_pcm) = captured_lane(make_assets())?;
     let mut settings = audio_for_lane(menu_lane);
@@ -139,13 +139,12 @@ fn assert_camp_handoff_preserves_pcm(
         settings.tick()?;
         std::thread::sleep(cadence);
     }
-    // A synchronous acknowledgment fixes the held sample boundary for exact
-    // comparison and cold restoration. The caller still has no new EE Run.
+    // The pause acknowledgment fixes the held sample boundary for exact
+    // comparison. The caller still has no new EE Run.
     settings.set_paused(true)?;
-    let holds = control.host_holds()?;
-    let held_frames = holds.iter().map(|hold| hold.frames).sum::<u64>();
+    await_paused(&control)?;
+    let held_frames = control.host_audio_progress().frames;
     assert!(held_frames > 0);
-    assert!(holds.iter().all(|hold| hold.tick == HOLD_TICK));
     let after_publication = caller.status().publication;
     assert_eq!(after_publication.published, before_publication.published);
     assert_eq!(
@@ -156,7 +155,6 @@ fn assert_camp_handoff_preserves_pcm(
     assert_eq!(after_publication.requests_published, expected_requests);
     assert_eq!(settings.lane.status().publication.requests_published, 0);
     settings.finish();
-    control.host_holds()?;
     assert_eq!(caller.counters().state, "paused");
     assert!(
         menu_pcm
@@ -166,19 +164,6 @@ fn assert_camp_handoff_preserves_pcm(
             .all(|frame| *frame == [0, 0])
     );
 
-    // Reconstruct the same native history and caller hold. Keeping every SE
-    // request is necessary to recover the exact decoder position after entry.
-    let (mut restored, restored_pcm) = captured_lane(make_assets())?;
-    let restored_control = restored.seeker().unwrap();
-    let completed = restored_control.reconstruct_with_holds(HOLD_TICK, holds.clone())?;
-    let restored_sender = restored.sender().unwrap();
-    for publication in &history {
-        restored_sender.publish_with_map(publication, None)?;
-    }
-    completed
-        .recv_timeout(Duration::from_secs(10))
-        .map_err(io::Error::other)??;
-    assert!(restored_pcm.lock().unwrap().is_empty());
     let return_start = pcm.lock().unwrap().len();
     for tick in HOLD_TICK..HOLD_TICK + CAMP_FADE_IN_TICKS {
         // Ordinary caller Runs release their host-work scope before audio
@@ -187,42 +172,34 @@ fn assert_camp_handoff_preserves_pcm(
         drop(control.host_work());
         let publication = menu_audio_publication(tick, false, false, Vec::new());
         sender.publish_with_map(&publication, None)?;
-        restored_sender.publish_with_map(&publication, None)?;
         if tick == HOLD_TICK {
             control.resume();
-            restored_control.resume();
         }
         std::thread::sleep(cadence);
     }
     caller.complete();
-    restored.complete();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !caller.is_drained() || !restored.is_drained() {
+    while !caller.is_drained() {
         assert!(Instant::now() < deadline, "Camp return PCM did not drain");
         std::thread::sleep(Duration::from_millis(1));
     }
     // The caller keeps its retained host work across the return, so whether
     // it renders a held tick after the last publication depends on thread
-    // timing; the restored lane holds none. Count those ticks here and check
-    // their content against the reference's held render below.
+    // timing. Count those ticks here and check their content against the
+    // reference's held render below.
     let tail_held = pcm.lock().unwrap().len() as u64
         - return_start as u64
         - CAMP_FADE_IN_TICKS * 800;
     assert!(tail_held % 800 == 0 && tail_held <= 2 * 800, "{tail_held}");
     caller.finish();
-    restored.finish();
     let report = caller.test_service_report().unwrap();
     assert_eq!(report.totals.missing_frames, 0);
-    assert_eq!(report.diagnostics.seeks, 0);
+    assert_eq!(report.diagnostics.snapshot_restores, 0);
     assert_eq!(report.diagnostics.late_se, 0);
     assert_eq!(report.final_generation, 1);
     assert_eq!(report.final_positions.tick, HOLD_TICK + CAMP_FADE_IN_TICKS);
     assert_eq!(caller.status().publication.out_of_order, 0);
     let actual = pcm.lock().unwrap();
-    assert_eq!(
-        &actual[return_start..actual.len() - tail_held as usize],
-        &*restored_pcm.lock().unwrap()
-    );
 
     let mut reference = timeline();
     for (id, prepared) in &music {
@@ -289,6 +266,19 @@ fn assert_camp_handoff_preserves_pcm(
         "Camp retained caller PCM: dwell={dwell} identical_script_confirm={identical_script_confirm} fade_ticks={CAMP_FADE_OUT_TICKS} fade_cue_blocks={fade_cue_blocks} held_cue_blocks={held_cue_blocks} held_frames={held_frames} return_ticks={CAMP_FADE_IN_TICKS} caller_confirm_requests={} replayed_confirm=0 exact_pcm=true restored_tail_equal=true",
         cue.requests.len()
     );
+    Ok(())
+}
+
+/// Wait until the caller's audio worker has acknowledged a pause: no held
+/// block renders after that.
+fn await_paused(control: &crate::audio_lane::AudioControl) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !control.bgm_delivery_paused() {
+        if Instant::now() >= deadline {
+            return Err(io::Error::other("the caller audio worker did not pause"));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
     Ok(())
 }
 

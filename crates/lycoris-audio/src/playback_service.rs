@@ -8,9 +8,9 @@
 //! bounded queue, and publishes an [`AudioClockReading`] the picture worker
 //! selects against to present the newest eligible picture.
 //!
-//! **Nothing here runs in the device callback.** Rendering, conversion,
-//! checkpointing and every allocation happen on this worker; the callback only
-//! drains finished PCM out of [`crate::transport`].
+//! **Nothing here runs in the device callback.** Rendering, conversion and
+//! every allocation happen on this worker; the callback only drains finished
+//! PCM out of [`crate::transport`].
 //!
 //! **The bounded lead.** The service never renders more than
 //! [`ServiceConfig::lead_blocks`] blocks (default [`DEFAULT_LEAD_BLOCKS`] = 8,
@@ -30,16 +30,17 @@
 //!
 //! **Generations.** Every batch of requests carries the session generation it
 //! was produced for. A batch from a generation the service has left behind is
-//! refused and counted, never played late. A seek must arrive with a *new*
-//! generation; that is what invalidates the work still queued for the old one.
+//! refused and counted, never played late. A snapshot restore must arrive with
+//! a *new* generation; that is what invalidates the work still queued for the
+//! old one.
 //!
-//! **Seeks re-prime at the destination.** A seek restores the newest audio
-//! checkpoint at or before the destination tick, re-submits the requests logged
-//! after that checkpoint, renders the intervening ticks **silently** (rendered,
-//! never submitted, so the decoder, envelope and schedule state is the state an
-//! uninterrupted run would have had), then re-primes the device at the
-//! destination sample and reports the gap. The block sequence after a seek is
-//! the block sequence of a fresh run from that tick.
+//! **No history.** The service keeps no checkpoints or request log and cannot
+//! seek: a host that rewinds restarts the session from a snapshot.
+//! [`ServiceControl::restore_snapshot`] re-primes at a saved tick under a new
+//! generation without rendering or replaying anything before it: the timeline
+//! starts empty there and a native music owner's consumer resumes after its
+//! restored cut. Only a device loss renders silently, forward, from where the
+//! timeline stood to the tick the new device resumes at.
 use crate::bank::{SeBank, SeBankSet};
 pub use crate::bgm_output::{
     BgmConsumerCut, BgmConsumerInspection, BgmDeliveryDisposition, BgmDeliveryOverrun,
@@ -54,9 +55,7 @@ use crate::recovery::{DeviceGap, DeviceSession, LossCause, Resume, SessionState}
 use crate::sac_playback::PreparedSac;
 use crate::se_schedule::{AudioRequest, ENGINE_TICK_RATE, ScheduledRequest};
 use crate::sequencer::{Diagnostic, PlaySe};
-use crate::timeline::{
-    AudioCheckpoint, AudioPositions, AudioTimeline, BlockReport, VoiceFutureInspection,
-};
+use crate::timeline::{AudioPositions, AudioTimeline, BlockReport, VoiceFutureInspection};
 use crate::transport::StereoFrame;
 use crate::voice_schedule::{
     PreparedVoice, ScheduledVoice, VoiceLibrary, VoiceProducerStamp, VoiceRequest,
@@ -66,10 +65,10 @@ use lycoris_engine::bgm_control::BgmControlSnapshot;
 use lycoris_engine::bgm_service::{BgmCommittedBatch, BgmDispatch};
 use lycoris_engine::world::audio::{
     AudioPublication as EngineAudioPublication, AudioRequestKind as EngineAudioRequestKind,
-    InGameAudioPause,
+    AudioRequestRecord, AudioState as EngineAudioState, InGameAudioPause,
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet},
     io,
     sync::{
         Arc, Mutex, OnceLock,
@@ -87,21 +86,10 @@ pub const DEFAULT_LEAD_BLOCKS: usize = 8;
 /// what a listener hears — the same offset the picture worker inherits by
 /// selecting against this clock.
 pub const DEFAULT_PRIME_BLOCKS: usize = 4;
-/// Ticks between audio checkpoints, matching `checkpoint::CheckpointLimits`.
-pub const DEFAULT_CHECKPOINT_EVERY: u64 = 120;
-/// Checkpoints retained. The initial one is always kept, so eviction costs seek
-/// *time*, not correctness (plan §3), for every destination at or after the
-/// replay floor; the floor's own checkpoint is kept too once it has moved.
-pub const DEFAULT_MAX_CHECKPOINTS: usize = 8;
-/// Requests the seek log retains before the replay histories fold at a newer
-/// floor. 757/2 emits eighteen in three hundred ticks; this is four orders of
-/// magnitude of headroom. Twice it is the hard bound, reached only while no
-/// newer checkpoint exists to fold at, past which the newest are refused.
-pub const DEFAULT_REQUEST_LOG_LIMIT: usize = 100_000;
 /// Per-tick rows the final report carries.
 pub const DEFAULT_TICK_RECORD_LIMIT: usize = 16_384;
-/// Ticks one seek may replay before the service refuses it.
-pub const MAX_REPLAY_TICKS: u64 = 1_000_000;
+/// Ticks a device-loss recovery may render silently before it is refused.
+const MAX_RECOVERY_TICKS: u64 = 1_000_000;
 
 // ---------------------------------------------------------------------------
 // Requests
@@ -146,9 +134,6 @@ pub struct TickAudioRequests {
     /// Native scene hold and final SPU2 master for this particular Run.
     pub pause: InGameAudioPause,
     pub bgm_dispatch: BgmDispatch,
-    /// Canonical replay already admitted this credit through the fixed lane.
-    /// It carries no PCM and cannot manufacture an accepted service cut.
-    pub bgm_precommitted: bool,
     pub requests: Vec<TickAudioRequest>,
 }
 
@@ -161,7 +146,6 @@ impl TickAudioRequests {
             sync_count: 1.0,
             pause: InGameAudioPause::default(),
             bgm_dispatch: BgmDispatch::LegacyRequests,
-            bgm_precommitted: false,
             requests: Vec::new(),
         }
     }
@@ -428,7 +412,6 @@ pub fn session_batch(publication: &EngineAudioPublication) -> TickAudioRequests 
         sync_count: publication.sync,
         pause: publication.pause,
         bgm_dispatch: publication.bgm_dispatch.clone(),
-        bgm_precommitted: false,
         requests,
     }
 }
@@ -617,8 +600,9 @@ pub struct PublicationStats {
     /// Batches released to the service, in tick order.
     pub consumed: u64,
     pub requests_consumed: u64,
-    /// Batches discarded because a seek invalidated their generation.
-    pub flushed_on_seek: u64,
+    /// Batches discarded because a snapshot restore invalidated their
+    /// generation.
+    pub flushed_stale: u64,
     pub requests_flushed: u64,
     /// Batches carrying a generation *newer* than the one the caller declared,
     /// which the adapter adopts and counts: the producer moved on without the
@@ -756,11 +740,14 @@ struct PublicationCell {
     requests_published: AtomicU64,
     consumed: AtomicU64,
     requests_consumed: AtomicU64,
-    flushed_on_seek: AtomicU64,
+    flushed_stale: AtomicU64,
     requests_flushed: AtomicU64,
     generations_adopted: AtomicU64,
     out_of_order: AtomicU64,
     closed: AtomicBool,
+    /// The generation a snapshot restore began, until its first ordinary
+    /// publication has re-declared the restored residency; 0 is none.
+    restore_resync: AtomicU64,
 }
 
 impl PublicationCell {
@@ -774,11 +761,12 @@ impl PublicationCell {
             requests_published: AtomicU64::new(0),
             consumed: AtomicU64::new(0),
             requests_consumed: AtomicU64::new(0),
-            flushed_on_seek: AtomicU64::new(0),
+            flushed_stale: AtomicU64::new(0),
             requests_flushed: AtomicU64::new(0),
             generations_adopted: AtomicU64::new(0),
             out_of_order: AtomicU64::new(0),
             closed: AtomicBool::new(false),
+            restore_resync: AtomicU64::new(0),
         }
     }
 
@@ -789,7 +777,7 @@ impl PublicationCell {
             requests_published: load(&self.requests_published),
             consumed: load(&self.consumed),
             requests_consumed: load(&self.requests_consumed),
-            flushed_on_seek: load(&self.flushed_on_seek),
+            flushed_stale: load(&self.flushed_stale),
             requests_flushed: load(&self.requests_flushed),
             generations_adopted: load(&self.generations_adopted),
             out_of_order: load(&self.out_of_order),
@@ -800,10 +788,11 @@ impl PublicationCell {
     }
 }
 
-/// A cheap handle on one adapter: its counters, and the seek that flushes it.
+/// A cheap handle on one adapter: its counters, and the snapshot restore that
+/// flushes it.
 ///
-/// Held by the application beside the service, so the thread that performs the
-/// seek is the thread that invalidates the queue.
+/// Held by the application beside the service, so the thread that restores a
+/// snapshot is the thread that invalidates the queue.
 #[derive(Clone, Debug)]
 pub struct PublicationLink {
     cell: Arc<PublicationCell>,
@@ -835,24 +824,17 @@ impl PublicationLink {
         self.cell.generation.load(Ordering::Acquire)
     }
 
-    /// The generation the **next** seek must carry: strictly newer than the one
-    /// in force.
-    ///
-    /// The session's own `SessionGeneration` is not that token.
-    /// `PlaybackSession::seek` reports the generation it was already running
-    /// under — only `invalidate` moves it — so a seek that carried it would be
-    /// refused by both halves of this contract, which is exactly what the first
-    /// attached run measured. The invalidation token for a seek is therefore
-    /// the application's, and it is this counter.
+    /// The generation the **next** snapshot restore must carry: strictly newer
+    /// than the one in force. The session's own generation is not that token;
+    /// the application's is, and it is this counter.
     #[must_use]
     pub fn next_generation(&self) -> u64 {
         self.generation().saturating_add(1)
     }
 
-    /// Declare a seek: discard queued batches from older generations and restart the tick
-    /// watermark. AudioPlaybackService::seek must use the same newer generation when it re-primes
-    /// the device.
-    pub fn begin_generation(&self, generation: u64) -> bool {
+    /// Discard queued batches from older generations and restart the tick
+    /// watermark.
+    fn begin_generation(&self, generation: u64) -> bool {
         if generation <= self.cell.generation.load(Ordering::Acquire) {
             return false;
         }
@@ -862,6 +844,66 @@ impl PublicationLink {
             .last_submitted_tick
             .store(NO_TICK, Ordering::Release);
         true
+    }
+
+    /// Declare a snapshot restore at `tick` (service coordinates): queued
+    /// batches from older generations are discarded, and the producer watermark
+    /// becomes `tick` itself — the restored session already ran it, and its next
+    /// publication is `tick + 1`. The sound-manager mirror starts empty, and
+    /// the first ordinary publication of `generation` re-declares what the
+    /// restored logical audio state still holds (see
+    /// [`SessionPublicationSender::publish`]). The service must then be told
+    /// with [`ServiceControl::restore_snapshot`] under the same generation.
+    pub fn begin_snapshot_generation(&self, generation: u64, tick: u64) -> bool {
+        if !self.begin_generation(generation) {
+            return false;
+        }
+        *self
+            .cell
+            .bgm_manager
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = PublishedBgmManager::new(generation);
+        self.cell.last_submitted_tick.store(tick, Ordering::Release);
+        self.cell
+            .restore_resync
+            .store(generation, Ordering::Release);
+        true
+    }
+}
+
+/// The legacy BGM a restored session's logical state says is playing, as the
+/// two requests that start it again. The decoder position is not part of the
+/// engine state, so the music restarts from its beginning at the staged
+/// volume; fades, ramps and the `RADIBGM_INF` side fields are not restored.
+/// Native BGM (a qualified source owner) never takes this path.
+fn restored_legacy_bgm(publication: &EngineAudioPublication) -> Vec<EngineAudioRequestKind> {
+    if !matches!(publication.bgm_dispatch, BgmDispatch::LegacyRequests)
+        || publication.state.native_bgm.is_some()
+    {
+        return Vec::new();
+    }
+    let Some(bank) = publication.state.bgm_playing_bank else {
+        return Vec::new();
+    };
+    let Some(state) = usize::try_from(bank)
+        .ok()
+        .and_then(|index| publication.state.bgm.get(index))
+    else {
+        return Vec::new();
+    };
+    match state.staged_music {
+        Some(music) if music != 0 && state.committed && !state.paused => vec![
+            EngineAudioRequestKind::BgmSet {
+                bank,
+                music,
+                volume: state.staged_volume,
+                field_08: 0,
+                field_0c: 0,
+                flags: 0,
+            },
+            EngineAudioRequestKind::BgmPlay { bank },
+        ],
+        _ => Vec::new(),
     }
 }
 
@@ -980,7 +1022,7 @@ impl SessionPublicationSender {
     }
 
     pub fn publish(&self, publication: &EngineAudioPublication) -> io::Result<()> {
-        self.publish_inner(publication, None, false)
+        self.publish_inner(publication, None)
     }
 
     /// Publish audio and residency from the same snapshot. Map ids are catalog
@@ -990,14 +1032,13 @@ impl SessionPublicationSender {
         publication: &EngineAudioPublication,
         displayed_map: Option<u32>,
     ) -> io::Result<()> {
-        self.publish_inner(publication, Some(displayed_map), false)
+        self.publish_inner(publication, Some(displayed_map))
     }
 
     fn publish_inner(
         &self,
         publication: &EngineAudioPublication,
         displayed_map: Option<Option<u32>>,
-        bgm_precommitted: bool,
     ) -> io::Result<()> {
         let translated;
         let publication = if self.tick_origin == 0 {
@@ -1011,9 +1052,48 @@ impl SessionPublicationSender {
             .max(self.cell.generation.load(Ordering::Acquire));
         let source_sound = matches!(&publication.bgm_dispatch,
             BgmDispatch::NativeCommitted(batch) if batch.control.sound.is_some());
+        // The first ordinary publication after a snapshot restore carries the
+        // restored logical state. The service saw none of the history that
+        // made it, so what the legacy path still needs is re-declared here:
+        // the event/battle SE banks (map and keep banks follow the new
+        // generation through `declare_scene`) and the playing legacy BGM. A
+        // second restore before that first Run moves the generation on; the state still
+        // has to be declared once, under whichever generation publishes first.
+        let restored = self.cell.restore_resync.load(Ordering::Acquire);
+        let resync = restored != 0
+            && generation >= restored
+            && self
+                .cell
+                .restore_resync
+                .compare_exchange(restored, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok();
+        let restarted;
+        let publication = match resync.then(|| restored_legacy_bgm(publication)) {
+            Some(kinds) if !kinds.is_empty() => {
+                let mut rebuilt = publication.clone();
+                rebuilt.requests.splice(
+                    0..0,
+                    kinds
+                        .into_iter()
+                        .enumerate()
+                        .map(|(order, kind)| AudioRequestRecord {
+                            tick: publication.tick,
+                            generation,
+                            order,
+                            kind,
+                        }),
+                );
+                restarted = rebuilt;
+                &restarted
+            }
+            _ => publication,
+        };
         if let Some(demand) = self.demand.as_ref().filter(|_| !source_sound) {
             if let Some(map) = displayed_map {
                 demand.declare_scene(publication.tick, generation, map);
+            }
+            if resync {
+                demand.declare_restored_banks(&publication.state, generation);
             }
             demand.declare_generation(publication, generation);
         }
@@ -1021,13 +1101,6 @@ impl SessionPublicationSender {
         batch.generation = batch
             .generation
             .max(self.cell.generation.load(Ordering::Acquire));
-        if let BgmDispatch::NativeCommitted(committed) = &mut batch.bgm_dispatch {
-            if bgm_precommitted {
-                committed.output = Arc::from([]);
-                committed.effects = Arc::from([]);
-            }
-        }
-        batch.bgm_precommitted = bgm_precommitted;
         self.send_batch(batch)
     }
 
@@ -1067,51 +1140,6 @@ impl SessionPublicationSender {
             .map_err(|_| io::Error::other("published BGM manager lock poisoned"))?
             .apply_native(&observer);
         Ok(receiver)
-    }
-
-    /// Publish historical Runs with bounded backpressure. Use one replay
-    /// producer, after `ServiceControl::reconstruct_until` has been armed.
-    /// Asset declarations are bounded too: they occur only after space exists.
-    pub fn publish_reconstruction_with_map(
-        &self,
-        publication: &EngineAudioPublication,
-        displayed_map: Option<u32>,
-    ) -> io::Result<()> {
-        self.publish_reconstruction_inner(publication, displayed_map, false)
-    }
-
-    pub fn publish_reconstruction_after_bgm(
-        &self,
-        publication: &EngineAudioPublication,
-        displayed_map: Option<u32>,
-    ) -> io::Result<()> {
-        self.publish_reconstruction_inner(publication, displayed_map, true)
-    }
-
-    fn publish_reconstruction_inner(
-        &self,
-        publication: &EngineAudioPublication,
-        displayed_map: Option<u32>,
-        bgm_precommitted: bool,
-    ) -> io::Result<()> {
-        let started = Instant::now();
-        loop {
-            let stats = self.cell.stats();
-            let released = stats
-                .consumed
-                .saturating_add(stats.flushed_on_seek)
-                .saturating_add(stats.out_of_order);
-            if stats.published.saturating_sub(released) < 64 {
-                return self.publish_inner(publication, Some(displayed_map), bgm_precommitted);
-            }
-            if started.elapsed() > Duration::from_secs(60) {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "audio reconstruction publication queue did not advance",
-                ));
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
     }
 
     /// Publish an already-converted batch. Used by tests and by a caller that
@@ -1166,8 +1194,8 @@ impl SessionPublicationSender {
 ///   before the watermark inside one generation is an out-of-order or repeated
 ///   publication and is dropped and counted, never replayed into a schedule
 ///   that has moved past it.
-/// * **Generations.** A seek starts a new generation
-///   ([`PublicationLink::begin_generation`]); everything still queued for the
+/// * **Generations.** A snapshot restore starts a new generation
+///   ([`PublicationLink::begin_snapshot_generation`]); everything still queued for the
 ///   old one is flushed as it drains, so nothing belonging to a run that no
 ///   longer exists reaches the timeline. A batch carrying a *newer* generation
 ///   than the adapter holds is adopted and counted, because the producer has
@@ -1198,7 +1226,7 @@ impl AudioRequestSource for SessionPublicationSource {
             };
             let generation = self.cell.generation.load(Ordering::Acquire);
             if batch.generation < generation {
-                self.cell.flushed_on_seek.fetch_add(1, Ordering::Relaxed);
+                self.cell.flushed_stale.fetch_add(1, Ordering::Relaxed);
                 self.cell
                     .requests_flushed
                     .fetch_add(batch.requests.len() as u64, Ordering::Relaxed);
@@ -1482,7 +1510,7 @@ impl BlockSink for DeviceSession {
         Ok(DeviceSession::recover(self, cause, Resume::RealTime)?.into())
     }
     fn reprime_at(&mut self, timeline_sample: u64) -> io::Result<SinkGap> {
-        // A seek or owner switch is not a device loss: invalidate the queue's
+        // A restore or owner switch is not a device loss: invalidate the queue's
         // generation in place instead of closing and reopening the stream,
         // which would cut what the endpoint already holds and add an outage.
         Ok(DeviceSession::reprime_in_place(self, timeline_sample)?.into())
@@ -2028,8 +2056,10 @@ pub struct ServiceDiagnostics {
     // --- gaps: spans no device played, reported and never padded ---
     pub device_gaps: u64,
     pub device_gap_frames: u64,
-    pub seeks: u64,
-    pub seek_gap_frames: u64,
+    /// Snapshot restores, and the timeline frames between what the outgoing
+    /// device had played and where each restore re-primed it.
+    pub snapshot_restores: u64,
+    pub restore_gap_frames: u64,
     // --- everything else ---
     pub blocks_rendered: u64,
     pub blocks_submitted: u64,
@@ -2039,28 +2069,11 @@ pub struct ServiceDiagnostics {
     /// Batches whose generation the service had left behind.
     pub stale_batches_refused: u64,
     pub stale_requests_refused: u64,
-    /// Seeks refused because they did not carry a new generation.
-    pub seeks_refused: u64,
+    /// Snapshot restores refused because they did not carry a new generation.
+    pub restores_refused: u64,
     pub converter_clipped_samples: u64,
     pub mix_clipped_samples: u64,
-    /// Requests the bounded seek log could not retain: only once it reached
-    /// twice its limit with no newer checkpoint to fold at.
-    pub request_log_dropped: u64,
     pub injected_faults: u64,
-    // --- replay history: seek inputs, folded at the replay floor ---
-    /// The oldest tick a seek restores exactly (the initial tick until a
-    /// history budget is first exceeded).
-    pub history_floor_tick: u64,
-    /// Times the replay histories were folded at a newer floor.
-    pub history_trims: u64,
-    /// Backward seeks that had to restore the initial state from before the
-    /// floor, and so reached an approximate destination.
-    pub seeks_before_history_floor: u64,
-    /// Current sizes: seek-log entries, dialogue completion receipts and
-    /// unfolded SE-bank changes.
-    pub request_log_retained: u64,
-    pub voice_receipts_retained: u64,
-    pub bank_changes_retained: u64,
     // --- lazy residency: an asset read while the run is running ---
     /// Assets a loader thread delivered and the libraries took.
     pub assets_loaded: u64,
@@ -2088,8 +2101,8 @@ struct Counters {
     device_underrun_chunks: AtomicU64,
     device_gaps: AtomicU64,
     device_gap_frames: AtomicU64,
-    seeks: AtomicU64,
-    seek_gap_frames: AtomicU64,
+    snapshot_restores: AtomicU64,
+    restore_gap_frames: AtomicU64,
     blocks_rendered: AtomicU64,
     blocks_submitted: AtomicU64,
     blocks_replayed_silently: AtomicU64,
@@ -2097,17 +2110,10 @@ struct Counters {
     backpressure_retries: AtomicU64,
     stale_batches_refused: AtomicU64,
     stale_requests_refused: AtomicU64,
-    seeks_refused: AtomicU64,
+    restores_refused: AtomicU64,
     converter_clipped_samples: AtomicU64,
     mix_clipped_samples: AtomicU64,
-    request_log_dropped: AtomicU64,
     injected_faults: AtomicU64,
-    history_floor_tick: AtomicU64,
-    history_trims: AtomicU64,
-    seeks_before_history_floor: AtomicU64,
-    request_log_retained: AtomicU64,
-    voice_receipts_retained: AtomicU64,
-    bank_changes_retained: AtomicU64,
     assets_loaded: AtomicU64,
     assets_unavailable: AtomicU64,
     assets_late: AtomicU64,
@@ -2129,8 +2135,8 @@ impl Counters {
             device_underrun_chunks: load(&self.device_underrun_chunks),
             device_gaps: load(&self.device_gaps),
             device_gap_frames: load(&self.device_gap_frames),
-            seeks: load(&self.seeks),
-            seek_gap_frames: load(&self.seek_gap_frames),
+            snapshot_restores: load(&self.snapshot_restores),
+            restore_gap_frames: load(&self.restore_gap_frames),
             blocks_rendered: load(&self.blocks_rendered),
             blocks_submitted: load(&self.blocks_submitted),
             blocks_replayed_silently: load(&self.blocks_replayed_silently),
@@ -2138,17 +2144,10 @@ impl Counters {
             backpressure_retries: load(&self.backpressure_retries),
             stale_batches_refused: load(&self.stale_batches_refused),
             stale_requests_refused: load(&self.stale_requests_refused),
-            seeks_refused: load(&self.seeks_refused),
+            restores_refused: load(&self.restores_refused),
             converter_clipped_samples: load(&self.converter_clipped_samples),
             mix_clipped_samples: load(&self.mix_clipped_samples),
-            request_log_dropped: load(&self.request_log_dropped),
             injected_faults: load(&self.injected_faults),
-            history_floor_tick: load(&self.history_floor_tick),
-            history_trims: load(&self.history_trims),
-            seeks_before_history_floor: load(&self.seeks_before_history_floor),
-            request_log_retained: load(&self.request_log_retained),
-            voice_receipts_retained: load(&self.voice_receipts_retained),
-            bank_changes_retained: load(&self.bank_changes_retained),
             assets_loaded: load(&self.assets_loaded),
             assets_unavailable: load(&self.assets_unavailable),
             assets_late: load(&self.assets_late),
@@ -2165,8 +2164,6 @@ pub enum ServiceState {
     Priming,
     Running,
     Paused,
-    /// Restoring a checkpoint and replaying to a destination tick.
-    Seeking,
     /// Reopening a device after a loss.
     Recovering,
     Stopped,
@@ -2179,7 +2176,6 @@ impl ServiceState {
             Self::Priming => 0,
             Self::Running => 1,
             Self::Paused => 2,
-            Self::Seeking => 3,
             Self::Recovering => 4,
             Self::Stopped => 5,
             Self::Failed => 6,
@@ -2190,7 +2186,6 @@ impl ServiceState {
             0 => Self::Priming,
             1 => Self::Running,
             2 => Self::Paused,
-            3 => Self::Seeking,
             4 => Self::Recovering,
             6 => Self::Failed,
             _ => Self::Stopped,
@@ -2201,7 +2196,6 @@ impl ServiceState {
             Self::Priming => "priming",
             Self::Running => "running",
             Self::Paused => "paused",
-            Self::Seeking => "seeking",
             Self::Recovering => "recovering",
             Self::Stopped => "stopped",
             Self::Failed => "failed",
@@ -2227,33 +2221,12 @@ pub struct TickRecord {
     pub mix_peak: i32,
     pub clipped: usize,
     pub bgm_starved_frames: usize,
-    /// True for a block rendered during a seek replay: produced to reach the
-    /// destination state, never submitted, never audible.
+    /// True for a block rendered silently while recovering from a device loss:
+    /// produced to reach the resumed state, never submitted, never audible.
     pub silent_replay: bool,
     pub clock: AudioClockReading,
     /// Scoped native dialogue future AFTER this rendered block, in both lanes.
     pub voice_future: [u8; 32],
-}
-
-/// What one seek did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SeekRecord {
-    pub target_tick: u64,
-    /// The checkpoint the replay started from.
-    pub from_tick: u64,
-    pub replayed_ticks: u64,
-    /// Requests re-submitted from the seek log.
-    pub replayed_requests: usize,
-    pub generation_before: u64,
-    pub generation_after: u64,
-    pub gap: SinkGap,
-    /// `|resumed_at - left|` in timeline frames: the span between what the
-    /// outgoing device had played and where the new one was primed. Reported,
-    /// never filled with silence.
-    pub gap_frames: u64,
-    /// True when the destination is behind what had already been played.
-    pub backwards: bool,
-    pub micros: u64,
 }
 
 /// What one recovered device loss did.
@@ -2290,9 +2263,7 @@ pub struct ServiceReport {
     pub final_voice_holds: Vec<VoiceHeldInspection>,
     pub voice_completion_receipts: Vec<VoiceCompletionInspection>,
     pub ticks: Vec<TickRecord>,
-    pub seeks: Vec<SeekRecord>,
     pub recoveries: Vec<RecoveryRecord>,
-    pub checkpoint_ticks: Vec<u64>,
     pub notes: Vec<Diagnostic>,
     pub final_clock: AudioClockReading,
 }
@@ -2352,9 +2323,6 @@ pub struct ServiceConfig {
     pub lead_blocks: usize,
     /// Blocks queued before the device is started.
     pub prime_blocks: usize,
-    pub checkpoint_every: u64,
-    pub max_checkpoints: usize,
-    pub request_log_limit: usize,
     pub tick_record_limit: usize,
     /// The starting session generation. Requests must match it.
     pub generation: u64,
@@ -2387,9 +2355,6 @@ impl Default for ServiceConfig {
             block_frames: crate::mixer::DEFAULT_BLOCK_FRAMES,
             lead_blocks: DEFAULT_LEAD_BLOCKS,
             prime_blocks: DEFAULT_PRIME_BLOCKS,
-            checkpoint_every: DEFAULT_CHECKPOINT_EVERY,
-            max_checkpoints: DEFAULT_MAX_CHECKPOINTS,
-            request_log_limit: DEFAULT_REQUEST_LOG_LIMIT,
             tick_record_limit: DEFAULT_TICK_RECORD_LIMIT,
             generation: 1,
             asset_hold_ticks: DEFAULT_ASSET_HOLD_TICKS,
@@ -2737,6 +2702,29 @@ impl AssetDemandSender {
         self.declare_bank(tick, generation, 8, map.map(BankSource::Map));
     }
 
+    /// Re-declare the event and battle SE banks a snapshot-restored session
+    /// already holds: their `LoadBank` records were published before the save
+    /// point, to a service that no longer exists. Stamped at tick 0 like the
+    /// keep bank, so they are resident before the restored tick renders.
+    fn declare_restored_banks(&self, state: &EngineAudioState, generation: u64) {
+        for (index, alias) in state.battle_bank_aliases.iter().enumerate() {
+            let (Some(alias), Ok(slot)) = (*alias, i32::try_from(index + 1)) else {
+                continue;
+            };
+            // The same selector split `declare_generation` gives `LoadBank`.
+            let kind = if slot == 7 { 4 } else { 0 };
+            self.declare_bank(
+                0,
+                generation,
+                slot,
+                Some(BankSource::Battle { kind, alias }),
+            );
+        }
+        if let Some(alias) = state.event_bank_alias {
+            self.declare_bank(0, generation, 9, Some(BankSource::Event(alias)));
+        }
+    }
+
     fn declare_bank(&self, tick: u64, generation: u64, slot: i32, source: Option<BankSource>) {
         if let Ok(mut identities) = self.bank_identities.lock() {
             if identities.get(&slot) == Some(&(generation, source)) {
@@ -2780,13 +2768,6 @@ impl AssetDemandSender {
 // The service handle
 // ---------------------------------------------------------------------------
 
-/// PCM produced while the host held the next EE tick for loading/presentation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HostAudioHold {
-    pub tick: u64,
-    pub frames: u64,
-}
-
 /// Real PCM rendered while an EE boundary was held; music counts exclude silence.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HostAudioProgress {
@@ -2804,10 +2785,25 @@ struct HostAudioState {
     frames: AtomicU64,
     music_frames: AtomicU64,
     music_energy: AtomicU64,
-    journal: Mutex<Vec<HostAudioHold>>,
     // Physical output ranges; logical picture time is constant within each.
-    output: Mutex<Vec<(u64, u64)>>,
+    output: Mutex<HostOutput>,
 }
+
+/// Physical output ranges rendered under a host hold, in cursor order.
+///
+/// Spans the consumed position has long passed are folded into one count:
+/// every reading after them subtracts all of their frames anyway, so the
+/// translation stays exact while the list stays short over a long session.
+#[derive(Debug, Default)]
+struct HostOutput {
+    folded_frames: u64,
+    spans: Vec<(u64, u64)>,
+}
+
+/// Held spans this far behind the audible position are folded. Readings come
+/// from the consumed sample less the device delay (well under a second even
+/// on Bluetooth), so a ten-second margin never folds a span a reading needs.
+const HOST_OUTPUT_FOLD_SECONDS: u64 = 10;
 
 impl HostAudioState {
     const PREPARATION: u8 = 1;
@@ -2823,48 +2819,69 @@ impl HostAudioState {
     }
 
     fn logical_sample(&self, physical: u64) -> u64 {
-        let spans = self
+        let output = self
             .output
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         physical.saturating_sub(
-            spans
-                .iter()
-                .map(|(start, frames)| physical.saturating_sub(*start).min(*frames))
-                .sum::<u64>(),
+            output.folded_frames
+                + output
+                    .spans
+                    .iter()
+                    .map(|(start, frames)| physical.saturating_sub(*start).min(*frames))
+                    .sum::<u64>(),
         )
     }
-    fn record(&self, tick: u64, start: u64, frames: u64, music: crate::timeline::SourceLevels) {
+
+    /// Fold every held span that ends at or before `physical`.
+    fn fold_output_before(&self, physical: u64) {
+        let mut output = self
+            .output
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let ended = output
+            .spans
+            .iter()
+            .take_while(|(start, frames)| start.saturating_add(*frames) <= physical)
+            .count();
+        if ended == 0 {
+            return;
+        }
+        let HostOutput {
+            folded_frames,
+            spans,
+        } = &mut *output;
+        for (_, frames) in spans.drain(..ended) {
+            *folded_frames = folded_frames.saturating_add(frames);
+        }
+    }
+
+    fn record(&self, start: u64, frames: u64, music: crate::timeline::SourceLevels) {
         self.frames.fetch_add(frames, Ordering::Relaxed);
         if music.energy > 0 {
             self.music_frames
                 .fetch_add(music.frames as u64, Ordering::Relaxed);
             self.music_energy.fetch_add(music.energy, Ordering::Relaxed);
         }
-        let mut journal = self
-            .journal
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(last) = journal.last_mut().filter(|last| last.tick == tick) {
-            last.frames += frames;
-        } else {
-            journal.push(HostAudioHold { tick, frames });
-        }
         let mut output = self
             .output
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(last) = output.last_mut().filter(|last| last.0 + last.1 == start) {
+        if let Some(last) = output
+            .spans
+            .last_mut()
+            .filter(|last| last.0 + last.1 == start)
+        {
             last.1 += frames;
         } else {
-            output.push((start, frames));
+            output.spans.push((start, frames));
         }
     }
     fn clear_output(&self) {
-        self.output
+        *self
+            .output
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clear();
+            .unwrap_or_else(|error| error.into_inner()) = HostOutput::default();
     }
 }
 
@@ -2875,19 +2892,8 @@ enum ServiceCommand {
         tick: u64,
         complete: Sender<()>,
     },
-    HostHolds(Sender<Vec<HostAudioHold>>),
     Resume,
     CommitBgm(BgmServiceDelivery),
-    BeginBgmReconstruction {
-        attachment: u64,
-        target_tick: u64,
-        complete: Sender<io::Result<()>>,
-    },
-    FinishBgmReconstruction {
-        attachment: u64,
-        cut: BgmConsumerCut,
-        complete: Sender<io::Result<()>>,
-    },
     DetachBgmDelivery {
         attachment: u64,
         cut: BgmConsumerCut,
@@ -2899,14 +2905,10 @@ enum ServiceCommand {
         iop_frame: u64,
         complete: Sender<io::Result<()>>,
     },
-    Seek {
+    RestoreSnapshot {
         tick: u64,
         generation: u64,
-    },
-    Reconstruct {
-        tick: u64,
-        holds: Vec<HostAudioHold>,
-        ready: Sender<io::Result<()>>,
+        native_bgm: Option<(u64, BgmConsumerCut)>,
         complete: Sender<io::Result<()>>,
     },
     Stop,
@@ -2930,10 +2932,10 @@ impl Drop for RetainedHostWork {
 
 /// A cloneable handle on the worker's control channel.
 ///
-/// The thread that performs a seek is not always the thread that owns the
-/// service — in the application the simulation worker owns the session, and the
-/// session's generation is what a seek invalidates — so the four control verbs
-/// are available separately from the handle that joins the worker.
+/// The thread that restores a snapshot is not always the thread that owns the
+/// service — in the application the simulation worker owns the session — so
+/// the control verbs are available separately from the handle that joins the
+/// worker.
 #[derive(Clone, Debug)]
 pub struct ServiceControl {
     control: Sender<ServiceCommand>,
@@ -2966,36 +2968,6 @@ impl ServiceControl {
             complete,
             _lease: lease,
         }))?;
-        Ok(receiver)
-    }
-
-    /// Pause physical delivery and begin a bounded canonical source prefix.
-    /// This changes no ordinary EE request generation or watermark.
-    pub fn begin_bgm_reconstruction(
-        &self,
-        new_attachment: u64,
-        target_tick: u64,
-    ) -> io::Result<Receiver<io::Result<()>>> {
-        let (complete, receiver) = mpsc::channel();
-        self.send(ServiceCommand::BeginBgmReconstruction {
-            attachment: new_attachment,
-            target_tick,
-            complete,
-        })?;
-        Ok(receiver)
-    }
-
-    pub fn finish_bgm_reconstruction(
-        &self,
-        attachment: u64,
-        cut: BgmConsumerCut,
-    ) -> io::Result<Receiver<io::Result<()>>> {
-        let (complete, receiver) = mpsc::channel();
-        self.send(ServiceCommand::FinishBgmReconstruction {
-            attachment,
-            cut,
-            complete,
-        })?;
         Ok(receiver)
     }
 
@@ -3070,13 +3042,6 @@ impl ServiceControl {
             music_energy: self.host.music_energy.load(Ordering::Relaxed),
         }
     }
-    pub fn host_holds(&self) -> io::Result<Vec<HostAudioHold>> {
-        let (reply, receive) = mpsc::channel();
-        self.send(ServiceCommand::HostHolds(reply))?;
-        receive
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|error| io::Error::other(format!("audio hold capture failed: {error}")))
-    }
     fn send(&self, command: ServiceCommand) -> io::Result<()> {
         self.control
             .send(command)
@@ -3098,49 +3063,35 @@ impl ServiceControl {
         self.send(ServiceCommand::EffectsCompleteAfter { tick, complete })?;
         Ok(receiver)
     }
-    /// Seek to `tick` under a **new** session generation. See
-    /// [`AudioPlaybackService::seek`]; a generation that is not newer is
-    /// refused and counted by the worker.
-    pub fn seek(&self, tick: u64, generation: u64) -> io::Result<()> {
-        self.send(ServiceCommand::Seek { tick, generation })
-    }
-    /// Arm a cold service to consume historical publications without sending PCM.
-    /// The returned receiver completes only once ticks before `tick` have been
-    /// rendered, the endpoint has been re-primed there, and playback is paused.
-    /// Publish history only after this call returns, then await completion before
-    /// resuming. A dropped completion channel means reconstruction failed.
-    pub fn reconstruct_until(&self, tick: u64) -> io::Result<Receiver<io::Result<()>>> {
-        self.reconstruct_with_holds(tick, Vec::new())
-    }
-    pub fn reconstruct_with_holds(
+    /// Re-prime at `tick` with **no history**, under a **new** `generation`:
+    /// the emulator-style snapshot load. Nothing before `tick` is rendered or
+    /// replayed; schedules and drivers start empty there, and the endpoint is
+    /// re-primed at `tick`'s first sample and left paused (`resume` starts
+    /// it). `tick` is the restored session's own tick: its first publication
+    /// afterwards is `tick + 1`.
+    ///
+    /// `native_bgm` is the restored music owner's delivery attachment and
+    /// consumer cut: the next batch of that attachment, service serial
+    /// `cut.service_serial + 1`, is accepted as the continuation of the music
+    /// at its saved position. `None` is the legacy (non-native) path.
+    ///
+    /// Call [`PublicationLink::begin_snapshot_generation`] with the same
+    /// generation first. The receiver completes once the worker has adopted
+    /// the restore; publish nothing for the new generation before that.
+    pub fn restore_snapshot(
         &self,
         tick: u64,
-        holds: Vec<HostAudioHold>,
+        generation: u64,
+        native_bgm: Option<(u64, BgmConsumerCut)>,
     ) -> io::Result<Receiver<io::Result<()>>> {
-        if holds.windows(2).any(|pair| pair[0].tick >= pair[1].tick)
-            || holds
-                .iter()
-                .any(|hold| hold.tick > tick || hold.frames == 0)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid audio host-hold journal",
-            ));
-        }
-        let (ready, accepted) = std::sync::mpsc::channel();
-        let (complete, finished) = std::sync::mpsc::channel();
-        self.send(ServiceCommand::Reconstruct {
+        let (complete, receiver) = mpsc::channel();
+        self.send(ServiceCommand::RestoreSnapshot {
             tick,
-            holds,
-            ready,
+            generation,
+            native_bgm,
             complete,
         })?;
-        accepted
-            .recv_timeout(Duration::from_secs(60))
-            .map_err(|error| {
-                io::Error::other(format!("audio reconstruction did not start: {error}"))
-            })??;
-        Ok(finished)
+        Ok(receiver)
     }
 
     pub fn stop(&self) -> io::Result<()> {
@@ -3294,15 +3245,6 @@ impl AudioPlaybackService {
         self.send(ServiceCommand::Resume)
     }
 
-    /// Seek to `tick` under a **new** session generation.
-    ///
-    /// The generation must be greater than the one in force: it is what
-    /// invalidates the requests and the queued PCM belonging to the old one.
-    /// A seek that reuses a generation is refused and counted.
-    pub fn seek(&self, tick: u64, generation: u64) -> io::Result<()> {
-        self.send(ServiceCommand::Seek { tick, generation })
-    }
-
     /// Ask the worker to finish. [`Self::join`] then returns its report.
     pub fn stop(&self) -> io::Result<()> {
         self.send(ServiceCommand::Stop)
@@ -3353,14 +3295,7 @@ fn apply_committed_bgm(
 ) -> io::Result<BgmDeliveryReceipt> {
     let expected = attachment.unwrap_or(batch.session_generation);
     if batch.session_generation < expected {
-        return Ok(BgmDeliveryReceipt {
-            session_generation: batch.session_generation,
-            service_serial: batch.service_serial,
-            disposition: BgmDeliveryDisposition::Discarded,
-            span_serial: batch.last_span_serial().unwrap_or(0),
-            retained_spans: 0,
-            retained_pcm_bytes: 0,
-        });
+        return Ok(discarded_bgm_receipt(batch));
     }
     let receipt = if batch.session_generation > expected {
         timeline.detach_bgm_delivery(
@@ -3402,6 +3337,18 @@ fn apply_committed_bgm(
     Ok(receipt)
 }
 
+/// A delivery that belongs to no attachment this consumer still serves.
+fn discarded_bgm_receipt(batch: &BgmCommittedBatch) -> BgmDeliveryReceipt {
+    BgmDeliveryReceipt {
+        session_generation: batch.session_generation,
+        service_serial: batch.service_serial,
+        disposition: BgmDeliveryDisposition::Discarded,
+        span_serial: batch.last_span_serial().unwrap_or(0),
+        retained_spans: 0,
+        retained_pcm_bytes: 0,
+    }
+}
+
 /// Extra native publications must not turn an EE asset hold into unbounded
 /// SE/dialogue lookahead. A held stop can fan out into two scheduled operations;
 /// reserve that worst case before changing any schedule or watermark.
@@ -3428,48 +3375,6 @@ fn native_ordinary_admission_fits(
 // ---------------------------------------------------------------------------
 // The worker
 // ---------------------------------------------------------------------------
-
-/// A retained checkpoint and the point in the request log it was taken at.
-///
-/// The point is a **serial**, not an index: a seek prunes the log, and an index
-/// into a pruned log would silently name a different request.
-struct Retained<'a> {
-    tick: u64,
-    log_serial: u64,
-    checkpoint: AudioCheckpoint<'a>,
-}
-
-/// An executed request or changed per-tick sound state in the seek log.
-struct LoggedRequest {
-    serial: u64,
-    event: LoggedAudioEvent,
-}
-
-enum LoggedAudioEvent {
-    Request(TickAudioRequest, VoiceProducerStamp),
-    TickState {
-        tick: u64,
-        sync_count: f32,
-        pause: InGameAudioPause,
-    },
-}
-
-impl LoggedAudioEvent {
-    fn tick(&self) -> u64 {
-        match self {
-            Self::Request(request, _) => request.tick,
-            Self::TickState { tick, .. } => *tick,
-        }
-    }
-    fn fork_tick(&self) -> u64 {
-        match self {
-            Self::Request(request, producer) if request_domain(request).includes_voice() => {
-                producer.tick
-            }
-            _ => self.tick(),
-        }
-    }
-}
 
 fn clock_error(error: ClockError) -> io::Error {
     io::Error::other(error.to_string())
@@ -3549,14 +3454,10 @@ fn request_domain(request: &TickAudioRequest) -> HoldDomain {
     }
 }
 
-/// Submit one request to its schedule and log it for a seek's replay.
-#[allow(clippy::too_many_arguments)]
-fn submit_and_log(
+/// Submit one admitted request to its schedule.
+fn submit_admitted(
     timeline: &mut AudioTimeline<'_>,
     shared: &Shared,
-    log: &mut Vec<LoggedRequest>,
-    next_serial: &mut u64,
-    limit: usize,
     mut request: TickAudioRequest,
     producer: VoiceProducerStamp,
     probe: &mut se_output_probe::SeOutputProbe,
@@ -3566,59 +3467,22 @@ fn submit_and_log(
     }
     probe.request("submit", &request, timeline.clock().tick());
     submit_request(timeline, shared, &request, producer);
-    if log.len() < limit {
-        log.push(LoggedRequest {
-            serial: *next_serial,
-            event: LoggedAudioEvent::Request(request, producer),
-        });
-        *next_serial += 1;
-    } else {
-        shared
-            .counters
-            .request_log_dropped
-            .fetch_add(1, Ordering::Relaxed);
-    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn submit_tick_state_and_log(
+/// Submit a batch's sync count and in-game pause, once per tick.
+fn submit_batch_state(
     timeline: &mut AudioTimeline<'_>,
-    shared: &Shared,
-    log: &mut Vec<LoggedRequest>,
-    next_serial: &mut u64,
-    limit: usize,
-    last: &mut Option<(u64, u32, InGameAudioPause)>,
+    last: &mut Option<u64>,
     batch: &TickAudioRequests,
 ) {
     // Requests in an older batch can still take the existing late-request
     // path. Its watermark control must not rewind the newer published state.
-    if last.is_some_and(|(tick, _, _)| batch.tick <= tick)
+    if last.is_some_and(|tick| batch.tick <= tick)
         || !timeline.submit_tick_state(batch.tick, batch.sync_count, batch.pause)
     {
         return;
     }
-    let previous = last.map(|(_, sync, pause)| (sync, pause));
-    let current = (batch.sync_count.to_bits(), batch.pause);
-    *last = Some((batch.tick, current.0, current.1));
-    if previous == Some(current) {
-        return;
-    }
-    if log.len() < limit {
-        log.push(LoggedRequest {
-            serial: *next_serial,
-            event: LoggedAudioEvent::TickState {
-                tick: batch.tick,
-                sync_count: batch.sync_count,
-                pause: batch.pause,
-            },
-        });
-        *next_serial += 1;
-    } else {
-        shared
-            .counters
-            .request_log_dropped
-            .fetch_add(1, Ordering::Relaxed);
-    }
+    *last = Some(batch.tick);
 }
 
 /// The lazy arena: the inbox, the music slots it writes into, and the keys a
@@ -3633,11 +3497,10 @@ struct LazyAssets<'a> {
     voices: VoiceCompletionHistory,
 }
 
-/// Receipts kept before the history is folded at a newer replay floor
-/// ([`advance_history_floor`]). This used to be a hard bound that stopped the
-/// service. One receipt per key survives every fold, so the threshold follows
-/// twice the distinct keys a long session has observed, which keeps folding
-/// amortized. Each key also names a body resident in a voice library, so the
+/// Receipts kept before the history is folded at the current tick (the
+/// worker loop). One receipt per key survives every fold, so the threshold
+/// follows twice the distinct keys a long session has observed, which keeps
+/// folding amortized. Each key also names a body resident in a voice library, so the
 /// receipts are never the memory that binds.
 const VOICE_COMPLETION_BUDGET: usize = 4096;
 
@@ -3659,8 +3522,8 @@ struct VoiceCompletionReceipt {
 /// receipt, never a delay synthesized from device latency or cache warmth.
 ///
 /// At tick `t` a key uses its last-arrived receipt observed at or before `t`.
-/// A receipt that arrived before the one selected at the replay floor can
-/// therefore never be selected at or after the floor again, which is what
+/// A receipt that arrived before the one selected at a fold tick can
+/// therefore never be selected at or after that tick again, which is what
 /// [`Self::trim_before`] drops.
 #[derive(Default)]
 struct VoiceCompletionHistory {
@@ -3724,7 +3587,7 @@ impl VoiceCompletionHistory {
             .collect()
     }
     /// Record one observation. Never refused: a long session folds its oldest
-    /// receipts at the replay floor instead of stopping the service.
+    /// receipts at the current tick instead of stopping the service.
     fn record(&mut self, tick: u64, key: AssetKey, mut completion: VoiceCompletion) {
         if !matches!(key, AssetKey::Voice(_) | AssetKey::VoiceSecondary(_)) {
             return;
@@ -3767,10 +3630,10 @@ impl VoiceCompletionHistory {
     /// return how many were dropped.
     ///
     /// Per key, the receipt selected at `floor` survives, restamped to tick 0:
-    /// at or after the floor it is selected exactly as before, and a
-    /// best-effort restore before the floor sees the alias as it stood at the
-    /// floor instead of waiting for a load that already happened. Receipts that
-    /// arrived after it, including a backward seek's old future, are untouched.
+    /// at or after the floor it is selected exactly as before, and a snapshot
+    /// restored before the floor sees the alias as it stood at the floor
+    /// instead of waiting for a load that already happened. Receipts that
+    /// arrived after it are untouched.
     fn trim_before(&mut self, floor: u64) -> usize {
         let mut first = HashMap::with_capacity(self.by_key.len());
         for (key, indexes) in &self.by_key {
@@ -3876,7 +3739,7 @@ impl VoiceCompletionHistory {
             let Some(indexes) = self.by_key.get(key) else {
                 continue;
             };
-            // Later real completions after a seek may have a smaller EE tick;
+            // Later real completions after a restore may have a smaller EE tick;
             // receipt arrival order resolves that fork, not a numeric timer.
             let selected = indexes
                 .iter()
@@ -3948,8 +3811,8 @@ fn voice_service_future(
     use crate::voice_schedule::VoiceOperation;
     let mut hash = Digest::new();
     // v2: the receipt count and byte total are no longer folded. No completion
-    // is ever refused for capacity, and a history folded at the replay floor
-    // describes the same future as one that was not.
+    // is ever refused for capacity, and a folded history describes the same
+    // future as one that was not.
     hash.update(b"lycoris-dialogue-worker-future-v2");
     hash.update(&timeline.voice_future_digest());
     let mut word = |value: u32| hash.update(&value.to_le_bytes());
@@ -4146,90 +4009,17 @@ struct BankChange {
     ready: Option<Option<SeBank>>,
 }
 
-/// Residency follows committed audio ticks, including silent seek replay.
-/// Payloads stay here until their history is invalidated or the replay floor
-/// passes them; a delivery never replaces a bank merely because simulation/IO
-/// is ahead of the consumer.
-///
-/// `base` is the residency every restore starts from: the initial set plus
-/// every change folded at the replay floor ([`Self::fold_before`]).
+/// Residency follows committed audio ticks, including a device-loss
+/// recovery's silent render. A change waits here until its tick renders; a
+/// delivery never replaces a bank merely because simulation/IO is ahead of the
+/// consumer. Applied changes, and those of a generation the service has left
+/// behind, are dropped.
+#[derive(Default)]
 struct BankHistory {
-    base: SeBankSet,
     changes: Vec<BankChange>,
-    applied: HashSet<u64>,
 }
 
-/// Bank changes, and the container bytes they hold, retained before the
-/// history is folded at a newer replay floor ([`advance_history_floor`]).
-/// These used to be hard bounds that stopped the service.
-const BANK_HISTORY_ENTRIES: usize = 512;
-const BANK_HISTORY_BYTES: usize = 128 * 1024 * 1024;
-
 impl BankHistory {
-    fn new(base: SeBankSet) -> Self {
-        Self {
-            base,
-            changes: Vec::new(),
-            applied: HashSet::new(),
-        }
-    }
-
-    /// Container bytes the unfolded changes hold.
-    fn retained_bytes(&self) -> usize {
-        self.changes
-            .iter()
-            .filter_map(|change| change.ready.as_ref()?.as_ref())
-            .map(|bank| bank.bytes().len())
-            .sum()
-    }
-
-    /// Whether folding at a newer floor is due.
-    fn over_budget(&self) -> bool {
-        self.changes.len() >= BANK_HISTORY_ENTRIES || self.retained_bytes() >= BANK_HISTORY_BYTES
-    }
-
-    /// Fold into `base` the changes every restore at or after `floor` applies
-    /// first, and return how many were folded.
-    ///
-    /// A change of `generation` stamped before `floor` that was delivered and
-    /// already applied to the live residency is applied to `base` exactly as
-    /// [`Self::restore_before`] would apply it, then dropped. Folding stops at
-    /// the first such change still pending or not yet applied, so the order in
-    /// which a restore applies changes never changes. Other generations stay.
-    fn fold_before(&mut self, generation: u64, floor: u64) -> usize {
-        let mut blocked = false;
-        let mut folded = 0;
-        let mut kept = Vec::with_capacity(self.changes.len());
-        for change in std::mem::take(&mut self.changes) {
-            if blocked || change.stamp.generation != generation || change.stamp.tick >= floor {
-                kept.push(change);
-                continue;
-            }
-            let stamp = change.stamp;
-            match change.ready {
-                Some(bank) if self.applied.contains(&stamp.revision) => {
-                    // The same reaffirmation rule `apply` uses.
-                    let same = self.base.slot(stamp.slot).map(SeBank::label)
-                        == bank.as_ref().map(SeBank::label);
-                    if !same {
-                        match bank {
-                            Some(bank) => self.base.insert(bank),
-                            None => self.base.retire(stamp.slot),
-                        }
-                    }
-                    self.applied.remove(&stamp.revision);
-                    folded += 1;
-                }
-                ready => {
-                    blocked = true;
-                    kept.push(BankChange { stamp, ready });
-                }
-            }
-        }
-        self.changes = kept;
-        folded
-    }
-
     fn waiting(&self, generation: u64, tick: u64) -> Option<i32> {
         self.changes
             .iter()
@@ -4250,22 +4040,24 @@ impl BankHistory {
     ) -> io::Result<()> {
         if let Some(slot) = self.waiting(generation, tick) {
             return Err(io::Error::other(format!(
-                "SE bank {slot} is still pending at replay tick {tick}"
+                "SE bank {slot} is still pending at tick {tick}"
             )));
         }
-        for change in &self.changes {
-            if change.stamp.generation != generation
-                || change.stamp.tick > tick
-                || !self.applied.insert(change.stamp.revision)
-            {
+        let mut kept = Vec::with_capacity(self.changes.len());
+        for change in std::mem::take(&mut self.changes) {
+            if change.stamp.generation < generation {
                 continue;
             }
-            let Some(bank) = &change.ready else {
+            if change.stamp.generation != generation || change.stamp.tick > tick {
+                kept.push(change);
+                continue;
+            }
+            let Some(bank) = change.ready else {
                 continue;
             };
             let slot = change.stamp.slot;
-            // A seek can re-declare the already resident map. Reaffirming that
-            // identity must not stop the map's restored live sequences.
+            // A restore re-declares the already resident map. Reaffirming that
+            // identity must not stop the map's live sequences.
             let same = banks.slot(slot).map(SeBank::label) == bank.as_ref().map(SeBank::label);
             if same {
                 continue;
@@ -4276,35 +4068,12 @@ impl BankHistory {
                 timeline.stop_bank_type_se(slot);
             }
             match bank {
-                Some(bank) => banks.insert(bank.clone()),
+                Some(bank) => banks.insert(bank),
                 None => banks.retire(slot),
             }
         }
+        self.changes = kept;
         Ok(())
-    }
-
-    fn restore_before(
-        &mut self,
-        generation: u64,
-        tick: u64,
-        banks: &mut SeBankSet,
-    ) -> io::Result<()> {
-        *banks = self.base.clone();
-        self.applied.clear();
-        if tick > 0 {
-            self.apply(generation, tick - 1, banks, None)?;
-        }
-        Ok(())
-    }
-
-    fn fork(&mut self, previous: u64, next: u64, tick: u64) {
-        self.changes
-            .retain(|change| change.stamp.generation != previous || change.stamp.tick < tick);
-        for change in &mut self.changes {
-            if change.stamp.generation == previous {
-                change.stamp.generation = next;
-            }
-        }
     }
 }
 
@@ -4361,7 +4130,6 @@ fn drain_assets<'a>(
             }
             AssetEvent::Bank(bank) => {
                 let key = AssetKey::Bank(bank.slot());
-                lazy.banks.base.insert(bank.clone());
                 banks.insert(bank);
                 pending.remove(&key);
                 shared
@@ -4452,7 +4220,7 @@ fn drain_assets<'a>(
                     .and_then(|index| usize::try_from(index).ok())
                     .and_then(|index| slots.get(index));
                 if let Some(slot) = slot {
-                    // A track may be delivered again after a seek or loader
+                    // A track may be delivered again after a restore or loader
                     // retry. Its stable source ID must not consume another
                     // lifetime slot or invalidate an active decoder's borrow.
                     let held = slot.get_or_init(|| {
@@ -4571,7 +4339,7 @@ impl WorkerTiming {
 const PROBE_ROW_LIMIT: usize = 262_144;
 /// Ticks the arrival/want maps hold before they are cleared wholesale. Both are
 /// drained by the row that consumes them; this bounds the residue of ticks that
-/// were wanted or delivered and never rendered (a stop, a seek, a refusal).
+/// were wanted or delivered and never rendered (a stop, a restore, a refusal).
 const PROBE_TICK_LIMIT: usize = 8_192;
 
 #[derive(Clone, Copy)]
@@ -5099,13 +4867,9 @@ where
     let mut pending: Option<usize> = None;
     let mut pending_bgm_delivery: Option<BgmServiceDelivery> = None;
     let mut pending_tick_batch: Option<TickAudioRequests> = None;
-    let mut retained: Vec<Retained<'_>> = Vec::new();
-    let mut log: Vec<LoggedRequest> = Vec::new();
-    let mut next_serial = 0u64;
     let mut next_producer_serial = 0u64;
     let mut last_tick_state = None;
     let mut ticks: Vec<TickRecord> = Vec::new();
-    let mut seeks: Vec<SeekRecord> = Vec::new();
     let mut recoveries: Vec<RecoveryRecord> = Vec::new();
     let mut notes: Vec<Diagnostic> = Vec::new();
 
@@ -5115,9 +4879,7 @@ where
     let mut bgm_overrun_since: Option<Instant> = None;
     let mut published_through: Option<u64> = None;
     let mut state = ServiceState::Priming;
-    let mut reconstruction: Option<(u64, Sender<io::Result<()>>)> = None;
     let mut effects_completions: Vec<(u64, Sender<()>)> = Vec::new();
-    let mut reconstruction_holds: VecDeque<HostAudioHold> = VecDeque::new();
     let mut started_device = false;
     let mut end_marked = false;
     let mut drain_started: Option<Instant> = None;
@@ -5144,7 +4906,7 @@ where
         inbox,
         slots: &bgm_slots,
         pending: HashSet::new(),
-        banks: BankHistory::new(banks.clone()),
+        banks: BankHistory::default(),
         voices: voice_history,
     };
     let mut held: Vec<HeldRequest> = Vec::new();
@@ -5159,20 +4921,9 @@ where
 
     shared.counters.state.store(state.code(), Ordering::Release);
 
-    // The first checkpoint is the initial state, always retained: plan §3 makes
-    // eviction cost seek time, never correctness — for every destination at or
-    // after the replay floor (`advance_history_floor`). Until a history budget
-    // is first exceeded, that floor is this initial tick.
-    retained.push(Retained {
-        tick: timeline.clock().tick(),
-        log_serial: 0,
-        checkpoint: timeline.checkpoint(),
-    });
-    let mut history_floor = timeline.clock().tick();
-    // The seek log folds at its configured limit; this hard bound only applies
-    // while no newer checkpoint exists to fold at, and then refuses the newest.
-    let log_hard_limit = config.request_log_limit.saturating_mul(2);
-
+    // Nothing rendered or scheduled yet: the state a snapshot restore starts
+    // from at its own tick, whatever this service played before it.
+    let pristine = timeline.checkpoint();
     let mut timing = WorkerTiming::new();
     let mut probe = WorkerProbe::from_env(timing.origin);
     let mut se_output_probe = se_output_probe::SeOutputProbe::from_env(generation);
@@ -5192,44 +4943,6 @@ where
                         &mut notes,
                     );
                     let _ = delivery.complete.send(result);
-                }
-                Ok(ServiceCommand::BeginBgmReconstruction {
-                    attachment,
-                    target_tick,
-                    complete,
-                }) => {
-                    let result = if bgm_attachment.is_some_and(|previous| attachment < previous) {
-                        Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "native BGM reconstruction carries a stale attachment",
-                        ))
-                    } else {
-                        sink.pause()?;
-                        pending = None;
-                        timeline.begin_bgm_reconstruction(attachment, target_tick)
-                    };
-                    if result.is_ok() {
-                        bgm_attachment = Some(attachment);
-                        *shared
-                            .bgm_overrun
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner()) = None;
-                        if reconstruction.is_none() {
-                            state = ServiceState::Paused;
-                        }
-                    }
-                    let _ = complete.send(result);
-                }
-                Ok(ServiceCommand::FinishBgmReconstruction {
-                    attachment,
-                    cut,
-                    complete,
-                }) => {
-                    let result = timeline.finish_bgm_reconstruction(attachment, cut);
-                    if result.is_ok() && reconstruction.is_none() {
-                        state = ServiceState::Paused;
-                    }
-                    let _ = complete.send(result);
                 }
                 Ok(ServiceCommand::DetachBgmDelivery {
                     attachment,
@@ -5284,49 +4997,153 @@ where
                 Ok(ServiceCommand::EffectsCompleteAfter { tick, complete }) => {
                     effects_completions.push((tick, complete));
                 }
-                Ok(ServiceCommand::Reconstruct {
+                Ok(ServiceCommand::RestoreSnapshot {
                     tick,
-                    holds,
-                    ready,
+                    generation: to,
+                    native_bgm,
                     complete,
                 }) => {
-                    if timeline.clock().tick() != 0
-                        || started_device
-                        || pending.is_some()
-                        || reconstruction.is_some()
-                    {
-                        let _ = ready.send(Err(io::Error::other(
-                            "audio reconstruction requires a fresh, unpublished service",
-                        )));
+                    let started = Instant::now();
+                    if to <= generation {
+                        shared
+                            .counters
+                            .restores_refused
+                            .fetch_add(1, Ordering::Relaxed);
+                        let detail = format!(
+                            "a snapshot restore at tick {tick} carried generation {to}, which is \
+                             not newer than {generation}"
+                        );
+                        notes.push(Diagnostic {
+                            code: "audio.service.restore_refused",
+                            detail: detail.clone(),
+                        });
+                        let _ =
+                            complete.send(Err(io::Error::new(io::ErrorKind::InvalidInput, detail)));
                         continue;
                     }
-                    sink.pause()?;
-                    reconstruction_holds = holds.iter().copied().collect();
+                    let left_tick = timeline.clock().tick();
+                    // Everything that can refuse runs before anything changes,
+                    // so a refused restore leaves the running service intact.
+                    // No tick before `tick` is rendered or replayed: schedules
+                    // and drivers start empty there, under the new generation.
+                    let restarted = tick_to_sample(
+                        tick,
+                        config.timeline_rate,
+                        config.tick_rate_numerator,
+                        config.tick_rate_denominator,
+                    )
+                    .map_err(clock_error)
+                    .and_then(|destination| {
+                        timeline
+                            .restart_from_snapshot(&pristine, tick, native_bgm)
+                            .map(|()| destination)
+                    });
+                    let destination = match restarted {
+                        Ok(destination) => destination,
+                        Err(error) => {
+                            let _ = complete.send(Err(error));
+                            continue;
+                        }
+                    };
+                    let gap = match sink
+                        .reprime_at(destination)
+                        .and_then(|gap| sink.pause().map(|()| gap))
+                    {
+                        Ok(gap) => gap,
+                        Err(error) => {
+                            let detail = error.to_string();
+                            let _ = complete.send(Err(error));
+                            return Err(io::Error::other(detail));
+                        }
+                    };
+                    shared.host.clear_output();
+                    shared.host.mode.store(0, Ordering::Release);
+                    // The restored music owner's next batch continues its cut.
+                    bgm_attachment = native_bgm.map(|(attachment, _)| attachment);
+                    bgm_overrun_since = None;
                     *shared
-                        .host
-                        .journal
+                        .bgm_overrun
                         .lock()
-                        .unwrap_or_else(|error| error.into_inner()) = holds;
-                    reconstruction = Some((tick, complete));
-                    state = ServiceState::Seeking;
-                    let _ = ready.send(Ok(()));
-                }
-                Ok(ServiceCommand::HostHolds(reply)) => {
-                    let _ = reply.send(
-                        shared
-                            .host
-                            .journal
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .clone(),
+                        .unwrap_or_else(|error| error.into_inner()) = None;
+                    if let Some(delivery) = pending_bgm_delivery.take() {
+                        let result = if bgm_attachment.is_some() {
+                            apply_committed_bgm(
+                                &mut timeline,
+                                &delivery.batch,
+                                &mut bgm_attachment,
+                                shared,
+                                &mut notes,
+                            )
+                        } else {
+                            Ok(discarded_bgm_receipt(&delivery.batch))
+                        };
+                        let _ = delivery.complete.send(result);
+                    }
+                    if pending_tick_batch
+                        .as_ref()
+                        .is_some_and(|batch| batch.generation < to)
+                    {
+                        pending_tick_batch = None;
+                    }
+                    // The abandoned timeline's requests and holds describe a
+                    // history this generation never had.
+                    held.clear();
+                    last_tick_state = None;
+                    lazy.banks
+                        .changes
+                        .retain(|change| change.stamp.generation >= to);
+                    lazy.voices
+                        .restore_at(tick, &mut timeline, &mut lazy.pending);
+                    generation = to;
+                    published_through = None;
+                    pending = None;
+                    monotonic_playback = 0;
+                    started_device = false;
+                    end_marked = false;
+                    drain_started = None;
+                    source_wait = None;
+                    asset_wait = None;
+                    last_stalled_tick = None;
+                    state = ServiceState::Paused;
+                    shared.counters.state.store(state.code(), Ordering::Release);
+                    let gap_frames = gap
+                        .timeline_sample_resumed_at
+                        .abs_diff(gap.timeline_sample_left);
+                    shared
+                        .counters
+                        .snapshot_restores
+                        .fetch_add(1, Ordering::Relaxed);
+                    shared
+                        .counters
+                        .restore_gap_frames
+                        .fetch_add(gap_frames, Ordering::Relaxed);
+                    let micros = started.elapsed().as_micros();
+                    notes.push(Diagnostic {
+                        code: "audio.service.snapshot_restored",
+                        detail: format!(
+                            "re-primed at tick {tick} (left at tick {left_tick}, {gap_frames} \
+                             gap frames, {micros} us) under generation {to} with no history; \
+                             native BGM {}",
+                            native_bgm.map_or_else(
+                                || "absent (legacy requests)".to_owned(),
+                                |(attachment, cut)| format!(
+                                    "attachment {attachment} after service {} span {}",
+                                    cut.service_serial, cut.span_serial
+                                ),
+                            ),
+                        ),
+                    });
+                    publish_clock(
+                        &config,
+                        shared,
+                        &sink,
+                        generation,
+                        state,
+                        &mut monotonic_playback,
                     );
+                    let _ = complete.send(Ok(()));
                 }
                 Ok(ServiceCommand::Pause) => {
-                    if let Some((_, complete)) = reconstruction.take() {
-                        let _ = complete.send(Err(io::Error::other(
-                            "audio reconstruction was paused before completion",
-                        )));
-                    }
                     if !matches!(state, ServiceState::Paused | ServiceState::Stopped) {
                         sink.pause()?;
                         state = ServiceState::Paused;
@@ -5337,9 +5154,6 @@ where
                     }
                 }
                 Ok(ServiceCommand::Resume) => {
-                    if reconstruction.is_some() {
-                        continue;
-                    }
                     if matches!(state, ServiceState::Paused) {
                         if started_device {
                             sink.start()?;
@@ -5350,118 +5164,6 @@ where
                             ServiceState::Priming
                         };
                     }
-                }
-                Ok(ServiceCommand::Seek {
-                    tick,
-                    generation: to,
-                }) => {
-                    if let Some((_, complete)) = reconstruction.take() {
-                        let _ = complete.send(Err(io::Error::other(
-                            "audio reconstruction was interrupted by a seek",
-                        )));
-                    }
-                    if to <= generation {
-                        shared
-                            .counters
-                            .seeks_refused
-                            .fetch_add(1, Ordering::Relaxed);
-                        notes.push(Diagnostic {
-                            code: "audio.service.seek_refused",
-                            detail: format!(
-                                "a seek to tick {tick} carried generation {to}, which is not newer \
-                                 than {generation}; a seek is what a new generation is for"
-                            ),
-                        });
-                        continue;
-                    }
-                    state = ServiceState::Seeking;
-                    shared.counters.state.store(state.code(), Ordering::Release);
-                    let record = perform_seek(
-                        SeekContext {
-                            config: &config,
-                            banks: &mut banks,
-                            bank_history: &mut lazy.banks,
-                            voice_history: &mut lazy.voices,
-                            voice_pending: &mut lazy.pending,
-                            shared,
-                            tick,
-                            generation: to,
-                            previous_generation: generation,
-                        },
-                        &mut timeline,
-                        &mut sink,
-                        &retained,
-                        &log,
-                        &mut scratch,
-                        &mut ticks,
-                    )?;
-                    if record.backwards && record.from_tick < history_floor {
-                        // Only the initial state can predate the floor, and the
-                        // replay inputs before the floor were folded away: the
-                        // destination is approximate, never a failure. From here
-                        // the run itself is the history again.
-                        shared
-                            .counters
-                            .seeks_before_history_floor
-                            .fetch_add(1, Ordering::Relaxed);
-                        notes.push(Diagnostic {
-                            code: "audio.service.seek_before_history_floor",
-                            detail: format!(
-                                "a seek to tick {tick} restored the initial state at tick {}; the \
-                                 replay history before the floor at tick {history_floor} was \
-                                 folded, so sound already playing at the destination may be \
-                                 missing",
-                                record.from_tick
-                            ),
-                        });
-                    }
-                    history_floor = history_floor.min(tick);
-                    shared.host.mode.store(0, Ordering::Release);
-                    shared
-                        .host
-                        .journal
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .retain(|hold| hold.tick <= tick);
-                    lazy.banks.fork(generation, to, tick);
-                    generation = to;
-                    published_through = None;
-                    pending = None;
-                    monotonic_playback = 0;
-                    // Session seek re-emits destination-forward publications.
-                    // A pre-target producer still waiting for actual admission
-                    // must survive independently of the transport epoch.
-                    held.retain(|entry| {
-                        entry.domain.includes_voice() && entry.producer.tick < tick
-                    });
-                    refresh_voice_hold_floors(&mut held, &lazy.voices, tick);
-                    // Everything the log holds for a tick at or after the
-                    // destination is the old generation's; the session replays
-                    // and re-emits it. A checkpoint past the destination
-                    // describes a future the new generation may not repeat.
-                    log.retain(|entry| entry.event.fork_tick() < tick);
-                    last_tick_state = None;
-                    retained.retain(|entry| entry.tick <= tick);
-                    if retained.is_empty() {
-                        retained.push(Retained {
-                            tick: timeline.clock().tick(),
-                            log_serial: next_serial,
-                            checkpoint: timeline.checkpoint(),
-                        });
-                    }
-                    shared.counters.seeks.fetch_add(1, Ordering::Relaxed);
-                    shared
-                        .counters
-                        .seek_gap_frames
-                        .fetch_add(record.gap_frames, Ordering::Relaxed);
-                    seeks.push(record);
-                    // The device was re-primed: fill it again before it runs.
-                    started_device = false;
-                    end_marked = false;
-                    drain_started = None;
-                    source_wait = None;
-                    asset_wait = None;
-                    state = ServiceState::Priming;
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break 'outer,
@@ -5542,8 +5244,6 @@ where
                 destination,
                 &mut ticks,
                 generation,
-                generation,
-                false,
             )?;
             shared.counters.device_gaps.fetch_add(1, Ordering::Relaxed);
             shared.counters.device_gap_frames.fetch_add(
@@ -5649,12 +5349,9 @@ where
                     // — which is a different fault and is counted separately.
                 }
                 entry.request.tick = admitted_tick;
-                submit_and_log(
+                submit_admitted(
                     &mut timeline,
                     shared,
-                    &mut log,
-                    &mut next_serial,
-                    log_hard_limit,
                     entry.request,
                     entry.producer,
                     &mut se_output_probe,
@@ -5667,8 +5364,7 @@ where
             let ceiling = timeline.clock().tick() + config.lead_blocks.max(1) as u64;
             let mut ran_out = false;
             let mut staged: Vec<TickAudioRequests> = Vec::new();
-            let native_hungry = reconstruction.is_none()
-                && !matches!(state, ServiceState::Paused)
+            let native_hungry = !matches!(state, ServiceState::Paused)
                 && timeline.native_bgm_delivery()
                 && !timeline.native_bgm_ready_for_render();
             while published_through.is_none_or(|through| through < ceiling) || native_hungry {
@@ -5723,7 +5419,6 @@ where
                     break;
                 }
                 if let BgmDispatch::NativeCommitted(committed) = &batch.bgm_dispatch
-                    && !batch.bgm_precommitted
                     && timeline.bgm_admission_waits_for_render(committed)
                 {
                     pending_tick_batch = Some(batch);
@@ -5777,28 +5472,16 @@ where
                         }
                         BgmDispatch::LegacyRequests => {}
                         BgmDispatch::NativeCommitted(committed) => {
-                            if batch.bgm_precommitted {
-                                timeline.verify_precommitted_bgm(committed)?;
-                            } else {
-                                apply_committed_bgm(
-                                    &mut timeline,
-                                    committed,
-                                    &mut bgm_attachment,
-                                    shared,
-                                    &mut notes,
-                                )?;
-                            }
+                            apply_committed_bgm(
+                                &mut timeline,
+                                committed,
+                                &mut bgm_attachment,
+                                shared,
+                                &mut notes,
+                            )?;
                         }
                     }
-                    submit_tick_state_and_log(
-                        &mut timeline,
-                        shared,
-                        &mut log,
-                        &mut next_serial,
-                        log_hard_limit,
-                        &mut last_tick_state,
-                        &batch,
-                    );
+                    submit_batch_state(&mut timeline, &mut last_tick_state, &batch);
                     for request in batch.requests {
                         let producer = VoiceProducerStamp {
                             tick: request.tick,
@@ -5813,12 +5496,9 @@ where
                             // voices and wet DSP before producing this PCM.
                             // Keep raw requests in the provenance schedule/log;
                             // a second asset hold or decoder would duplicate it.
-                            submit_and_log(
+                            submit_admitted(
                                 &mut timeline,
                                 shared,
-                                &mut log,
-                                &mut next_serial,
-                                log_hard_limit,
                                 request,
                                 producer,
                                 &mut se_output_probe,
@@ -5876,12 +5556,9 @@ where
                             }
                             continue;
                         }
-                        submit_and_log(
+                        submit_admitted(
                             &mut timeline,
                             shared,
-                            &mut log,
-                            &mut next_serial,
-                            log_hard_limit,
                             request,
                             producer,
                             &mut se_output_probe,
@@ -5897,18 +5574,11 @@ where
         if source_finished && pending_bgm_delivery.is_none() {
             pending_bgm_delivery = source.next_bgm_service();
         }
-        // Replay histories fold at a newer floor instead of growing with the
-        // session. Live residency and schedules are untouched.
-        advance_history_floor(
-            &config,
-            &mut history_floor,
-            &mut retained,
-            &mut log,
-            &mut lazy,
-            generation,
-            shared,
-            &mut notes,
-        );
+        // Dialogue receipts fold at the current tick instead of growing with
+        // the session. Live residency and schedules are untouched.
+        if lazy.voices.over_budget() {
+            lazy.voices.trim_before(timeline.clock().tick());
+        }
         timing.mark(
             2,
             timeline.clock().tick(),
@@ -5999,72 +5669,6 @@ where
                 timeline.set_speaker_mode(listener.settings().speaker_mode);
                 timeline.set_mix_gains(listener.mix());
             }
-            if reconstruction.is_some() {
-                if let Some(hold) = reconstruction_holds
-                    .front()
-                    .copied()
-                    .filter(|hold| hold.tick == tick)
-                {
-                    let frames = timeline.frames_in_next_tick() as u64;
-                    if !hold.frames.is_multiple_of(frames)
-                        || hold.frames / frames > MAX_REPLAY_TICKS
-                    {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "host hold is not a whole audio block",
-                        ));
-                    }
-                    for _ in 0..hold.frames / frames {
-                        timeline.render_host_hold_dual(
-                            &banks,
-                            &mut scratch,
-                            if dual_lane {
-                                Some(scratch_secondary.as_mut_slice())
-                            } else {
-                                None
-                            },
-                        )?;
-                    }
-                    reconstruction_holds.pop_front();
-                }
-            }
-            if reconstruction
-                .as_ref()
-                .is_some_and(|(target, _)| tick == *target)
-            {
-                let (_, complete) = reconstruction.take().expect("checked reconstruction");
-                let destination = tick_to_sample(
-                    tick,
-                    config.timeline_rate,
-                    config.tick_rate_numerator,
-                    config.tick_rate_denominator,
-                )
-                .map_err(clock_error)?;
-                let result = sink.reprime_at(destination).and_then(|_| sink.pause());
-                shared.host.clear_output();
-                match result {
-                    Ok(()) => {
-                        started_device = false;
-                        state = ServiceState::Paused;
-                        shared.counters.state.store(state.code(), Ordering::Release);
-                        publish_clock(
-                            &config,
-                            shared,
-                            &sink,
-                            generation,
-                            state,
-                            &mut monotonic_playback,
-                        );
-                        let _ = complete.send(Ok(()));
-                    }
-                    Err(error) => {
-                        let detail = error.to_string();
-                        let _ = complete.send(Err(error));
-                        return Err(io::Error::other(detail));
-                    }
-                }
-                break;
-            }
             probe.note_wanted(tick);
             let host_hold_mode = shared.host.effective_mode();
             // Before the first ordinary publication, accepted source sound
@@ -6082,12 +5686,11 @@ where
             let source_terminal_hold = source_finished
                 && timeline.native_sound_delivery()
                 && published_through.is_none_or(|through| through < tick);
-            let mut host_hold = reconstruction.is_none()
-                && (source_startup_hold
-                    || source_terminal_hold
-                    || ((started_device || timeline.native_sound_delivery())
-                        && host_hold_mode != 0
-                        && published_through.is_none_or(|through| through < tick)));
+            let mut host_hold = source_startup_hold
+                || source_terminal_hold
+                || ((started_device || timeline.native_sound_delivery())
+                    && host_hold_mode != 0
+                    && published_through.is_none_or(|through| through < tick));
             if published_through.is_none_or(|through| through < tick) && !host_hold {
                 let lead = sink
                     .cursor()
@@ -6150,7 +5753,7 @@ where
                         ),
                     ));
                 }
-                if reconstruction.is_none() && started_device {
+                if started_device {
                     host_hold = true;
                 } else {
                     idle = true;
@@ -6206,12 +5809,11 @@ where
                 // before starting a callback that can consume it.
                 prime_frames.max(block_frames as u64)
             };
-            if reconstruction.is_none() && lead >= bound {
+            if lead >= bound {
                 idle = true;
                 break;
             }
-            if reconstruction.is_none()
-                && (!source_finished || timeline.native_sound_delivery())
+            if (!source_finished || timeline.native_sound_delivery())
                 && !timeline.native_bgm_ready_for_render()
             {
                 if source_finished
@@ -6268,7 +5870,7 @@ where
                 if let Ok(report) = &result {
                     shared
                         .host
-                        .record(tick, sink.cursor(), report.frames as u64, report.bgm);
+                        .record(sink.cursor(), report.frames as u64, report.bgm);
                 }
                 result
             } else {
@@ -6326,30 +5928,6 @@ where
                 .blocks_rendered
                 .fetch_add(1, Ordering::Relaxed);
             account_block(shared, &report);
-            if reconstruction.is_some() {
-                shared
-                    .counters
-                    .blocks_replayed_silently
-                    .fetch_add(1, Ordering::Relaxed);
-                record_tick(
-                    &config,
-                    &mut ticks,
-                    &report,
-                    generation,
-                    true,
-                    AudioClockReading::default(),
-                    || timeline.voice_future_digest(),
-                );
-                capture_checkpoint(
-                    &config,
-                    &timeline,
-                    &mut retained,
-                    next_serial,
-                    history_floor,
-                );
-                progressed = true;
-                continue;
-            }
             copy_block(&scratch, report.frames, &mut block);
             if submit_secondary {
                 // Retain both mixes before attempting submission: if lane 1
@@ -6423,15 +6001,6 @@ where
                     .fetch_add(1, Ordering::Relaxed);
                 break;
             }
-            if !host_hold {
-                capture_checkpoint(
-                    &config,
-                    &timeline,
-                    &mut retained,
-                    next_serial,
-                    history_floor,
-                );
-            }
             timing.mark(
                 6,
                 tick,
@@ -6444,12 +6013,6 @@ where
             && published_through.is_none_or(|through| timeline.clock().tick() > through)
             && pending_bgm_delivery.is_none()
             && !timeline.native_sound_delivery_pending();
-        if source_rendered && reconstruction.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "audio reconstruction history ended before its destination",
-            ));
-        }
         let lead = sink
             .cursor()
             .saturating_sub(sink.consumed_timeline_sample());
@@ -6457,7 +6020,6 @@ where
         // there are no more requests; it did not previously prove that even
         // one of those requests had been rendered and queued.
         if !started_device
-            && reconstruction.is_none()
             && !matches!(state, ServiceState::Paused)
             && lead > 0
             && (lead >= prime_frames || pending.is_some() || source_rendered)
@@ -6509,7 +6071,6 @@ where
 
         if config.stop_when_source_finishes
             && shared.host.effective_mode() == 0
-            && reconstruction.is_none()
             && !matches!(state, ServiceState::Paused)
             && source_rendered
             && pending.is_none()
@@ -6582,7 +6143,6 @@ where
         .counters
         .device_underrun_chunks
         .store(totals.underrun_chunks, Ordering::Relaxed);
-    let checkpoint_ticks = retained.iter().map(|entry| entry.tick).collect();
     Ok(ServiceReport {
         state: ServiceState::Stopped,
         diagnostics: shared.counters.snapshot(),
@@ -6617,9 +6177,7 @@ where
             .collect(),
         voice_completion_receipts: lazy.voices.inspection(),
         ticks,
-        seeks,
         recoveries,
-        checkpoint_ticks,
         notes,
         final_clock,
     })
@@ -6742,108 +6300,6 @@ fn record_tick(
     });
 }
 
-fn capture_checkpoint<'a>(
-    config: &ServiceConfig,
-    timeline: &AudioTimeline<'a>,
-    retained: &mut Vec<Retained<'a>>,
-    log_serial: u64,
-    floor: u64,
-) {
-    let tick = timeline.clock().tick();
-    let every = config.checkpoint_every.max(1);
-    if !tick.is_multiple_of(every) || retained.iter().any(|entry| entry.tick == tick) {
-        return;
-    }
-    retained.push(Retained {
-        tick,
-        log_serial,
-        checkpoint: timeline.checkpoint(),
-    });
-    // The initial state is never evicted. Once the replay floor has moved past
-    // it, neither is the floor's own checkpoint: every seek at or after the
-    // floor then restores a checkpoint whose replay inputs are all retained.
-    let pinned = retained.len() > 2 && retained[0].tick < floor && retained[1].tick == floor;
-    let keep = if pinned { 2 } else { 1 };
-    while retained.len() > config.max_checkpoints.max(keep + 1) {
-        retained.remove(keep);
-    }
-}
-
-/// Fold the replay histories at a newer floor once one exceeds its budget.
-///
-/// The seek log, the dialogue completion receipts and the SE-bank residency
-/// history exist only so that a backward seek can restore a checkpoint and
-/// replay to its destination; the console keeps none of them. A restore needs
-/// them from the checkpoint it uses onward. The floor is the oldest tick for
-/// which that holds: the initial tick until a budget is first exceeded, then
-/// the oldest rolling checkpoint at that moment, which stays pinned
-/// (`capture_checkpoint`). Everything older is folded: log entries before that
-/// checkpoint's serial are dropped, each dialogue key keeps only the receipt it
-/// selects at the floor, and applied bank changes join the restore base.
-///
-/// Every seek to a tick at or after the floor stays exact. Only the initial
-/// state, kept as an anchor, predates it; a seek that has to restore it is
-/// counted and approximate instead of refused. Rendering, residency and the
-/// schedules are untouched, so nothing audible changes, and no budget stops
-/// the service any more.
-#[allow(clippy::too_many_arguments)]
-fn advance_history_floor<'a>(
-    config: &ServiceConfig,
-    floor: &mut u64,
-    retained: &mut Vec<Retained<'a>>,
-    log: &mut Vec<LoggedRequest>,
-    lazy: &mut LazyAssets<'a>,
-    generation: u64,
-    shared: &Shared,
-    notes: &mut Vec<Diagnostic>,
-) {
-    let log_full = config.request_log_limit > 0 && log.len() >= config.request_log_limit;
-    if (log_full || lazy.voices.over_budget() || lazy.banks.over_budget())
-        && let Some(index) = retained
-            .iter()
-            .skip(1)
-            .position(|entry| entry.tick > *floor)
-            .map(|index| index + 1)
-    {
-        let (tick, serial) = (retained[index].tick, retained[index].log_serial);
-        let entries = log.len();
-        log.retain(|entry| entry.serial >= serial);
-        let entries = entries - log.len();
-        let receipts = lazy.voices.trim_before(tick);
-        let changes = lazy.banks.fold_before(generation, tick);
-        let mut position = 0usize;
-        retained.retain(|entry| {
-            position += 1;
-            position == 1 || entry.tick >= tick
-        });
-        *floor = tick;
-        shared
-            .counters
-            .history_trims
-            .fetch_add(1, Ordering::Relaxed);
-        if notes.len() < 4096 {
-            notes.push(Diagnostic {
-                code: "audio.service.history_floor",
-                detail: format!(
-                    "replay history folded at tick {tick}: {entries} log entries, {receipts} \
-                     voice receipts and {changes} bank changes"
-                ),
-            });
-        }
-    }
-    let counters = &shared.counters;
-    counters.history_floor_tick.store(*floor, Ordering::Relaxed);
-    counters
-        .request_log_retained
-        .store(log.len() as u64, Ordering::Relaxed);
-    counters
-        .voice_receipts_retained
-        .store(lazy.voices.receipts.len() as u64, Ordering::Relaxed);
-    counters
-        .bank_changes_retained
-        .store(lazy.banks.changes.len() as u64, Ordering::Relaxed);
-}
-
 /// Map a timeline sample onto the tick that holds it.
 fn sample_to_tick(config: &ServiceConfig, sample: u64) -> u64 {
     let numerator = u128::from(sample) * u128::from(config.tick_rate_numerator.max(1));
@@ -6854,10 +6310,10 @@ fn sample_to_tick(config: &ServiceConfig, sample: u64) -> u64 {
 
 /// Render ticks up to `destination` without submitting any of them.
 ///
-/// This is how a seek and a recovery both reach the destination state: the
-/// decoder, the envelopes and the schedules must be where an uninterrupted run
-/// would have left them, and only rendering puts them there. Nothing produced
-/// here reaches a device.
+/// This is how a device-loss recovery reaches the resumed state: the decoder,
+/// the envelopes and the schedules must be where an uninterrupted run would
+/// have left them, and only rendering puts them there. Nothing produced here
+/// reaches a device.
 #[allow(clippy::too_many_arguments)]
 fn replay_silently(
     config: &ServiceConfig,
@@ -6871,43 +6327,20 @@ fn replay_silently(
     destination: u64,
     ticks: &mut Vec<TickRecord>,
     generation: u64,
-    bank_generation: u64,
-    replay_holds: bool,
 ) -> io::Result<u64> {
     let mut replayed = 0u64;
-    let holds = if replay_holds {
-        shared
-            .host
-            .journal
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
-    } else {
-        Vec::new()
-    };
     loop {
         let tick = timeline.clock().tick();
         voice_history.apply_at(tick, timeline, voice_pending);
-        if let Some(hold) = holds.iter().find(|hold| hold.tick == tick) {
-            let frames = timeline.frames_in_next_tick() as u64;
-            for _ in 0..hold.frames / frames {
-                timeline.render_host_hold_dual(banks, scratch, None)?;
-            }
-        }
         if tick >= destination {
             break;
         }
-        if replayed >= MAX_REPLAY_TICKS {
+        if replayed >= MAX_RECOVERY_TICKS {
             return Err(io::Error::other(
-                "an audio seek would replay more ticks than the service permits",
+                "a device-loss recovery would render more ticks than the service permits",
             ));
         }
-        bank_history.apply(
-            bank_generation,
-            timeline.clock().tick(),
-            banks,
-            Some(timeline),
-        )?;
+        bank_history.apply(generation, tick, banks, Some(timeline))?;
         let report = timeline.render_tick(banks, scratch)?;
         account_block(shared, &report);
         shared
@@ -6928,140 +6361,6 @@ fn replay_silently(
     Ok(replayed)
 }
 
-struct SeekContext<'ctx> {
-    config: &'ctx ServiceConfig,
-    banks: &'ctx mut SeBankSet,
-    bank_history: &'ctx mut BankHistory,
-    voice_history: &'ctx mut VoiceCompletionHistory,
-    voice_pending: &'ctx mut HashSet<AssetKey>,
-    shared: &'ctx Shared,
-    tick: u64,
-    generation: u64,
-    previous_generation: u64,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn perform_seek<'a, K: BlockSink>(
-    context: SeekContext<'_>,
-    timeline: &mut AudioTimeline<'a>,
-    sink: &mut K,
-    retained: &[Retained<'a>],
-    log: &[LoggedRequest],
-    scratch: &mut [i16],
-    ticks: &mut Vec<TickRecord>,
-) -> io::Result<SeekRecord> {
-    let started = Instant::now();
-    let target = context.tick;
-    let current = timeline.clock().tick();
-    let backwards = target < current;
-    let mut replayed_requests = 0usize;
-    let mut from = current;
-    let bgm_reconstruction = timeline.bgm_reconstruction_checkpoint();
-    if timeline.native_bgm_delivery() && bgm_reconstruction.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "native BGM seek requires an explicit canonical reconstruction stream",
-        ));
-    }
-
-    if backwards {
-        // The newest checkpoint at or before the destination, then everything
-        // the log recorded after it: the schedules a checkpoint carries hold
-        // only what had been submitted when it was taken.
-        let Some(entry) = retained
-            .iter()
-            .filter(|entry| entry.tick <= target)
-            .max_by_key(|entry| entry.tick)
-        else {
-            return Err(io::Error::other(
-                "an audio seek found no checkpoint at or before its destination",
-            ));
-        };
-        timeline.restore(&entry.checkpoint)?;
-        if let Some(consumer) = bgm_reconstruction.clone() {
-            timeline.restore_bgm_reconstruction(consumer);
-        }
-        context
-            .voice_history
-            .restore_at(entry.tick, timeline, context.voice_pending);
-        context.bank_history.restore_before(
-            context.previous_generation,
-            entry.tick,
-            context.banks,
-        )?;
-        from = entry.tick;
-        // A checkpoint's schedules hold only what had been submitted when it
-        // was taken. Requests that arrived after it, for ticks before the
-        // destination, have to be handed to the timeline again — and only
-        // those: the session re-emits everything from the destination onwards.
-        for logged in log {
-            if logged.serial < entry.log_serial || logged.event.fork_tick() >= target {
-                continue;
-            }
-            match &logged.event {
-                LoggedAudioEvent::Request(request, producer) => {
-                    submit_request(timeline, context.shared, request, *producer);
-                    replayed_requests += 1;
-                }
-                LoggedAudioEvent::TickState {
-                    tick,
-                    sync_count,
-                    pause,
-                } => {
-                    timeline.submit_tick_state(*tick, *sync_count, *pause);
-                }
-            }
-        }
-    }
-
-    replay_silently(
-        context.config,
-        context.banks,
-        context.bank_history,
-        context.voice_history,
-        context.voice_pending,
-        context.shared,
-        timeline,
-        scratch,
-        target,
-        ticks,
-        context.generation,
-        context.previous_generation,
-        backwards,
-    )?;
-
-    timeline.discard_tick_states_from(target);
-    timeline.discard_voice_operations_from(target);
-    context
-        .voice_history
-        .apply_at(target, timeline, context.voice_pending);
-
-    let destination = tick_to_sample(
-        target,
-        context.config.timeline_rate,
-        context.config.tick_rate_numerator,
-        context.config.tick_rate_denominator,
-    )
-    .map_err(clock_error)?;
-    let gap = sink.reprime_at(destination)?;
-    context.shared.host.clear_output();
-    let gap_frames = gap
-        .timeline_sample_resumed_at
-        .abs_diff(gap.timeline_sample_left);
-    Ok(SeekRecord {
-        target_tick: target,
-        from_tick: from,
-        replayed_ticks: target.saturating_sub(from),
-        replayed_requests,
-        generation_before: context.previous_generation,
-        generation_after: context.generation,
-        gap,
-        gap_frames,
-        backwards,
-        micros: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-    })
-}
-
 fn publish_clock<K: BlockSink>(
     config: &ServiceConfig,
     shared: &Shared,
@@ -7075,6 +6374,13 @@ fn publish_clock<K: BlockSink>(
     let delay_frames =
         u64::try_from(u128::from(delay_micros) * u128::from(config.timeline_rate) / 1_000_000u128)
             .unwrap_or(0);
+    // Held spans long behind every reading collapse into one count, so the
+    // translation below stays short however many holds a session has had.
+    shared.host.fold_output_before(
+        consumed
+            .saturating_sub(delay_frames)
+            .saturating_sub(u64::from(config.timeline_rate) * HOST_OUTPUT_FOLD_SECONDS),
+    );
     // A jittering delay estimate must not make the published position go
     // backwards inside a generation: picture selection would show an older tick
     // than it already had. The reading is clamped, and the clamp is part of the

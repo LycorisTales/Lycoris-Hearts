@@ -9,7 +9,7 @@ pub const MODEL: u8 = 1;
 pub const ANIMATION: u16 = 0x1401;
 pub const VALUE: usize = 30;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u32)]
 pub enum CountdownState {
     #[default]
@@ -20,7 +20,7 @@ pub enum CountdownState {
     Finish = 4,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CountdownWindow {
     pub(crate) state: CountdownState,
     pub(crate) variant: u32,

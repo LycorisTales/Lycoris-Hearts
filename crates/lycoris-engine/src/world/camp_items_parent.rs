@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 /// The item footer shares its parent's animation pool. Its text objects
 /// finish fading independently after the parent's queued tracks retire.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampItemsParent {
     window: CampPafWindow,
     content: [u32; 2],

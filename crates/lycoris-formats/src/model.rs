@@ -14,7 +14,7 @@ pub struct Prepared<'a> {
     pub materials: Vec<fps::DrawRecord<'a>>,
     pub outgoing: vif::Registers,
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     pub records: usize,
     pub vertices: usize,
@@ -32,7 +32,7 @@ pub struct Textures {
     /// Parallel to Prepared::materials: first slot and optional second slot.
     pub materials: Vec<[Option<usize>; 2]>,
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct TextureLimits {
     pub image_bytes: usize,
     pub total_pixels: usize,
@@ -516,7 +516,7 @@ fn clone_geometry(geometry: &fps::Geometry) -> io::Result<fps::Geometry> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModifierNode {
     pub node: usize,
     /// FSS record `+0x0F`; one of [`physique::MODIFIER_NODE_TYPES`].

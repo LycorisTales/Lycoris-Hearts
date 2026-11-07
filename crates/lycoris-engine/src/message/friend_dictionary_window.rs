@@ -6,7 +6,7 @@ pub const RESULT_LOADING: i32 = -1;
 pub const RESULT_RUNNING: i32 = 0;
 pub const RESULT_DONE: i32 = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DictionaryPhase {
     WaitingFrame,
     Loading,
@@ -18,7 +18,7 @@ pub enum DictionaryPhase {
     Finished,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FriendDictionarySound {
     Cursor,
     Decide,
@@ -27,7 +27,7 @@ pub enum FriendDictionarySound {
     WindowMove,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DictionaryRow {
     pub character: u16,
     pub state: u8,
@@ -35,7 +35,7 @@ pub struct DictionaryRow {
     pub race_sort: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FriendDictionarySnapshot {
     pub shown: bool,
     pub suspended: bool,
@@ -77,7 +77,7 @@ impl FriendDictionarySnapshot {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FriendDictionaryWindow {
     pub shown: bool,
     pub suspended: bool,

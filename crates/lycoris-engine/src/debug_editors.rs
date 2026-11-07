@@ -6,7 +6,7 @@ use crate::flags::EventFlags;
 
 pub const ENEMY_PARAMETER_BYTES: usize = 0x6c;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DebugEditorKind {
     BattleParameters,
     CharacterParameters,
@@ -18,13 +18,14 @@ pub enum DebugEditorKind {
 /// DataCenter kind1 records in the common sixteen-word-name layout, and
 /// immutable kind0 source names indexed by personal ID. The editor changes
 /// its owned enemy table, never the source files.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DebugEditorSource {
     pub enemy_parameters: Vec<u8>,
     pub personal_names: Vec<Vec<u16>>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DebugEditorText {
     pub x: u16,
     pub y: u16,
@@ -42,7 +43,7 @@ pub struct DebugEditorText {
     pub shadow_color: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DebugEditorRect {
     pub x: i16,
     pub y: i16,
@@ -54,7 +55,7 @@ pub struct DebugEditorRect {
     pub priority: u16,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DebugEditorFrame {
     pub kind: DebugEditorKind,
     pub texts: Vec<DebugEditorText>,
@@ -145,7 +146,8 @@ impl DebugEditorFrame {
 
 /// CRadiPad::ReadPad repeats the whole held word. A changed combination resets
 /// the initial clock; after twenty stable Run intervals it repeats every Run.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct EditorRepeat {
     previous: u16,
     initial_clock: u32,
@@ -166,7 +168,7 @@ impl EditorRepeat {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Editor {
     pub kind: DebugEditorKind,
     pub character: u32,
@@ -236,7 +238,8 @@ impl Editor {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DebugEditorState {
     pub(crate) source: Option<DebugEditorSource>,
     pub(crate) active: Option<Editor>,

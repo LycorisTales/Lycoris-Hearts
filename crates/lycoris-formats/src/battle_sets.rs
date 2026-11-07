@@ -9,7 +9,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BattleSetKind {
     Item,
     Tactics,
@@ -17,7 +17,7 @@ pub enum BattleSetKind {
 
 /// APT_SET_HEAD +0x10..+0x18, retained independently of the shared APC header.
 /// USA AttachTactics (0x385C00) starts APC_ONE_DATA at set +0x18.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TacticsMetadata {
     pub cost: u8,
     pub value_11: u8,
@@ -41,7 +41,7 @@ impl TacticsMetadata {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleSetFile {
     pub version: u32,
     pub kind: BattleSetKind,

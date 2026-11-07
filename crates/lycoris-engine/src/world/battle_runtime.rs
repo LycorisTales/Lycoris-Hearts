@@ -14,12 +14,16 @@ use crate::combat::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-#[derive(Debug, Clone, Default)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleWorld {
     pub runtime: Option<BattleRuntime>,
     pub observed_phase: Option<BattlePhase>,
     pub pad: crate::pad::Ps2PadState,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub tables: Option<Arc<BattleSourceTables>>,
+    #[serde_as(as = "BTreeMap<_, crate::snapshot::Shared>")]
     pub algorithms: BTreeMap<(u16, u16), Arc<lycoris_formats::bcb::BcbFile>>,
     pub algorithm_digests: BTreeMap<(u16, u16), [u8; 32]>,
     /// Native battle pool order, independent of actor draw priority.
@@ -45,6 +49,7 @@ pub struct BattleWorld {
     pub scene_environment: Option<game_mode::CampEnvironment>,
     pub scene_environment_colour: Option<u32>,
     pub scene_time_flag: u8,
+    #[serde_as(as = "Option<[_; crate::actors::ACTOR_SLOTS]>")]
     pub character_halts: Option<[u8; crate::actors::ACTOR_SLOTS]>,
     pub result_word: u16,
     pub elapsed: f32,
@@ -60,7 +65,8 @@ pub struct BattleWorld {
     pub sources: BattleSources,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleSources {
     pub character_orders: Vec<crate::combat::runtime::CharacterLoadOrder>,
     pub textures: BTreeMap<u32, (u32, u32, u16, bool)>,

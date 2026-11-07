@@ -122,14 +122,18 @@ fn session_signal_descriptor_and_payload_survive_seek() -> io::Result<()> {
     let mut words = vec![0, 0, header(0x0e, 2, 0x57, true), 0x12345678, 99];
     words.extend(command(0x03, 0, &[1, 180f32.to_bits()]));
     words.extend(command(0x00, 0, &[]));
-    let mut options = crate::common::session_options();
-    options.policy = PlaybackPolicy::default();
-    let mut session = PlaybackSession::start(
-        crate::common::prepared(evd(&words)),
-        Box::new(NoAssets),
-        options,
-    )?;
+    let start = || {
+        let mut options = crate::common::session_options();
+        options.policy = PlaybackPolicy::default();
+        PlaybackSession::start(
+            crate::common::prepared(evd(&words)),
+            Box::new(NoAssets),
+            options,
+        )
+    };
+    let mut session = start()?;
     session.advance(125)?;
+    let saved = crate::common::save(&mut session)?;
     let slot = session
         .interpreter()
         .slots_snapshot()
@@ -138,7 +142,7 @@ fn session_signal_descriptor_and_payload_survive_seek() -> io::Result<()> {
         .unwrap();
     let expected = slot.last_signal_bytes().unwrap().to_vec();
     session.advance(10)?;
-    session.seek(lycoris_core::Tick(125), |_| false)?;
+    let session = crate::common::restore(start()?, &saved)?;
     let restored = session
         .interpreter()
         .slots_snapshot()

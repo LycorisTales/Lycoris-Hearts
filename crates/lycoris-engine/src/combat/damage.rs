@@ -17,7 +17,8 @@ const ELEMENTAL_TABLE: [[f32; 5]; 5] = [
 ];
 
 /// Core parameter getter values, after base-plus-bonus clamps to 0..999.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CoreStats {
     pub attack: u16,
     pub defence: u16,
@@ -40,14 +41,16 @@ impl CoreStats {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct EquipmentStats {
     pub weapon_attack: u8,
     pub armour_defence: u8,
 }
 
 /// Cached Status2 values calculated by USA RecalcuAll 0x3BB4C0.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Status2 {
     pub attack: u16,
     pub defence: u16,
@@ -79,7 +82,8 @@ impl Status2 {
 }
 
 /// A snapshot of the actual attacker's or victim's parameter getters.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DamageStats {
     pub level: u8,
     pub luck: u16,
@@ -109,7 +113,8 @@ impl DamageStats {
 }
 
 /// Revisions belong to the first creator with order id < 2000, if one exists.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DamageOwner {
     /// Order bit 25 (owner byte +0x13 bit 1).
     pub never_miss: bool,
@@ -120,7 +125,8 @@ pub struct DamageOwner {
 }
 
 /// The subset of native attack parameter/set fields read by the formula.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DamageAttack {
     pub power: f32,
     pub damage_type: u8,
@@ -146,7 +152,7 @@ impl DamageAttack {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DamageMode {
     #[default]
     Normal,
@@ -154,7 +160,8 @@ pub enum DamageMode {
     GuardBroken,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DamageInput {
     pub attacker: DamageStats,
     pub target: DamageStats,
@@ -167,7 +174,7 @@ pub struct DamageInput {
 }
 
 /// Native Result at 0x388A30. A miss is -1, with aux -1 and no critical.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DamageResult {
     pub damage: i32,
     /// Attacker Status2Attack for types 1/5, otherwise -1 (also -1 on miss).

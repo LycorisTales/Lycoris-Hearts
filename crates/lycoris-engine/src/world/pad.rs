@@ -35,7 +35,8 @@ pub mod bit {
 }
 
 /// One Run's pad, and how it was supplied.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PadState {
     /// Down presses [`crate::world::PlaybackPolicy::debug_pad_row`] has
     /// already made.
@@ -201,7 +202,7 @@ impl PadState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PadTest {
     /// Byte 2 bit 1: `false` reads the held word, `true` the edge word.
     pub edge_word: bool,

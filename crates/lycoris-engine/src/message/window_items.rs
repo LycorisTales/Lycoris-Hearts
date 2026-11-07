@@ -4,7 +4,7 @@ use crate::inventory::PersonalInventory;
 use lycoris_formats::item_parameters::ItemParameters;
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemTab {
     All,
     Consumables,
@@ -33,7 +33,7 @@ impl ItemTab {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampItemRow {
     pub inventory_index: u8,
     pub item: u16,
@@ -45,13 +45,13 @@ pub struct CampItemRow {
     pub can_use: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemsPhase {
     Active,
     Returning,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampItemsChild {
     pub tab: ItemTab,
     pub selected_row: usize,

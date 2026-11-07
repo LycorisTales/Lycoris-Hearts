@@ -131,12 +131,6 @@ fn displaced_effective_ticks_keep_the_original_play_stop_order_and_stamps() -> i
     schedule.submit_operation(start);
     assert_eq!(schedule.pending(), &[start, stop]);
     assert_eq!(schedule.clone().due(102), &[start, stop]);
-    let mut snapshot = schedule.clone();
-    schedule.discard_from(102);
-    assert_eq!(schedule.pending(), &[start, stop]);
-    schedule.discard_from(101);
-    assert_eq!(schedule.pending(), &[start]);
-    assert_eq!(snapshot.due(102), &[start, stop]);
     Ok(())
 }
 

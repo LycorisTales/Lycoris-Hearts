@@ -14,14 +14,14 @@ use crate::{
 use std::io;
 
 /// A loader-qualified result of the native SearchName("Root") call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RootPositionTarget {
     Missing,
     Node(usize),
 }
 
 /// Absolute local position installed before this resource's SAF controllers.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RootPosition {
     pub node: usize,
     pub position: [f32; 3],
@@ -37,7 +37,7 @@ impl RootPosition {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct RootWrite {
     resource: MapResource,
     value: RootPosition,
@@ -45,7 +45,8 @@ struct RootWrite {
 
 /// The native oscillator survives DetachData/DeleteData/SettingMap. The last
 /// hierarchy stores belong to the four actual map allocations, not map numbers.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BackgroundVibration {
     pub vector: VibrationVector,
     installed: bool,

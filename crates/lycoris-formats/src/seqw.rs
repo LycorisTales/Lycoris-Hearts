@@ -130,7 +130,7 @@ pub struct Instrument {
 }
 
 /// One zone of one instrument — the region a note actually plays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Zone {
     /// Position in this instrument's zone chain.
     pub index: usize,
@@ -183,7 +183,7 @@ impl Zone {
 }
 
 /// A zone's articulation: the two SPU2 ADSR registers and the level/pan word.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Articulation {
     /// `None` when the zone's link is zero and the module default applies.
     pub offset: Option<usize>,
@@ -229,7 +229,7 @@ impl Articulation {
 
 /// The SPU2 ADSR register pair split into its fields. The raw registers stay
 /// on [`Articulation`]; this is a decode, never a replacement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Adsr {
     pub attack_mode: u8,
     pub attack_shift: u8,
@@ -329,7 +329,7 @@ pub const ADSR_CONTROLLERS: [AdsrController; 8] = [
 /// A track's ADSR keep/override masks: `(zone.adsr & keep) | override`.
 /// `Csm_ sub_002E30` `0x002E3C`-`0x002E6C` resets them on program select, which
 /// is the behaviour the legacy KEEPSE control tests assert.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct AdsrOverride {
     pub keep1: u16,
     pub keep2: u16,
@@ -426,7 +426,7 @@ impl SequenceRecord {
 
 /// One decoded event of one track. `offset`/`size` bound the exact stored bytes
 /// so a caller can preserve them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Command {
     pub offset: usize,
     pub size: usize,
@@ -444,7 +444,7 @@ impl Command {
 
 /// `Csd_ sub_0007BC`'s event grammar. A status below `0x80` is a note whose
 /// number is the status itself; everything else takes two data bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CommandKind {
     /// `status < 0x80`. Velocity 0 is a note off; gate 0 becomes status `0x91`.
@@ -503,7 +503,7 @@ pub enum CommandKind {
 }
 
 /// The six controllers `Csd_` handles itself, `.rodata 0x5B30`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sequencer {
     /// `0x7A`: retime, `[seq+0x18] = tempo * (value << 10) / 75`.

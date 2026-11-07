@@ -23,7 +23,7 @@ fn unsupported(reason: &'static str) -> io::Error {
 }
 
 /// CFixObject+0x20: the captured object of the owning character.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FixNode {
     /// CCharacter+5C: a NULL name (2CE7D4), or the category-3 object
     /// CSsfHandler2::CreateObject 312F38 binds to it. Its locals are the
@@ -34,7 +34,7 @@ pub enum FixNode {
 }
 
 /// One 0xF0-byte CFixObject.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FixObject {
     /// +0x00 / +0x10: the object's local position and rotation when bound.
     pub saved_position: [f32; 3],

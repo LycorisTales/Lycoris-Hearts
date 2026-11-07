@@ -21,19 +21,21 @@ pub const TRANSITION_LIMIT: usize = 128;
 pub const REFUSAL_LIMIT: usize = 32;
 
 /// One window the corpus asked for that this port does not simulate.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WindowRefusal {
     pub window: u32,
     pub message: i32,
     /// The class name, when the id has one.
-    pub class: Option<&'static str>,
+    #[serde_as(as = "Option<crate::snapshot::StaticStr>")]
+    pub class: Option<crate::snapshot::StaticName>,
     pub reason: RefusalReason,
     pub first_tick: u64,
     pub count: u64,
 }
 
 /// Why a window was not created or not simulated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RefusalReason {
     NoSuchProcess,
 
@@ -58,7 +60,7 @@ impl RefusalReason {
 }
 
 /// One `(tick, window, from, to)` stage change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WindowTransition {
     pub tick: u64,
     pub window: u32,
@@ -66,7 +68,8 @@ pub struct WindowTransition {
     pub to: u32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WindowRuntime {
     processes: Vec<WindowProcess>,
     card_cursors: Vec<super::window::WindowCursor>,

@@ -7,7 +7,7 @@ use crate::rng::EngineRandom;
 use lycoris_formats::{chain, fps, model, physique, ssf};
 use std::{io, sync::Arc};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WaveKind {
     /// Scalar heights: Apply replaces vertex y and the normal (26D0C0).
     Height,
@@ -16,7 +16,8 @@ pub enum WaveKind {
 }
 
 /// One attached wave modifier and the immutable half of its data.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WaveOwner {
     pub mesh: ColourObjectId,
     pub modifier_node: usize,
@@ -29,9 +30,11 @@ pub struct WaveOwner {
     pub random_drop: bool,
     pub unmasked: bool,
     /// Payload `+0x20`, one raw word per cell.
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub mask: Arc<[u32]>,
     /// NormalWave only: the mesh's normals copied into their cells in record
     /// and vertex order (Apply's first pass, last write wins).
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub seed: Option<Arc<[[f32; 4]]>>,
 }
 
@@ -51,7 +54,8 @@ impl WaveOwner {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WaveLayout {
     pub owners: Vec<WaveOwner>,
     /// The package's CLensFlare nodes (FSS 0x1E), built with the tree.
@@ -163,7 +167,7 @@ fn seed_normals(
 }
 
 /// The live grids of one owner.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WaveState {
     /// +0x40: heights (x lane) or the normal field.
     pub field: Vec<[f32; 4]>,
@@ -334,14 +338,17 @@ impl WaveState {
 }
 
 /// One model's wave owners and grids, keyed by the model they came from.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WaveRuntime {
     pub disk: lycoris_core::DiskIndex,
     pub selector: Option<u8>,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub layout: Arc<WaveLayout>,
     pub states: Vec<WaveState>,
     /// CreateTree's lens flare elements; MakeFlare drew their streaks when
     /// the model was attached.
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub lens_flares: Arc<[crate::lens_flare::LensFlarePresentation]>,
 }
 
@@ -383,14 +390,17 @@ impl WaveRuntime {
 }
 
 /// What Apply writes this Run, for one owner.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WavePresentation {
     pub mesh: ColourObjectId,
     pub modifier_node: usize,
     pub kind: WaveKind,
     /// Heights (x lane) or normal vectors, per cell.
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub field: Arc<[[f32; 4]]>,
     /// Wave's per-cell normals; empty for NormalWave.
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub normals: Arc<[[f32; 4]]>,
 }
 

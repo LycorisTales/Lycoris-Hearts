@@ -8,7 +8,8 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BcbCounts {
     pub globals: usize,
     pub states: usize,
@@ -34,7 +35,7 @@ impl BcbCounts {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BcbLimits {
     pub bytes: usize,
     pub globals: usize,
@@ -73,14 +74,14 @@ impl BcbLimits {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BcbRoot {
     pub every_frame: Option<u32>,
     pub on_global_change: Option<u32>,
     pub init: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BcbState {
     /// Native state number, distinct from its array index.
     pub number: u16,
@@ -97,7 +98,7 @@ impl BcbState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BcbGlobal {
     pub number: u16,
     pub on_enter: Option<u32>,
@@ -111,7 +112,7 @@ impl BcbGlobal {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BcbFile {
     pub version: u32,
     pub build_flags: u8,

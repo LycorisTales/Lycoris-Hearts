@@ -278,7 +278,7 @@ pub const GAUSS_TABLE: [[i16; 4]; 256] = [
 ];
 
 /// Which ADSR phase a voice is in. `Stopped` is not a phase the generator runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     Attack,
     Decay,
@@ -288,7 +288,7 @@ pub enum Phase {
 }
 
 /// One phase's cached generator inputs, PCSX2 `V_ADSR::UpdateCache`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct PhaseSpec {
     decrease: bool,
     exponential: bool,
@@ -302,7 +302,7 @@ struct PhaseSpec {
 /// Built from the two raw registers, so the keep/override masks (`Csm_` track
 /// `+0x10..+0x17`) are applied *before* this sees them — this type never edits
 /// a register, it only runs one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Envelope {
     attack: PhaseSpec,
     decay: PhaseSpec,
@@ -444,7 +444,7 @@ impl Envelope {
 /// `body_bank`/`body_start` name the block chain rather than borrowing it, so a
 /// voice outlives any one borrow of the bank set; the mixer hands the slice in
 /// at render time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VoiceKeyOn {
     /// Index into the [`crate::bank::SeBankSet`].
     pub body_bank: usize,
@@ -463,7 +463,7 @@ pub struct VoiceKeyOn {
 }
 
 /// A running SPU2 voice.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Voice {
     key: VoiceKeyOn,
     envelope: Envelope,

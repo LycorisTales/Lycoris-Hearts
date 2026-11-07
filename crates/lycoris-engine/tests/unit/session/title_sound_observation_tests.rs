@@ -36,8 +36,8 @@ impl BgmServicePort for ObservationProbe {
         abort_run(from: BgmServiceCut) -> io::Result<()>;
         resume(from: BgmServiceCut) -> io::Result<()>;
         restore(saved: BgmFrozenCut, attachment: u64) -> io::Result<()>;
-        restore_with_delivery(saved: BgmFrozenCut, attachment: u64, delivery: BgmRestoreDelivery) -> io::Result<()>;
-        restore_with_journal(saved: BgmFrozenCut, attachment: u64, spans: Vec<BgmCreditSpan>, delivery: BgmRestoreDelivery) -> io::Result<()>;
+        restore_snapshot(saved: BgmFrozenCut, attachment: u64) -> io::Result<()>;
+        forget_journal_before(serial: u64) -> io::Result<()>;
         journal_through(serial: u64) -> io::Result<Vec<BgmCreditSpan>>;
         cut() -> io::Result<BgmServiceCut>;
         committed_control() -> io::Result<Option<crate::bgm_control::BgmControlSnapshot>>;
@@ -99,6 +99,7 @@ fn retained_title_sound_waits_replay_observed_inputs_without_a_second_controller
 {
     for (kind, flags) in [(2, 0x40), (13, 0)] {
         let mut original = session(kind, flags)?;
+        original.record_inputs(true);
         for view in [
             [true, false, true],
             [true, false, true],
@@ -115,7 +116,7 @@ fn retained_title_sound_waits_replay_observed_inputs_without_a_second_controller
             assert!(original.bgm_service.is_none());
         }
         let expected = original.last_digest().to_owned();
-        let transcript = original.export_replay_transcript();
+        let transcript = crate::session::test_replay::recorded(&mut original)?;
         assert_eq!(transcript.boundaries.len(), 4);
         assert!(
             transcript
@@ -131,16 +132,6 @@ fn retained_title_sound_waits_replay_observed_inputs_without_a_second_controller
         }
 
         let port = ObservationProbe::default();
-        let recorded = original.movie_boundaries.clone();
-        original.seek(Tick(1), |_| false)?;
-        for _ in 1..4 {
-            original.observe_retained_title_sound(&port)?;
-            assert!(original.pending_title_sound_observation.is_none());
-            original.run()?;
-            assert_eq!(original.movie_boundaries, recorded);
-        }
-        assert_eq!(port.reads.load(Ordering::Relaxed), 0);
-        assert_eq!(original.last_digest(), expected);
         let mut replay = session(kind, flags)?;
         replay.install_replay_transcript(transcript)?;
         for _ in 0..4 {
@@ -156,6 +147,7 @@ fn retained_title_sound_waits_replay_observed_inputs_without_a_second_controller
 
 fn held_loading_history() -> io::Result<PlaybackSession> {
     let mut session = session(2, 0x40)?;
+    session.record_inputs(true);
     for _ in 0..4 {
         session.pending_title_sound_observation = Some([true, false, true].into());
         session.run()?;
@@ -166,21 +158,23 @@ fn held_loading_history() -> io::Result<PlaybackSession> {
 #[test]
 fn automatic_title_observation_cannot_fill_a_missing_historical_sound_input() -> io::Result<()> {
     let mut history = held_loading_history()?;
-    history.movie_boundaries[1].title_sound_observation = None;
-    history.seek(Tick(1), |_| false)?;
+    let mut transcript = crate::session::test_replay::recorded(&mut history)?;
+    transcript.boundaries[1].title_sound_observation = None;
+    let mut replay = session(2, 0x40)?;
+    replay.install_replay_transcript(transcript)?;
     let port = ObservationProbe::default();
-    let before = history.last_digest().to_owned();
-    let recorded = history.movie_boundaries.clone();
-    history.observe_retained_title_sound(&port)?;
+    replay.observe_retained_title_sound(&port)?;
+    replay.replay_transcript_step()?;
+    let before = replay.last_digest().to_owned();
+    replay.observe_retained_title_sound(&port)?;
     assert_eq!(port.reads.load(Ordering::Relaxed), 0);
-    let error = history.run().unwrap_err();
+    let error = replay.replay_transcript_step().unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     assert!(
         error
             .to_string()
             .contains("unowned loading manager bit 0x0040")
     );
-    assert_eq!(history.last_digest(), before);
-    assert_eq!(history.movie_boundaries, recorded);
+    assert_eq!(replay.last_digest(), before);
     Ok(())
 }

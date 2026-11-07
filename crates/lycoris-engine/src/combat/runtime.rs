@@ -10,7 +10,19 @@ use super::finish::{
 use super::setup::{AddOrderResult, BattleOrder, BattleSettings, BattleSetup};
 use std::io;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(default)]
 pub struct BattleId {
     pub number: u32,
     pub instance: u32,
@@ -25,7 +37,7 @@ impl From<BattleOrder> for BattleId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum BattlePhase {
     EntryBegin,
@@ -69,7 +81,7 @@ pub enum BattlePhase {
     Finished,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SaveEnvironment {
     /// Scene mode transition: time, map animation, camera halt, ambient, character halt.
     Scene,
@@ -77,14 +89,14 @@ pub enum SaveEnvironment {
     BattleCharacters,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AppFlagByte {
     Flags174,
     Flags176,
     Flags177,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WindowParameter {
     None,
     /// Native readiness query passes the mutable two-byte {1,0} structure.
@@ -92,7 +104,7 @@ pub enum WindowParameter {
 }
 
 /// RDC_LD_ORDER: four independently interpreted u16 values, not a file list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CharacterLoadOrder {
     pub character: u16,
     pub model: u16,
@@ -101,7 +113,7 @@ pub struct CharacterLoadOrder {
 }
 
 /// Concrete native operations, applied in order by the World/application adapter.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum BattleEffect {
     ConfigFlag {
         number: u32,
@@ -360,7 +372,7 @@ pub enum BattleEffect {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BattleReply {
     Done,
     Boolean(bool),
@@ -369,7 +381,8 @@ pub enum BattleReply {
     WindowBusy(bool),
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct EntryEvidence {
     pub current_map: u16,
     pub fallback_map: u16,
@@ -383,7 +396,8 @@ pub struct EntryEvidence {
     pub packing_busy: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct LoadingEvidence {
     pub packing_busy: bool,
     pub script_file_busy: bool,
@@ -399,7 +413,8 @@ pub struct LoadingEvidence {
     pub cursors_running: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ScriptFlags {
     pub intro_low: bool,     // 0x213
     pub intro_high: bool,    // 0x214
@@ -409,13 +424,15 @@ pub struct ScriptFlags {
     pub charge_volty: bool,  // 0x1299
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PartySlotEvidence {
     pub number: u16,
     pub used: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct LifecycleCharacter {
     pub id: BattleId,
     pub team: u8,
@@ -442,14 +459,16 @@ pub struct LifecycleCharacter {
     pub save_volty_revision: i16,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FinishEvidence {
     pub characters: Vec<FinishCharacter>,
     pub field_classes: Vec<FieldClassEvidence>,
     pub hero_action: Option<HeroActionEvidence>,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct EndEvidence {
     pub battle_script_live: bool,
     pub volty_script_live: bool,
@@ -465,7 +484,8 @@ pub struct EndEvidence {
 
 /// Owned observation permits the host to execute native effectful predicates
 /// without retaining borrowed World state across their mutation boundary.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleEvidence {
     pub paused: bool,
     pub tactics_window_doing: bool,
@@ -482,7 +502,7 @@ pub struct BattleEvidence {
     pub end: Option<EndEvidence>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeStep {
     pub before: BattlePhase,
     pub after: BattlePhase,
@@ -502,13 +522,13 @@ pub trait BattleLifecycleHost {
     fn publish_state(&mut self, _phase: BattlePhase, _elapsed: f32) {}
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingVolty {
     pub user: BattleId,
     pub script: Option<i32>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleRuntime {
     setup: BattleSetup,
     phase: BattlePhase,
@@ -528,7 +548,7 @@ pub struct BattleRuntime {
     release_requested: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TaskEndStep {
     pub complete: bool,
     pub effects: Vec<BattleEffect>,

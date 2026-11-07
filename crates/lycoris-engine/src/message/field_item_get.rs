@@ -8,7 +8,7 @@ pub const DWELL_FRAMES: f32 = 600.0;
 pub const FAILURE_MESSAGE_DATA: u16 = 7;
 pub const FAILURE_PACKET: u16 = 24;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Grant {
     pub abstraction: u8,
     pub item: u32,
@@ -50,7 +50,7 @@ pub fn grant(
     Ok(inventory.set_possession_item(table, request.item, 1)? >= 0)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemGetPhase {
     WaitingParameter,
     Entering,
@@ -60,7 +60,7 @@ pub enum ItemGetPhase {
     Finished,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemGetSnapshot {
     pub abstraction: u8,
     pub item: u32,
@@ -80,7 +80,7 @@ impl ItemGetSnapshot {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemGetWindow {
     pub abstraction: u8,
     pub item: u32,

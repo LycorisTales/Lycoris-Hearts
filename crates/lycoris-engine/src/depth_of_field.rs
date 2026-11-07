@@ -12,7 +12,7 @@ pub const Z_AT_NEAR_3D0: f32 = 15_728_639.0;
 
 pub const FOCUS_FLOOR: f32 = 1.0;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FocusDepthState {
     pub behind: bool,
 

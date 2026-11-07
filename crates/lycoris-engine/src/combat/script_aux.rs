@@ -22,14 +22,14 @@ pub fn reference(
     Ok(result)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ObjectName {
     Root,
     Inline(Vec<u8>),
     Default,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScaleCommand {
     pub subject: CharacterReference,
     pub name: ObjectName,
@@ -70,7 +70,7 @@ impl ScaleCommand {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArrayCommand {
     pub subject: CharacterReference,
     pub selector: u16,
@@ -93,7 +93,7 @@ impl ArrayCommand {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DistanceCommand {
     pub first: CharacterReference,
     pub second: CharacterReference,
@@ -112,7 +112,7 @@ impl DistanceCommand {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MessagePayload {
     Scalar(u32),
     Tactics {
@@ -121,7 +121,7 @@ pub enum MessagePayload {
         target: CharacterReference,
     },
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MessageCommand {
     pub subject: CharacterReference,
     pub group: u8,
@@ -222,7 +222,7 @@ pub fn sort_target_stands(stands: &mut [u32; 20], distances: &mut [f32; 20]) {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MotionCommand {
     Noop,
     FallStart([f32; 4]),

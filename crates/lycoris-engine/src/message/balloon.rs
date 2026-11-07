@@ -99,7 +99,7 @@ pub fn balloon_position(count: u8, index: u8, style: u8, mirror: u8) -> Option<[
 }
 
 /// Which record opened the choice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BalloonKind {
     Cursor,
 
@@ -124,7 +124,7 @@ impl BalloonKind {
 }
 
 /// Why a choice ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BalloonOutcome {
     Confirmed,
     /// Circle on a cancellable choice: the timer is forced to zero and the
@@ -135,7 +135,7 @@ pub enum BalloonOutcome {
 }
 
 /// One `PlaySe(bank, id, 0, NULL, 0, 0, 112, 64, 0)` a choice made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BalloonSe {
     pub bank: i32,
     pub id: u16,
@@ -144,7 +144,7 @@ pub struct BalloonSe {
     pub call_site: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BalloonSeReason {
     Move,
 
@@ -165,7 +165,7 @@ impl BalloonSeReason {
 }
 
 /// One option's bubble.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BalloonFrame {
     pub depth: u8,
 
@@ -194,7 +194,7 @@ impl BalloonFrame {
 }
 
 /// One of the two rising decorations.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BalloonDecoration {
     pub travel: f32,
     /// PAF slot 3 member 4, this decoration's copy.
@@ -207,7 +207,7 @@ pub struct BalloonDecoration {
     pub colour: u32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Balloon {
     pub kind: BalloonKind,
     /// The packet byte offset of the record that opened it.
@@ -273,7 +273,7 @@ impl Balloon {
 }
 
 /// What one Run of a live choice did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BalloonStep {
     Waiting,
 
@@ -285,7 +285,8 @@ pub enum BalloonStep {
     },
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BalloonRuntime {
     live: Option<Balloon>,
 
@@ -874,7 +875,8 @@ pub const NEWLINE_SUFFIX: [u8; 6] = [0x04, 0x21, 0x00, 0x00, 0xEC, 0xFF];
 
 pub const OPTION_TERMINATOR: [u8; 2] = [0x00, 0x00];
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct OptionStream {
     pub bytes: Vec<u8>,
 
@@ -967,7 +969,7 @@ pub fn option_text_height(page: &super::layout::LaidPage, origin_y: i32) -> i32 
 }
 
 /// One published live bubble.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BalloonFrameSnapshot {
     pub depth: u8,
     pub anchor: [i16; 2],
@@ -978,7 +980,7 @@ pub struct BalloonFrameSnapshot {
 }
 
 /// One published decoration.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BalloonDecorationSnapshot {
     pub travel: f32,
     pub position: [i16; 2],
@@ -988,7 +990,7 @@ pub struct BalloonDecorationSnapshot {
 }
 
 /// A published live choice.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LiveBalloonSnapshot {
     pub kind: BalloonKind,
     pub dispatch: u8,
@@ -1012,7 +1014,8 @@ pub struct LiveBalloonSnapshot {
 }
 
 /// The whole selection publication.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BalloonSnapshot {
     pub answer: i32,
 

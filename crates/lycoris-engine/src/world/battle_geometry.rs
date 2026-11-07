@@ -23,7 +23,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PosedCollisionNode {
     pub source: CollisionNode,
     /// Hierarchy +D0, before its pivot, used by CCollision::Intersect.
@@ -32,7 +32,7 @@ pub struct PosedCollisionNode {
     pub volume_matrix: Option<Matrix>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActorHitGeometry {
     pub actor: ActorId,
     pub position: [f32; 3],
@@ -45,14 +45,15 @@ pub struct ActorHitGeometry {
     pub volumes: Vec<[u32; 8]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShortestCollisionPoint {
     pub point: [f32; 3],
     /// Native auxiliary pointer is written only when a volume is selected.
     pub reference: Option<[f32; 3]>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleHitGeometry {
     actors: BTreeMap<ActorId, ActorHitGeometry>,
 }
@@ -399,7 +400,7 @@ impl ActorHitGeometry {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Volume([u32; 8]);
 
 fn volume_count(range: std::ops::RangeInclusive<usize>) -> usize {

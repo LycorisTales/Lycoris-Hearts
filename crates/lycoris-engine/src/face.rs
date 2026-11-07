@@ -66,14 +66,15 @@ const CHANNEL_MORPH: u8 = 0x01;
 const CHANNEL_RUNNING: u8 = 0x02;
 const CHANNEL_PARKED: u8 = 0x04;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChannelTarget {
     Morph(u32),
 
     TextureOrder(u32),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MorphChannel {
     pub target_object: Option<ChannelTarget>,
     pub level: f32,
@@ -227,7 +228,7 @@ impl MorphChannel {
 }
 
 /// What a channel put on the model this Run.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AppliedLevel {
     Morph { id: u32, weight: f32 },
 
@@ -240,7 +241,7 @@ pub trait FaceVoice {
     fn lip_sync(&mut self, handle: u32) -> bool;
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct SilentVoice;
 
 impl FaceVoice for SilentVoice {
@@ -252,9 +253,11 @@ impl FaceVoice for SilentVoice {
     }
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FaceControl {
     channels: [MorphChannel; FACE_CHANNELS],
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     table: Option<Arc<FaceTable>>,
     current: u8,
     pending: u8,
@@ -882,7 +885,8 @@ fn next_interval(base: u16, range: u16, random: &mut FastRandom) -> f32 {
     f32::from(base) + remainder as f32
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TextureOrderFaces {
     pub blink: Option<u32>,
 
@@ -890,7 +894,7 @@ pub struct TextureOrderFaces {
 }
 
 /// One published morph weight.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MorphWeight {
     pub channel: u8,
 
@@ -903,8 +907,11 @@ pub struct MorphWeight {
 // The session's side
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FaceFacts {
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub table: Option<Arc<FaceTable>>,
 
     pub morph_ids: Vec<u32>,
@@ -912,7 +919,8 @@ pub struct FaceFacts {
 }
 
 /// Counters a report prints beside the face results.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FaceStats {
     pub faces_initialised: u64,
 
@@ -933,7 +941,7 @@ pub struct FaceStats {
 }
 
 /// One actor's published face, one Run.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FacePresentation {
     pub actor: ActorId,
     /// `+0x1C4`, the expression now applied.
@@ -984,7 +992,8 @@ impl FacePresentation {
 }
 
 /// Everything the session publishes about faces this Run.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FacePublication {
     /// In actor-slot order. An actor with no bound face has no row.
     pub actors: Vec<FacePresentation>,
@@ -1030,7 +1039,7 @@ impl FacePublication {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FaceWorld {
     controls: Vec<(ActorId, FaceControl)>,
     random: FastRandom,
@@ -1382,7 +1391,8 @@ pub const MAX_RECORDS: usize = 4096;
 /// The same, per record's entry list.
 pub const MAX_ENTRIES: usize = 256;
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ExpressionRecord {
     pub flags: u8,
     pub blink_level: u8,
@@ -1441,7 +1451,8 @@ impl ExpressionRecord {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FaceTable {
     pub blink_base: u16,
 

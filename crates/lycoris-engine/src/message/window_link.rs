@@ -19,7 +19,7 @@ pub const RANK_FLAG_STARTS: [[u16; 4]; 10] = [
     [1570, 1573, 1576, 1579],
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LinkStage {
     Navi,
     List,
@@ -32,14 +32,14 @@ pub enum LinkStage {
     Returning,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LinkAction {
     None,
     /// The Navi child has closed. Its parent still needs one Run to return.
     NaviClosed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LinkGap {
     /// Native DInfo text setter accepts only IDs 1..10.
     DetailIdOutOfRange(u8),
@@ -47,7 +47,7 @@ pub enum LinkGap {
     RankIdOutOfRange(u8),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LinkState {
     pub stage: LinkStage,
     /// Navi cursor userdata, four equipped Link slots.

@@ -16,7 +16,7 @@ pub const CIRCLE: u16 = 0x2000;
 pub const CROSS: u16 = 0x4000;
 pub const SQUARE: u16 = 0x8000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Ps2PadState {
     pub connected: bool,
     pub held: u16,
@@ -150,7 +150,7 @@ mod tests;
 
 /// The simulation's current modal input owner. Device bindings live in the app;
 /// scripts continue receiving the same native pad bits.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InputContext {
     Overworld,
     Menus,

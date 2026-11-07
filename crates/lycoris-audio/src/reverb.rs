@@ -27,7 +27,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Preset {
     update_mask: u32,
     parameters: [u16; 32],
@@ -35,7 +35,7 @@ struct Preset {
 }
 
 /// Immutable source admissions shared by both physical effect cores.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct QualifiedReverbProfile {
     presets: [Preset; MODE_COUNT],
 }
@@ -155,8 +155,11 @@ pub fn effect_output_levels(depth: [i16; 2], d: u8, phase: u8) -> [i16; 2] {
 /// change retains the same overlapping words, including words outside the
 /// smaller currently selected region. The qualified native sound service
 /// owns two instances shared by all of its admitted voices.
-#[derive(Clone)]
+#[serde_with::serde_as]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ReverbCore {
+    /// Saved once per snapshot and shared again by every core that held it.
+    #[serde_as(as = "lycoris_core::snapshot::Shared")]
     profile: Arc<QualifiedReverbProfile>,
     core: u8,
     mode: u8,
@@ -168,7 +171,9 @@ pub struct ReverbCore {
     memory: Vec<i16>,
     samples: u64,
     history_position: u8,
+    #[serde_as(as = "[[_; HISTORY]; 2]")]
     input_history: [[i16; HISTORY]; 2],
+    #[serde_as(as = "[[_; HISTORY]; 2]")]
     output_history: [[i16; HISTORY]; 2],
 }
 
@@ -374,6 +379,20 @@ impl ReverbCore {
 
     pub fn retained_bytes(&self) -> usize {
         size_of::<Self>() + self.memory.capacity() * size_of::<i16>()
+    }
+
+    /// Bounds a loaded snapshot must keep before any sample indexes them.
+    pub(crate) fn validate_restored(&self) -> io::Result<()> {
+        if self.core > 1
+            || usize::from(self.mode) >= MODE_COUNT
+            || usize::from(self.history_position) >= HISTORY
+            || self.memory.len() != MAX_WORK_HALFWORDS
+        {
+            return Err(invalid(
+                "restored SPU2 effect core is outside its qualified extent",
+            ));
+        }
+        Ok(())
     }
 
     pub fn fold_future(&self, fold: &mut dyn FnMut(u32)) {

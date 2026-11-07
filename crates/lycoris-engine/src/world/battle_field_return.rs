@@ -7,7 +7,8 @@ use crate::{
     background::BackgroundLoad, combat::runtime::CharacterLoadOrder, interpreter::Interpreter,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleFieldReturn {
     /// Step0 init/wait, Step1 hero/loading/start/event, then live event Step2.
     pub stage: u8,

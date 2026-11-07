@@ -2,7 +2,7 @@ use super::tokens::Token;
 use lycoris_formats::font::{Font, default_advance};
 
 /// `mes+0x10` / `mes+0x12`, the `03 20` record's two full halfwords.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Dimensions {
     pub width: u16,
     pub height: u16,
@@ -45,7 +45,7 @@ pub const fn centre_x(width: i32) -> i32 {
 
 /// One advance, with whether the width is the engine's own answer or a lower
 /// bound because the spacing table could not answer for this index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Advance {
     pub units: i32,
     pub measured: bool,
@@ -58,7 +58,7 @@ pub trait GlyphMetrics {
     fn space_advance(&self, dimension_width: u16) -> Advance;
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct FixedPitch;
 
 impl GlyphMetrics for FixedPitch {
@@ -120,9 +120,10 @@ impl GlyphMetrics for SpacingTable<'_> {
     }
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum FontMetrics {
-    Attached(std::sync::Arc<Font>),
+    Attached(#[serde_as(as = "crate::snapshot::Shared")] std::sync::Arc<Font>),
     /// This provider has no font, and why. The caller falls back to
     /// [`FixedPitch`] under a named diagnostic; no advance is invented.
     Unavailable(String),
@@ -148,7 +149,7 @@ impl FontMetrics {
 }
 
 /// The message template's style at a point in the stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PageStyle {
     pub colour: u32,
 
@@ -174,7 +175,7 @@ impl Default for PageStyle {
 
 /// The single masked style record saved by `09`. A new begin replaces the
 /// previous record; an end restores the intersection of both records' masks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct SavedTextState {
     mask: u16,
     style: PageStyle,
@@ -221,13 +222,13 @@ impl SavedTextState {
 
 /// Whether a drawn token is a glyph or the `01` space built-in. Both spend one
 /// character of typewriter budget; only the glyph emits a sprite.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DrawKind {
     Glyph,
     Space,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlacedGlyph {
     pub kind: DrawKind,
     pub word: u16,
@@ -249,7 +250,7 @@ pub struct PlacedGlyph {
 }
 
 /// One laid-out line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Line {
     /// The authored `04 20` x, when the line carries one.
     pub authored_x: Option<i32>,
@@ -299,7 +300,8 @@ impl Line {
 
 /// A page after layout: the lines, the running text bounds and the style the
 /// page ended on.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct LaidPage {
     pub lines: Vec<Line>,
 

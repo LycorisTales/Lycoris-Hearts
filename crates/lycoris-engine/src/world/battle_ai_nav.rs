@@ -2,7 +2,7 @@
 use super::*;
 use crate::camera_runtime::{ControlPoint, Controller, calc_tangent_vector};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct AiSefaidNavigator {
     controller: Controller,
     pub active: bool,

@@ -1,7 +1,7 @@
 use lycoris_formats::{evd::Instruction, reader::Reader};
 use std::io;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DissolveFade {
     pub id: u64,
     start: u32,
@@ -14,7 +14,7 @@ pub struct DissolveFade {
     exclusive: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DissolveFrame {
     pub id: u64,
     pub color: u32,
@@ -122,7 +122,7 @@ pub trait FadeEffect {
     fn stop(&mut self);
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct FadeManager<E> {
     slots: [Option<E>; 3],
 }
@@ -254,7 +254,7 @@ fn ee_delay(duration: f32, word: u32) -> f32 {
     if negative { -magnitude } else { magnitude }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ColorFade {
     start: u32,
     end: u32,
@@ -380,7 +380,7 @@ impl ColorFade {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FadeRequest {
     Color {
         start: u32,

@@ -2,7 +2,7 @@ use super::PoseSnapshot;
 use crate::animation_colour::{ColourControllerTrack, ControllerInterface, ModelColourState};
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CapturedEntryStamp {
     Scalar(f32),
     Vector([f32; 3]),

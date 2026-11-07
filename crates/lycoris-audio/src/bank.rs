@@ -63,10 +63,13 @@ impl<'a> Bank<'a> {
 
 // --- resident SE banks ------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SeBank {
     slot: i32,
     label: String,
+    /// The bound body, saved once per allocation in a native sound snapshot.
+    #[serde_as(as = "lycoris_core::snapshot::SharedBytes")]
     bytes: Arc<Vec<u8>>,
     // The raw body is immutable between admission and vocal replacement.
     // Retain its existing digest rather than rehash it at every source cut.
@@ -78,7 +81,7 @@ pub struct SeBank {
 }
 
 /// One instrument record of a loaded bank with its zone chain already walked.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BankProgram {
     /// `WAV` record `+0x02`, the number a `C0` event plus controller `0x20`
     /// selects.
@@ -216,13 +219,31 @@ impl SeBank {
 
 /// Resident SE banks in load order. Program resolution searches every bank, allowing a sequence to
 /// use another bank's zones. Replacing a bank preserves its position.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SeBankSet {
     banks: Vec<Option<SeBank>>,
+    // Hashed sets save in key order, so one state always encodes the same.
+    #[serde(serialize_with = "sorted_map")]
     file_banks: std::collections::HashMap<(i32, u32), usize>,
+    #[serde(serialize_with = "sorted_set")]
     retired: std::collections::HashSet<i32>,
     file_programs_home_only: bool,
     resident_selection: std::collections::BTreeMap<i32, usize>,
+}
+
+fn sorted_map<S: serde::Serializer>(
+    map: &std::collections::HashMap<(i32, u32), usize>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(map.iter().collect::<std::collections::BTreeMap<_, _>>())
+}
+
+fn sorted_set<S: serde::Serializer>(
+    set: &std::collections::HashSet<i32>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(set.iter().collect::<std::collections::BTreeSet<_>>())
 }
 
 impl SeBankSet {

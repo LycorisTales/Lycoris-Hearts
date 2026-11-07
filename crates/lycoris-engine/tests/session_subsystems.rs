@@ -560,14 +560,6 @@ fn a_checkpoint_round_trip_restores_the_camera_message_head_look_and_movement_st
     assert_eq!(actor.movement.state(), 1);
     assert_eq!(actor.floor.attribute, 0x1cf);
     assert!(actor.look_attributes.is_some());
-
-    // And the whole thing round-trips through a real seek.
-    let want = session.last_digest().to_owned();
-    let report = session.seek(Tick(7), |_| false)?;
-    assert_eq!(
-        report.digest, want,
-        "the seek reproduced the published digest"
-    );
     Ok(())
 }
 

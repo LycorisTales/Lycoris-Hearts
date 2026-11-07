@@ -2,7 +2,8 @@
 //! that ties the three playback threads together.
 //!
 //! Plan section 4 fixes the contents: an "Event/script browser with names where
-//! known", "Play, pause, stop, restart, tick stepping and seeking",
+//! known", "Play, pause, stop, restart, tick stepping" (seeking lives in the
+//! LycorisViewer repo, which rewinds through saved states),
 //! "Script camera/free-camera inspection, 4:3/16:9 controls and subtitles",
 //! "Optional actor, script, audio and timing inspectors" and "Fullscreen
 //! viewing without research panels". No name table exists for events, so the
@@ -21,6 +22,7 @@ pub const AUDIO_SELECTION_DEPTH_TICKS: usize = 120;
 use crate::{
     audio_lane::{AudioLane, AudioLaneStatus, AudioOptions},
     config::{AppSettings, AudioSettings},
+    lycostate::SessionSnapshot,
     metrics::{self, Stage, StageTimings},
     picture_worker::PictureWorker,
     playback::{
@@ -36,7 +38,7 @@ use crate::{
 };
 use egui::Ui;
 use lycoris_core::{GameBuild, Tick};
-use lycoris_engine::{session::ReplayTranscript, world::PlaybackPolicy};
+use lycoris_engine::world::PlaybackPolicy;
 use lycoris_render::view::DisplayMode;
 use std::{
     path::{Path, PathBuf},
@@ -114,22 +116,6 @@ pub struct PlaybackRuntime {
 }
 
 impl PlaybackRuntime {
-    /// Pause first, then capture on the audio control queue so the journal is stable.
-    pub fn capture_audio_holds(
-        &self,
-    ) -> Result<Vec<lycoris_audio::playback_service::HostAudioHold>, String> {
-        if self.audio.has_foreign_history() {
-            return Err(
-                "retained title audio history is not portable in this visual session's lycostate"
-                    .into(),
-            );
-        }
-        let Some(audio) = self.audio.seeker() else {
-            return Ok(Vec::new());
-        };
-        audio.pause();
-        audio.host_holds().map_err(|error| error.to_string())
-    }
     /// A runtime with the audio lane attached as `options` asks.
     ///
     /// The lane is built **first**, because the audio service must be running
@@ -170,7 +156,6 @@ impl PlaybackRuntime {
             movie,
             media_output,
             None,
-            Vec::new(),
             None,
         )
     }
@@ -192,20 +177,18 @@ impl PlaybackRuntime {
             movie,
             media_output,
             None,
-            Vec::new(),
             Some(audio),
         )
     }
 
-    /// Build a fresh runtime and reconstruct a portable saved boundary on its worker.
+    /// Build a fresh runtime whose worker installs a saved session snapshot.
     pub fn start_with_lycostate(
         request: PlayRequest,
         build: GameBuild,
         options: &AudioOptions,
         movie: crate::movie_view::MovieBridge,
         media_output: crate::media_output::MediaOutputClient,
-        transcript: ReplayTranscript,
-        audio_holds: Vec<lycoris_audio::playback_service::HostAudioHold>,
+        snapshot: SessionSnapshot,
     ) -> Self {
         Self::start_with_admission(
             request,
@@ -214,8 +197,7 @@ impl PlaybackRuntime {
             FirstPicturePolicy::WaitForPresenter,
             movie,
             media_output,
-            Some(transcript),
-            audio_holds,
+            Some(snapshot),
             None,
         )
     }
@@ -227,8 +209,7 @@ impl PlaybackRuntime {
         first_picture_policy: FirstPicturePolicy,
         movie: crate::movie_view::MovieBridge,
         media_output: crate::media_output::MediaOutputClient,
-        restore: Option<ReplayTranscript>,
-        audio_holds: Vec<lycoris_audio::playback_service::HostAudioHold>,
+        restore: Option<SessionSnapshot>,
         retained_audio: Option<AudioLane>,
     ) -> Self {
         let started = Instant::now();
@@ -278,34 +259,20 @@ impl PlaybackRuntime {
         let attachment = AudioAttachment {
             retained_title_sound: audio.retained_title_sound(),
             sender: audio.sender(),
-            seek: audio.seeker(),
+            control: audio.control_handle(),
         };
         let loading =
             crate::picture_worker::LoadingService::spawn(request.game_path.clone(), build);
-        let simulation = match restore {
-            Some(transcript) => SimulationWorker::spawn_with_preparation(
-                request.clone(),
-                Arc::clone(&mailbox),
-                attachment,
-                Some(Arc::clone(&overlay)),
-                first_picture_policy,
-                movie,
-                Some(transcript),
-                audio_holds,
-                loading.preparation.clone(),
-            ),
-            None => SimulationWorker::spawn_with_preparation(
-                request.clone(),
-                Arc::clone(&mailbox),
-                attachment,
-                Some(Arc::clone(&overlay)),
-                first_picture_policy,
-                movie,
-                None,
-                Vec::new(),
-                loading.preparation.clone(),
-            ),
-        };
+        let simulation = SimulationWorker::spawn_with_preparation(
+            request.clone(),
+            Arc::clone(&mailbox),
+            attachment,
+            Some(Arc::clone(&overlay)),
+            first_picture_policy,
+            movie,
+            restore,
+            loading.preparation.clone(),
+        );
         let published = Arc::clone(&mailbox);
         // Plan section 6 gates the picture/audio phase, so a silent fallback
         // would make that gate unfalsifiable: the audio clock is attached only
@@ -368,7 +335,7 @@ impl PlaybackRuntime {
     }
 
     /// Applied after Pause at a completed Run boundary. Only IOP sound sources
-    /// continue; the existing hold journal preserves snapshot reconstruction.
+    /// continue.
     pub(crate) fn settings_music_hold(
         &self,
     ) -> Result<Option<crate::audio_lane::SettingsMusicHold>, String> {
@@ -576,7 +543,27 @@ impl PlaybackRuntime {
             .map_err(|error| error.to_string())
     }
 
-    pub fn capture_lycostate(&self) -> Result<Receiver<Result<ReplayTranscript, String>>, String> {
+    /// Call `observer` on the simulation thread after every completed Run,
+    /// with the live session. A host that rewinds (the viewer) records inputs
+    /// and saved states here; the game sets none.
+    pub fn set_run_observer(
+        &self,
+        observer: Option<crate::simulation_worker::RunObserver>,
+    ) -> Result<(), String> {
+        self.simulation
+            .set_run_observer(observer)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Call the run observer once at the next command boundary, also while
+    /// paused.
+    pub fn run_observer_now(&self) -> Result<(), String> {
+        self.simulation
+            .run_observer_now()
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn capture_lycostate(&self) -> Result<Receiver<Result<SessionSnapshot, String>>, String> {
         if self.audio.has_foreign_history() {
             return Err(
                 "retained title audio history is not portable in this visual session's lycostate"
@@ -725,12 +712,7 @@ impl PlaybackRuntime {
     }
 
     pub fn send(&self, command: TransportCommand) -> Result<(), String> {
-        if self.audio.has_foreign_history()
-            && matches!(
-                command,
-                TransportCommand::Seek(_) | TransportCommand::Restart
-            )
-        {
+        if self.audio.has_foreign_history() && matches!(command, TransportCommand::Restart) {
             return Err("retained title audio history cannot be reconstructed by this visual session's replay".into());
         }
         self.simulation
@@ -939,12 +921,12 @@ impl PlaybackRuntime {
         }
         let admitted_picture = presented.filter(|(epoch, tick)| {
             self.simulation.status_handle().lock().is_ok_and(|status| {
-                let initial_seek_picture = *tick == 0
+                let initial_held_picture = *tick == 0
                     && (status.first_picture_pending == Some(Tick(0))
                         || status.capture_hold_pending == Some(Tick(0)));
                 status.epoch == *epoch
                     && status.tick.0 >= *tick
-                    && (*tick > 0 || initial_seek_picture)
+                    && (*tick > 0 || initial_held_picture)
                     && status.session_state.is_some()
             })
         });
@@ -1489,18 +1471,15 @@ pub fn build_report(
     notes.extend(picture.diagnostics.iter().cloned());
     notes.extend(simulation.diagnostics.iter().cloned());
     notes.extend(extra_notes);
-    for seek in &simulation.seek_reports {
+    for boundary in &simulation.boundary_reports {
         notes.push(format!(
-            "Seek to {}: restored checkpoint {}, replayed {} Runs, digest {}{}",
-            seek.target,
-            seek.from_checkpoint,
-            seek.replayed,
-            if seek.digest.is_empty() {
+            "Republished tick {}, digest {}",
+            boundary.target,
+            if boundary.digest.is_empty() {
                 "(none)"
             } else {
-                &seek.digest
+                &boundary.digest
             },
-            if seek.cancelled { ", cancelled" } else { "" },
         ));
     }
     let report = metrics::PlaybackReport {
@@ -1525,8 +1504,6 @@ pub fn build_report(
             .saturating_add(picture.buffering_pictures),
         history_peak_entries: simulation.history.peak_entries,
         history_peak_bytes: simulation.history.peak_bytes,
-        checkpoints_retained: simulation.checkpoints,
-        checkpoint_bytes: simulation.checkpoint_bytes,
         selection_basis: selection_basis(picture).to_owned(),
         notes,
     };
@@ -1840,7 +1817,6 @@ pub struct CutsceneState {
     pub mode: u8,
     pub tick_limit: String,
     pub step: u32,
-    pub seek_target: u64,
     /// [`PlayRequest::fast_forward`] for the next Play, set only by
     /// `--play-fast-forward`. An interactive Play leaves it `None` and is paced
     /// exactly as it always was.
@@ -2013,7 +1989,6 @@ impl Default for CutsceneState {
             mode: 1,
             tick_limit: String::new(),
             step: 1,
-            seek_target: 0,
             fast_forward: None,
             capture_hold: None,
             window_capture_holds: Vec::new(),
@@ -2665,8 +2640,8 @@ impl CutsceneState {
                 self.clock_minute,
             ),
             ticks: self.tick_limit.trim().parse::<u64>().ok(),
-            // A browser-started session has no verification witness: the seek
-            // equality check belongs to `--play`, which names the tick.
+            // A browser-started session has no verification witness: replay
+            // checks belong to the viewer's `--play`, which names the tick.
             witness: None,
             fast_forward: self.fast_forward,
             capture_hold: self.capture_hold,
@@ -2785,6 +2760,44 @@ impl CutsceneState {
         if let Err(error) = runtime.send(TransportCommand::Play) {
             self.failures.push(error);
         }
+        runtime.poll(None);
+        self.runtime = Some(runtime);
+    }
+
+    /// Start one named request from a saved session state instead of its
+    /// entry: [`PlaybackRuntime::start_with_lycostate`] in this view. The
+    /// state stays paused at its tick until Play.
+    pub fn play_from_state(
+        &mut self,
+        request: PlayRequest,
+        build: GameBuild,
+        state: SessionSnapshot,
+    ) {
+        let options = match self.audio_options_for_request(&request) {
+            Ok(options) => options,
+            Err(error) => {
+                self.failures.push(error);
+                return;
+            }
+        };
+        self.playing_label = request.label();
+        self.stop();
+        self.presenter.reset_measurements();
+        self.build = build;
+        if self.source.as_ref() != Some(&request.game_path) {
+            self.start_overlay_assets(&request.game_path);
+        }
+        self.source = Some(request.game_path.clone());
+        let mut runtime = PlaybackRuntime::start_with_lycostate(
+            request,
+            build,
+            &options,
+            self.movie_bridge.clone(),
+            self.media_output.clone(),
+            state,
+        );
+        self.presenter
+            .set_overlay(self.overlay_assets(), Some(runtime.overlay_channel()));
         runtime.poll(None);
         self.runtime = Some(runtime);
     }
@@ -3095,38 +3108,6 @@ impl CutsceneState {
                 .clicked()
             {
                 self.command(TransportCommand::Step(self.step));
-            }
-            ui.separator();
-            let tick = status.as_ref().map(|status| status.tick.0).unwrap_or(0);
-            let highest = status
-                .as_ref()
-                .map(|status| status.runs_executed.max(tick).max(self.seek_target))
-                .unwrap_or(0)
-                .max(1);
-            ui.label("Seek");
-            ui.add_enabled(
-                !accuracy_paused,
-                egui::Slider::new(&mut self.seek_target, 0..=highest)
-                    .clamping(egui::SliderClamping::Always),
-            );
-            if ui
-                .add_enabled(!accuracy_paused, egui::Button::new("Go"))
-                .clicked()
-            {
-                self.command(TransportCommand::Seek(Tick(self.seek_target)));
-            }
-            if let Some(PlaybackPhase::Seeking { target, reached }) =
-                status.as_ref().map(|status| status.phase.clone())
-            {
-                let span = target.0.max(1) as f32;
-                ui.add(
-                    egui::ProgressBar::new(reached.0 as f32 / span)
-                        .desired_width(120.0)
-                        .text(format!("seek {} / {}", reached.0, target.0)),
-                );
-                if ui.button("Cancel seek").clicked() {
-                    self.command(TransportCommand::CancelSeek);
-                }
             }
         });
         let mut current_changed = false;
@@ -3754,12 +3735,10 @@ impl CutsceneState {
                         status.superseded_snapshots
                     ));
                     ui.label(format!(
-                        "history {} entries / {} bytes (peak {}) · checkpoints {} / {} bytes",
+                        "history {} entries / {} bytes (peak {})",
                         status.history_entries,
                         status.history_bytes,
-                        status.history.peak_bytes,
-                        status.checkpoints,
-                        status.checkpoint_bytes
+                        status.history.peak_bytes
                     ));
                     ui.label(format!(
                         "picture preparation p95 {} ms · upload/submit p95 {} ms · interval p95 {} ms",

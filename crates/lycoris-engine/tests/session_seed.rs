@@ -2,7 +2,6 @@ use crate::common;
 
 use lycoris_core::{GameBuild, Tick, digest::Digest};
 use lycoris_engine::{
-    checkpoint::CheckpointLimits,
     game_state::{ITEM_PARAMETER_BYTES, ReadySessionSeed, SeedSource, SessionSeed},
     inventory::ItemInfo,
     personal::{PERSONAL_BYTES, PERSONAL_COUNT},
@@ -223,7 +222,7 @@ fn fresh_r1_has_the_proved_jack_title_state() -> io::Result<()> {
 }
 
 #[test]
-fn persistent_mutations_and_provenance_survive_checkpoint_seek() -> io::Result<()> {
+fn persistent_mutations_and_provenance_survive_a_replay() -> io::Result<()> {
     let (_, items) = parameter_tables();
     let seed = SessionSeed::blank(GameBuild::Debug, "seed-test".to_owned(), items)?;
     let mut words = vec![0, 0];
@@ -232,13 +231,10 @@ fn persistent_mutations_and_provenance_survive_checkpoint_seek() -> io::Result<(
     words.extend(command(0x0f, 0, &[]));
     words.extend(command(0x10, 0, &[42]));
     words.extend(command(0, 0, &[]));
-    let mut options = options();
-    options.checkpoints = CheckpointLimits {
-        interval: 1,
-        bytes: 16 * 1024 * 1024,
-    };
-    let mut session =
-        PlaybackSession::start_seeded(prepared(&words), Box::new(NoAssets), options, &seed)?;
+    let start =
+        || PlaybackSession::start_seeded(prepared(&words), Box::new(NoAssets), options(), &seed);
+    let mut session = start()?;
+    session.record_inputs(true);
     let first = session.run()?;
     assert!(
         session
@@ -251,18 +247,16 @@ fn persistent_mutations_and_provenance_survive_checkpoint_seek() -> io::Result<(
             .persistent_state()
             .is_some_and(|state| !state.flags.get(42))
     );
-    let report = session.seek(Tick(1), |_| false)?;
-    // Replay the destination Run so the restored persistent state also has a
-    // real target picture, even when every Run is a checkpoint boundary.
-    assert_eq!(report.from, Tick(0));
-    assert_eq!(report.replayed, 1);
+    let (session, digest) = common::replay_to(start()?, &common::recorded(&mut session)?, 1)?;
+    // The replay executes the destination Run, so the restored persistent
+    // state has a real target picture.
     assert!(session.history().peek(Tick(1)).is_some());
     assert!(
         session
             .persistent_state()
             .is_some_and(|state| state.flags.get(42))
     );
-    assert_eq!(report.digest, first.digest);
+    assert_eq!(digest, first.digest);
     assert_eq!(
         session
             .session_seed()

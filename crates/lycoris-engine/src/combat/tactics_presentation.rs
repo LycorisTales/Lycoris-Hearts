@@ -20,7 +20,7 @@ fn native_word(bytes: &[u8], offset: usize, detail: &'static str) -> io::Result<
     Ok(u32::from_le_bytes(*word))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TacticsMode {
     Normal,
     Formation,
@@ -28,7 +28,7 @@ pub enum TacticsMode {
     Tactics,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TacticsSubMode {
     ItemList,
     ItemMarker,
@@ -37,7 +37,7 @@ pub enum TacticsSubMode {
     TacticsMarker,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TacticsPanel {
     Party,
     Comment,
@@ -72,7 +72,8 @@ impl TacticsPanel {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TacticsCharacterRow {
     pub character: u16,
     pub instance: u16,
@@ -96,7 +97,8 @@ impl TacticsCharacterRow {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TacticsItemRow {
     pub number: u16,
     pub count: u8,
@@ -107,7 +109,8 @@ pub struct TacticsItemRow {
 
 /// Owned current native facts. Party order is configured slot order, and its
 /// identities must come from the battle loading orders (winLoading3E98C0).
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TacticsWindowFacts {
     pub quit: bool,
     pub hero: Option<ActorId>,
@@ -125,8 +128,11 @@ pub struct TacticsWindowFacts {
     pub learned_formations: [bool; 15],
     pub can_formations: [bool; 15],
     pub shortcuts: [i32; 4],
+    #[serde_as(as = "[_; MAX_TACTICS]")]
     pub unlocked_tactics: [bool; MAX_TACTICS],
+    #[serde_as(as = "[_; MAX_TACTICS]")]
     pub affordable_tactics: [bool; MAX_TACTICS],
+    #[serde_as(as = "[_; MAX_TACTICS]")]
     pub tactics: [Option<TacticsMetadata>; MAX_TACTICS],
     pub party: [Option<TacticsCharacterRow>; 4],
     pub hero_target: Option<TacticsCharacterRow>,
@@ -172,7 +178,7 @@ impl Default for TacticsWindowFacts {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TacticsSound {
     Ok,
     Cancel,
@@ -182,7 +188,7 @@ pub enum TacticsSound {
     Open,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TacticsWindowCommand {
     Pause(bool),
     DeleteConversation {
@@ -220,7 +226,7 @@ pub trait TacticsPresentationHost {
     fn execute(&mut self, command: TacticsWindowCommand) -> io::Result<()>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TacticsRow {
     Item(TacticsItemRow),
     Tactic(u8),
@@ -228,9 +234,11 @@ pub enum TacticsRow {
     Team,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TacticsMenuFrame {
     pub panel: TacticsPanel,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub pose: Arc<Paf>,
     pub rows: Vec<TacticsRow>,
     /// Drawn row origin remains unchanged during native one-row animation.
@@ -247,16 +255,20 @@ pub struct TacticsMenuFrame {
     pub character_target: Option<(usize, u32)>,
     /// Native formation shortcut order: the masks come from the USA overlay.
     pub shortcuts: [i32; 4],
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub descriptors: Arc<[u8]>,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub native: Arc<[u8]>,
     pub announce_id: i32,
     pub announce_kind: u8,
     pub selected_item: Option<TacticsItemRow>,
     pub selected_tactic: Option<u8>,
+    #[serde_as(as = "BTreeMap<_, crate::snapshot::SharedBytes>")]
     pub text: BTreeMap<u16, Arc<[u8]>>,
     pub can_item: bool,
     pub can_tactics: bool,
     pub restricted_item: u32,
+    #[serde_as(as = "[_; MAX_TACTICS]")]
     pub affordable_tactics: [bool; MAX_TACTICS],
     pub learned_formations: [bool; 15],
     pub active_formation: i32,
@@ -437,7 +449,8 @@ impl TacticsMenuFrame {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct MenuWindow {
     panel: TacticsPanel,
     window: BattlePafWindow,
@@ -454,16 +467,17 @@ struct MenuWindow {
     cursor_line: Option<BattlePafWindow>,
     line_target: Option<usize>,
     arrows: [Option<BattlePafWindow>; 2],
+    #[serde_as(as = "Option<(_, crate::snapshot::Shared)>")]
     exit: Option<(u16, Arc<Paf>)>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct ClosingMenuWindow {
     window: MenuWindow,
     frame: TacticsMenuFrame,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum MenuSlot {
     Menu,
     Party,
@@ -861,7 +875,8 @@ impl MenuWindow {
 
 /// The manager's state and mutable PAF cursors are checkpoint-owned. Source
 /// descriptor bytes include CAMPWINDAT and direction masks at 3F2E08..3F2F20.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TacticsWindowManager {
     pub mode: TacticsMode,
     pub sub_mode: Option<TacticsSubMode>,
@@ -878,7 +893,9 @@ pub struct TacticsWindowManager {
     formation_request: bool,
     shortcuts: [i32; 4],
     direction_masks: [u16; 4],
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     descriptors: Arc<[u8]>,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     native: Arc<[u8]>,
     menu: Option<MenuWindow>,
     party: Option<MenuWindow>,
@@ -906,10 +923,12 @@ pub struct TacticsWindowManager {
     cursor_target: Option<(TacticsPanel, usize)>,
     cursor_window: Option<MenuWindow>,
     cursor_cost: u8,
+    #[serde_as(as = "BTreeMap<_, crate::snapshot::SharedBytes>")]
     text: BTreeMap<u16, Arc<[u8]>>,
     can_item: bool,
     can_tactics: bool,
     restricted_item: u32,
+    #[serde_as(as = "[_; MAX_TACTICS]")]
     affordable_tactics: [bool; MAX_TACTICS],
     learned_formations: [bool; 15],
     active_formation: i32,
@@ -2689,7 +2708,8 @@ fn static_pose(panel: TacticsPanel, pose: Paf) -> Paf {
     pool.snapshot()
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AnalysisDataFrame {
     pub row: TacticsCharacterRow,
     pub level: u8,
@@ -2713,7 +2733,8 @@ impl AnalysisDataFrame {
 
 /// CbtlAnalysisWindowManager USA3E1430..3E1B70. Its environment ownership
 /// and 60-frame dismissal guard are independent of the tactics manager.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnalysisWindowManager {
     pub character: u16,
     pub instance: u16,
@@ -2729,7 +2750,9 @@ pub struct AnalysisWindowManager {
     closing: Vec<ClosingMenuWindow>,
     last_sync: f32,
     facts: Option<AnalysisDataFrame>,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     native: Arc<[u8]>,
+    #[serde_as(as = "BTreeMap<_, crate::snapshot::SharedBytes>")]
     text: BTreeMap<u16, Arc<[u8]>>,
 }
 impl Default for AnalysisWindowManager {

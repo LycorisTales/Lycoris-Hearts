@@ -6,7 +6,7 @@ use crate::cursor_orbit::native_cursor_position;
 use lycoris_formats::paf::{self, Paf, PafArchive, Primitive};
 use std::{collections::BTreeMap, io, sync::Arc};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CursorObject {
     pub position: [i16; 2],
     pub size: [u16; 2],
@@ -43,8 +43,10 @@ impl CursorObject {
     }
 }
 
-#[derive(Debug)]
+#[serde_with::serde_as]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct CampCursorLayout {
+    #[serde_as(as = "BTreeMap<_, crate::snapshot::Shared>")]
     members: BTreeMap<u16, Arc<Paf>>,
     aliases: Vec<i16>,
     source_digest: [u8; 32],

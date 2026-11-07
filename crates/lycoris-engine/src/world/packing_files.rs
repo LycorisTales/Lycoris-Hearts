@@ -5,7 +5,7 @@ use std::{io, sync::Arc};
 pub const ROWS: usize = 8;
 const DISK_OFFSET: u32 = 2425;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LoadRefusal {
     RowOutOfRange,
     ZeroFile,
@@ -13,21 +13,22 @@ pub enum LoadRefusal {
     AdmissionDisabled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LoadResult {
     Refused(LoadRefusal),
     AlreadySelected,
     Started { generation: u64, disk: u32 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Completion {
     Installed,
     Stale,
 }
 
 /// File-object state visible to native status and alias consumers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Row {
     Empty,
 
@@ -42,6 +43,7 @@ pub enum Row {
         file: u16,
         disk: u32,
         generation: u64,
+        #[serde_as(as = "crate::snapshot::SharedBytes")]
         bytes: Arc<[u8]>,
         digest: [u8; 32],
     },
@@ -64,7 +66,7 @@ impl Row {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PackingFiles {
     rows: [Row; ROWS],
     next_generation: u64,

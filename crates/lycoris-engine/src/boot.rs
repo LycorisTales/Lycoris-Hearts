@@ -13,7 +13,7 @@ pub const LOGO_TEXTURE_BYTES: usize = 0x0e54;
 pub const LOGO_SPRITE_SIZE: [u16; 2] = [398, 62];
 pub const LOGO_HOLD_FRAMES: u16 = 120;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BootState {
     Init,
 
@@ -28,12 +28,12 @@ pub enum BootState {
     TitleFadeOut,
     Endpoint,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TitleEndpoint {
     NewGame,
     ContinueSelectionRequired,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BootRequest {
     InitializeTitle,
     LoadMap { slot: u8, map: u16 },
@@ -48,7 +48,8 @@ pub enum BootRequest {
 }
 /// Feedback is sampled by the host after its native workers run. Flags 930/931
 /// and 928/929 must come from the authored event, never a fabricated menu timer.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BootFeedback {
     pub fade_working: bool,
     pub logo_released: bool,
@@ -62,7 +63,8 @@ pub struct BootFeedback {
     pub flags_928_929: u8,
 }
 /// Authored flag pairs, available even when the title has no persistent field seed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TitleScriptFlags {
     pub progress: u8,
     pub selection: u8,
@@ -97,7 +99,7 @@ impl TitleScriptFlags {
         }
     }
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BootController {
     state: BootState,
     logo_frames: u16,

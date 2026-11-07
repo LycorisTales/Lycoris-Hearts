@@ -1,6 +1,6 @@
 use super::camp_personal::{CampPersonalPresentation, admitted_attack_slots};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PersonalInfoMessage {
     Skill(u16),
     Equipment(u16),
@@ -62,7 +62,7 @@ impl PersonalInfoMessage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalInfoWindow {
     pub message: PersonalInfoMessage,
     entry_bits: u32,
@@ -99,14 +99,15 @@ impl PersonalInfoWindow {
 
 /// Active and departing windows retain their own message and PAF clocks.
 /// Changing text in a live panel resets its fade, not its entry animation.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PersonalInfo {
     pub active: Option<PersonalInfoWindow>,
     pub departing: Option<PersonalInfoWindow>,
     pub detail: Option<PersonalItemDetail>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalItemDetail {
     pub item: u16,
     entry_bits: u32,

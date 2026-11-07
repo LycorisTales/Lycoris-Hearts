@@ -6,7 +6,7 @@ pub mod split;
 
 const ANIMATION_PREFIXES: [u16; 4] = [0x400, 0xc00, 0x1400, 0x1800];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Buffer {
     Model,
     Action,
@@ -47,14 +47,14 @@ pub trait DevelopmentOwner {
     fn release_development(&mut self) -> io::Result<()>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DevelopmentResult {
     SourceUnavailable,
     Pending,
     Complete,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModelDevelopment {
     pub phase: u8,
     pub cursor: u8,

@@ -17,12 +17,14 @@ use lycoris_formats::{
 };
 use std::mem::size_of;
 
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TacticsPause {
     clock_enabled: bool,
     map_halt: u8,
     camera_halted: bool,
     scripts_halted: bool,
+    #[serde_as(as = "[_; crate::actors::ACTOR_SLOTS]")]
     actor_halts: [u8; crate::actors::ACTOR_SLOTS],
     windows: Vec<(u32, u8)>,
     resume_time: bool,

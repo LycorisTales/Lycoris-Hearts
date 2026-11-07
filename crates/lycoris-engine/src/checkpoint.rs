@@ -1,25 +1,16 @@
 //! `SessionCheckpoint`: complete restorable simulation state.
 //!
-//! Plan section 3, deterministic seeking:
-//!
-//! * capture every 120 ticks, under a **separate 256 MiB** budget;
-//! * store script slots, world state, RNG, actor/dynamics/particle state,
-//!   camera, messages and logical audio decoder/sequence positions;
-//! * exclude GPU handles and physical audio-device queues;
-//! * retain the initial state so evicted checkpoints affect seek *time*, not
-//!   correctness.
-//!
-//! `runtime-modules-audit.md` finding 18 records that nothing in the legacy
-//! family supplies this: its "seeking" replays from the current position and
-//! costs time linear in the target tick. The 120-tick interval and the 256 MiB
-//! budget have no legacy ancestor, so they are configuration
-//! ([`CheckpointLimits`]) rather than constants at the call sites.
+//! A checkpoint holds script slots, world state, RNG, actor/dynamics/particle
+//! state, camera, messages and logical audio decoder/sequence positions. A
+//! session snapshot (`.lycostate`) is a checkpoint at the saved tick plus the
+//! few session fields outside it (`crate::session`). The engine keeps no
+//! history of checkpoints: a host that rewinds keeps its own snapshots and
+//! the inputs recorded between them.
 //!
 //! # What is deliberately absent
 //!
 //! GPU objects and physical device queues are absent. Dynamic particle state
-//! is copied; immutable map particle assets are shared and conservatively
-//! charged to each checkpoint retaining them.
+//! is copied; immutable map particle assets are shared.
 use crate::{
     actors::ActorStore,
     background::{BackgroundSlot, BackgroundSlots},
@@ -35,28 +26,9 @@ use crate::{
 use lycoris_core::SessionGeneration;
 use std::{io, sync::Arc};
 
-pub const CHECKPOINT_INTERVAL: u64 = 120;
-/// Plan section 3, "subject to a separate 256 MiB checkpoint budget".
-pub const CHECKPOINT_BUDGET_BYTES: usize = 256 * 1024 * 1024;
-
-/// The interval and the budget, as configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CheckpointLimits {
-    pub interval: u64,
-    pub bytes: usize,
-}
-
-impl Default for CheckpointLimits {
-    fn default() -> Self {
-        Self {
-            interval: CHECKPOINT_INTERVAL,
-            bytes: CHECKPOINT_BUDGET_BYTES,
-        }
-    }
-}
-
 /// The world half of a checkpoint.
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorldState {
     /// Reporting rows referenced by per-record loading progress.
     pub loading: crate::world::loading::LoadingWaits,
@@ -117,8 +89,11 @@ pub struct WorldState {
     pub game_mode: crate::world::game_mode::GameMode,
     /// Source geometry is immutable, but its admitted presence decides whether
     /// a newly opened window can create a cursor in this Run.
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub(crate) camp_cursor_layout: Option<Arc<crate::world::camp_cursor_layout::CampCursorLayout>>,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub(crate) camp_item_sort_keys: Option<Arc<[u16]>>,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub(crate) card_cursor_layout: Option<Arc<crate::world::card_cursor_layout::CardCursorLayout>>,
     pub playtime: Option<crate::playtime::PlayTime>,
     pub system_parameters: crate::world::system_parameters::SystemParameterState,
@@ -203,7 +178,7 @@ pub struct WorldState {
     /// (`Actor::dynamics`), so `actors` above already carries every joint's
     /// position, previous position, velocity and friction. The particle world
     /// is per session rather than per actor, so it is captured here, and with
-    /// it the two D009 streams - a seek that lands mid-burst reproduces the
+    /// it the two D009 streams - a restore that lands mid-burst reproduces the
     /// same births because it restores the same seed positions.
     pub particles: crate::particles::ParticleWorld,
     /// Which actor each live emitter was created for.
@@ -473,7 +448,7 @@ impl WorldState {
         Ok(())
     }
 
-    /// Everything this state retains, for the 256 MiB budget.
+    /// Everything this state retains, for a host that budgets checkpoints.
     ///
     /// `playback-session.md` section 8 open item (d): the figure this replaces
     /// costed an actor at `live() * size_of::<Actor>()`, which sees neither the
@@ -484,7 +459,7 @@ impl WorldState {
     /// most of a checkpoint. Every term below is capacity-based and every owned
     /// buffer answers for itself through its own `retained_bytes`, so a new
     /// per-actor `Vec` is counted the day it is added rather than the day
-    /// someone notices the budget drifting.
+    /// someone notices a budget drifting.
     pub fn retained_bytes(&self) -> usize {
         #[cfg(feature = "step2-debug")]
         let debug_bytes = self.debug_runtime.retained_bytes()
@@ -604,7 +579,8 @@ impl WorldState {
 }
 
 /// One complete restorable simulation state.
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SessionCheckpoint {
     pub tick: u64,
     /// The generation the checkpoint was taken under. Restoring across a
@@ -613,14 +589,14 @@ pub struct SessionCheckpoint {
     /// All 48 `SCR_DATA` slots, live and free.
     pub slots: Vec<ScriptSlot>,
     pub flags: EventFlags,
+    #[serde_as(as = "[_; 256]")]
     pub values: [u32; 256],
     /// `gdwRBuf` and `gnRandPos`: the Knuth subtractive generator's whole
     /// state, so a replay draws the identical sequence.
+    #[serde_as(as = "([_; TABLE_WORDS], _)")]
     pub rng: ([u32; TABLE_WORDS], u32),
     pub world: WorldState,
-    /// The digest of the snapshot published at this tick, so a seek that lands
-    /// exactly on a checkpoint can answer without replaying a Run it would then
-    /// have to publish twice.
+    /// The digest of the snapshot published at this tick.
     pub digest: String,
     bytes: usize,
 }
@@ -655,9 +631,8 @@ impl SessionCheckpoint {
         }
     }
 
-    /// What this checkpoint costs the 256 MiB budget, measured once at capture:
-    /// the script slots and their payloads, the digest and
-    /// [`WorldState::retained_bytes`].
+    /// What this checkpoint retains, measured once at capture: the script
+    /// slots and their payloads, the digest and [`WorldState::retained_bytes`].
     pub fn retained_bytes(&self) -> usize {
         self.bytes
     }
@@ -672,176 +647,6 @@ impl SessionCheckpoint {
         self.world.restore(world)?;
         world.set_tick(self.tick);
         Ok(())
-    }
-}
-
-/// Counters a report prints.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct CheckpointStats {
-    pub captured: u64,
-    pub evicted: u64,
-    pub refused_over_budget: u64,
-    pub peak_bytes: usize,
-}
-
-/// The retained checkpoints of one session.
-///
-/// The initial state is retained unconditionally, so seeking is always
-/// *correct* even when every later checkpoint has been evicted — only slower.
-#[derive(Debug, Default, Clone)]
-pub struct CheckpointStore {
-    limits: CheckpointLimits,
-    initial: Option<SessionCheckpoint>,
-    retained: Vec<SessionCheckpoint>,
-    bytes: usize,
-    stats: CheckpointStats,
-}
-
-impl CheckpointStore {
-    pub fn new(limits: CheckpointLimits) -> Self {
-        Self {
-            limits,
-            initial: None,
-            retained: Vec::new(),
-            bytes: 0,
-            stats: CheckpointStats::default(),
-        }
-    }
-
-    pub fn limits(&self) -> CheckpointLimits {
-        self.limits
-    }
-    pub fn stats(&self) -> CheckpointStats {
-        self.stats
-    }
-    pub fn retained_bytes(&self) -> usize {
-        self.bytes
-    }
-    pub fn len(&self) -> usize {
-        self.retained.len() + usize::from(self.initial.is_some())
-    }
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-    pub fn initial(&self) -> Option<&SessionCheckpoint> {
-        self.initial.as_ref()
-    }
-
-    /// Replace tick zero after the host has applied entry-time settings.
-    ///
-    /// A session is constructed before the app installs debug/config flags and
-    /// the wide-display option. The initial checkpoint remains the one
-    /// unconditionally retained state, but its bytes must describe the state
-    /// immediately before the first Run rather than the constructor's earlier
-    /// draft.
-    pub(crate) fn refresh_initial(&mut self, checkpoint: SessionCheckpoint) {
-        let bytes = checkpoint.retained_bytes();
-        if let Some(previous) = self.initial.replace(checkpoint) {
-            self.bytes = self.bytes.saturating_sub(previous.retained_bytes());
-        } else {
-            self.stats.captured = self.stats.captured.saturating_add(1);
-        }
-        self.bytes = self.bytes.saturating_add(bytes);
-        while self.bytes > self.limits.bytes && !self.retained.is_empty() {
-            let evicted = self.retained.remove(0);
-            self.bytes = self.bytes.saturating_sub(evicted.retained_bytes());
-            self.stats.evicted = self.stats.evicted.saturating_add(1);
-        }
-        self.stats.peak_bytes = self.stats.peak_bytes.max(self.bytes);
-    }
-    /// Retained ticks, oldest first, initial state included.
-    pub fn ticks(&self) -> Vec<u64> {
-        let mut out: Vec<u64> = self
-            .initial
-            .iter()
-            .map(|entry| entry.tick)
-            .chain(self.retained.iter().map(|entry| entry.tick))
-            .collect();
-        out.sort_unstable();
-        out.dedup();
-        out
-    }
-
-    /// Whether a Run at `tick` is a capture point.
-    pub fn is_capture_tick(&self, tick: u64) -> bool {
-        self.limits.interval != 0 && tick.is_multiple_of(self.limits.interval)
-    }
-
-    /// Retain one checkpoint. The first one offered becomes the initial state
-    /// and is never evicted.
-    pub fn insert(&mut self, checkpoint: SessionCheckpoint) {
-        let bytes = checkpoint.retained_bytes();
-        if self.initial.is_none() {
-            self.bytes = self.bytes.saturating_add(bytes);
-            self.stats.captured = self.stats.captured.saturating_add(1);
-            self.stats.peak_bytes = self.stats.peak_bytes.max(self.bytes);
-            self.initial = Some(checkpoint);
-            return;
-        }
-        if bytes > self.limits.bytes {
-            self.stats.refused_over_budget = self.stats.refused_over_budget.saturating_add(1);
-            return;
-        }
-        // Evict the oldest non-initial checkpoint first: the ones nearest the
-        // playhead are the ones a seek is most likely to want, and the initial
-        // state guarantees correctness whatever is dropped.
-        while self.bytes.saturating_add(bytes) > self.limits.bytes && !self.retained.is_empty() {
-            let evicted = self.retained.remove(0);
-            self.bytes = self.bytes.saturating_sub(evicted.retained_bytes());
-            self.stats.evicted = self.stats.evicted.saturating_add(1);
-        }
-        if self.bytes.saturating_add(bytes) > self.limits.bytes {
-            self.stats.refused_over_budget = self.stats.refused_over_budget.saturating_add(1);
-            return;
-        }
-        self.bytes = self.bytes.saturating_add(bytes);
-        self.stats.captured = self.stats.captured.saturating_add(1);
-        self.stats.peak_bytes = self.stats.peak_bytes.max(self.bytes);
-        self.retained.push(checkpoint);
-    }
-
-    /// The newest retained checkpoint at or before `tick`.
-    ///
-    /// An empty answer is impossible once a session has started: the initial
-    /// state is always there, which is what makes eviction a cost and not a
-    /// correctness question.
-    pub fn nearest_at_or_before(&self, tick: u64) -> Option<&SessionCheckpoint> {
-        let from_retained = self
-            .retained
-            .iter()
-            .filter(|entry| entry.tick <= tick)
-            .max_by_key(|entry| entry.tick);
-        match (from_retained, self.initial.as_ref()) {
-            (Some(entry), Some(initial)) if entry.tick >= initial.tick => Some(entry),
-            (_, Some(initial)) if initial.tick <= tick => Some(initial),
-            (entry, _) => entry,
-        }
-    }
-
-    /// Discard abandoned future states; replay can retain checkpoints out of order.
-    pub(crate) fn truncate_after(&mut self, tick: u64) {
-        let mut released = 0usize;
-        let mut dropped = 0u64;
-        self.retained.retain(|entry| {
-            if entry.tick <= tick {
-                true
-            } else {
-                released = released.saturating_add(entry.retained_bytes());
-                dropped = dropped.saturating_add(1);
-                false
-            }
-        });
-        self.bytes = self.bytes.saturating_sub(released);
-        self.stats.evicted = self.stats.evicted.saturating_add(dropped);
-    }
-
-    /// Drop everything but the initial state, e.g. when a generation retires.
-    pub fn retire(&mut self) {
-        let dropped = self.retained.len() as u64;
-        for entry in self.retained.drain(..) {
-            self.bytes = self.bytes.saturating_sub(entry.retained_bytes());
-        }
-        self.stats.evicted = self.stats.evicted.saturating_add(dropped);
     }
 }
 

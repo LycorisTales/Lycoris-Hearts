@@ -1,7 +1,7 @@
 use crate::reader::Reader;
 use std::io;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct CameraRecord {
     pub angle_260: f32,
     pub target_node: u32,

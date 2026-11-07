@@ -9,7 +9,7 @@ use std::{io, mem::size_of};
 /// USA2E44E0 retains the first-created number/instance. Person numbers below
 /// 0x131 share one owner across instances. The actor handle is a factual cache;
 /// native callbacks resolve the retained number/instance anew, including NULL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EffectActor {
     pub actor: ActorId,
     pub character: u32,
@@ -690,7 +690,7 @@ mod tests {
 }
 
 /// The retail `CBtlChrSeRevision` fields, with their native storage widths.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectRevisions {
     pub elemental_alleviation: [i16; 5],
     pub move_speed: i16,
@@ -791,7 +791,7 @@ impl EffectRevisions {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BonusStat {
     HpMax,
     Attack,
@@ -800,7 +800,8 @@ pub enum BonusStat {
     Luck,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RewardRevisions {
     pub money: i32,
     pub item: i32,
@@ -810,7 +811,7 @@ pub struct RewardRevisions {
 /// Facts from the actor immediately before execution; callers must apply an
 /// output before making the next hit request because heals and ailments are
 /// observed by the remainder of that same native hit.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectSubject {
     pub identity: EffectActor,
     pub team: u8,
@@ -840,7 +841,7 @@ pub struct EffectSubject {
     pub revisions: EffectRevisions,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectFrame {
     pub battle_clock: f32,
     pub world_clock: i32,
@@ -849,7 +850,7 @@ pub struct EffectFrame {
     pub during_setup: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EffectRequest {
     pub id: u32,
     pub value: u32,
@@ -861,7 +862,7 @@ pub struct EffectRequest {
     pub result_flags: [u8; 2],
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum EffectCommand {
     /// BtlStart/Finish/GetLifeData(NULL) uses the first-created owner identity.
     /// InitEffect commands remain ordinary current-request commands.
@@ -982,14 +983,14 @@ pub enum EffectCommand {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EffectDisposition {
     Applied,
     NoChange,
     RejectedNative,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectOutput {
     pub disposition: EffectDisposition,
     pub result_flags: [u8; 2],
@@ -1018,7 +1019,7 @@ impl EffectOutput {
 
 const PERMANENT: f32 = f32::MAX;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum EffectRuntime {
     Marker,
     ParamUp {
@@ -1084,7 +1085,7 @@ pub enum EffectRuntime {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectElement {
     /// Stable identity for AutoCure: replacing the same ailment type restarts
     /// its timer because the native class tracks the element pointer.
@@ -1095,7 +1096,7 @@ pub struct EffectElement {
     pub buff_blinked: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectOwner {
     pub identity: EffectActor,
     pub revision_owner: Option<ActorId>,
@@ -1103,7 +1104,7 @@ pub struct EffectOwner {
     pub elements: Vec<EffectElement>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectManager {
     pub owners: Vec<EffectOwner>,
     next_serial: u64,
@@ -1118,7 +1119,7 @@ impl Default for EffectManager {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EffectOwnerKey {
     pub character: u32,
     pub instance: u32,
@@ -1160,7 +1161,7 @@ impl<T: Copy + Eq> EffectRunList<T> {
 
 /// Only the virtual facts actually read by an element Run. Base/Shot can
 /// answer HP/ailment stubs without owning an ordinary status/life table.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectRunSubject {
     pub identity: EffectActor,
     pub attached: bool,
@@ -1170,7 +1171,7 @@ pub struct EffectRunSubject {
     pub struggle: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectTickSubject {
     pub subject: EffectSubject,
     pub struggle: f32,
@@ -1381,7 +1382,7 @@ pub fn can_ever_inflict(
 }
 
 /// Tables at USA 3F2360..3F23CF, indexed by the native ailment state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AilmentPermissions {
     pub cure_by_damage: bool,
     pub cure_by_event: bool,

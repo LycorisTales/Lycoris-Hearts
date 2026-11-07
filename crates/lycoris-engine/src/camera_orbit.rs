@@ -24,7 +24,7 @@ fn arc(from: f32, to: f32) -> f32 {
 fn sqrt(value: f32) -> f32 {
     value.sqrt()
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OrbitCamera {
     pub flags: u32,
     pub yaw: f32,

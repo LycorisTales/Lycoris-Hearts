@@ -26,7 +26,7 @@ fn word(data: &[u8], offset: usize) -> io::Result<u32> {
         .map_err(|e| invalid(e.to_string()))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Extent {
     pub offset: u64,
     pub length: u64,
@@ -139,7 +139,7 @@ pub struct IsoSource {
 }
 
 /// Preserve all three decoded arrays, including empty slots and logical IDs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TocEntry {
     pub index: DiskIndex,
     pub lba: u32,

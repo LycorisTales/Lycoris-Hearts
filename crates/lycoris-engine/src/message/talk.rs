@@ -54,7 +54,7 @@ pub trait VoiceSink {
 }
 
 /// The sink a session without an audio owner uses.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct NoVoiceSink;
 impl VoiceSink for NoVoiceSink {}
 
@@ -78,7 +78,8 @@ mod result {
     pub const TERMINATE: u32 = 2;
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PadInput {
     pub trigger: u16,
     pub held: u16,
@@ -110,7 +111,7 @@ impl PadInput {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TalkConfig {
     pub build: lycoris_core::GameBuild,
     pub sync: f32,
@@ -146,7 +147,7 @@ impl Default for TalkConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProperRequest {
     Character(u32),
     Number { value: i32, width: u8 },
@@ -215,7 +216,7 @@ pub fn proper_number_words(
         .collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BustupAction {
     Release,
 
@@ -228,7 +229,7 @@ pub enum BustupAction {
 
 /// Everything the runtime hands other subsystems. Nothing here is applied by
 /// this module; a session routes them to audio, characters and the overlay.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MessageEvent {
     RmfSpeakerInitialised {
         entry: SpeakerEntry,
@@ -350,7 +351,7 @@ pub enum MessageEvent {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WindowState {
     /// `+0xB5 == -1`.
     Closed,
@@ -360,7 +361,7 @@ pub enum WindowState {
     Ended,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct JumpRequest {
     pub offset: usize,
     pub condition: u8,
@@ -368,7 +369,7 @@ pub struct JumpRequest {
     pub target: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TalkRuntime {
     pub config: TalkConfig,
 

@@ -11,7 +11,7 @@ pub const HISTORY_TICKS: usize = 240;
 pub const HISTORY_BYTES: usize = 128 * 1024 * 1024;
 
 /// The two ceilings, as configuration rather than constants at the call site.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HistoryLimits {
     pub ticks: usize,
     pub bytes: usize,
@@ -27,7 +27,7 @@ impl Default for HistoryLimits {
 }
 
 /// Why an append was refused. Each is a reportable state, never a silent drop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HistoryError {
     /// The tick is not strictly greater than the newest retained tick.
     Order { newest: u64, offered: u64 },
@@ -166,7 +166,8 @@ impl Entry {
 /// this type reports only what the history itself did, which
 /// `runtime-tests-audit.md` finding 1 requires to be separable from picture
 /// counters and from UI redraws.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct HistoryStats {
     pub appended: u64,
     pub evicted: u64,
@@ -355,7 +356,7 @@ impl TickHistory {
         self.entries.iter().map(|entry| entry.tick)
     }
 
-    /// Retire the whole timeline: a seek or an invalidation replaces it.
+    /// Retire the whole timeline: a restore or an invalidation replaces it.
     ///
     /// The ring is emptied and the ordering watermark reset so the new
     /// generation may republish from any tick. Outstanding leases are *not*

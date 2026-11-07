@@ -80,6 +80,7 @@ mod script_sprites;
 mod session;
 mod session_ground_dynamics_particles;
 mod session_seed;
+mod session_snapshot;
 mod session_subsystems;
 mod stand_placement;
 mod timing;

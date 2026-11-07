@@ -3,16 +3,20 @@ use super::presentation::{BattleHudFrame, BattlePrimitiveFrame};
 use lycoris_formats::paf::{Paf, TexturePageImage};
 use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleWindowTexture {
     pub slot: u16,
     pub identity: u32,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub image: Arc<TexturePageImage>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleWindowFrame {
     pub huds: Vec<BattleHudFrame>,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub fence: Option<Arc<Paf>>,
     pub primitives: Vec<BattlePrimitiveFrame>,
     pub menus: Vec<super::tactics_presentation::TacticsMenuFrame>,

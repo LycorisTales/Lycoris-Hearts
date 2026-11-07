@@ -2,7 +2,9 @@
 /// typed request; it is a routing decision of this port, taken from the opcode
 /// ranges the legacy dispatch table and `event-playback-audit.md` group by, and
 /// is not itself engine evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum CommandFamily {
     Script,
     Inventory,
@@ -45,7 +47,9 @@ impl CommandFamily {
 
 /// Where an opcode enters this port. This is routing metadata, not a verdict
 /// about native behavior of any form or its downstream consumers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum CommandRoute {
     /// The interpreter has a dedicated dispatch arm.
     ExplicitInterpreter,
@@ -61,11 +65,13 @@ pub enum CommandRoute {
 }
 
 /// One opcode's row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommandInfo {
     pub opcode: u8,
     /// `evd_tool` regression label. Not an engine symbol.
-    pub name: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub name: crate::snapshot::StaticName,
 
     pub family: CommandFamily,
     pub route: CommandRoute,

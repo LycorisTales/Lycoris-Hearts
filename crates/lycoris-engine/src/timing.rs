@@ -9,7 +9,9 @@ pub const CPU_PROXY: &str =
 /// three durations partition the Run's phase walk and no phase's time is
 /// charged twice or dropped. The mapping lives on `RunPhase::stage`, next to
 /// the order it belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum RunStage {
     /// Sync, script, background, camera, message and fade: the script,
     /// control-flow and world-integration work. Plan budget 2.0 ms/Run.
@@ -61,7 +63,8 @@ impl RunStage {
 /// does after the phase walk — draining diagnostics and events, capturing a
 /// checkpoint on its 120-tick boundary — which belongs to no plan stage and is
 /// reported rather than silently charged to one of the three.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RunTimings {
     /// Sync + Script + Background + Camera + Message + Fade.
     pub script_world: Duration,
@@ -117,9 +120,11 @@ impl RunTimings {
 /// intervals are **exclusive by construction**: closing one phase opens the
 /// next at the same instant, and no wall time between the first and the last
 /// phase can fall outside every stage or inside two of them.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct RunTimer {
+    #[serde(skip, default = "Instant::now")]
     start: Instant,
+    #[serde(skip, default = "Instant::now")]
     cursor: Instant,
     timings: RunTimings,
 }

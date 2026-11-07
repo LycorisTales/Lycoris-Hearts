@@ -56,7 +56,7 @@ fn fixture_state(path: &Path, request: &CaptureRequest, tick: u64) -> io::Result
         boundary.map_tick = Some(tick);
     }
     let value = serde_json::json!({
-        "format_version": 1,
+        "format_version": crate::lycostate::FORMAT_VERSION,
         "application_build": crate::lycostate::executable_identity()?,
         "source": { "build": "Debug", "revision": "journal-fixture", "fingerprint": null, "original_hint": path.parent().unwrap(), "leaf_hint": null },
         "launch": {
@@ -68,13 +68,11 @@ fn fixture_state(path: &Path, request: &CaptureRequest, tick: u64) -> io::Result
             "session_seed": { "kind": "none" }, "debug_block": false,
             "player_attached": true, "message_auto_advance": false, "dual_voice_wait": false
         },
-        "transcript": {
-            "version": lycoris_engine::session::REPLAY_TRANSCRIPT_VERSION,
-            "generation": 7, "target_tick": tick, "target_digest": digest,
-            "initial_config_flags": [], "boundaries": []
-        },
         "media": { "playtest_capture": { "request_id": request.id, "tick": tick, "digest": digest, "displayed_map": 144, "timing": "next_safe_boundary", "boundary_context": boundary, "generation": 7, "epoch": boundary.playback_epoch } },
-        "saved_tick": tick, "saved_digest": digest
+        // An opaque stand-in: these tests check capture metadata, not the
+        // engine snapshot itself.
+        "snapshot": [1, 2, 3],
+        "saved_tick": tick, "saved_digest": digest, "saved_generation": 7
     });
     let state: crate::lycostate::LycoState =
         serde_json::from_value(value).map_err(io::Error::other)?;

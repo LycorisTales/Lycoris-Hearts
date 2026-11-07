@@ -47,7 +47,7 @@ fn session() -> io::Result<PlaybackSession> {
             .windows
             .send(0, 19, message::START, None)
     );
-    session.refresh_initial_checkpoint();
+    session.record_inputs(true);
     Ok(session)
 }
 
@@ -88,11 +88,13 @@ fn catalog_service_fact_is_deferred_journalled_and_replayed() -> io::Result<()> 
             .completed_slots(),
         completed
     );
+    let transcript = crate::session::test_replay::recorded(&mut session)?;
     assert_eq!(
-        session.export_replay_transcript().boundaries[0].save_load_events,
-        vec![event]
+        transcript.boundaries[0].save_load_events,
+        vec![event.clone()]
     );
-    session.seek(Tick(0), |_| false)?;
+    let (mut session, _) =
+        crate::session::test_replay::replay_to(self::session()?, &transcript, 0)?;
     assert_eq!(
         *session
             .world
@@ -108,6 +110,8 @@ fn catalog_service_fact_is_deferred_journalled_and_replayed() -> io::Result<()> 
         session.world.messages.windows.save_load_request(),
         Some(pending)
     );
+    // The host answers the rewound request again at the same boundary.
+    session.queue_save_load_event(event)?;
     let replay = session.run()?;
     assert_eq!(replay.digest, outcome.digest);
     assert!(session.world.messages.windows.save_load_request().is_none());

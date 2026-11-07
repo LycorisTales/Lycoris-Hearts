@@ -2223,7 +2223,7 @@ use std::{
     mem::size_of,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BattleTactic {
     pub id: u8,
     pub sender: ActorId,
@@ -2235,7 +2235,7 @@ pub struct BattleTactic {
 
 /// Camp Work retains the AskItem request. Exit2 calls BtlItemUse only after
 /// its equipment/action reset and the hero attach-status gate (USA410844).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BattleCampItemUse {
     pub actor: ActorId,
     pub item: ItemUse,
@@ -2243,7 +2243,7 @@ pub struct BattleCampItemUse {
 
 /// The native StatusParameter's Volty value and carry survive its creating
 /// actor while another parameter retains +90 (shot +20).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RetiredBattleVolty {
     pub gauge: VoltyGauge,
     pub persistent_person: Option<u16>,
@@ -2252,13 +2252,14 @@ pub struct RetiredBattleVolty {
 /// Shot +1C retains the actual refcounted status, including its stat and
 /// revision getters, after the creating actor is released. Shot HP virtuals
 /// remain the Base constants and do not write this retained status.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RetiredBattleStatus {
     pub parameters: BattleParameters,
     pub revisions: EffectRevisions,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleProgression {
     /// Native global owner slots, including dormant field/nonparticipant keys.
     /// Transfers keep their slot; genuine cleanup removes it before recreation.
@@ -2823,7 +2824,8 @@ fn synchronize_effects(manager: &EffectManager, characters: &mut [BattleCharacte
 }
 
 /// Host-side mutable context, staged by the collision caller. It has no I/O.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct EffectRevisionStage {
     pub references: BTreeMap<ActorId, ActorId>,
     pub values: BTreeMap<ActorId, EffectRevisions>,

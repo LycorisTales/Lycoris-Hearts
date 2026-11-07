@@ -31,7 +31,6 @@ use lycoris_core::{DiskIndex, GameBuild, SessionGeneration, Tick};
 use lycoris_engine::{
     actors::ActorId,
     camera_runtime::CameraFrame,
-    checkpoint::CheckpointLimits,
     flags::EventFlags,
     history::{HistoryLimits, TickLease},
     message::MessageSnapshot,
@@ -103,10 +102,9 @@ pub struct PlayRequest {
     pub world_clock_start_ticks: i32,
     /// Stop after this many Runs. `None` plays until no script slot is live.
     pub ticks: Option<u64>,
-    /// A tick whose published digest is retained during uninterrupted playback,
-    /// so a later seek to the same tick can be compared against it. Plan
-    /// section 3: "Verify that seeking to a tick produces the same state and
-    /// picture as uninterrupted playback."
+    /// A tick whose published digest is retained during uninterrupted playback
+    /// ([`crate::simulation_worker::SimulationStatus::witness_digest`]), for a
+    /// host that checks a replay of the same tick against it.
     pub witness: Option<u64>,
     /// Execute the Runs below this count **unpaced**, then hand the session
     /// back to the fixed-step clock.
@@ -597,7 +595,6 @@ pub fn start_session_with_preparation(
         random,
         policy: playback_policy(request, fast_seed),
         history: HistoryLimits::default(),
-        checkpoints: CheckpointLimits::default(),
         rate: TickRate::default(),
         event_values: Vec::new(),
         playtime: request.normal_playtime,
@@ -703,15 +700,14 @@ impl Default for PreparationFacts {
 
 /// A command the simulation worker applies **at a Run boundary**.
 ///
-/// Nothing here is a display value. The set is exactly plan section 4's
-/// Cutscenes transport — "Play, pause, stop, restart, tick stepping and
-/// seeking" — plus the shutdown the owner needs to join the thread.
+/// Nothing here is a display value: play, pause, stop, restart and tick
+/// stepping, plus the shutdown the owner needs to join the thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportCommand {
     /// Publish the prepared tick-zero picture for GPU admission, without a Run.
     PrepareInitialPicture,
     /// Close audio publications at final Run completion. This runtime is
-    /// terminal afterward and must be discarded instead of seeking/restarting.
+    /// terminal afterward and must be discarded instead of restarting.
     FinishAudioOnCompletion,
 
     TitleReturn,
@@ -731,10 +727,6 @@ pub enum TransportCommand {
     Restart,
     /// Execute exactly this many Runs while paused, then pause again.
     Step(u32),
-    /// Restore the nearest checkpoint and replay silently to this tick.
-    Seek(Tick),
-    /// Abandon a running seek at its next Run boundary.
-    CancelSeek,
 
     Window(lycoris_engine::message::WindowInput),
     /// Physical controller snapshot delivered at a Run boundary and retained
@@ -764,11 +756,6 @@ pub enum PlaybackPhase {
     Preparing,
     Playing,
     Paused,
-    /// Replaying to a seek destination, with the tick reached so far.
-    Seeking {
-        target: Tick,
-        reached: Tick,
-    },
     /// A dependency the manifest did not name, or a frame-buffer set that is
     /// not free. Named, counted, and never a dropped Run.
     Buffering {
@@ -788,9 +775,6 @@ impl PlaybackPhase {
             Self::Preparing => "preparing".to_owned(),
             Self::Playing => "playing".to_owned(),
             Self::Paused => "paused".to_owned(),
-            Self::Seeking { target, reached } => {
-                format!("seeking to {} (at {})", target.0, reached.0)
-            }
             Self::Buffering { reason } => format!("buffering: {reason}"),
             Self::Completed => "completed".to_owned(),
             Self::Stopped => "stopped".to_owned(),
@@ -799,10 +783,7 @@ impl PlaybackPhase {
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(
-            self,
-            Self::Playing | Self::Seeking { .. } | Self::Buffering { .. }
-        )
+        matches!(self, Self::Playing | Self::Buffering { .. })
     }
 }
 
@@ -965,7 +946,7 @@ impl DevicePositionFilter {
     /// dwells near it for seconds at a time.
     const TIME_CONSTANT_SECONDS: f64 = 0.25;
 
-    /// Forget the position. A stopped or seeking service has none, and the next
+    /// Forget the position. A stopped service has none, and the next
     /// one starts fresh rather than extrapolating across the gap.
     pub fn reset(&self) {
         self.tracked.set(None);
@@ -1259,7 +1240,7 @@ impl SnapshotMailbox {
     }
 
     /// Check host identity under the same lock as removal. A worker that read
-    /// an old epoch must leave the first new-seek lease available to its owner.
+    /// an old epoch must leave the first new-epoch lease available to its owner.
     pub fn take_newest_in_epoch(&self, eligible: Tick, epoch: u64) -> Option<TickLease> {
         let mut state = self.inner.lock().ok()?;
         if state.epoch != epoch {
@@ -2229,11 +2210,12 @@ struct CollectionClock {
 /// has produced this tick and stops before executing another Run. Requiring the
 /// held tick to still be the simulation's current tick makes expiry, transport
 /// changes and stale status ordinary audio-gated cases again. A first-picture
-/// hold requires the worker's live epoch/tick receipt or a matching successful
-/// seek record. Initial held audio cannot earn the next EE tick while the worker
-/// waits for this exact picture to paint. Admitting its live receipt breaks that
-/// circular wait without advancing the audio clock or another Run. An older
-/// receipt or seek to the same numeric tick cannot authorize a new epoch.
+/// hold requires the worker's live epoch/tick receipt or a matching republished
+/// boundary record. Initial held audio cannot earn the next EE tick while the
+/// worker waits for this exact picture to paint. Admitting its live receipt
+/// breaks that circular wait without advancing the audio clock or another Run.
+/// An older receipt or boundary at the same numeric tick cannot authorize a new
+/// epoch.
 /// Transition endpoints keep the ordinary audio gate: simulation can run ahead
 /// of the presenter, so admitting an endpoint immediately would discard the
 /// intermediate fade pictures that are still due before it.
@@ -2247,8 +2229,8 @@ pub(crate) fn held_picture_admission_tick(
         status.first_picture_pending.filter(|pending| {
             *pending == status.tick
                 && (status.first_picture_admission == Some((status.epoch, *pending))
-                    || status.seek_reports.last().is_some_and(|seek| {
-                        !seek.cancelled && seek.epoch == status.epoch && seek.target == pending.0
+                    || status.boundary_reports.last().is_some_and(|boundary| {
+                        boundary.epoch == status.epoch && boundary.target == pending.0
                     }))
         })
     })
@@ -2580,7 +2562,7 @@ impl PacketSlot {
     }
 
     /// Recheck a staged packet against the authoritative transport and audio
-    /// clocks. `Restore` distinguishes a pause/seek/stop from an ordinary
+    /// clocks. `Restore` distinguishes a pause/stop from an ordinary
     /// not-yet-due picture, so lookahead never strands a packet outside the
     /// canonical mailbox while transport is no longer advancing it.
     pub fn ahead_readiness(&self, ahead: &AheadPacket) -> AheadReadiness {

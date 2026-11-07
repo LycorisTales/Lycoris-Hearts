@@ -16,7 +16,7 @@ pub const MEMBER_WINDOW_DECISION: u16 = 3;
 
 pub type LoopMode = lycoris_formats::paf::LoopMode;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sequence {
     pub slot: u8,
     /// Its second: the `Kods` member.
@@ -112,7 +112,7 @@ impl Sequence {
 }
 
 /// A published live sequence: what the picture needs and nothing more.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SequenceSnapshot {
     pub slot: u8,
     pub member: u16,

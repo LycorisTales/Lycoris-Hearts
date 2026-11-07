@@ -1,19 +1,21 @@
 //! Source-retained equipment fade destinations and native life-controller bridge.
 use super::*;
 use crate::life_controller::LifeControllers;
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Destinations {
     Qualified(Vec<u32>),
     Unqualified(String),
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct AutoRateSlot {
     owner: ActorId,
     destinations: Destinations,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EquipmentFadeState {
     pub life: LifeControllers,
+    #[serde_as(as = "[_; 196]")]
     slots: [Option<AutoRateSlot>; 196],
 }
 impl Default for EquipmentFadeState {

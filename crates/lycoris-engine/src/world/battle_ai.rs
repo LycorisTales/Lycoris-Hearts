@@ -16,7 +16,7 @@ mod navigator;
 use navigator::AiSefaidNavigator;
 
 /// Native control fields and navigator ownership, retained with the actor.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BattleAiAux {
     pub algorithm: Option<u16>,
     pub stage: u8,

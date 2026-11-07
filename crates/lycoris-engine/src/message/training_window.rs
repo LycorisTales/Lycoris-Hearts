@@ -4,7 +4,7 @@ pub const LESSONS: usize = 20;
 pub const VISIBLE_ROWS: usize = 10;
 pub const TRANSITION_FRAMES: f32 = 9.0; // archive 8 members 322/324
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TrainingPhase {
     Waiting,
     Entering,
@@ -12,7 +12,7 @@ pub enum TrainingPhase {
     Exiting,
     Finished,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TrainingSound {
     Open,
     Move,
@@ -21,7 +21,7 @@ pub enum TrainingSound {
     Error,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TrainingWindow {
     pub shown: bool,
     pub suspended: bool,

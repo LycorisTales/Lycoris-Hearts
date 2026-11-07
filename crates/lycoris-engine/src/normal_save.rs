@@ -19,19 +19,19 @@ const FILE_BYTES: usize = HEADER_BYTES + PAYLOAD_BYTES;
 const SLOT_LIMIT: u8 = 99;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SaveDecision {
     Cancel,
     SaveIfEmpty,
     ConfirmOverwrite,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SaveOutcome {
     Cancelled,
     NeedsOverwrite,
     Saved,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SaveSummary {
     pub slot: u8,
     pub build: GameBuild,
@@ -46,12 +46,12 @@ pub struct SaveSummary {
     /// Native header+5C: character id with armor-model variant in the top byte.
     pub party: [u32; 5],
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SlotStatus {
     Ready(SaveSummary),
     Damaged { slot: u8, reason: String },
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SaveGame {
     pub build: GameBuild,
 
@@ -61,7 +61,7 @@ pub struct SaveGame {
     pub native_header_crc: Option<u32>,
     pub state: PersistentGameState,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SaveStore {
     directory: PathBuf,
 }

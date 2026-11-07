@@ -4,7 +4,7 @@ use crate::{
     interpreter::{Interpreter, ScriptValueAccess},
 };
 use std::{io, sync::Arc};
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Group {
     pub number: u16,
     pub attributes: u8,
@@ -16,8 +16,11 @@ pub(crate) struct Group {
 
 /// Native field class2 is registered only after Step0's group-data gate.
 /// Prepared metadata alone does not make GetCharacterSubManager(2) succeed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FieldManager {
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     groups: Option<Arc<[Group]>>,
     registered: bool,
 }

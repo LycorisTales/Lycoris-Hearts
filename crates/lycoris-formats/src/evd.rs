@@ -46,7 +46,7 @@ impl Instruction<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MarkerEntry {
     pub index: usize,
 
@@ -73,7 +73,7 @@ impl MarkerEntry {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MarkerWalkEnd {
     NotWalked,
 
@@ -82,7 +82,7 @@ pub enum MarkerWalkEnd {
     Exceeded(MarkerEntry),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MarkerWalk {
     /// The cursor the engine leaves in the slot: the chosen marker's
     /// `resume_offset`, or `ENTRY_OFFSET` when nothing matched.
@@ -319,7 +319,7 @@ fn marker_table(data: &[u8], max_markers: usize) -> io::Result<(u32, &[u8])> {
 /// One marker-table entry as it stands in the file, whether or not it addresses
 /// the payload. Censuses need every row; `Script::parse` still refuses a script
 /// that carries an out-of-payload entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SurveyEntry {
     pub index: usize,
     /// The raw table word: a file-relative word offset.
@@ -342,7 +342,7 @@ impl SurveyEntry {
 
 /// A marker table read without rejecting the script, for corpus reports and for
 /// naming what `Script::parse` refused.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MarkerSurvey {
     pub payload_bytes: usize,
     /// The word offset stored at `+0x08`; zero means no table at all.
@@ -390,7 +390,7 @@ fn survey(data: &[u8], table_word_offset: u32, words: &[u8]) -> io::Result<Marke
 /// Bounds for the container walk. Every one of these is a tool policy, not an
 /// engine constant: the engine reaches a script through a known table, never by
 /// searching containers.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ScanLimits {
     pub depth: usize,
     pub decoded_bytes: usize,
@@ -411,7 +411,7 @@ impl Default for ScanLimits {
 
 /// A container the walk could not descend into, with the reason. A census must
 /// report these rather than record "no scripts here".
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SkippedContainer {
     pub path: String,
     pub reason: String,

@@ -161,7 +161,7 @@ pub mod eye {
     }
 
     /// What one [`EyeControl::process`] could not do.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     pub enum EyeDiagnostic {
         AutomaticTypeNeedsRandom { kind: u8 },
 
@@ -170,13 +170,13 @@ pub mod eye {
         NotBoundToPolygonObject,
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct EyeUvOutput {
         pub object: crate::animation_colour::ColourObjectId,
         pub pair: [f32; 2],
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct EyeControl {
         /// `+0x00`/`+0x04`: where the pupil is travelling to, in texels.
         pub goal: [f32; 2],
@@ -605,7 +605,7 @@ pub fn look_at(target: [f32; 3], look_origin: [f32; 3]) -> (f32, f32) {
 // RCAD option data
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LookLimits {
     /// `+0x80`, the pitch lower bound.
     pub pitch_min: f32,
@@ -616,7 +616,7 @@ pub struct LookLimits {
 }
 
 /// The rest of the `RCAD` head-look record.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LookAttributes {
     pub joints: u8,
 
@@ -727,14 +727,15 @@ pub mod capture {
 // Requests
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CaptureOffset {
     pub vector: [f32; 3],
 
     pub local: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum LookTarget {
     Vector([f32; 3]),
 
@@ -760,7 +761,7 @@ pub enum LookTarget {
     Camera,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeadLookCommand {
     pub pitch_offset: Option<f32>,
 
@@ -768,7 +769,7 @@ pub struct HeadLookCommand {
     pub request: HeadLookRequest,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum HeadLookRequest {
     Capture {
         target: LookTarget,
@@ -789,7 +790,7 @@ pub enum HeadLookRequest {
 // Per-tick input and output
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CaptureResolution {
     Resolved {
         look_origin: [f32; 3],
@@ -809,7 +810,7 @@ pub enum CaptureResolution {
     NoCapture,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChainJoint {
     /// Whatever the session uses to name a node; carried through verbatim.
     pub node: u32,
@@ -831,7 +832,7 @@ pub struct StepInput<'a> {
 
 /// Port states with no engine counterpart, or engine paths this port refuses
 /// to guess. Never a substitute for a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HeadLookDiagnostic {
     /// Finding 3: the full simulation must supply LOOK matrices.
     AwaitingLookMatrices,
@@ -848,14 +849,14 @@ pub enum HeadLookDiagnostic {
 const MAX_DIAGNOSTICS: usize = 3;
 
 /// One solved joint override. Rotations only — see the D007 note above.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JointRotation {
     pub node: u32,
     pub rotation: [f32; 4],
 }
 
 /// Reusable per-tick output. Fixed capacity: a tick allocates nothing.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HeadLookOutput {
     joints: [JointRotation; MAX_JOINTS],
     joint_count: usize,
@@ -940,7 +941,7 @@ impl HeadLookOutput {
 // The per-axis position lanes D007 is about
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PositionAxis {
     pub node: u32,
     pub axis: u8,
@@ -952,7 +953,8 @@ pub struct PositionAxis {
 /// **D007**: [`Self::apply_head_look`] writes [`Self::rotation`] and cannot
 /// reach [`Self::position_axis`]. Reuse one of these per character and call
 /// [`Self::reset`] each tick — capacity is kept, so no tick allocates.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct NodeOverrides {
     pub rotation: Vec<(u32, [f32; 4])>,
     pub position_axis: Vec<PositionAxis>,
@@ -1009,7 +1011,7 @@ pub mod flags {
     pub const CAPTURE: u8 = 0x04;
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeadLook {
     /// `+0x04`.
     pub flags: u8,

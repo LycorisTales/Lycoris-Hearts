@@ -21,7 +21,8 @@ pub const TITLE_MODE: u8 = 1;
 const MAX_TICKS: u32 = 256;
 
 /// What one title-initializer run did, and everything it could not do.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TitleInitializerReport {
     pub ticks: u32,
     pub finished: bool,

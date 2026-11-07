@@ -25,7 +25,8 @@ pub fn moving_position(current: [f32; 2], target: [f32; 2], remaining: f32, sync
     std::array::from_fn(|axis| target[axis] + (current[axis] - target[axis]) * eased)
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct OrbitSegment {
     pub from: [i16; 2],
     pub to: [i16; 2],
@@ -33,7 +34,8 @@ pub struct OrbitSegment {
     pub to_alpha: u8,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CursorOrbit {
     segments: [OrbitSegment; SLOTS],
     head: u8,
@@ -126,7 +128,8 @@ impl CursorOrbit {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CampOrbit {
     pub orbit: CursorOrbit,
     previous: Option<[i16; 2]>,
@@ -177,7 +180,8 @@ impl CampOrbit {
 /// USA31F970 keys target at time zero and current position at the remaining
 /// duration. Run31ED54..31EEB8 retargets a moving stop before decrementing that
 /// duration; it does not reconstruct the departure object on a later picture.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CampCursor {
     pub orbit: CampOrbit,
     position_bits: Option<[u32; 2]>,

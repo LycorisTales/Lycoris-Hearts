@@ -4,26 +4,29 @@ use crate::inventory::{ItemInfo, PersonalInventory, special_bank};
 use lycoris_formats::item_parameters::ItemParameters;
 use std::io;
 // Authored archive8 entry/exit432/434,448/450,476/478 all last9frames.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     Incoming,
     Owned,
     ConfirmLeave,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct OwnedRow {
     pub index: u32,
     pub item: u16,
     pub count: u8,
     pub releasable: bool,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Replacement {
     pub phase: Phase,
     pub incoming: [(u16, u8); 5],
     pub incoming_releasable: [bool; 5],
     pub incoming_len: u8,
     pub incoming_cursor: u8,
+    #[serde_as(as = "[_; 100]")]
     pub owned: [OwnedRow; 100],
     pub owned_len: u8,
     pub owned_cursor: u8,

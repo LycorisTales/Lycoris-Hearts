@@ -9,13 +9,15 @@ use super::{
 use std::io;
 
 /// Portable reconstruction arithmetic; not bit-exact PS2 or hardware validation.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Portable {
     signs: u8,
     lanes: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PortableCheckpoint {
     pub signs: u8,
     pub lanes: u8,

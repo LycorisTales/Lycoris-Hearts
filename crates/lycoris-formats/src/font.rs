@@ -183,7 +183,7 @@ pub fn message_local_block(data: &[u8], size: u32, offset: u32) -> Option<&[u8]>
 
 /// Allocation and traversal caps. Nothing here allocates before its declared
 /// size has passed the matching cap.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     /// Cap on the raw font disc file.
     pub max_file_bytes: usize,
@@ -206,9 +206,12 @@ impl Default for Limits {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Clut {
+    #[serde_as(as = "[_; CLUT_ENTRIES]")]
     words: [u32; CLUT_ENTRIES],
+    #[serde_as(as = "[_; CLUT_ENTRIES]")]
     entries: [[u8; 4]; CLUT_ENTRIES],
 }
 
@@ -299,7 +302,7 @@ impl Clut {
 // -------------------------------------------------------------- tile pages --
 
 /// Where a page's tiles came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TileOrigin {
     /// A `Kods` member of the font file.
@@ -356,7 +359,7 @@ pub fn heap_block_header(user_bytes: usize) -> Option<[u8; HEAP_BLOCK_HEADER]> {
     Some(header)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TilePage {
     pub page: u8,
     pub half: u8,
@@ -372,6 +375,7 @@ pub struct TilePage {
     beyond: Vec<u8>,
     /// SHA-256 of `bytes` (and `beyond`), taken on first use; see
     /// [`Self::fingerprint`].
+    #[serde(skip)]
     fingerprint: std::sync::OnceLock<[u8; 32]>,
 }
 
@@ -569,7 +573,7 @@ impl TilePage {
 // ------------------------------------------------------------- the archive --
 
 /// The font file's `Kods` header and slot table, preserved word for word.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct Container {
     pub magic: String,
     /// The `Kods` control word at `+0x04`, kept verbatim. Its count, shift and
@@ -586,7 +590,7 @@ pub struct Container {
 }
 
 /// One `Kods` slot, live or absent, named or not.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct SlotRecord {
     pub slot: usize,
     /// The table word exactly as stored; the all-ones sentinel is "absent".
@@ -619,7 +623,7 @@ fn member_role(member: usize, build: GameBuild) -> String {
     "unknown".to_owned()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Font {
     build: GameBuild,
     container: Container,

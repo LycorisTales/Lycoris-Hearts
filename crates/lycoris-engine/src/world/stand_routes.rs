@@ -2,7 +2,7 @@ use std::io;
 
 use crate::{movement::PointOperand, trigger_entry::StandPose};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum RoutePointResolution {
     Literal([f32; 3]),
     Stand { code: u32, position: [f32; 3] },

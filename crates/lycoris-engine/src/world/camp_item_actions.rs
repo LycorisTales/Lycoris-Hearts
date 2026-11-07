@@ -5,7 +5,7 @@ use crate::{flags::EventFlags, inventory::ItemInfo};
 use lycoris_formats::item_parameters::{ItemParameter, ItemParameters};
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampItemActions {
     pub item: u16,
     pub inventory_index: u8,

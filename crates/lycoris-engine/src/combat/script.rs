@@ -17,7 +17,8 @@ use std::io;
 #[path = "script_aux.rs"]
 pub mod auxiliary;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CharacterReference {
     pub character: u32,
     pub instance: u32,
@@ -40,7 +41,7 @@ impl CharacterReference {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AttackParameterChange {
     Absolute(u8),
     /// Add to the source's APC id, wrapping in a byte. Source id -1 means use
@@ -48,7 +49,7 @@ pub enum AttackParameterChange {
     Relative(u8),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemShotTarget {
     /// Compare the using-item target with the shot's creator, not the shot.
     pub is_creator: bool,
@@ -90,7 +91,7 @@ impl AttackParameterChange {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct D0Command {
     /// Raw references; the world's existing character-abstraction resolver
     /// must resolve them at the call points in [`execute_d0`].
@@ -189,7 +190,7 @@ impl D0Command {
 }
 
 /// Concrete calls/writes in the order prescribed by USA Command_d0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BattleScriptEffect<H> {
     SetCreator {
         character: H,
@@ -283,14 +284,14 @@ pub trait D0Owner {
     fn apply(&mut self, effect: BattleScriptEffect<Self::BattleCharacter>) -> io::Result<i32>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReferenceRole {
     Subject,
     Creator,
     Target,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum D0Outcome<H> {
     NoManager,
     MissingField(ReferenceRole),

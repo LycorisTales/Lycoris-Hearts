@@ -9,7 +9,7 @@ fn invalid(message: &str) -> io::Error {
 
 /// One internal slot sized to the next distinct live offset. Zero-size slots
 /// stay addressable: the engine tells "no such entry" from "empty span".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Slice {
     pub slot: usize,
     pub offset: usize,

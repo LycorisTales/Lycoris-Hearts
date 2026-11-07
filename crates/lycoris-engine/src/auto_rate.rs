@@ -5,7 +5,7 @@ pub const PALETTE_MORPH_KIND: u8 = 2;
 pub const FLAG_KEEP_RUNNING: u32 = 0x0001_0000;
 
 /// One index's live palette-morph parameter.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PaletteMorphChannel {
     pub index: u32,
 
@@ -14,7 +14,8 @@ pub struct PaletteMorphChannel {
     pub ramp: Option<AutoRate>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CharaAutoRate {
     channels: Vec<PaletteMorphChannel>,
     colour: Vec<ColourRateChannel>,
@@ -30,13 +31,14 @@ pub struct CharaAutoRate {
 }
 
 /// Per-renderer-object rates keyed by the selected model chain's FSS ordinal.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct NamedNodeRate {
     pub node: u32,
     pub rates: CharaAutoRate,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum NamedRateWrite {
     Palette {
         node: u32,
@@ -59,7 +61,7 @@ pub enum NamedRateWrite {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 enum ClonedRateCurve {
     Palette {
         index: u32,
@@ -81,14 +83,14 @@ enum ClonedRateCurve {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct ClonedRateRecord {
     node: u32,
     curve: ClonedRateCurve,
     sequence: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct NamedRecordOrder {
     node: u32,
     kind: u8,
@@ -96,7 +98,7 @@ struct NamedRecordOrder {
     sequence: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NodeVisibilityChannel {
     pub node: u32,
     pub value: f32,
@@ -104,7 +106,7 @@ pub struct NodeVisibilityChannel {
 }
 
 /// One hierarchy object's native kind-5 Scale animation value.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NodeScaleChannel {
     pub node: u32,
     pub value: [f32; 3],
@@ -123,7 +125,7 @@ pub const TRANSPARENT_KIND: u8 = 1;
 
 pub const TRANSPARENT_FLAG_KEEP_RUNNING: u32 = 0x0100_0000;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ColourRateChannel {
     pub index: u32,
     /// What the slot's lanes 0-2 hold now.

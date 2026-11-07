@@ -28,7 +28,7 @@ impl Worker {
         self.playing = false;
         self.step_budget = 0;
         self.resync = true;
-        if let Some(audio) = self.audio.seek.as_ref() {
+        if let Some(audio) = self.audio.control.as_ref() {
             audio.pause();
         }
         self.preparing_native_title = true;

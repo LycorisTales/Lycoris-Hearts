@@ -153,11 +153,8 @@ fn endless_event() -> Vec<u8> {
 fn inherited_pair_is_tick_zero_state_and_the_first_publication_prefix() -> io::Result<()> {
     let mut session = session(endless_event())?;
     assert_eq!(session.world().audio.bgm_playing_bank, Some(0));
-    let initial = session
-        .checkpoints()
-        .initial()
-        .ok_or_else(|| io::Error::other("initial checkpoint missing"))?;
-    assert_eq!(initial.world.audio_requests.len(), 2);
+    let initial = lycoris_engine::checkpoint::WorldState::capture(session.world());
+    assert_eq!(initial.audio_requests.len(), 2);
     session.advance(1)?;
     let snapshot = session
         .history()
@@ -176,9 +173,9 @@ fn inherited_pair_is_tick_zero_state_and_the_first_publication_prefix() -> io::R
 }
 
 #[test]
-fn seek_zero_before_first_run_keeps_one_normal_publication() -> io::Result<()> {
+fn the_entry_picture_before_the_first_run_keeps_one_normal_publication() -> io::Result<()> {
     let mut session = session(endless_event())?;
-    session.seek(Tick(0), |_| false)?;
+    session.publish_initial_picture()?;
     assert_eq!(
         session
             .history()
@@ -196,9 +193,10 @@ fn seek_zero_before_first_run_keeps_one_normal_publication() -> io::Result<()> {
         .ok_or_else(|| io::Error::other("tick one publication missing"))?;
     assert_eq!(first.audio.requests.len(), 2);
     let digest = first.digest().to_owned();
-    // Simulation republishes the same Run 1 after every seek. Host audio
+    // Simulation publishes the same Run 1 from every fresh start. Host audio
     // deduplication belongs to the service journal, not the snapshot.
-    session.seek(Tick(0), |_| false)?;
+    let mut session = self::session(endless_event())?;
+    session.publish_initial_picture()?;
     session.advance(1)?;
     let replayed = session
         .history()

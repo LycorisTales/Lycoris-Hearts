@@ -1,6 +1,6 @@
 use super::World;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SpecialEffectElement {
     pub id: u32,
 
@@ -9,7 +9,7 @@ pub struct SpecialEffectElement {
     pub runtime: [u32; 2],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CharacterEffects {
     pub character: u32,
     pub variant: u32,
@@ -18,7 +18,8 @@ pub struct CharacterEffects {
 
 /// An installed live manager. Producers must supply actual active elements;
 /// Field D5 cleanup owns aborting these elements; combat producers remain separate.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SpecialEffectCollection {
     pub owners: Vec<CharacterEffects>,
     /// False for older query-only fixture owners; they cannot accept mutations.

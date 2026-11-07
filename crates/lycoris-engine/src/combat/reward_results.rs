@@ -10,13 +10,13 @@ use crate::{
 use lycoris_formats::item_parameters::ItemParameters;
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LevelGrowth {
     pub level: u8,
     pub growth: [u8; 5],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReflectionRecord {
     pub character: u32,
     pub initial_stats: [i16; 5],
@@ -82,7 +82,7 @@ impl ReflectionRecord {
 
 /// CMyItemListWindow's twelve-byte source row: four original possession bytes,
 /// the physical GetItemInfo index, and the source selection-disable flag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResultInventoryRow {
     pub item: ItemInfo,
     pub inventory_index: u32,

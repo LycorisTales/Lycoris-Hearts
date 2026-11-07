@@ -11,7 +11,8 @@ use lycoris_formats::sac::work;
 use rapidhash::v3::{RapidSecrets, RapidStreamHasherV3};
 use std::{io, sync::Arc};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BgmToken {
     pub reset_id: u64,
     pub source_incarnation: u64,
@@ -30,14 +31,15 @@ impl BgmToken {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BgmBoundaryKind {
     #[default]
     Sound,
     Command,
     Service,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BgmBoundary {
     pub ee_tick: u64,
     pub iop_frame: u64,
@@ -59,7 +61,7 @@ impl BgmBoundary {
 
 /// Catalog proof includes the actual selected retail entry, independently of
 /// the SAC body. A numeric music/disk mapping is never sufficient admission.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmCatalogEntryIdentity {
     pub build: GameBuild,
     pub table_address: u32,
@@ -69,7 +71,7 @@ pub struct BgmCatalogEntryIdentity {
     pub disk: u32,
     pub start_offset: u32,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BgmSourceDescriptor {
     pub music: u32,
     pub build: GameBuild,
@@ -137,10 +139,49 @@ impl BgmSourceDescriptor {
         Ok(())
     }
 }
-#[derive(Clone, Debug)]
+#[serde_with::serde_as]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BgmPreparedAdmission {
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub descriptor: Arc<BgmSourceDescriptor>,
+    #[serde_as(as = "SharedPreparedSource")]
     pub work: Arc<work::PreparedSource>,
+}
+
+/// `Arc<work::PreparedSource>` written once per allocation as its SAC body.
+/// Loading prepares that body again on the built-in tables, the only ones a
+/// saved decoder ever ran on; its identity is derived from the bytes, so
+/// [`BgmPreparedAdmission::validate`] still proves the descriptor match.
+pub struct SharedPreparedSource;
+
+impl serde_with::SerializeAs<Arc<work::PreparedSource>> for SharedPreparedSource {
+    fn serialize_as<S: serde::Serializer>(
+        source: &Arc<work::PreparedSource>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        use lycoris_core::snapshot::{BytesRef, address, serialize_shared, write_id};
+        let (id, first) = write_id(address(source));
+        serialize_shared(serializer, id, first.then_some(&BytesRef(source.input())))
+    }
+}
+
+impl<'de> serde_with::DeserializeAs<'de, Arc<work::PreparedSource>> for SharedPreparedSource {
+    fn deserialize_as<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<work::PreparedSource>, D::Error> {
+        use lycoris_core::snapshot::{ByteBuf, deserialize_shared, recall, remember};
+        use serde::de::Error;
+        let (id, value): (u32, Option<ByteBuf>) = deserialize_shared(deserializer)?;
+        let Some(ByteBuf(bytes)) = value else {
+            return recall(id);
+        };
+        let tables = work::QualifiedTables::builtin().map_err(D::Error::custom)?;
+        let source =
+            work::PreparedSource::prepare(Arc::from(bytes), &tables).map_err(D::Error::custom)?;
+        let source = Arc::new(source);
+        remember(id, &source);
+        Ok(source)
+    }
 }
 impl BgmPreparedAdmission {
     pub fn validate(&self) -> io::Result<()> {
@@ -153,7 +194,8 @@ impl BgmPreparedAdmission {
 }
 
 pub type BgmPcmOrigin = work::PcmOrigin;
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmOutputSpan {
     pub token: BgmToken,
     pub source_identity: work::SourceIdentity,
@@ -166,6 +208,7 @@ pub struct BgmOutputSpan {
     pub ring_before: u32,
     pub ring_after: u32,
     pub source_frame_start: u64,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub pcm: Arc<[[i16; 2]]>,
     pub provenance: Vec<BgmPcmOrigin>,
 }
@@ -235,7 +278,7 @@ impl BgmOutputSpan {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmWorkBudget {
     pub max_operations: u32,
     pub max_receipts: u32,
@@ -253,7 +296,8 @@ impl Default for BgmWorkBudget {
 
 // The implementation below is the single mutable driver, never one ring per
 // catalog entry. Service/ledger/credit and publication ownership live above it.
-#[derive(Clone, Debug)]
+#[serde_with::serde_as]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BgmWorkState {
     pub profile: QualifiedBgmInit,
     pub last_boundary: BgmBoundary,
@@ -264,10 +308,15 @@ pub struct BgmWorkState {
     pub current: Option<BgmSourceOwner>,
     pub retained: Option<BgmRetainedProducer>,
     pub controls: BgmIopControls,
+    /// Saved through the driver's own snapshot and rebuilt on the loading
+    /// session's cold driver (see [`crate::snapshot::SharedSound`]).
+    #[serde_as(as = "Option<crate::snapshot::SharedSound>")]
     pub sound: Option<Arc<dyn crate::native_sound::NativeSoundWork>>,
 }
-#[derive(Clone, Debug)]
+#[serde_with::serde_as]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BgmSourceOwner {
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub descriptor: Arc<BgmSourceDescriptor>,
     pub token: BgmToken,
     pub checkpoint: work::Checkpoint,
@@ -276,13 +325,15 @@ pub struct BgmSourceOwner {
     pub retiring_stage: u8,
     pub fault: Option<String>,
 }
-#[derive(Clone, Debug)]
+#[serde_with::serde_as]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BgmRetainedProducer {
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub descriptor: Arc<BgmSourceDescriptor>,
     pub token: BgmToken,
     pub producer: work::ProducerCheckpoint,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BgmIopControls {
     pub register: i32,
     pub ramp: crate::native_audio_ramp::LevelRamp,
@@ -291,13 +342,13 @@ pub struct BgmIopControls {
 }
 /// Portable noncryptographic identity of every canonical BGM work word.
 /// This is a runtime/replay fingerprint, never a source or save-file checksum.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmRuntimeFingerprint(pub u64);
 
 const BGM_RUNTIME_FINGERPRINT_DOMAIN: &[u8] = b"lycoris-bgm-work-runtime-v1\0";
 static BGM_RUNTIME_FINGERPRINT_SECRETS: RapidSecrets = RapidSecrets::seed(0);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BgmSourceStep {
     pub before_fingerprint: BgmRuntimeFingerprint,
     pub credit_serial: u64,
@@ -330,6 +381,40 @@ impl BgmOwnedHead {
 
     pub(super) fn matches_fresh(&self) -> bool {
         self.work.runtime_fingerprint() == self.fingerprint
+    }
+}
+
+// A sealed head saves its work and the fingerprint it was sealed with. Loading
+// hashes the loaded work freshly and refuses a value whose words differ, so a
+// restored head keeps the `matches_fresh` guarantee.
+impl serde::Serialize for BgmOwnedHead {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut head = serializer.serialize_struct("BgmOwnedHead", 2)?;
+        head.serialize_field("work", &self.work)?;
+        head.serialize_field("fingerprint", &self.fingerprint)?;
+        head.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BgmOwnedHead {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            work: BgmWorkState,
+            fingerprint: BgmRuntimeFingerprint,
+        }
+        let saved = Saved::deserialize(deserializer)?;
+        let fingerprint = saved.work.runtime_fingerprint();
+        if fingerprint != saved.fingerprint {
+            return Err(serde::de::Error::custom(
+                "saved BGM source head no longer matches its sealed fingerprint",
+            ));
+        }
+        Ok(Self {
+            work: saved.work,
+            fingerprint,
+        })
     }
 }
 

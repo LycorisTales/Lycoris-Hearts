@@ -188,7 +188,7 @@ pub const MAX_BGM_DELIVERY_BATCHES: usize = 8;
 pub const MAX_BGM_DELIVERY_SPANS: usize = 8;
 pub const MAX_BGM_DELIVERY_PCM_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BgmCreditKind {
     /// Before the named Run; after any held credits of the preceding Run.
     BeforeRun,
@@ -196,7 +196,7 @@ pub enum BgmCreditKind {
     Held,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmClockCredit {
     pub serial: u64,
     pub ee_tick: u64,
@@ -207,7 +207,7 @@ pub struct BgmClockCredit {
 
 /// Lossless run-length encoding of explicit admitted clock inputs. Work stages
 /// and decoded PCM are regenerated, never inferred from the span's count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmCreditSpan {
     pub first_serial: u64,
     pub first_tick: u64,
@@ -243,7 +243,8 @@ impl BgmCreditSpan {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BgmClockState {
     pub accepted_serial: u64,
     pub iop_frame: u64,
@@ -340,18 +341,45 @@ impl BgmClockState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BgmCreditJournal {
     spans: Vec<BgmCreditSpan>,
     clock: BgmClockState,
+    /// The clock before the first retained span: the zero clock for a journal
+    /// that starts at the session's cold cut, a restored snapshot's cut, or
+    /// the last credit [`Self::forget_before`] dropped.
+    base: BgmClockState,
 }
 
 impl BgmCreditJournal {
     pub fn from_spans(spans: Vec<BgmCreditSpan>, target_tick: u64) -> io::Result<Self> {
+        Self::from_spans_after(BgmClockState::default(), spans, target_tick)
+    }
+
+    /// A journal with no history before `clock`, such as a loaded snapshot's
+    /// cut. Its first credit must follow `clock` exactly.
+    pub fn starting_at(clock: BgmClockState) -> Self {
+        Self {
+            spans: Vec::new(),
+            clock,
+            base: clock,
+        }
+    }
+
+    /// [`Self::from_spans`] continuing `base` rather than the zero clock.
+    pub fn from_spans_after(
+        base: BgmClockState,
+        spans: Vec<BgmCreditSpan>,
+        target_tick: u64,
+    ) -> io::Result<Self> {
         if spans.len() > MAX_BGM_CREDIT_SPANS {
             return Err(invalid("BGM credit journal exceeds its span bound"));
         }
-        let mut journal = Self::default();
+        if base.ee_tick > target_tick {
+            return Err(invalid("BGM credit journal base exceeds the replay target"));
+        }
+        let mut journal = Self::starting_at(base);
         // One check per span, so a multi-hour session restores in O(spans).
         for span in spans {
             let next = journal.clock.accepted_span(span)?;
@@ -413,6 +441,26 @@ impl BgmCreditJournal {
     pub fn clock(&self) -> BgmClockState {
         self.clock
     }
+    /// The clock before the first retained span; see [`Self::starting_at`].
+    pub fn base(&self) -> BgmClockState {
+        self.base
+    }
+
+    /// Drop every credit at or before `serial` (a memory bound). The journal
+    /// then starts at the clock that credit left; [`Self::through`] refuses
+    /// any earlier cut. A serial already forgotten changes nothing.
+    pub fn forget_before(&mut self, serial: u64) -> io::Result<()> {
+        if serial <= self.base.accepted_serial {
+            return Ok(());
+        }
+        if serial > self.clock.accepted_serial {
+            return Err(invalid("BGM journal forget point exceeds its accepted cut"));
+        }
+        let base = self.through(serial)?.clock;
+        self.spans = spans_after(&self.spans, serial)?;
+        self.base = base;
+        Ok(())
+    }
 
     pub fn credit(&self, serial: u64) -> Option<BgmClockCredit> {
         let index = self
@@ -429,6 +477,9 @@ impl BgmCreditJournal {
         if serial > self.clock.accepted_serial {
             return Err(invalid("BGM fork is beyond retained clock history"));
         }
+        if serial < self.base.accepted_serial {
+            return Err(invalid("BGM fork precedes retained clock history"));
+        }
         let mut spans = Vec::new();
         for span in &self.spans {
             if span.first_serial > serial {
@@ -440,7 +491,7 @@ impl BgmCreditJournal {
                 .min(span.count);
             spans.push(kept);
         }
-        Self::from_spans(spans, self.clock.ee_tick)
+        Self::from_spans_after(self.base, spans, self.clock.ee_tick)
     }
 
     pub fn retained_bytes(&self) -> usize {
@@ -448,7 +499,7 @@ impl BgmCreditJournal {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BgmBarrierKind {
     Run,
     Save,
@@ -459,7 +510,8 @@ pub enum BgmBarrierKind {
 }
 
 /// Logical ownership cursor. The external attachment is deliberately separate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BgmServiceCut {
     pub ee_tick: u64,
     pub service_serial: u64,
@@ -476,7 +528,7 @@ impl From<BgmClockState> for BgmServiceCut {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum BgmDispatch {
     #[default]
     LegacyRequests,
@@ -493,13 +545,16 @@ impl BgmDispatch {
 }
 
 /// One accepted logical clock credit. Empty output still owns this ordinal.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmCommittedBatch {
     pub session_generation: u64,
     pub ee_tick: u64,
     pub service_serial: u64,
     pub control: BgmControlSnapshot,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub effects: Arc<[StampedBgmEffect]>,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub output: Arc<[BgmOutputSpan]>,
     pub sound_output: Option<crate::native_sound::NativeSoundPcm>,
 }
@@ -519,7 +574,7 @@ impl BgmCommittedBatch {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BgmBatchDisposition {
     Accepted,
     Duplicate,
@@ -527,7 +582,7 @@ pub enum BgmBatchDisposition {
     DeliveryOverrun,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmBatchAck {
     pub session_generation: u64,
     pub service_serial: u64,
@@ -535,7 +590,7 @@ pub struct BgmBatchAck {
 }
 
 /// A physical delivery gap is reported without changing any logical credit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmDeliveryOverrun {
     pub first_service_serial: u64,
     pub last_service_serial: u64,
@@ -578,15 +633,7 @@ impl BgmDeliveryOverrun {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BgmRestoreDelivery {
-    /// Canonical replay already consumed every through-cut DMA span.
-    Discard,
-    /// Explicit in-process attachment handoff, before canonical reconstruction.
-    Retain,
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BgmServiceStatus {
     pub session_generation: u64,
     pub cut: BgmServiceCut,
@@ -608,7 +655,7 @@ pub struct BgmServiceStatus {
 
 /// An owned numeric source checkpoint. Immutable source descriptors/PCM may be
 /// shared, but no mutable service/provider is authoritative for this cut.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BgmFrozenCut {
     pub cut: BgmServiceCut,
     pub work: BgmWorkState,
@@ -624,6 +671,8 @@ pub struct BgmFrozenCut {
     clock: BgmClockState,
     // Bounded physical transport is retained for an explicit direct handoff.
     // It never contributes to portable readiness or a future-state digest.
+    // A session snapshot leaves it out: its restore discards delivery.
+    #[serde(skip)]
     held_batches: VecDeque<BgmCommittedBatch>,
     last_acknowledged_service_serial: u64,
     delivery_overrun: Option<BgmDeliveryOverrun>,
@@ -812,23 +861,26 @@ impl BgmFrozenCut {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BgmStagedRun {
     pub from: BgmServiceCut,
     pub candidate: BgmFrozenCut,
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BgmRunCommit {
     pub from: BgmServiceCut,
     pub ee_tick: u64,
     pub controller: BgmControlSnapshot,
     pub consumed_receipt: u64,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub commands: Arc<[StampedBgmSourceCommand]>,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub effects: Arc<[StampedBgmEffect]>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BgmRunCommitted {
     pub frozen: BgmFrozenCut,
     pub batch: BgmCommittedBatch,
@@ -861,20 +913,24 @@ pub trait BgmServicePort: Send + Sync {
     fn abort_run(&self, from: BgmServiceCut) -> io::Result<()>;
     fn resume(&self, from: BgmServiceCut) -> io::Result<()>;
     fn restore(&self, saved: BgmFrozenCut, attachment: u64) -> io::Result<()>;
-    fn restore_with_delivery(
-        &self,
-        saved: BgmFrozenCut,
-        attachment: u64,
-        delivery: BgmRestoreDelivery,
-    ) -> io::Result<()>;
-    fn restore_with_journal(
-        &self,
-        saved: BgmFrozenCut,
-        attachment: u64,
-        spans: Vec<BgmCreditSpan>,
-        delivery: BgmRestoreDelivery,
-    ) -> io::Result<()>;
     fn journal_through(&self, serial: u64) -> io::Result<Vec<BgmCreditSpan>>;
+    /// Restore a saved cut with no journal history before it: the journal
+    /// restarts at the cut's own clock. Same barrier/attachment rules as
+    /// `restore`; delivery is discarded (nothing held).
+    fn restore_snapshot(&self, _saved: BgmFrozenCut, _attachment: u64) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "BGM service cannot restore a session snapshot",
+        ))
+    }
+    /// Drop journal history at or before `serial` (memory bound). Later
+    /// `journal_through(s)` / restores for `s < serial` are refused.
+    fn forget_journal_before(&self, _serial: u64) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "BGM service keeps no bounded clock journal",
+        ))
+    }
     fn cut(&self) -> io::Result<BgmServiceCut>;
     fn committed_control(&self) -> io::Result<Option<BgmControlSnapshot>>;
     fn status(&self) -> io::Result<BgmServiceStatus>;
@@ -893,7 +949,7 @@ pub trait BgmServicePort: Send + Sync {
 
 /// Where a rebound physical consumer resumes: every batch through this cut
 /// was produced under the previous epoch, and the next one continues it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmDeliveryRebind {
     pub ee_tick: u64,
     pub service_serial: u64,
@@ -901,7 +957,7 @@ pub struct BgmDeliveryRebind {
     pub span_serial: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct BgmLease {
     id: u64,
     attachment: u64,
@@ -909,12 +965,15 @@ struct BgmLease {
     before_fingerprint: BgmRuntimeFingerprint,
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct BgmStagedCandidate {
     from: BgmServiceCut,
     credit: BgmClockCredit,
+    #[serde_as(as = "crate::snapshot::Shared")]
     work: Arc<BgmOwnedHead>,
     callbacks: Vec<BgmReceipt>,
+    #[serde_as(as = "crate::snapshot::Shared")]
     output: Arc<[BgmOutputSpan]>,
     sound_output: Option<crate::native_sound::NativeSoundPcm>,
     pending_commands: Vec<StampedBgmSourceCommand>,
@@ -935,9 +994,6 @@ struct BgmLedger {
     attachment: u64,
     head: Arc<BgmOwnedHead>,
     journal: BgmCreditJournal,
-    /// Retained canonical future, selected by a rewind without truncating it.
-    /// None while it is exactly `journal`, so ordinary play keeps one copy.
-    journal_tip: Option<BgmCreditJournal>,
     control: BgmControlSnapshot,
     pending_commands: Vec<StampedBgmSourceCommand>,
     callbacks: Vec<BgmReceipt>,
@@ -1074,7 +1130,6 @@ impl BgmService {
                 attachment: 0,
                 head: BgmOwnedHead::seal(head),
                 journal: BgmCreditJournal::default(),
-                journal_tip: None,
                 control,
                 pending_commands: Vec::new(),
                 callbacks: Vec::new(),
@@ -1359,11 +1414,12 @@ impl BgmService {
         completed
     }
 
+    /// Restore a saved cut under a newer attachment. Every delivered batch
+    /// through the cut is discarded: nothing held carries across.
     fn restore_owned(
         &self,
         saved: BgmFrozenCut,
         attachment: u64,
-        delivery: BgmRestoreDelivery,
         supplied_journal: Option<BgmCreditJournal>,
     ) -> io::Result<()> {
         saved.validate()?;
@@ -1384,20 +1440,9 @@ impl BgmService {
                 "BGM restore requires a joined barrier and a newer external attachment",
             ));
         }
-        let explicit = supplied_journal.is_some();
         let journal = match supplied_journal {
             Some(journal) => journal,
-            None => {
-                let active = ledger.journal.through(saved.cut.accepted_credit);
-                match active {
-                    Ok(journal) if journal.clock() == saved.clock => journal,
-                    _ => ledger
-                        .journal_tip
-                        .as_ref()
-                        .unwrap_or(&ledger.journal)
-                        .through(saved.cut.accepted_credit)?,
-                }
-            }
+            None => ledger.journal.through(saved.cut.accepted_credit)?,
         };
         if journal.clock() != saved.clock {
             return Err(invalid(
@@ -1407,26 +1452,10 @@ impl BgmService {
         // A public saved work value can have changed since it was captured.
         // Restore always seals that validated value freshly.
         let restored_head = BgmOwnedHead::seal(saved.work);
-        // All fallible checks finish before replacing this attachment. A seek
-        // rollback can explicitly reinstall its once-captured canonical prefix
-        // even after a new branch has replaced the retained tip.
-        if explicit {
-            // The tip becomes exactly the installed journal.
-            ledger.journal_tip = None;
-        } else if ledger.journal_tip.is_none() {
-            // Truncating the journal leaves the canonical future in the tip.
-            ledger.journal_tip = Some(std::mem::take(&mut ledger.journal));
-        }
+        // All fallible checks finish before replacing this attachment.
         ledger.attachment = attachment;
         ledger.head = restored_head;
         ledger.journal = journal;
-        if ledger
-            .journal_tip
-            .as_ref()
-            .is_some_and(|tip| tip.clock() == ledger.journal.clock())
-        {
-            ledger.journal_tip = None;
-        }
         ledger.control = saved.control;
         ledger.pending_commands = saved.pending_commands;
         ledger.callbacks = saved.callbacks;
@@ -1437,29 +1466,14 @@ impl BgmService {
             .collect();
         ledger.consumed_receipt = saved.consumed_receipt;
         ledger.last_operation_serial = saved.last_operation_serial;
-        ledger.failure = match delivery {
-            BgmRestoreDelivery::Discard => None,
-            BgmRestoreDelivery::Retain => saved.failure,
-        };
+        ledger.failure = None;
         ledger.staged = None;
         ledger.pending_prepared = None;
         ledger.pending_sound_banks.clear();
         ledger.barrier = Some(BgmBarrierKind::Seek);
-        match delivery {
-            BgmRestoreDelivery::Discard => {
-                ledger.held_batches.clear();
-                ledger.last_acknowledged_service_serial = saved.cut.accepted_credit;
-                ledger.delivery_overrun = None;
-            }
-            BgmRestoreDelivery::Retain => {
-                ledger.held_batches = saved.held_batches;
-                for batch in &mut ledger.held_batches {
-                    batch.session_generation = attachment;
-                }
-                ledger.last_acknowledged_service_serial = saved.last_acknowledged_service_serial;
-                ledger.delivery_overrun = saved.delivery_overrun;
-            }
-        }
+        ledger.held_batches.clear();
+        ledger.last_acknowledged_service_serial = saved.cut.accepted_credit;
+        ledger.delivery_overrun = None;
         Ok(())
     }
 }
@@ -1847,33 +1861,28 @@ impl BgmServicePort for BgmService {
     }
 
     fn restore(&self, saved: BgmFrozenCut, attachment: u64) -> io::Result<()> {
-        self.restore_with_delivery(saved, attachment, BgmRestoreDelivery::Discard)
+        self.restore_owned(saved, attachment, None)
     }
 
-    fn restore_with_delivery(
-        &self,
-        saved: BgmFrozenCut,
-        attachment: u64,
-        delivery: BgmRestoreDelivery,
-    ) -> io::Result<()> {
-        self.restore_owned(saved, attachment, delivery, None)
+    fn restore_snapshot(&self, saved: BgmFrozenCut, attachment: u64) -> io::Result<()> {
+        let journal = BgmCreditJournal::starting_at(saved.clock);
+        self.restore_owned(saved, attachment, Some(journal))
     }
 
-    fn restore_with_journal(
-        &self,
-        saved: BgmFrozenCut,
-        attachment: u64,
-        spans: Vec<BgmCreditSpan>,
-        delivery: BgmRestoreDelivery,
-    ) -> io::Result<()> {
-        let journal = BgmCreditJournal::from_spans(spans, saved.clock.ee_tick)?;
-        self.restore_owned(saved, attachment, delivery, Some(journal))
+    fn forget_journal_before(&self, serial: u64) -> io::Result<()> {
+        let mut ledger = self.lock()?;
+        ledger.journal.forget_before(serial)
     }
 
     fn journal_through(&self, serial: u64) -> io::Result<Vec<BgmCreditSpan>> {
         let ledger = self.lock()?;
         if serial > ledger.journal.clock().accepted_serial {
             return Err(invalid("BGM journal request exceeds its accepted cut"));
+        }
+        if serial < ledger.journal.base().accepted_serial {
+            return Err(invalid(
+                "BGM journal request precedes its retained clock history",
+            ));
         }
         let mut spans = Vec::new();
         for span in ledger.journal.spans() {
@@ -2023,40 +2032,39 @@ fn extends(last: &BgmCreditSpan, credit: &BgmClockCredit) -> bool {
         }
 }
 
+/// The credits of `spans` after `serial`, split exactly where a span crosses it.
+fn spans_after(spans: &[BgmCreditSpan], serial: u64) -> io::Result<Vec<BgmCreditSpan>> {
+    let mut kept = Vec::new();
+    for span in spans {
+        let end = span.first_serial.saturating_add(u64::from(span.count));
+        if end <= serial.saturating_add(1) {
+            continue;
+        }
+        if span.first_serial > serial {
+            kept.push(*span);
+            continue;
+        }
+        let skip = u32::try_from(serial + 1 - span.first_serial)
+            .map_err(|_| invalid("BGM credit span split exceeds its count"))?;
+        let start = span.credit(skip)?;
+        kept.push(BgmCreditSpan {
+            first_serial: start.serial,
+            first_tick: start.ee_tick,
+            first_iop_frame: start.iop_frame,
+            kind: span.kind,
+            count: span.count - skip,
+        });
+    }
+    Ok(kept)
+}
+
 fn check_journal_push(journal: &BgmCreditJournal, credit: BgmClockCredit) -> io::Result<()> {
     journal.clock().accepted(credit).map(|_| ())
 }
 
 fn accept_journal_credit(ledger: &mut BgmLedger, credit: BgmClockCredit) -> io::Result<()> {
     check_journal_push(&ledger.journal, credit)?;
-    let Some(tip) = ledger.journal_tip.as_mut() else {
-        // The tip is the journal itself; one copy grows.
-        return ledger.journal.push(credit);
-    };
-    let retained = tip.credit(credit.serial) == Some(credit);
-    let append_tip = tip.clock().accepted_serial.checked_add(1) == Some(credit.serial);
-    if !retained && append_tip {
-        check_journal_push(tip, credit)?;
-    }
-    ledger.journal.push(credit)?;
-    if !retained {
-        if append_tip {
-            tip.push(credit)?;
-        } else {
-            // A differing explicit clock input starts a new branch. Root keeps
-            // a seek rollback prefix once per transaction, never once per Run.
-            ledger.journal_tip = None;
-        }
-    }
-    // A replay that reached the retained future's end holds the same credits.
-    if ledger
-        .journal_tip
-        .as_ref()
-        .is_some_and(|tip| tip.clock() == ledger.journal.clock())
-    {
-        ledger.journal_tip = None;
-    }
-    Ok(())
+    ledger.journal.push(credit)
 }
 
 fn validate_run_commands(
@@ -2361,6 +2369,10 @@ fn invalid(detail: &str) -> io::Error {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/bgm_service/snapshot_tests.rs"]
+mod snapshot_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2492,61 +2504,7 @@ mod tests {
         assert_eq!(next.session_generation, 1);
         assert_eq!(next.service_serial, saved.cut.accepted_credit + 1);
         service.freeze(BgmBarrierKind::Seek).unwrap();
-        assert!(service.restore(saved.clone(), 1).is_err());
-        service
-            .restore_with_delivery(saved, 2, BgmRestoreDelivery::Retain)
-            .unwrap();
-        let retained = service.peek_batch().unwrap().unwrap();
-        assert_eq!(retained.session_generation, 2);
-        assert_eq!(retained.service_serial, old_batch.service_serial);
-    }
-
-    #[test]
-    fn rewind_keeps_later_canonical_cut_and_explicit_journal_rolls_back_a_divergent_seek() {
-        let service = service();
-        let initial = service.freeze(BgmBarrierKind::Checkpoint).unwrap();
-        let run = commit_idle(&service, &stage_next(&service));
-        service.resume(run.frozen.cut).unwrap();
-        service.held_credit(1).unwrap().unwrap();
-        let later = service.freeze(BgmBarrierKind::Save).unwrap();
-        let prefix = service.journal_through(later.cut.accepted_credit).unwrap();
-        let later_digest = cut_digest(&later);
-        service.restore(initial.clone(), 1).unwrap();
-        // A later original cut remains selectable after the active prefix was
-        // rewound; a cancelled seek need not manufacture missing credits.
-        service.restore(later.clone(), 2).unwrap();
-        assert_eq!(
-            cut_digest(&service.freeze(BgmBarrierKind::Save).unwrap()),
-            later_digest
-        );
-        service.restore(initial, 3).unwrap();
-        let fork_base = service.freeze(BgmBarrierKind::Checkpoint).unwrap();
-        service.resume(fork_base.cut).unwrap();
-        service.held_credit(0).unwrap().unwrap();
-        let fork = service.freeze(BgmBarrierKind::Seek).unwrap();
-        assert_eq!(fork.clock().ee_tick, 0);
-        assert!(service.restore(later.clone(), 4).is_err());
-        let mut short = prefix.clone();
-        short.pop();
-        assert!(
-            service
-                .restore_with_journal(later.clone(), 4, short, BgmRestoreDelivery::Discard)
-                .is_err()
-        );
-        assert_eq!(service.cut().unwrap(), fork.cut);
-        assert_eq!(service.status().unwrap().session_generation, 3);
-        service
-            .restore_with_journal(later, 4, prefix.clone(), BgmRestoreDelivery::Discard)
-            .unwrap();
-        let rollback = service.freeze(BgmBarrierKind::Save).unwrap();
-        assert_eq!(cut_digest(&rollback), later_digest);
-        assert_eq!(
-            service
-                .journal_through(rollback.cut.accepted_credit)
-                .unwrap(),
-            prefix
-        );
-        assert!(service.peek_batch().unwrap().is_none());
+        assert!(service.restore(saved, 1).is_err());
     }
 
     #[test]

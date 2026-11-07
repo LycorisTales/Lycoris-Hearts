@@ -241,9 +241,10 @@ fn map_owner_checkpoint_restores_all_mutable_fields_and_charges_their_heaps() ->
 }
 
 #[test]
-fn backward_and_forward_seeks_keep_map_assets_state_digest_and_generation_together()
+fn replays_to_either_side_of_a_map_change_keep_map_assets_state_digest_and_generation_together()
 -> io::Result<()> {
     let mut session = changing_session()?;
+    session.record_inputs(true);
     let identity = session.prepared().identity.clone();
     let generation = session.generation();
     let outcomes = session.advance(300)?;
@@ -264,10 +265,10 @@ fn backward_and_forward_seeks_keep_map_assets_state_digest_and_generation_togeth
         Some(0.0)
     );
 
-    let backward = session.seek(Tick(140), |_| false)?;
-    assert_eq!(backward.from, Tick(120));
-    assert_eq!(backward.digest, before_digest);
-    assert_eq!(backward.generation, generation);
+    let transcript = common::recorded(&mut session)?;
+    let (session, digest) = common::replay_to(changing_session()?, &transcript, 140)?;
+    assert_eq!(digest, before_digest);
+    assert_eq!(session.generation(), generation);
     assert_eq!(session.prepared().identity, identity);
     assert_eq!(session.world().map.displayed, Some(MAP_A));
     assert_eq!(
@@ -289,10 +290,9 @@ fn backward_and_forward_seeks_keep_map_assets_state_digest_and_generation_togeth
         Some(before_picture)
     );
 
-    let forward = session.seek(Tick(245), |_| false)?;
-    assert_eq!(forward.from, Tick(240));
-    assert_eq!(forward.digest, after_digest);
-    assert_eq!(forward.generation, generation);
+    let (session, digest) = common::replay_to(changing_session()?, &transcript, 245)?;
+    assert_eq!(digest, after_digest);
+    assert_eq!(session.generation(), generation);
     assert_eq!(session.prepared().identity, identity);
     assert_eq!(session.world().map.displayed, Some(MAP_B));
     assert_eq!(
@@ -317,7 +317,7 @@ fn backward_and_forward_seeks_keep_map_assets_state_digest_and_generation_togeth
 }
 
 #[test]
-fn checkpoint_on_map_request_reprepares_the_resident_slot_before_next_run() -> io::Result<()> {
+fn a_restore_on_a_map_request_reprepares_the_resident_slot_before_next_run() -> io::Result<()> {
     let mut scripts = BTreeMap::new();
     scripts.insert(MAP_A, map_script(NODE_A, 3, [0.75, 0.5, 0.25]));
     scripts.insert(MAP_B, map_script(NODE_B, 7, [0.25, 0.5, 0.75]));
@@ -337,22 +337,27 @@ fn checkpoint_on_map_request_reprepares_the_resident_slot_before_next_run() -> i
     }
     words.extend(common::command(0x00, 0, &[]));
 
-    let provider = BoundaryMapScripts {
-        scripts,
-        prepared: Arc::clone(&prepared),
+    let start = || {
+        let provider = BoundaryMapScripts {
+            scripts: scripts.clone(),
+            prepared: Arc::clone(&prepared),
+        };
+        let mut options = common::session_options();
+        options.policy = PlaybackPolicy {
+            hero_loaded_at_entry: false,
+            ..PlaybackPolicy::default()
+        };
+        PlaybackSession::start(
+            common::prepared(common::evd(&words)),
+            Box::new(provider),
+            options,
+        )
     };
-    let mut options = common::session_options();
-    options.policy = PlaybackPolicy {
-        hero_loaded_at_entry: false,
-        ..PlaybackPolicy::default()
-    };
-    let mut session = PlaybackSession::start(
-        common::prepared(common::evd(&words)),
-        Box::new(provider),
-        options,
-    )?;
-    session.advance(180)?;
-    session.seek(Tick(120), |_| false)?;
+    let mut session = start()?;
+    session.advance(120)?;
+    let saved = common::save(&mut session)?;
+    session.advance(60)?;
+    let mut session = common::restore(start()?, &saved)?;
     let staged = &session.world().map.slots.slots()[1];
     assert_eq!(u32::from(staged.map), MAP_B);
 

@@ -9,7 +9,7 @@ pub const TECHNIQUE_FLAG_BASES: [[u32; 5]; 4] = [
     [206, 222, 226, 230, 234],
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TecEdit {
     pub original: [u8; 5],
     pub working: [u8; 5],
@@ -107,7 +107,8 @@ impl TecEdit {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CampAttackFacts {
     pub style: u8,
     pub weapon_class: u8,
@@ -116,7 +117,7 @@ pub struct CampAttackFacts {
     pub configured: Option<[u8; 5]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampCommandFacts {
     pub page: u8,
     pub scroll: u8,
@@ -124,7 +125,7 @@ pub struct CampCommandFacts {
     pub count: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampPersonalPresentation {
     pub character: u16,
     pub name_words: [u16; 16],

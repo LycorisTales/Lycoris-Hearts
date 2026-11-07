@@ -7,7 +7,7 @@ use super::{MapResource, World};
 use crate::commands::DecodedCommand;
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PreparedEnvironment {
     /// Last CreateTree opcode4 RGB after its lower clamp. No record leaves
     /// the manager's preceding value installed; it is not an invented black.
@@ -21,7 +21,7 @@ pub struct PreparedEnvironment {
 }
 
 /// Seven fields copied by USA PushLightGF/PopLightGF; float bits survive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LightState {
     pub strength_a0: u32,
     pub falloff_a4: u32,
@@ -45,7 +45,7 @@ impl LightState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LightSnapshot {
     pub glare: Option<LightState>,
     pub flare: Option<LightState>,
@@ -105,7 +105,7 @@ impl LightSnapshot {
 
 /// USA PushAmbient 2C2984..2C2990 copies background +0x1460 and +0x14B0
 /// unconditionally; PopAmbient restores both.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AmbientSnapshot {
     /// `None` only while this port does not own the live quad at Push. The
     /// clear colour beside it is always owned and is still saved.
@@ -124,7 +124,7 @@ impl AmbientSnapshot {
 
 /// CAutoRateBase contains two keys with times0/duration. USA background calls
 /// GetValue at the retained time0, without the Run call made by camera fog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct AmbientAnimation {
     flags: u32,
     duration: u32,
@@ -132,7 +132,7 @@ struct AmbientAnimation {
     to: [u32; 3],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundEnvironment {
     pub raw_1460: [u32; 4],
     pub manager_310: [u32; 4],

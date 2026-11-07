@@ -1,6 +1,6 @@
 use super::application::ApplicationTasks;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ModeRequest {
     Accepted,
     Busy,
@@ -10,7 +10,7 @@ pub enum ModeRequest {
     UnsupportedMode,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ModeEffect {
     SaveAndHalt,
 
@@ -28,14 +28,14 @@ pub enum ModeEffect {
     CampFadeIn,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModeInputs {
     pub task_2_ready: u8,
     pub task_3_ready: u8,
     pub fade_running: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampPage {
     #[default]
     Top,
@@ -50,7 +50,7 @@ pub enum CampPage {
     Map,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapCamp {
     pub location_code: u32,
     /// Internal OtherData 8 selector: town 0, world 1, castle 2.
@@ -95,7 +95,7 @@ pub struct MapCamp {
 pub const FLOOR_SLIDE_FRAMES: f32 = 7.0;
 
 /// CRadiCastleFloorNumberDisp (camp 0x415300.., field copy 0x3A56F0..).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FloorNumber {
     /// `+0xD0 - 2`: the floor whose number is shown.
     pub shown: i8,
@@ -203,7 +203,7 @@ impl FloorNumber {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapHover {
     pub map: u16,
     pub position: [i16; 2],
@@ -222,14 +222,14 @@ impl MapHover {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MapName {
     Field(u32),
 
     Point(u16),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapMarker {
     pub position: [i16; 2],
     pub floor: i8,
@@ -245,7 +245,7 @@ impl MapMarker {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapIcon {
     pub setup: u16,
     pub anim: u16,
@@ -651,7 +651,7 @@ impl MapCamp {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampItemsFocus {
     Tabs,
     List,
@@ -664,7 +664,7 @@ pub enum CampItemsFocus {
     Use,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampItemsAction {
     pub facts: super::camp_item_actions::CampItemActions,
     pub use_source: Option<super::camp_item_use::CampUseSelection>,
@@ -800,7 +800,7 @@ impl CampItemsAction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampItemDetail {
     pub item: u16,
     entry_clock_bits: u32,
@@ -812,7 +812,8 @@ impl CampItemDetail {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CampItemsTabView {
     /// A Catch not yet undone, before `anim`.
     pub caught: bool,
@@ -841,7 +842,8 @@ impl CampItemsTabView {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CampItemsView {
     /// The list's bank switch, PAF82 (to the special bank) or 84 (back).
     list_anim: Option<(u16, u32)>,
@@ -940,7 +942,7 @@ pub const ITEMS_DETAIL_EXIT_FRAMES: f32 = 9.0;
 /// PAF72 and the bank PAF82/84 on the Items list run nine frames.
 pub const ITEMS_LIST_ANIM_FRAMES: f32 = 9.0;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampRowPhase {
     #[default]
     Unregistered,
@@ -950,7 +952,8 @@ pub enum CampRowPhase {
     Clear,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CampRowPoint {
     pub phase: CampRowPhase,
     clock_bits: u32,
@@ -964,7 +967,7 @@ impl CampRowPoint {
 
 /// Camp top-menu dispatch maps source-qualified child classes;
 /// Save/load/settings are typed pending requests for their owner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampRequest {
     Tag(u8),
     Save,
@@ -975,14 +978,14 @@ pub enum CampRequest {
 
 /// Host-owned settings child admitted from the camp top menu. The request
 /// remains live until its matching completion; it never replaces camp state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampSettingsRequest {
     pub sequence: u64,
     pub opened_tick: u64,
 }
 
 /// Camp ConfigLoop retains the parent while its native fade and child run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampSettingsStage {
     FadingOut,
     Active,
@@ -992,20 +995,20 @@ pub enum CampSettingsStage {
 
 /// The two explicit ways to finish settings. Both return to camp; the host's
 /// New Game caller uses these outcomes separately to start or cancel setup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampSettingsOutcome {
     End,
     Back,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeVibrationOption {
     pub enabled: bool,
     /// One admitted native option confirmation, separate from changing the bit.
     pub confirmation: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampSettingsCompletion {
     pub request: CampSettingsRequest,
     pub outcome: CampSettingsOutcome,
@@ -1013,7 +1016,7 @@ pub struct CampSettingsCompletion {
     pub battle_camera_homing: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FriendsDictionaryWrapper {
     /// Wrapper constructed after the black fade held (camp windows cleared).
     pub constructed: bool,
@@ -1021,7 +1024,7 @@ pub struct FriendsDictionaryWrapper {
     pub state: i8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StatusPartyCursor {
     pub selected: u8,
     pub count: u8,
@@ -1045,7 +1048,7 @@ impl StatusPartyCursor {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StatusPersonalChild {
     pub info: super::camp_personal_info::PersonalInfo,
 
@@ -1079,7 +1082,7 @@ pub struct StatusPersonalChild {
     focus_move_bits: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PersonalSection {
     Skills,
     Equipment,
@@ -1088,7 +1091,7 @@ pub enum PersonalSection {
     Volty,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalTec {
     pub edit: super::camp_personal::TecEdit,
     /// List cursor userdata 0..=10.
@@ -1138,7 +1141,7 @@ impl PersonalTec {
 /// frames (PAF172/174, 192/194, 212/214, 216/218, 292/294, 202/204).
 pub const PERSONAL_ANIM_FRAMES: f32 = 9.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalVolty {
     /// Cursor row userdata, 1 or 2.
     pub row: u8,
@@ -1332,7 +1335,7 @@ impl StatusPersonalChild {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampSound {
     Ok,
 
@@ -1368,7 +1371,7 @@ impl CampSound {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampCursorPoint {
     /// TopInit's six rows (object 3 of PAF20..30).
     TopTag(u8),
@@ -1398,7 +1401,7 @@ pub enum CampCursorPoint {
     LinkRank(u8),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampCursorMove {
     /// The point the cursor left; `None` places it directly.
     pub from: Option<CampCursorPoint>,
@@ -1454,7 +1457,7 @@ pub const CAMP_CURSOR_TRAIL_FRAMES: u32 = 19;
 
 pub const CAMP_IDLE_START_FRAMES: f32 = 300.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampCtrlInfo {
     /// PAF350 sequence clock, from Setup.
     clock_bits: u32,
@@ -1473,7 +1476,9 @@ impl CampCtrlInfo {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CampMenu {
     /// Mode 3 ordinary camp. Mode 4 uses a distinct map-camp owner.
     pub kind: u8,
@@ -1535,6 +1540,7 @@ pub struct CampMenu {
     /// Mode 4 map camp state.
     pub map: Option<MapCamp>,
     /// The map camp region's OtherData 8 records and name RMF.
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub map_region: Option<std::sync::Arc<crate::message::warp::WarpRegion>>,
     /// Top entry elapsed: card254 duration19, row32 duration6, HUD508/14 duration4.
     entry_clock_bits: u32,
@@ -3023,10 +3029,12 @@ impl CampMenu {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CampEnvironment {
     pub clock: super::clock::ClockEnvironment,
     pub map_halt: u8,
+    #[serde_as(as = "[_; crate::actors::ACTOR_SLOTS]")]
     pub actor_halts: [u8; crate::actors::ACTOR_SLOTS],
 
     pub display: Option<super::camp_display::CampDisplay>,
@@ -3040,7 +3048,8 @@ pub struct CampEnvironment {
     pub audio_pushed: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct GameMode {
     /// USA410864..41093C: a camp armor reload leaves the hero detached until
     /// Exit2 admits loaded data, restores his position and restarts idle.

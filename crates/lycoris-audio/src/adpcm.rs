@@ -22,7 +22,7 @@ fn invalid(message: &str) -> io::Error {
 /// Every mode is bit-identical for defined headers. They differ only for a
 /// stored shift above [`MAX_DEFINED_SHIFT`] or a filter without a coefficient
 /// pair, which no body in either release's corpus contains.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     /// Refuse a reserved shift or an undefined filter. Use for untrusted or
     /// newly located data, where an out-of-range header means the offset is
@@ -39,7 +39,7 @@ pub enum Mode {
 
 /// Decoder history plus the reserved-header policy, carried together because a
 /// stream keeps both for its whole life. Copy is cheap enough to checkpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct State {
     mode: Mode,
     history1: i32,

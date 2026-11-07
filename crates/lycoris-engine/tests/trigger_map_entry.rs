@@ -53,7 +53,7 @@ fn terminal_init_with_field_visibility(gate: u32) -> Vec<u8> {
 
 /// The provider a trigger-map entry needs: the row, the map's own script, one
 /// stand record and a ground height under it.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct TriggerAssets {
     row: Option<TriggerMapEntry>,
     map_script: Option<Arc<[u8]>>,
@@ -146,7 +146,10 @@ fn session_with_payload(
     };
     let mut options = common::session_options();
     options.policy = policy;
-    PlaybackSession::start(prepared, Box::new(assets), options)
+    let mut session = PlaybackSession::start(prepared, Box::new(assets), options)?;
+    // Tests replay the recording on a fresh session to check entry state.
+    session.record_inputs(true);
+    Ok(session)
 }
 
 fn reported(diagnostics: &[DiagnosticEvent], code: &str) -> bool {
@@ -172,7 +175,9 @@ fn only_an_init_trigger_inherits_step3s_held_black_fade() -> io::Result<()> {
         stand: Some(StandPose::default()),
         ground: Some(0.0),
     };
-    let mut session = session_with_payload(assets, PlaybackPolicy::default(), evd(&event_words))?;
+    let start =
+        || session_with_payload(assets.clone(), PlaybackPolicy::default(), evd(&event_words));
+    let mut session = start()?;
     let inherited = session
         .world()
         .fade
@@ -180,16 +185,13 @@ fn only_an_init_trigger_inherits_step3s_held_black_fade() -> io::Result<()> {
         .ok_or_else(|| io::Error::other("init entry did not install fade slot 0"))?;
     assert_eq!(inherited.target_color(), map_change::CHANGE_FADE_END);
     assert_eq!(inherited.working(), 3, "the pre-event fade is held");
-    let initial = session
-        .checkpoints()
-        .initial()
-        .ok_or_else(|| io::Error::other("the initial checkpoint is missing"))?;
+    let initial = lycoris_engine::checkpoint::WorldState::capture(session.world());
     assert!(
-        initial.world.pending_script_starts.is_empty(),
+        initial.pending_script_starts.is_empty(),
         "script 0 already launched the init-trigger event and ended before this boundary"
     );
     assert_eq!(
-        initial.world.fade[0]
+        initial.fade[0]
             .as_ref()
             .map(lycoris_engine::fade::ColorFade::target_color),
         Some(map_change::CHANGE_FADE_END)
@@ -212,12 +214,12 @@ fn only_an_init_trigger_inherits_step3s_held_black_fade() -> io::Result<()> {
     assert_eq!(authored.target_color(), 0, "Command67 replaced the seed");
     assert_eq!(authored.working(), 1);
 
-    session.seek(lycoris_core::Tick(0), |_| false)?;
-    let restored = session
+    let (replayed, _) = common::replay_to(start()?, &common::recorded(&mut session)?, 0)?;
+    let restored = replayed
         .world()
         .fade
         .get(0)
-        .ok_or_else(|| io::Error::other("seek zero did not restore entry fade"))?;
+        .ok_or_else(|| io::Error::other("a replay to zero did not restore entry fade"))?;
     assert_eq!(restored.target_color(), map_change::CHANGE_FADE_END);
     assert_eq!(restored.working(), 3);
 
@@ -233,11 +235,10 @@ fn only_an_init_trigger_inherits_step3s_held_black_fade() -> io::Result<()> {
         "a contact launch keeps the visible field and its inherited BGM state"
     );
     assert_eq!(
-        contact
-            .checkpoints()
-            .initial()
-            .map(|checkpoint| checkpoint.world.pending_script_starts.len()),
-        Some(1),
+        lycoris_engine::checkpoint::WorldState::capture(contact.world())
+            .pending_script_starts
+            .len(),
+        1,
         "contact entry still starts the live field's map script"
     );
     Ok(())
@@ -262,13 +263,14 @@ fn an_init_events_command_42_starts_one_map_script_after_its_guards() -> io::Res
         stand: Some(StandPose::default()),
         ground: Some(0.0),
     };
-    let mut session = session_with_payload(assets, PlaybackPolicy::default(), evd(&event_words))?;
+    let start =
+        || session_with_payload(assets.clone(), PlaybackPolicy::default(), evd(&event_words));
+    let mut session = start()?;
     assert_eq!(
-        session
-            .checkpoints()
-            .initial()
-            .map(|checkpoint| checkpoint.world.pending_script_starts.len()),
-        Some(0),
+        lycoris_engine::checkpoint::WorldState::capture(session.world())
+            .pending_script_starts
+            .len(),
+        0,
         "the already-ended init launcher is absent at tick zero"
     );
     assert!(
@@ -304,12 +306,13 @@ fn an_init_events_command_42_starts_one_map_script_after_its_guards() -> io::Res
     );
     let digest = session.last_digest().to_owned();
     let random = session.interpreter().random.clone();
-    session.seek(lycoris_core::Tick(0), |_| false)?;
-    assert!(session.world().field_transition_flags.is_empty());
-    assert!(!session.interpreter().flags.get(MAP_FADE_GUARD));
-    assert!(!session.interpreter().flags.get(MAP_NAME_GUARD));
-    let replay = session.seek(lycoris_core::Tick(3), |_| false)?;
-    assert_eq!(replay.digest, digest);
+    let transcript = common::recorded(&mut session)?;
+    let (zero, _) = common::replay_to(start()?, &transcript, 0)?;
+    assert!(zero.world().field_transition_flags.is_empty());
+    assert!(!zero.interpreter().flags.get(MAP_FADE_GUARD));
+    assert!(!zero.interpreter().flags.get(MAP_NAME_GUARD));
+    let (session, replayed_digest) = common::replay_to(start()?, &transcript, 3)?;
+    assert_eq!(replayed_digest, digest);
     assert_eq!(session.interpreter().random, random);
     assert!(session.interpreter().flags.get(MAP_FADE_GUARD));
     assert!(session.interpreter().flags.get(MAP_NAME_GUARD));
@@ -417,7 +420,7 @@ fn a_trigger_row_enters_its_map_settled_before_tick_one() -> io::Result<()> {
 }
 
 #[test]
-fn a_seek_from_zero_replays_the_preloaded_map_init_script() -> io::Result<()> {
+fn a_replay_from_zero_replays_the_preloaded_map_init_script() -> io::Result<()> {
     const MAP_INIT_FLAG: u32 = 777;
     let mut map_words = vec![0, 0];
     map_words.extend(command(0x10, 0, &[MAP_INIT_FLAG | (1 << 16)]));
@@ -432,13 +435,10 @@ fn a_seek_from_zero_replays_the_preloaded_map_init_script() -> io::Result<()> {
         }),
         ground: Some(-4.0),
     };
-    let mut session = session_with(assets, PlaybackPolicy::default())?;
-    let initial = session
-        .checkpoints()
-        .initial()
-        .ok_or_else(|| io::Error::other("the initial checkpoint is missing"))?;
-    assert_eq!(initial.world.pending_script_starts.len(), 1);
-    assert!(initial.world.pending_rail_arm);
+    let mut session = session_with(assets.clone(), PlaybackPolicy::default())?;
+    let initial = lycoris_engine::checkpoint::WorldState::capture(session.world());
+    assert_eq!(initial.pending_script_starts.len(), 1);
+    assert!(initial.pending_rail_arm);
 
     let outcomes = session.advance(130)?;
     assert!(session.interpreter().flags.get(MAP_INIT_FLAG));
@@ -447,15 +447,17 @@ fn a_seek_from_zero_replays_the_preloaded_map_init_script() -> io::Result<()> {
         .find(|outcome| outcome.tick.0 == 120)
         .map(|outcome| outcome.digest.clone())
         .ok_or_else(|| io::Error::other("uninterrupted playback missed tick 120"))?;
-    let report = session.seek(lycoris_core::Tick(120), |_| false)?;
-    assert_eq!(report.from, lycoris_core::Tick(0));
-    assert_eq!(report.replayed, 120);
-    assert_eq!(report.digest, expected);
+    let (replayed, digest) = common::replay_to(
+        session_with(assets, PlaybackPolicy::default())?,
+        &common::recorded(&mut session)?,
+        120,
+    )?;
+    assert_eq!(digest, expected);
     assert!(
-        session.interpreter().flags.get(MAP_INIT_FLAG),
-        "the restored pre-tick-one start must run map script 0 again"
+        replayed.interpreter().flags.get(MAP_INIT_FLAG),
+        "the replayed pre-tick-one start must run map script 0 again"
     );
-    assert!(session.history().peek(lycoris_core::Tick(120)).is_some());
+    assert!(replayed.history().peek(lycoris_core::Tick(120)).is_some());
     Ok(())
 }
 

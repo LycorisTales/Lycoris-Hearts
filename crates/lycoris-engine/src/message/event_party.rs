@@ -1,6 +1,6 @@
 //! Window20 manager phases (debug 3D5540..3D5B20; USA 3A0680..3A0C60).
 //! Readiness is a receipt from the animation owner, never elapsed-time inference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     #[default]
     Idle,
@@ -13,7 +13,7 @@ pub enum Phase {
     End,
     Done,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     InOut {
         incoming: u16,
@@ -24,7 +24,8 @@ pub enum Action {
         force: bool,
     },
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct EventParty {
     pub phase: Phase,
     pub incoming: u16,

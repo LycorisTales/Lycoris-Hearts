@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 impl PlaybackSession {
     /// Observe the global native title sound manager without taking command or
-    /// clock ownership. Sync records these EE fields for checkpoint/seek replay.
+    /// clock ownership. Sync records these EE fields for transcript replay.
     pub fn observe_retained_title_sound(&mut self, port: &dyn BgmServicePort) -> io::Result<()> {
         self.validate_retained_title_sound_observation()?;
         if self.retained_title_sound_replays_next_run() {
@@ -30,17 +30,7 @@ impl PlaybackSession {
         // Portable replay has not set transcript_replay yet when the host
         // observes before replay_transcript_step. The installed target owns
         // those inputs, even when a present-day service would answer differently.
-        self.transcript_replay
-            || self.silent
-            || self.replay_target.is_some()
-            || (self.replaying_recorded_inputs
-                && self.tick().0.saturating_add(1) <= self.map_readiness_tip
-                && !self.has_pending_host_inputs()
-                // These two additional Sync branch inputs are not part of the
-                // native BGM preparation helper's current host-input predicate.
-                && self.pending_battle_camera_homing.is_none()
-                && self.pending_title_after_reset.is_none()
-                && !self.bgm_branch_pending)
+        self.transcript_replay || self.replay_target.is_some()
     }
 
     pub(super) fn validate_retained_title_sound_observation(&self) -> io::Result<()> {
@@ -178,7 +168,7 @@ impl PlaybackSession {
 
     /// Show the current entry state without rewinding or reattaching its
     /// independent music owner. No script, Run or audio clock advances.
-    pub fn publish_initial_picture(&mut self) -> io::Result<SeekReport> {
+    pub fn publish_initial_picture(&mut self) -> io::Result<PictureReport> {
         self.resolve_deferred_digest();
         if self.tick().0 != 0 {
             return Err(io::Error::new(
@@ -186,17 +176,12 @@ impl PlaybackSession {
                 "entry picture requires tick zero",
             ));
         }
-        self.refresh_initial_checkpoint();
         self.history.retire();
         let held_cut = self.world.bgm_work.clone();
         // The base picture digest describes the entry before held credits;
         // bgm_current_digest appends the exact saved held source head once.
-        if let Some(origin) = self
-            .checkpoints
-            .nearest_at_or_before(0)
-            .and_then(|checkpoint| checkpoint.world.bgm_work.as_ref())
-        {
-            self.world.bgm_work = Some(origin.clone());
+        if let Some(entry) = &self.entry_bgm_cut {
+            self.world.bgm_work = Some(entry.clone());
         }
         let result: io::Result<()> = (|| {
             let initial_report = RunReport {
@@ -225,46 +210,22 @@ impl PlaybackSession {
         })();
         self.world.bgm_work = held_cut;
         result?;
-        Ok(SeekReport {
+        Ok(PictureReport {
             target: Tick(0),
-            from: Tick(0),
-            replayed: 0,
             digest: self.bgm_current_digest(),
             generation: self.generation,
         })
     }
 
-    /// Arm the exact attachment that the next checkpoint restore will consume.
-    /// The host uses this before arming its canonical audio reconstruction.
-    pub fn reserve_bgm_attachment(&mut self) -> io::Result<u64> {
-        if self.bgm_service.is_none() {
-            return Ok(0);
-        }
-        self.freeze_bgm_for_host()?;
-        if let Some(attachment) = self.bgm_reserved_attachment {
-            return Ok(attachment);
-        }
-        let attachment = self
-            .bgm_attachment
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("BGM attachment epoch overflow"))?;
-        self.bgm_reserved_attachment = Some(attachment);
-        Ok(attachment)
-    }
-
     /// After a physical delivery overrun, move the music owner to the next
     /// delivery epoch at its produced cut. Nothing logical changes: no credit,
-    /// Run, journal row or digest. None while the service is busy, or while a
-    /// seek already reserved the next epoch.
+    /// Run, journal row or digest. None while the service is busy.
     pub fn rebind_bgm_delivery(
         &mut self,
     ) -> io::Result<Option<(u64, crate::bgm_service::BgmDeliveryRebind)>> {
         let Some(port) = &self.bgm_service else {
             return Ok(None);
         };
-        if self.bgm_reserved_attachment.is_some() {
-            return Ok(None);
-        }
         let attachment = self
             .bgm_attachment
             .checked_add(1)
@@ -276,39 +237,14 @@ impl PlaybackSession {
         Ok(Some((attachment, cut)))
     }
 
-    fn has_pending_host_inputs(&self) -> bool {
-        self.pending_movie_input != MovieInput::default()
-            || self.pending_movie_feedback.is_some()
-            || self.pending_pad_state.is_some()
-            || self.pending_dissolve_capture.is_some()
-            || self.pending_battle_capture.is_some()
-            || self.pending_wide_display.is_some()
-            || self.pending_dialogue_mode.is_some()
-            || self.pending_sound_output.is_some()
-            || self.pending_settings_completion.is_some()
-            || self.pending_title_sound_observation.is_some()
-            || !self.pending_window_inputs.is_empty()
-            || !self.pending_save_load_events.is_empty()
-            || self.pending_normal_save
-            || self.pending_native_save.is_some()
-    }
-
     fn replaying_bgm_history(&self) -> bool {
         self.transcript_replay
-            || self.silent
-            || (self.replaying_recorded_inputs
-                && !self.has_pending_host_inputs()
-                && !self.bgm_branch_pending)
     }
 
     pub(super) fn prepare_and_stage_bgm_run(&mut self) -> io::Result<()> {
         let Some(port) = self.bgm_service.clone() else {
             return Ok(());
         };
-        self.bgm_branch_pending = !self.transcript_replay
-            && !self.silent
-            && self.replaying_recorded_inputs
-            && self.has_pending_host_inputs();
         let mut cost = crate::bgm_service::BgmCostProbe::start(
             "session_stage",
             self.tick().0.saturating_add(1),
@@ -444,15 +380,10 @@ impl PlaybackSession {
             && self.replaying_bgm_history()
             && recorded.credit(credit.serial) != Some(credit)
         {
-            if self.transcript_replay || (self.silent && recorded.credit(credit.serial).is_some()) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "BGM replay lacks the exact next ordinary clock credit",
-                ));
-            }
-            // An in-process continuation may pass the recorded tip or admit
-            // new held time. That forks the clock; a cold transcript cannot.
-            self.bgm_branch_pending = true;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "BGM replay lacks the exact next ordinary clock credit",
+            ));
         }
         if let Some(cost) = &mut cost {
             cost.mark();
@@ -595,7 +526,7 @@ impl PlaybackSession {
             && let Err(error) = sink(&committed.batch)
         {
             // Physical reconstruction refusal cannot roll back a committed
-            // logical Run. The enclosing seek/replay transaction handles it.
+            // logical Run. The enclosing replay transaction handles it.
             self.bgm_replay_delivery_error = Some(error.to_string());
         }
         audio.bgm_dispatch = BgmDispatch::NativeCommitted(committed.batch);
@@ -603,10 +534,6 @@ impl PlaybackSession {
         // is folded separately by World's seeded digest before checkpointing.
         audio.state = self.world.audio.clone();
         self.bgm_staged_run = None;
-        if self.bgm_branch_pending {
-            self.bgm_replay_credits = None;
-            self.bgm_branch_pending = false;
-        }
         Ok(())
     }
 
@@ -640,7 +567,6 @@ impl PlaybackSession {
         }
         self.bgm_staged_run = None;
         self.bgm_control_step = None;
-        self.bgm_branch_pending = false;
         Ok(())
     }
 
@@ -675,19 +601,6 @@ impl PlaybackSession {
         )
     }
 
-    pub(super) fn export_bgm_credits(&self) -> Vec<BgmCreditSpan> {
-        // The port's immutable accepted journal contains this absorbed prefix;
-        // failure is an invariant violation handled by the checked exporter.
-        let Some(cut) = &self.world.bgm_work else {
-            return Vec::new();
-        };
-        self.bgm_service
-            .as_ref()
-            .expect("a retained native BGM cut has a service owner")
-            .journal_through(cut.cut.accepted_credit)
-            .expect("an absorbed BGM cut belongs to the retained accepted journal")
-    }
-
     pub(super) fn install_bgm_replay_credits(
         &mut self,
         spans: &[BgmCreditSpan],
@@ -704,6 +617,33 @@ impl PlaybackSession {
         Ok(())
     }
 
+    /// Recorded credits for a transcript that follows a restored snapshot:
+    /// only those after the restored cut replay.
+    pub(super) fn install_bgm_replay_credits_after_cut(
+        &mut self,
+        spans: &[BgmCreditSpan],
+        target: u64,
+    ) -> io::Result<()> {
+        if self.bgm_service.is_none() {
+            if !spans.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "saved native BGM has no qualified local provider",
+                ));
+            }
+            self.bgm_replay_credits = None;
+            return Ok(());
+        }
+        let base = self
+            .world
+            .bgm_work
+            .as_ref()
+            .map(crate::bgm_service::BgmFrozenCut::clock)
+            .unwrap_or_default();
+        self.bgm_replay_credits = Some(super::snapshot_state::journal_after(base, spans, target)?);
+        Ok(())
+    }
+
     pub(super) fn replay_bgm_held_credits(&mut self) -> io::Result<()> {
         if !self.replaying_bgm_history() {
             return Ok(());
@@ -715,20 +655,6 @@ impl PlaybackSession {
         };
         loop {
             let cut = port.freeze(BgmBarrierKind::Checkpoint)?;
-            let clock = cut.clock();
-            if !self.transcript_replay
-                && !self.silent
-                && clock.accepted_serial > 0
-                && journal.credit(clock.accepted_serial).is_none_or(|row| {
-                    row.ee_tick != clock.ee_tick
-                        || row.iop_frame != clock.iop_frame
-                        || (row.kind == BgmCreditKind::Held) != (clock.held_at_tick > 0)
-                })
-            {
-                self.bgm_branch_pending = true;
-                self.world.bgm_work = Some(cut);
-                break;
-            }
             let Some(credit) = journal.credit(cut.cut.accepted_credit.saturating_add(1)) else {
                 self.world.bgm_work = Some(cut);
                 break;
@@ -767,21 +693,6 @@ impl PlaybackSession {
         hash.finish_hex()
     }
 
-    /// Production saves first join the finite source lease and capture its
-    /// exact accepted held cut. The caller resumes through the method below.
-    pub fn export_replay_transcript_checked(&mut self) -> io::Result<ReplayTranscript> {
-        self.resolve_deferred_digest();
-        if let Some(port) = self.bgm_service.clone() {
-            let cut = port.freeze(BgmBarrierKind::Save)?;
-            port.journal_through(cut.cut.accepted_credit)?;
-            self.world.bgm_work = Some(cut);
-        }
-        if self.tick().0 == 0 && self.last_digest.is_empty() {
-            self.publish_initial_picture()?;
-        }
-        Ok(self.export_replay_transcript())
-    }
-
     pub fn resume_bgm_after_export(&self) -> io::Result<()> {
         if let (Some(port), Some(cut)) = (&self.bgm_service, &self.world.bgm_work) {
             port.resume(cut.cut)?;
@@ -796,26 +707,6 @@ impl PlaybackSession {
         if let Some(port) = &self.bgm_service {
             self.world.bgm_work = Some(port.freeze(BgmBarrierKind::Hold)?);
         }
-        Ok(())
-    }
-
-    pub(super) fn prepare_bgm_seek(&mut self) -> io::Result<()> {
-        let Some(port) = &self.bgm_service else {
-            return Ok(());
-        };
-        let cut = port.freeze(BgmBarrierKind::Seek)?;
-        let serial = cut.cut.accepted_credit;
-        if self
-            .bgm_replay_credits
-            .as_ref()
-            .is_none_or(|journal| journal.clock().accepted_serial < serial)
-        {
-            self.bgm_replay_credits = Some(BgmCreditJournal::from_spans(
-                port.journal_through(serial)?,
-                self.tick().0,
-            )?);
-        }
-        self.world.bgm_work = Some(cut);
         Ok(())
     }
 
@@ -857,81 +748,6 @@ impl PlaybackSession {
             })?;
         }
         Ok(())
-    }
-
-    pub(super) fn restore_bgm_checkpoint(&mut self) -> io::Result<()> {
-        if self.bgm_reserved_attachment.is_none()
-            && self.bgm_replay_sink.is_none()
-            && self
-                .world
-                .bgm_work
-                .as_ref()
-                .is_some_and(|cut| cut.cut.accepted_credit == 0)
-            && let Some(port) = &self.bgm_service
-            && port.cut()?.accepted_credit == 0
-            && port.failure().is_none()
-        {
-            // Showing the untouched entry picture has no historical source
-            // stream to discard and must not silently rebind host audio.
-            self.bgm_last_run_credit = 0;
-            return Ok(());
-        }
-        self.restore_bgm_checkpoint_with_journal(None)
-    }
-
-    pub(super) fn restore_bgm_checkpoint_with_journal(
-        &mut self,
-        journal: Option<&[BgmCreditSpan]>,
-    ) -> io::Result<()> {
-        let (Some(port), Some(cut)) = (&self.bgm_service, self.world.bgm_work.clone()) else {
-            return Ok(());
-        };
-        // A cancelled replay can follow a fully accepted, resumed Run. Join
-        // that head without replacing the World cut being restored.
-        port.freeze(BgmBarrierKind::Seek)?;
-        let attachment = self
-            .bgm_reserved_attachment
-            .take()
-            .map(Ok)
-            .unwrap_or_else(|| {
-                self.bgm_attachment
-                    .checked_add(1)
-                    .ok_or_else(|| io::Error::other("BGM attachment epoch overflow"))
-            })?;
-        let accepted = cut.cut.accepted_credit;
-        match journal {
-            Some(spans) => port.restore_with_journal(
-                cut,
-                attachment,
-                spans.to_vec(),
-                crate::bgm_service::BgmRestoreDelivery::Discard,
-            )?,
-            None => port.restore(cut, attachment)?,
-        }
-        self.bgm_attachment = attachment;
-        self.bgm_last_run_credit = accepted;
-        self.bgm_host_error = None;
-        self.bgm_run_base = None;
-        self.bgm_staged_run = None;
-        self.bgm_control_step = None;
-        self.bgm_branch_pending = false;
-        Ok(())
-    }
-
-    pub fn seek_with_bgm(
-        &mut self,
-        tick: Tick,
-        cancel: impl FnMut(u64) -> bool,
-        observer: impl Fn(&crate::bgm_service::BgmCommittedBatch) -> io::Result<()>
-        + Send
-        + Sync
-        + 'static,
-    ) -> io::Result<SeekReport> {
-        let previous = self.bgm_replay_sink.replace(Arc::new(observer));
-        self.bgm_replay_delivery_error = None;
-        let result = self.seek(tick, cancel);
-        self.bgm_replay_sink = previous;
-        result
     }
 }
 

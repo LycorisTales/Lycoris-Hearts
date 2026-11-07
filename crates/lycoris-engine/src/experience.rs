@@ -5,7 +5,8 @@ use crate::{
 };
 use std::{io, mem::size_of};
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct State {
     pub stage: u8,
     pub cooldown: f32,

@@ -4,7 +4,8 @@ use crate::message::MessageDiagnostic;
 use std::io;
 use std::ops::Range;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SpeakerEntry {
     pub character: u16,
     pub variant: u16,
@@ -18,7 +19,8 @@ pub const MAX_SPEAKERS: u32 = 11;
 
 /// The decoded per-page records `_split_pages` would report, none of which the
 /// layout needs.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PageRecords {
     pub speaker_selector: Option<u16>,
 
@@ -40,7 +42,7 @@ pub struct PageRecords {
 }
 
 /// One `0F x5` page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PageSpec {
     pub index: usize,
     /// Byte offset of the `0F x5` record inside the packet.

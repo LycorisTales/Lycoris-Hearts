@@ -15,7 +15,7 @@ pub const SE_QUERY_ROWS: usize = 15;
 pub const SOUND_BANK_LIMIT: usize = 64 * 1024 * 1024;
 pub const SOUND_WORK_LIMIT: usize = 128 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RoomParameters {
     pub mode: i16,
     pub depth: i16,
@@ -25,7 +25,7 @@ pub struct RoomParameters {
     pub distance_curve: [i16; 4],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeSoundProfile {
     pub rooms: [RoomParameters; 8],
 }
@@ -85,23 +85,28 @@ impl NativeSoundProfile {
     }
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NativeSoundBankAdmission {
     pub slot: i32,
     pub kind: u8,
     pub alias: u32,
     pub content_sha256: [u8; 32],
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub bytes: Arc<Vec<u8>>,
     pub vocal: Option<NativeVocalBank>,
     pub alternate: Option<NativeVocalBank>,
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NativeVocalBank {
     pub content_sha256: [u8; 32],
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub bytes: Arc<Vec<u8>>,
     /// Empty selects a complete dialogue container; otherwise only the
     /// classified primary vocal programs replace the original bank's zones.
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub programs: Arc<[u16]>,
 }
 
@@ -279,7 +284,7 @@ impl NativeSoundBankAdmission {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeSePlay {
     pub bank: i32,
     pub id: u32,
@@ -293,7 +298,7 @@ pub struct NativeSePlay {
 
 /// Exact immutable source for LoadSoundData12EB50. Preparation alone does
 /// not retire the ReadyData queue; an admitted source credit must select it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeBankLoad {
     pub request: u64,
     pub slot: i32,
@@ -320,7 +325,7 @@ impl NativeBankLoad {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeBankTransfer {
     pub source: NativeBankLoad,
     /// 1 waiting for manager idle; 2 queued; 3 actual source completion;
@@ -329,7 +334,7 @@ pub struct NativeBankTransfer {
 }
 
 /// Writes actually made to SPU2 by Csm/libsd, at an admitted IOP wake.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NativeReverbWrite {
     SetEffectAttr {
         mode: u32,
@@ -348,7 +353,7 @@ pub enum NativeReverbWrite {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StampedNativeReverbWrite {
     pub iop_frame: u64,
     pub service_serial: u64,
@@ -358,7 +363,7 @@ pub struct StampedNativeReverbWrite {
     pub write: NativeReverbWrite,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NativeSoundCommand {
     Play {
         admin: u64,
@@ -399,7 +404,7 @@ pub enum NativeSoundCommand {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NativeSoundReceipt {
     Play {
         admin: u64,
@@ -433,19 +438,24 @@ pub enum NativeSoundReceipt {
 
 /// Genuine SPU2 output from one accepted native sound credit. Silence and
 /// reverb tails still own all 800 hardware frames; they are not a missing DMA.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeSoundPcm {
     pub ee_tick: u64,
     pub iop_frame: u64,
     pub service_serial: u64,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub pcm: Arc<[[i16; 2]]>,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub alternate_pcm: Option<Arc<[[i16; 2]]>>,
     /// The dry share of `pcm` that speech voices contributed, for the
     /// listener's Voices gain; `None` when no speech sounded. Derived from the
     /// same voices as `pcm`, so it is outside the digest and identity.
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub speech_pcm: Option<Arc<[[i16; 2]]>>,
     pub sounding_se: u8,
     pub sounding_voice: u8,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub writes: Arc<[StampedNativeReverbWrite]>,
 }
 
@@ -559,9 +569,25 @@ pub trait NativeSoundWork: fmt::Debug + Send + Sync {
     fn fold_digest(&self, word: &mut dyn FnMut(u32));
     fn retained_bytes(&self) -> usize;
     fn validate(&self) -> io::Result<()>;
+    /// The driver's whole state for a session snapshot. Immutable data the
+    /// cold driver of the same profile already holds may be left out.
+    fn snapshot(&self) -> io::Result<Vec<u8>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this native sound driver cannot be saved in a snapshot",
+        ))
+    }
+    /// Rebuild a driver saved by [`Self::snapshot`]. Called on the loading
+    /// session's cold driver, whose profile the saved one shares.
+    fn restore_snapshot(&self, _bytes: &[u8]) -> io::Result<Arc<dyn NativeSoundWork>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this native sound driver cannot load a snapshot",
+        ))
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SeAdminRow {
     pub admin: u64,
     pub native_index: u32,
@@ -578,13 +604,14 @@ pub struct SeAdminRow {
     pub pushed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SeQuery {
     pub request: u64,
     pub rows: Vec<(u64, i32)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeSoundControl {
     pub profile: NativeSoundProfile,
     /// RadiSound+E0: -1 idle, 0x100 accepted/waiting, otherwise requested room.
@@ -593,6 +620,7 @@ pub struct NativeSoundControl {
     pub room: u8,
     pub room_stage: u8,
     pub distance_curve: [i16; 4],
+    #[serde_as(as = "[_; SE_ADMIN_ROWS]")]
     pub rows: [Option<SeAdminRow>; SE_ADMIN_ROWS],
     /// Manager+451 resides in USA gBios BSS and survives hidden-source plays.
     pub bound_reverb: u8,

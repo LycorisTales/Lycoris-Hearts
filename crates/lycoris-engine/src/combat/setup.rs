@@ -5,7 +5,8 @@ use std::io;
 
 pub const MAX_BATTLE_ORDERS: usize = 25;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleEvent {
     pub file: u16,
     pub script: u16,
@@ -13,7 +14,7 @@ pub struct BattleEvent {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BattleSettings {
     pub map: u16,
     pub bgm: u16,
@@ -135,7 +136,7 @@ impl BattleSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OrderFlags(pub u32);
 
 impl OrderFlags {
@@ -185,7 +186,7 @@ impl OrderFlags {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BattleOrder {
     pub character: u32,
     pub instance: u32,
@@ -235,7 +236,7 @@ impl BattleOrder {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AddOrderResult {
     Added {
         index: usize,
@@ -247,7 +248,8 @@ pub enum AddOrderResult {
     Full,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleSetup {
     pub settings: BattleSettings,
     locked: bool,

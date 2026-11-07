@@ -11,7 +11,8 @@ pub const FINISH_LIST_COUNT: usize = 4;
 const TERMS_PER_LIST: usize = 3;
 const MAX_FINISH_TERMS: usize = 3 * TERMS_PER_LIST + 1;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FinishCondition {
     pub code: u8,
     pub parameter: u32,
@@ -24,7 +25,8 @@ impl FinishCondition {
 }
 
 /// Values obtained from the battle plugins, not inferred from persistent HP.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FinishCharacter {
     pub team: u8,
     pub leader: bool,
@@ -44,14 +46,15 @@ pub struct FinishCharacter {
 /// into FinishFrame::characters. None means that field object has no battle
 /// counterpart. No row means the field lookup failed. Class ids alone must
 /// not be used to bypass the native field-object lookup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FieldClassEvidence {
     pub class_id: u32,
     pub battle_character: Option<usize>,
 }
 
 /// CBtlChrInvestigatorForFinCheck bytes 0/1/2/4 and word +8.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FinishInvestigator {
     pub flags: u8,
     pub guard_breaks: u8,
@@ -60,7 +63,7 @@ pub struct FinishInvestigator {
     pub used_attacks: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeroActionEvidence {
     /// Result of MakeInvestigatorForFinCheck, not an unqueried/missing record.
     /// Native allocation failure returns true for every HeroAction term.
@@ -80,7 +83,7 @@ pub struct FinishFrame<'a> {
 }
 
 /// The countdown word at party+0x488 (event value 30).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CountdownValue {
     Known(i32),
     /// Non-finite/out-of-i32-range cvt.w.s is not qualified by the research.
@@ -104,7 +107,7 @@ impl CountdownValue {
 }
 
 /// Side effects occur in term order, including after an earlier term succeeds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FinishEffect {
     WriteCountdown(CountdownValue),
     AnnulHeroChain,
@@ -112,7 +115,7 @@ pub enum FinishEffect {
 }
 
 /// The native setup has at most ten terms, each producing at most one effect.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FinishEffects {
     entries: [Option<FinishEffect>; MAX_FINISH_TERMS],
     len: usize,
@@ -146,7 +149,7 @@ impl FinishEffects {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FinishResult {
     /// 1..4 in native priority order, not a universal victory/defeat enum.
     pub list: u8,
@@ -165,14 +168,15 @@ impl FinishResult {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FinishEvaluation {
     /// None means no write to Radi+0x31C, not "clear an earlier result".
     pub result: Option<FinishResult>,
     pub effects: FinishEffects,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum FinishTerm {
     CharacterStatus { team: u8, leader: u8, status: u8 },
     TimePassing(u32),
@@ -180,7 +184,8 @@ enum FinishTerm {
     CharacterHp { class_id: u32, percent: u8 },
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct FinishList {
     code: u8,
     terms: [Option<FinishTerm>; TERMS_PER_LIST],
@@ -283,7 +288,7 @@ impl FinishList {
 }
 
 /// Inline, checkpointable native finish state with no retained heap allocation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FinishCheck {
     conditions: [FinishCondition; 3],
     lists: [FinishList; FINISH_LIST_COUNT],

@@ -5,14 +5,15 @@ use crate::{
 };
 use std::io;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BattlePreparationCommand {
     pub command: DecodedCommand,
     pub character: u16,
     pub variant: u16,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattlePreparation {
     pub configuration: Option<BattlePreparationCommand>,
     pub participants: Vec<BattlePreparationCommand>,
@@ -23,13 +24,13 @@ pub struct BattlePreparation {
     pub decoded: BattleSetup,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BattleTransitionResult {
     Running,
     Completed(u16),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BattleRequest {
     pub sequence: u64,
     pub origin: RequestOrigin,
@@ -41,7 +42,8 @@ pub struct BattleRequest {
 }
 
 /// Retains only the most recent boundary receipt, not an unbounded log.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleTransition {
     pub preparation: BattlePreparation,
     pub last_request: Option<BattleRequest>,

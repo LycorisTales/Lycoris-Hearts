@@ -136,7 +136,7 @@ pub struct PlaySe {
 }
 
 /// Why a note produced no voice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DropReason {
     /// The track's mute flag (controller `0x08`) was set.
     Muted,
@@ -151,7 +151,7 @@ pub enum DropReason {
 }
 
 /// What the interpreter asks the mixer to do, in module order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VoiceEvent {
     /// Key on SPU2 voice `voice` with a fully resolved register set.
     KeyOn {
@@ -187,14 +187,17 @@ pub enum VoiceEvent {
 }
 
 /// A behaviour the module has and this port does not.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Diagnostic {
-    pub code: &'static str,
+    #[serde_as(as = "lycoris_core::snapshot::StaticStr")]
+    pub code: lycoris_core::snapshot::StaticName,
     pub detail: String,
 }
 
 /// Sequence track playback state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TrackRecord {
     /// `+0x00`: bit 3 mute, bit 4 keyboard pan, bit 5 portamento.
     pub flags: u16,
@@ -301,7 +304,8 @@ impl TrackRecord {
 
 /// `Csm_` voice record, `0x5CC0 + 0x48 * voice`; the fields the pitch, level and
 /// pan routines read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct VoiceRecord {
     active: bool,
     sequence: usize,
@@ -357,7 +361,8 @@ struct StartVoice {
 pub use lycoris_engine::native_audio_ramp::{LevelRamp, RampState};
 
 /// One `0x7C` frame: where to jump back to and how many passes are left.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct LoopFrame {
     pc: usize,
     /// `Csd_ 0x000C94` stores `0xFF` as "not yet initialised".
@@ -365,7 +370,7 @@ struct LoopFrame {
 }
 
 /// One track's cursor over its already-decoded command list.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct TrackCursor {
     commands: Vec<Command>,
     record: usize,
@@ -381,7 +386,7 @@ struct TrackCursor {
 }
 
 /// One scheduled note-off, `Csd_`'s 64-entry table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct PendingNoteOff {
     track: usize,
     note: u8,
@@ -389,7 +394,7 @@ struct PendingNoteOff {
 }
 
 /// One `Csd_` sequence slot.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct SequenceSlot {
     id: usize,
     /// Record `+0x06`, the same-type polyphony key and the EE status report.
@@ -450,7 +455,9 @@ pub struct SequenceInfo {
 
 /// The IOP sound driver: `Csd_`'s sequence slots over `Csm_`'s tracks, voices
 /// and free-voice ring.
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Synth {
     tracks: Vec<TrackRecord>,
     voices: Vec<VoiceRecord>,
@@ -466,6 +473,7 @@ pub struct Synth {
     pub master_coarse: i8,
     events: Vec<VoiceEvent>,
     diagnostics: Vec<Diagnostic>,
+    #[serde_as(as = "Option<(lycoris_core::snapshot::StaticStr, _)>")]
     accuracy_gap: Option<(&'static str, String)>,
     /// The caller owns admitted physical wet cores and consumes Mixer buses.
     qualified_reverb: bool,

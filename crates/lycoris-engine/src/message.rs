@@ -57,16 +57,67 @@ pub use window::{
 pub use window_camp::{BaseState, CampStyleWindow, MapNameWindow, camp_state};
 pub use window_manager::{RefusalReason, WindowRefusal, WindowRuntime, WindowTransition};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Arc<BTreeMap<u16, Arc<[u8]>>>` written once per allocation, with every
+/// packet inside it going through [`crate::snapshot::SharedBytes`].
+pub struct SharedPacketMap;
+
+type PacketMap = std::collections::BTreeMap<u16, std::sync::Arc<[u8]>>;
+
+impl serde_with::SerializeAs<std::sync::Arc<PacketMap>> for SharedPacketMap {
+    fn serialize_as<S: serde::Serializer>(
+        source: &std::sync::Arc<PacketMap>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let (id, first) = lycoris_core::snapshot::write_id(lycoris_core::snapshot::address(source));
+        let value = first.then(|| {
+            serde_with::ser::SerializeAsWrap::<
+                PacketMap,
+                std::collections::BTreeMap<serde_with::Same, crate::snapshot::SharedBytes>,
+            >::new(&**source)
+        });
+        lycoris_core::snapshot::serialize_shared(serializer, id, value.as_ref())
+    }
+}
+
+impl<'de> serde_with::DeserializeAs<'de, std::sync::Arc<PacketMap>> for SharedPacketMap {
+    fn deserialize_as<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<std::sync::Arc<PacketMap>, D::Error> {
+        let (id, value): (
+            u32,
+            Option<
+                serde_with::de::DeserializeAsWrap<
+                    PacketMap,
+                    std::collections::BTreeMap<serde_with::Same, crate::snapshot::SharedBytes>,
+                >,
+            >,
+        ) = lycoris_core::snapshot::deserialize_shared(deserializer)?;
+        match value {
+            Some(map) => {
+                let value = std::sync::Arc::new(map.into_inner());
+                lycoris_core::snapshot::remember(id, &value);
+                Ok(value)
+            }
+            None => lycoris_core::snapshot::recall(id),
+        }
+    }
+}
+
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MessageAsset {
     /// The complete RMF file whose packet and local resources are selected.
     /// A legacy packet-only fixture leaves this absent.
+    #[serde_as(as = "Option<crate::snapshot::SharedBytes>")]
     pub resource_bytes: Option<std::sync::Arc<[u8]>>,
 
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub packet: std::sync::Arc<[u8]>,
     /// Packets named by source modes 2/3 in this packet's `0E 4E` records.
+    #[serde_as(as = "SharedPacketMap")]
     pub simple_packets: std::sync::Arc<std::collections::BTreeMap<u16, std::sync::Arc<[u8]>>>,
 
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub local_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
     /// The build-qualified packet-table layout the provider resolved.
     pub table_base: Option<lycoris_formats::rmf::TableBase>,
@@ -94,30 +145,36 @@ impl MessageAsset {
 /// A structured message-runtime observation. Every variant carries the engine
 /// address whose behaviour is not reproduced, so a report can be read without
 /// this file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MessageDiagnostic {
     /// A record the engine simulates and this port does not.
     RecordUnsimulated {
         /// `message.record.unsimulated`.
-        code: &'static str,
+        #[serde_as(as = "crate::snapshot::StaticStr")]
+        code: crate::snapshot::StaticName,
         /// The `_Cb*` label from `ms_pCommandFuncTable`'s dispatch index.
-        callback: &'static str,
+        #[serde_as(as = "crate::snapshot::StaticStr")]
+        callback: crate::snapshot::StaticName,
         dispatch: u8,
         /// Byte offset of the record inside the packet.
         offset: usize,
 
-        note: &'static str,
+        #[serde_as(as = "crate::snapshot::StaticStr")]
+        note: crate::snapshot::StaticName,
     },
     /// A record whose declared size runs past the end of the stream.
     RecordTruncated {
-        code: &'static str,
+        #[serde_as(as = "crate::snapshot::StaticStr")]
+        code: crate::snapshot::StaticName,
         offset: usize,
         declared_size: usize,
         available: usize,
     },
 
     SpeakerOutOfRange {
-        code: &'static str,
+        #[serde_as(as = "crate::snapshot::StaticStr")]
+        code: crate::snapshot::StaticName,
         offset: usize,
         selector: u16,
         speaker_count: usize,
@@ -125,23 +182,27 @@ pub enum MessageDiagnostic {
     /// A glyph whose id has no character in the supplied table, so a measured
     /// width is a lower bound.
     GlyphUnmapped {
-        code: &'static str,
+        #[serde_as(as = "crate::snapshot::StaticStr")]
+        code: crate::snapshot::StaticName,
         word: u16,
     },
 
     PacketDoesNotOpenWithSentence {
-        code: &'static str,
+        #[serde_as(as = "crate::snapshot::StaticStr")]
+        code: crate::snapshot::StaticName,
         packet: usize,
     },
 
     NamePacketUnresolved {
-        code: &'static str,
+        #[serde_as(as = "crate::snapshot::StaticStr")]
+        code: crate::snapshot::StaticName,
         packet: u16,
     },
     /// The packet's speaker word puts the command stream (`packet + 8 +
     /// (word << 2)`, 32-bit) outside the packet's bytes, so it has no tokens.
     StreamOutsidePacket {
-        code: &'static str,
+        #[serde_as(as = "crate::snapshot::StaticStr")]
+        code: crate::snapshot::StaticName,
         packet: usize,
         speaker_word: u32,
         packet_bytes: usize,
@@ -170,7 +231,7 @@ impl MessageDiagnostic {
 /// This is the message half of `TickSnapshot` (`rust_port_plan.md` section 3):
 /// the session publishes one per Run, the overlay pass consumes it through
 /// `lycoris_render::text_layout`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MessageSnapshot {
     pub tick: u64,
 
@@ -242,7 +303,8 @@ impl MessageSnapshot {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PortraitState {
     /// Index into the packet's speaker table.
     pub speaker: usize,
@@ -259,7 +321,7 @@ pub struct PortraitState {
     pub position_requests: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NameWindow {
     pub mode: u16,
 
@@ -281,7 +343,7 @@ pub struct NameWindow {
 }
 
 /// The low-two-bit source selector of [`NameWindow::mode`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NameSource {
     /// Send message `0x0C` to frame the existing plate out.
     FrameOut,

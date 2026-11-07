@@ -42,7 +42,7 @@ pub const SLIDE_BIAS: f32 = 0.15;
 
 pub const MAX_POINTS: usize = 85;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RotateCapture {
     Vector([f32; 3]),
     Character {
@@ -69,7 +69,7 @@ pub enum RotateCapture {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CharacterRotate {
     pub capture: Option<RotateCapture>,
     pub target: crate::placement::Posture,
@@ -97,7 +97,7 @@ pub struct CharacterRotate {
     slope_clock: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct RotateSpeedRamp {
     from: f32,
     to: f32,
@@ -105,7 +105,7 @@ struct RotateSpeedRamp {
     elapsed: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct TimedRotate {
     from: [f32; 4],
     to: [f32; 4],
@@ -626,7 +626,7 @@ pub mod move_flags {
 
 /// Everything this module refuses to invent, reported with the address of the
 /// routine that would answer it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MovementDiagnostic {
     UnmodelledRunState(u16),
     /// State 4's descending throw needs a background height query.
@@ -679,7 +679,8 @@ impl MovementDiagnostic {
 /// A fixed-capacity diagnostic sink, so a tick allocates nothing.
 ///
 /// Overflow is reported rather than dropped silently.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Diagnostics {
     items: [Option<MovementDiagnostic>; 6],
     count: usize,
@@ -820,7 +821,7 @@ fn hermite_zero_tangent(from: f32, to: f32, s: f32) -> f32 {
     h0 * from + h1 * to
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AutoRate {
     flags: u32,
     from: f32,
@@ -898,7 +899,7 @@ impl AutoRate {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VectorRate {
     from: [f32; 3],
     to: [f32; 3],
@@ -973,7 +974,8 @@ impl VectorRate {
 // The point record
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MovePoint {
     pub x: i16,
     pub y: i16,
@@ -1020,7 +1022,7 @@ pub fn leg_length(previous: MovePoint, point: MovePoint, drop_y: bool) -> u16 {
 // Requests this module hands its caller
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EzMotionRequest {
     pub request: u8,
     /// `$f12`: the point's speed divided by 1000.
@@ -1043,14 +1045,14 @@ pub fn idle_request_id(category: u8, real_index: u8) -> u8 {
     if answer { 11 } else { 0 }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Teleport {
     pub position: [f32; 3],
     /// `(0, yaw, 0)`.
     pub posture: [f32; 3],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TickOutcome {
     pub state: u16,
 
@@ -1083,7 +1085,7 @@ impl TickOutcome {
 }
 
 /// Everything one `Run` reads out of the world.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TickInput {
     pub sync_count: f32,
 
@@ -1107,7 +1109,8 @@ pub fn published_root_delta(
     std::array::from_fn(|lane| counter_rotated_proxy[lane] + blend_root_delta[lane])
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CharacterMove {
     /// `+0x14`.
     state: u16,
@@ -2391,7 +2394,7 @@ impl CharacterMove {
 }
 
 /// What [`CharacterMove::move_start`] decided.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MoveStartOutcome {
     /// `0` or `-1`, as the engine returns.
     pub result: i32,
@@ -2403,7 +2406,7 @@ pub struct MoveStartOutcome {
 }
 
 /// What [`CharacterMove::move_pause`] decided.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovePauseOutcome {
     pub result: i32,
     pub motion: Option<EzMotionRequest>,
@@ -2428,7 +2431,7 @@ impl MovePauseOutcome {
 
 pub const CHARACTER_PUSH_MARGIN: f32 = 0.2;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WalkVolume {
     pub centre_x: f32,
     pub height: f32,
@@ -2440,7 +2443,7 @@ pub struct WalkVolume {
     pub box_shape: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CollisionCandidate {
     pub slot: usize,
 
@@ -2481,7 +2484,7 @@ pub fn move_collision_position(world: [f32; 3], volume: WalkVolume, yaw: f32) ->
     ]
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CollisionOutcome {
     /// The differ after the call: unchanged, pushed out, or with its X and Z
     /// lanes zeroed by the hard stop at `0x002BB B20`.
@@ -2920,7 +2923,7 @@ pub fn collision_check_of_chara(
 // The floor follow
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroundHit {
     pub height: f32,
     pub accepted: bool,
@@ -2932,7 +2935,7 @@ pub struct GroundHit {
     pub camera_payload: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CrossSegment {
     pub a: [f32; 3],
     pub b: [f32; 3],
@@ -2980,7 +2983,7 @@ pub fn take_height(payload: u32, high: u32) -> bool {
     first & 0x40 == 0
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CrossVector {
     pub out: [f32; 3],
     /// The engine's own `int` return: 1 accepted, 0 blocked.
@@ -3112,7 +3115,7 @@ pub fn check_land_event(attribute: u32, land_event: u32) -> [Option<u32>; LAND_E
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FloorFollow {
     pub attribute: u32,
 
@@ -3159,7 +3162,7 @@ impl Default for FloorFollow {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FloorInput {
     pub sync_count: f32,
 
@@ -3170,7 +3173,7 @@ pub struct FloorInput {
     pub yaw: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FloorOutcome {
     pub character_contacts: [Option<usize>; 2],
     /// The corrected `[ch+0x10]`.
@@ -3294,7 +3297,8 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
 // The three commands that reach this module
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PointOperand {
     pub x: i16,
     pub y: i16,
@@ -3311,7 +3315,7 @@ pub struct PointOperand {
     pub point_type: u8,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PointBufferRequest {
     pub flags: u8,
     pub points: Vec<PointOperand>,
@@ -3361,7 +3365,7 @@ pub fn decode_point_buffer(
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MoveStartSource {
     Literal { percent: f32, flags: u32 },
 
@@ -3370,7 +3374,7 @@ pub enum MoveStartSource {
     SchedulePercent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MoveControlRequest {
     pub mode: u8,
     /// Present for mode 0 only; modes 3/4/5 are the vibration, throw and
@@ -3452,7 +3456,7 @@ pub fn float_to_u32(value: f32) -> u32 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VibrationParams {
     /// `+0x04`, the `POSVIB_ATTR` word verbatim.
     pub attribute: u32,
@@ -3481,7 +3485,7 @@ fn vibration_noise_draw(seed: &mut u32) -> f32 {
     f32::from_bits((*seed & 0x007f_ffff) | 0x3f80_0000) - 1.0
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum VibrationCount {
     Frames(f32),
 
@@ -3508,7 +3512,7 @@ pub fn vibration_set_param(attribute: u32, count: u32, lanes: [f32; 6]) -> Vibra
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ThrowParams {
     pub attribute: u32,
 
@@ -3618,7 +3622,7 @@ pub fn throw_set_param_to_point(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StraightParams {
     pub start: [f32; 4],
 
@@ -3657,7 +3661,7 @@ pub fn straight_set_param(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CatchCameraParams {
     /// `+0x30`, argument 3.
     pub field_30: f32,
@@ -3687,7 +3691,7 @@ pub fn catch_camera_params(lanes: [f32; 4]) -> Option<CatchCameraParams> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConnectParams {
     pub offset: [f32; 4],
 
@@ -3957,7 +3961,7 @@ pub fn rotate_posture_normalize(q: [f32; 4]) -> io::Result<[f32; 4]> {
     Ok([q[0] * scale, q[1] * scale, q[2] * scale, q[3] * scale])
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PostureController {
     Linear,
 
@@ -3981,7 +3985,7 @@ pub fn move_posture_flags(postprocess: u8, flags: u32) -> u32 {
     (flags & 7) | if postprocess == 3 { 8 } else { 0 }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovePosture {
     pub keys: [[f32; 4]; 2],
 

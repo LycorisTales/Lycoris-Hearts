@@ -321,35 +321,27 @@ pub struct SimulationCalibration {
     /// Runs during whose measurement window the worker did something else.
     /// Zero by construction; counted so the construction is checkable.
     pub interrupted_runs: u64,
-    /// Seeks performed on this thread. A seek replays Runs silently and
-    /// consumes the thread between measured Runs, so a measured window that
-    /// contains one is not an uninterrupted window.
-    pub seeks: u64,
-    /// Runs executed silently during a seek replay. Never measured, never a
-    /// sample; counted so the difference from `runs_measured` is visible.
-    pub silent_replays: u64,
 }
 
 impl SimulationCalibration {
     /// True only when a measurement happened and nothing else ran on the
     /// thread inside it.
     pub fn calibrated(&self) -> bool {
-        self.runs_measured > 0 && self.interrupted_runs == 0 && self.seeks == 0
+        self.runs_measured > 0 && self.interrupted_runs == 0
     }
 
     pub fn statement(&self) -> String {
         if self.calibrated() {
             format!(
                 "calibrated: {} Runs measured on the dedicated simulation thread, 0 windows \
-                 entered by other worker work, 0 seeks ({} silent replay Runs, none measured)",
-                self.runs_measured, self.silent_replays
+                 entered by other worker work",
+                self.runs_measured
             )
         } else {
             format!(
-                "NOT calibrated: {} Runs measured, {} windows entered by other worker work, {} \
-                 seeks, {} silent replay Runs; an uncalibrated stage row is reported but never \
-                 quoted as a pass",
-                self.runs_measured, self.interrupted_runs, self.seeks, self.silent_replays
+                "NOT calibrated: {} Runs measured, {} windows entered by other worker work; an \
+                 uncalibrated stage row is reported but never quoted as a pass",
+                self.runs_measured, self.interrupted_runs
             )
         }
     }
@@ -1134,7 +1126,7 @@ pub fn audio_report_json(status: &crate::audio_lane::AudioLaneStatus) -> serde_j
             "requests_published": publication.requests_published,
             "consumed": publication.consumed,
             "requests_consumed": publication.requests_consumed,
-            "flushed_on_seek": publication.flushed_on_seek,
+            "flushed_stale": publication.flushed_stale,
             "requests_flushed": publication.requests_flushed,
             "out_of_order": publication.out_of_order,
             "generations_adopted": publication.generations_adopted,
@@ -1157,9 +1149,9 @@ pub fn audio_report_json(status: &crate::audio_lane::AudioLaneStatus) -> serde_j
         "gaps": {
             "device_gaps": diagnostics.device_gaps,
             "device_gap_frames": diagnostics.device_gap_frames,
-            "seeks": diagnostics.seeks,
-            "seek_gap_frames": diagnostics.seek_gap_frames,
-            "seeks_refused": diagnostics.seeks_refused,
+            "snapshot_restores": diagnostics.snapshot_restores,
+            "restore_gap_frames": diagnostics.restore_gap_frames,
+            "restores_refused": diagnostics.restores_refused,
         },
         "blocks": {
             "rendered": diagnostics.blocks_rendered,
@@ -1259,13 +1251,13 @@ pub fn audio_report_lines(status: &crate::audio_lane::AudioLaneStatus) -> Vec<St
     ));
     lines.push(format!(
         "AUDIO PUBLICATION {} publications ({} requests) published, {} ({} requests) consumed in \
-         tick order, {} flushed by a seek, {} out of order, {} newer generation(s) adopted, \
+         tick order, {} flushed by a restore, {} out of order, {} newer generation(s) adopted, \
          generation {}",
         status.publication.published,
         status.publication.requests_published,
         status.publication.consumed,
         status.publication.requests_consumed,
-        status.publication.flushed_on_seek,
+        status.publication.flushed_stale,
         status.publication.out_of_order,
         status.publication.generations_adopted,
         status.publication.generation,
@@ -1273,7 +1265,7 @@ pub fn audio_report_lines(status: &crate::audio_lane::AudioLaneStatus) -> Vec<St
     lines.push(format!(
         "AUDIO COUNTERS late se/bgm/voice {}/{}/{}; starvation {} BGM frames and {} producer \
          stall(s); device underruns {} frames in {} chunk(s); gaps {} device ({} frames) and {} \
-         seek(s) ({} frames), {} seek(s) refused",
+         restore(s) ({} frames), {} restore(s) refused",
         diagnostics.late_se,
         diagnostics.late_bgm,
         diagnostics.late_voice,
@@ -1283,9 +1275,9 @@ pub fn audio_report_lines(status: &crate::audio_lane::AudioLaneStatus) -> Vec<St
         diagnostics.device_underrun_chunks,
         diagnostics.device_gaps,
         diagnostics.device_gap_frames,
-        diagnostics.seeks,
-        diagnostics.seek_gap_frames,
-        diagnostics.seeks_refused,
+        diagnostics.snapshot_restores,
+        diagnostics.restore_gap_frames,
+        diagnostics.restores_refused,
     ));
     lines.push(format!(
         "AUDIO BLOCKS {} rendered, {} submitted ({} timeline frames), {} replayed silently, {} \
@@ -1432,8 +1424,6 @@ pub struct PlaybackReport {
     pub buffering_events: u64,
     pub history_peak_entries: usize,
     pub history_peak_bytes: usize,
-    pub checkpoints_retained: usize,
-    pub checkpoint_bytes: usize,
     pub selection_basis: String,
     pub notes: Vec<String>,
 }
@@ -1460,7 +1450,7 @@ pub fn particle_cache_json(
         "maps": stats.maps,
         "active_bytes": stats.active_bytes,
         "evictable_bytes": stats.evictable_bytes,
-        "scope": "map particle source cache only; active shared packs cannot be evicted; world/history/checkpoint charges may overlap, so these are not additive RSS",
+        "scope": "map particle source cache only; active shared packs cannot be evicted; world/history charges may overlap, so these are not additive RSS",
     }))
 }
 
@@ -1601,8 +1591,6 @@ pub fn report_json(
         "memory": {
             "history_peak_entries": report.history_peak_entries,
             "history_peak_bytes": report.history_peak_bytes,
-            "checkpoints_retained": report.checkpoints_retained,
-            "checkpoint_bytes": report.checkpoint_bytes,
         },
         "publication_refusals": report.publication_refusals,
         "buffering_events": report.buffering_events,

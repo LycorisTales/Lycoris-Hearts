@@ -1,7 +1,7 @@
 //! Equipment element model slots, USA297BC0 and297AB0.
 use std::io;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EquipmentModelSlot<T> {
     pub number: u16,
     pub flags: u8,
@@ -56,7 +56,7 @@ pub trait EquipmentResourceOwner<T>: EquipmentRemovalOwner<T> {
     fn release_animation(&mut self, number: u16) -> io::Result<()>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EquipmentElement<T> {
     pub item: u16,
     pub category: u8,

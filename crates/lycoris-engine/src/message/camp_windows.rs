@@ -180,7 +180,7 @@ pub fn change_lines_pitch(page: &mut super::layout::LaidPage, pitch: i32) {
 
 pub const DEFAULT_OBJECT_KIND: u8 = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampContent {
     Plate,
 
@@ -215,7 +215,7 @@ pub enum CampContent {
     Hidden,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampObject {
     pub object: u8,
 
@@ -224,7 +224,7 @@ pub struct CampObject {
 }
 
 /// How a card places its runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampRow {
     ItemRow,
 
@@ -234,14 +234,16 @@ pub enum CampRow {
 }
 
 /// The sound one card issues.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampSe {
     pub bank: i32,
     pub id: u32,
-    pub name: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub name: crate::snapshot::StaticName,
 }
 
-/// One card, fully described.
+/// One card, fully described. Static table row, never session state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CampCardArt {
     /// The window process id the card belongs to.
@@ -1137,7 +1139,7 @@ pub const PARTY_SELECT_INFO_VARIANT: u8 = 10;
 pub const PARTY_SELECT_CONFIRM_VARIANT: u8 = 11;
 
 /// One of the four coordinated cards owned by window 13.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PartyPanel {
     CurrentParty,
     Friends,
@@ -1146,7 +1148,7 @@ pub enum PartyPanel {
 }
 
 /// The native party selector cursor currently accepting input.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PartyFocus {
     #[default]
     CurrentParty,
@@ -1154,7 +1156,8 @@ pub enum PartyFocus {
     Confirm,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PartyCharacterInfo {
     pub character: u16,
     pub level: u8,
@@ -1175,7 +1178,8 @@ pub struct PartyCharacterInfo {
 }
 
 /// One roster entry, including the two comparison keys that are not drawn.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PartyRosterEntry {
     pub info: PartyCharacterInfo,
     /// `(personal+0x55 << 16) | personal+0x57`, sorted ascending in mode 6.
@@ -1190,8 +1194,9 @@ pub struct PartyRosterEntry {
 /// friend, join/leave and dictionary windows call it from their own
 /// Update/DrawItem, so the world republishes the table before every window
 /// Run; an unchanged table keeps its allocation.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PersonalNames(std::sync::Arc<[[u16; 16]]>);
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PersonalNames(#[serde_as(as = "crate::snapshot::Shared")] std::sync::Arc<[[u16; 16]]>);
 
 impl PersonalNames {
     #[must_use]
@@ -1218,11 +1223,13 @@ impl PersonalNames {
 /// window's `+0x3C`, the manager's `+0x1138`/`+0x115C` party table and
 /// `card+0xD8`'s rolled money. The drawer resolves them against
 /// [`CampCardArt`] and the disc; nothing here is invented.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampCardState {
     pub window: u32,
     pub variant: u8,
-    pub class: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub class: crate::snapshot::StaticName,
     pub visible: bool,
 
     pub exiting: bool,
@@ -1406,7 +1413,8 @@ pub const fn revise_paf_id(id: u16, widescreen: bool, wide_member_exists: bool) 
 // §4 the row laws
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CenteringRow {
     /// The first run's sprite x — the name on the two-run cards, the whole
     /// caption on the one-run cards.
@@ -1443,7 +1451,7 @@ pub fn centering_row(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NumberTexInfo {
     pub slot: u16,
     /// `+0x02`, the U base.
@@ -1470,7 +1478,7 @@ pub const NUMBER_TEX_INFO: NumberTexInfo = NumberTexInfo {
     clut: 7,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NumberDigit {
     /// The digit's own value.
     pub value: u8,
@@ -1542,7 +1550,7 @@ pub fn number_fraction(value: i64, maximum: i64, digits: u8, scale_y: f32) -> Ve
 
 pub const PARTY_SLOTS: usize = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChrInOutArm {
     PartyBreakup,
 
@@ -1623,7 +1631,7 @@ pub fn money_roll_due(phase: &mut u8) -> bool {
     *phase == 0
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MoneyStep {
     /// The value the card now shows (`card+0xD8`).
     pub shown: i64,

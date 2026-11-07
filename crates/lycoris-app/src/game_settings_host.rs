@@ -532,7 +532,7 @@ impl Game {
         // Keep queued title sounds supplied across this host preparation gap.
         let _title_preparation = title_audio
             .as_ref()
-            .and_then(audio_lane::AudioLane::seeker)
+            .and_then(audio_lane::AudioLane::control_handle)
             .map(|audio| audio.host_work());
         // Freeze the caller before asset/device preparation, which can take
         // longer than one Run. The first visible menu frame is already modal.

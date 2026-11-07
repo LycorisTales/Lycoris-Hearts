@@ -3,12 +3,14 @@ use std::io;
 
 /// Global values belong to the session; locals and mode byte belong to a script
 /// slot. Initialization must come from the caller's explicit entry profile.
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EventValues {
+    #[serde_as(as = "[_; 256]")]
     pub global: [u32; 256],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptValues {
     pub local: [u32; 10],
     pub mode: u8,

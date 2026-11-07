@@ -1,9 +1,11 @@
 use super::World;
 use crate::actors::ACTOR_SLOTS;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampDisplay {
     map_visible: Option<bool>,
+    #[serde_as(as = "[_; ACTOR_SLOTS]")]
     actor_hidden: [bool; ACTOR_SLOTS],
 }
 

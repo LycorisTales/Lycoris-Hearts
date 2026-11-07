@@ -1,7 +1,7 @@
 //! Execution qualification, separate from opcode routing and visit counters.
 use std::{fmt, io};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum AccuracyPolicy {
     #[default]
     Strict,
@@ -10,7 +10,7 @@ pub enum AccuracyPolicy {
 }
 
 /// A semantic consumer's result. Pending is owned work, not unsupported work.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SemanticOutcome {
     Applied,
     NativeNoOp,
@@ -18,7 +18,7 @@ pub enum SemanticOutcome {
     Unsupported(UnsupportedBehavior),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UnsupportedBehavior {
     pub finding: String,
     pub form: String,
@@ -70,7 +70,8 @@ impl std::error::Error for UnsupportedBehavior {}
 
 /// Host diagnostics, not emulated state. Each owner must name a safe fallback
 /// before it may continue; a failed partially applied Run cannot be swallowed.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PreviewLimitations {
     counts: std::collections::BTreeMap<String, u64>,
 }

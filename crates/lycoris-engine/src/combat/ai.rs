@@ -50,7 +50,7 @@ const UNKNOWN_AGE: f32 = f32::from_bits(0x4f00_0000);
 const RAD_PER_DEG: f32 = f32::from_bits(0x3c8e_fa35);
 const PI: f32 = f32::from_bits(0x4049_0fdb);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AiFaultKind {
     InvalidInstruction(String),
     UnknownOpcode(u16),
@@ -69,7 +69,7 @@ pub enum AiFaultKind {
     NotInitialised,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiFault {
     pub actor: u32,
     pub pc: Option<u32>,
@@ -112,7 +112,7 @@ impl fmt::Display for AiFault {
 }
 impl std::error::Error for AiFault {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiBudget {
     pub max_commands: u32,
     pub max_call_depth: u16,
@@ -129,14 +129,15 @@ impl Default for AiBudget {
 
 /// Native SystemError paths with a defined retail continuation are retained
 /// and reported. Unsafe indexing or unavailable host data produces AiFault.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiSystemError {
     pub code: u8,
     pub pc: u32,
     pub opcode: u16,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AiRunReport {
     pub commands: u32,
     pub blocks: u32,
@@ -176,7 +177,8 @@ impl Execution {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AiWeakPoint {
     pub trigger: u8,
     pub reaction: u8,
@@ -186,8 +188,10 @@ pub struct AiWeakPoint {
     pub p2: f32,
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ComThinkEngine {
+    #[serde_as(as = "crate::snapshot::Shared")]
     source: Arc<BcbFile>,
     source_digest: [u8; 32],
     actor: u32,
@@ -1018,7 +1022,7 @@ impl ComThinkEngine {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum CommandFlow {
     Continue,
     Jump(u32),

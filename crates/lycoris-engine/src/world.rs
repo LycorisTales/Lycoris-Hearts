@@ -202,13 +202,17 @@ use talk::TalkState;
 // ---------------------------------------------------------------------------
 
 /// One tunable that is **playback policy, not engine behaviour**.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PolicyKnob {
-    pub name: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub name: crate::snapshot::StaticName,
     /// Why the knob exists at all: which engine behaviour this session does not
     /// own, or which save-state value it stands in for.
-    pub reason: &'static str,
-    pub default: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub reason: crate::snapshot::StaticName,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub default: crate::snapshot::StaticName,
 }
 
 /// The `PlayerConfig` successor, kept deliberately separate from every engine
@@ -219,7 +223,7 @@ pub struct PolicyKnob {
 /// engine behaviour. A correctness gate pins this struct; changing a field
 /// changes what the simulation does, so a report that quotes simulation results
 /// must quote the policy that produced them.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlaybackPolicy {
     /// Strict stops known unsupported work; Preview explicitly permits continuation.
     pub accuracy: crate::accuracy::AccuracyPolicy,
@@ -524,7 +528,7 @@ impl PlaybackPolicy {
 // Assets
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LookFacts {
     pub attributes: LookAttributes,
 
@@ -544,7 +548,8 @@ pub struct LookFacts {
 }
 
 /// A character package's facts, as the session needs them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PackageFacts {
     pub attributes: AttributeFacts,
     pub present: bool,
@@ -552,7 +557,7 @@ pub struct PackageFacts {
 
 /// Source-qualified SE bank completion at the preparation boundary. The
 /// immutable bytes have been read and validated; this is not a frame timer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SoundBankAdmission {
     pub content_digest: [u8; 32],
     pub bytes: u64,
@@ -563,7 +568,7 @@ pub struct SoundBankAdmission {
 
 /// Additional owned parsed-clip storage, separate from raw source bytes and
 /// all other provider caches. This does not claim total provider memory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ParsedClipCacheStats {
     pub retained_bytes: u64,
     pub clips: u64,
@@ -575,7 +580,7 @@ pub struct ParsedClipCacheStats {
 /// Map particle packs retained by the source cache. Shared active packs cannot
 /// be evicted. World/history/checkpoint byte charges may include the same Arc;
 /// these categories are conservative ownership charges, not additive RSS.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ParticleCacheStats {
     /// Cached map lookups, including absent-pack results.
     pub maps: u64,
@@ -2092,7 +2097,7 @@ pub trait EventAssets {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DynamicsRig {
     pub rig: crate::dynamics::Rig,
     /// One name per skeleton node, in node order. An unnamed node carries
@@ -2206,7 +2211,7 @@ fn search_name_cached(
 mod dynamics_binding_tests;
 
 /// One `LCTP` emitter, decoded.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ParticleEmitterSpec {
     pub parameters: crate::particles::parameters::EmitterParameters,
     /// The `FISP` element's sprite records for render pass 0, and its loop
@@ -2221,7 +2226,8 @@ pub struct ParticleEmitterSpec {
     pub segment_offset: usize,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ParticlePack {
     pub emitters: Vec<ParticleEmitterSpec>,
     /// Segments that carry `LCTP` and produced no parameters: a version other
@@ -2230,7 +2236,7 @@ pub struct ParticlePack {
 }
 
 /// FISP material metadata retained with its original slot-3 package owner.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ParticleMaterial {
     pub fis_offset: usize,
     pub csa: u8,
@@ -2242,7 +2248,7 @@ pub struct ParticleMaterial {
 /// An identified engine branch whose map renderer has not been transcribed.
 /// Kept distinct from all source, format and budget errors so policy cannot
 /// convert malformed data into an absent cached map answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapParticleRefusal {
     pub renderer: u8,
 }
@@ -2257,7 +2263,7 @@ impl std::fmt::Display for MapParticleRefusal {
 }
 impl std::error::Error for MapParticleRefusal {}
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ParticleVisibilityNode {
     pub name: [u8; 16],
     /// FSS hierarchy index in the flattened package, independent of SAF.
@@ -2266,14 +2272,18 @@ pub struct ParticleVisibilityNode {
     pub accepts_named_visibility: bool,
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MapParticlePack {
     pub map: u32,
     pub source_address: String,
     pub content_digest: String,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub package: Arc<Vec<u8>>,
     /// Map slot-4 SAF, absent for actor packages and maps without animation.
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub animation: Option<Arc<map_particles::PreparedAnimation>>,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub camera_hierarchy: Option<Arc<map_particles::PreparedCameraHierarchy>>,
     /// FSS object order; material indices use this same order. Together nodes
     /// have no material: their owner's engine supplies every render pass.
@@ -2343,8 +2353,10 @@ impl MapParticlePack {
     }
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MapParticleOwner {
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub pack: Arc<MapParticlePack>,
     /// Absolute ParticleWorld emitter indices corresponding to pack.tree.
     pub emitters: Vec<usize>,
@@ -2391,13 +2403,15 @@ impl MapParticleOwner {
     }
 }
 
-#[derive(Debug, Clone)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ActorParticleOwner {
     pub actor: ActorId,
 
     pub disk: DiskIndex,
     pub selector: Option<u8>,
     /// Absent package means no tree only when particle_tree_refused is false.
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub pack: Option<Arc<MapParticlePack>>,
     /// Provider refusal is distinct from a qualified tree with no particles.
     pub particle_tree_refused: bool,
@@ -2423,7 +2437,7 @@ pub struct ActorParticleOwner {
     pub drives: Vec<EmitterDrive>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AttachNodeGraph {
     pub actor: ActorId,
 
@@ -2453,7 +2467,8 @@ impl AttachNodeGraph {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct EmitterDrive {
     /// `emitter+0x3EC`, particles per second.
     pub rate: Option<f32>,
@@ -2507,7 +2522,7 @@ pub fn look_bone_name() -> [u8; crate::animation_driver::TRACK_NAME_BYTES] {
     name
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LookResolve {
     Full,
     CaptureOnly,
@@ -2524,7 +2539,7 @@ pub fn look_resolve_mode() -> LookResolve {
 }
 
 /// A provider that owns nothing. Every lookup reports itself.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct NoAssets;
 impl EventAssets for NoAssets {}
 
@@ -2611,7 +2626,7 @@ impl camera::CameraSceneSource for AssetCameraScene<'_> {
 // ---------------------------------------------------------------------------
 
 /// What a background slot holds once a load has been requested.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapResource {
     pub map: u32,
     /// Deterministic load ownership, preserved by same-map reuse and swaps.
@@ -2620,14 +2635,14 @@ pub struct MapResource {
     pub disk: Option<DiskIndex>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MapPreparation {
     Unowned,
     Pending,
     Ready,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct MapState {
     pub background_pose: BackgroundPoseState,
     pub background_vibration: background_vibration::BackgroundVibration,
@@ -2701,7 +2716,7 @@ impl MapState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapTransition {
     pub from_slot: usize,
     /// `[gpBackGround+0x14E9]`.
@@ -2719,7 +2734,7 @@ pub struct MapTransition {
     pub saved_model_fast: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingScriptStart {
     pub mode: u8,
     pub script: u32,
@@ -2728,7 +2743,8 @@ pub struct PendingScriptStart {
 }
 
 /// Mutable map transform channels retained across halted SAF evaluations.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BackgroundPoseState {
     pub map: Option<u32>,
     pub resource: Option<MapResource>,
@@ -2777,7 +2793,7 @@ impl Default for MapState {
 /// reported and the pose below is whatever the session was given at entry. It
 /// is published so the presentation contract is complete and so a future camera
 /// owner has a place to write, never as a claim that a script moved it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CameraState {
     pub position: Vector3,
     pub target: Vector3,
@@ -2802,7 +2818,8 @@ impl Default for CameraState {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MessageState {
     pub open_windows: Vec<u32>,
     pub unresolved_commands: u64,
@@ -2852,7 +2869,7 @@ pub use audio::{
 };
 
 /// Things the session hands the application. Typed, ordered, drained per Run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SessionEvent {
     MapLoadRequested {
         tick: u64,
@@ -2895,7 +2912,7 @@ pub enum SessionEvent {
 
 /// Bounds the world puts on its own diagnostic and event memory. Plan section
 /// 6: "Every long runner ... bounds diagnostic memory."
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct WorldLimits {
     pub diagnostics: usize,
     pub events: usize,
@@ -2929,7 +2946,7 @@ impl Default for WorldLimits {
 }
 
 /// Which actor an emitter was created for, and the node name that named it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ParticleOwner {
     pub actor: ActorId,
     /// Index into [`crate::particles::ParticleWorld::emitters`].
@@ -2944,7 +2961,8 @@ pub struct ParticleOwner {
 ///
 /// Counters only. Nothing here is engine state; the state is on the actors
 /// (dynamics) and in [`World::particles`], both of which a checkpoint carries.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SubsystemStats {
     /// Actors for which the provider answered a [`DynamicsRig`].
     pub dynamics_rigs: u64,
@@ -3032,7 +3050,8 @@ pub fn family_index(family: CommandFamily) -> usize {
 }
 
 /// Counters the report prints.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WorldStats {
     pub requests_seen: u64,
     /// Requests acknowledged by a consumer. Partial work and native no-ops may
@@ -15823,7 +15842,8 @@ impl World {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CharaPutRecord {
     /// The low twenty-four bits of `+0x00`.
     pub character: u16,

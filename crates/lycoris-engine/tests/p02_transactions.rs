@@ -32,25 +32,27 @@ fn strict_query_failure_rolls_back_earlier_system_store() -> io::Result<()> {
 }
 
 #[test]
-fn authored_system_flag_survives_seek_during_native_wait() -> io::Result<()> {
+fn authored_system_flag_survives_a_restore_during_native_wait() -> io::Result<()> {
     let mut words = vec![0, 0];
     words.extend([common::header(0x14, 3, 0, true), 0xf30, 11, 1]);
     // Type1 time wait uses its owned countdown, no asset manager involved.
     words.extend(command(0x03, 0, &[1, 150f32.to_bits()]));
     words.extend(command(0x14, 0, &[0x310, 7, 11]));
     words.extend(command(0x00, 0, &[]));
-    let mut options = common::session_options();
-    options.policy = PlaybackPolicy::default();
-    let mut session =
-        PlaybackSession::start(common::prepared(evd(&words)), Box::new(NoAssets), options)?;
+    let start = || {
+        let mut options = common::session_options();
+        options.policy = PlaybackPolicy::default();
+        PlaybackSession::start(common::prepared(evd(&words)), Box::new(NoAssets), options)
+    };
+    let mut session = start()?;
     session.advance(125)?;
     assert_eq!(session.world().system_parameters.read_11(), 1);
-    assert!(session.checkpoints().ticks().contains(&120));
+    let saved = common::save(&mut session)?;
     session.advance(35)?;
     let expected = session.interpreter().values.global[7];
     let expected_rng = session.interpreter().random.state();
     assert_eq!(expected, 1);
-    session.seek(Tick(125), |_| false)?;
+    let mut session = common::restore(start()?, &saved)?;
     assert_eq!(session.world().system_parameters.read_11(), 1);
     session.advance(35)?;
     assert_eq!(session.interpreter().values.global[7], expected);

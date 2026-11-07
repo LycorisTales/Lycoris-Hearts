@@ -15,7 +15,7 @@ pub const OUTPUT_FONT_PAGE: u8 = 1;
 /// Run, so the log is a bounded ring of the most recent lines.
 pub const LINE_LIMIT: usize = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Layout {
     /// `lh a1, 0x0(t0)` — signed.
     pub x: i16,
@@ -48,7 +48,7 @@ pub fn command_8e(command: &DecodedCommand) -> io::Result<Layout> {
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Output {
     Literal {
         bytes: Vec<u8>,
@@ -144,7 +144,7 @@ pub fn ascii(bytes: &[u8]) -> String {
 }
 
 /// One line the debug block printed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DebugTextLine {
     pub tick: u64,
 
@@ -164,7 +164,8 @@ pub struct DebugTextLine {
 }
 
 /// Counters a report prints without holding every line.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DebugTextStats {
     pub layouts: u64,
     pub literals: u64,
@@ -174,7 +175,8 @@ pub struct DebugTextStats {
 }
 
 /// The template `_MES_DATA` the two commands write, and the lines they printed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DebugTextState {
     pub origin: (i16, i16),
     /// `_MES_DATA+0x00`.

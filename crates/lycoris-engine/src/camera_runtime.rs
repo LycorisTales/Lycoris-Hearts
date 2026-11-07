@@ -45,7 +45,7 @@ pub type MatrixRows = [[f32; 4]; 4];
 // ---------------------------------------------------------------------------
 
 /// Reported, never guessed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CameraDiagnostic {
     RlhCameraUnported,
 
@@ -156,7 +156,7 @@ pub fn look_at_world(eye: [f32; 3], target: [f32; 3], roll: f32) -> io::Result<M
     ])
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ControlPoint {
     pub frame: f32,
     pub value: [f32; 3],
@@ -190,7 +190,7 @@ pub fn hermite_coefficients(s: f32) -> [f32; 4] {
     ]
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Controller {
     linear: bool,
     lanes: usize,
@@ -382,7 +382,7 @@ pub fn calc_tangent_vector(points: &mut [ControlPoint], ease_in: bool, ease_out:
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CameraRate {
     controller: Controller,
     time: f32,
@@ -467,7 +467,7 @@ pub fn environment_colour_word(colour: [f32; 3]) -> u32 {
     word
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FogColourAnim {
     flags: u32,
     rate: CameraRate,
@@ -518,7 +518,9 @@ impl FogColourAnim {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum MoveKind {
     CameraPosition = 0,
 
@@ -560,7 +562,7 @@ impl MoveKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MoveRecord {
     pub position: [i16; 3],
     pub scalar: f32,
@@ -613,7 +615,7 @@ impl MoveRecord {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct MoveFlags(pub u32);
 
 impl MoveFlags {
@@ -633,13 +635,13 @@ impl MoveFlags {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CapturedObject {
     pub world: MatrixRows,
     pub ground_height: Option<f32>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CharacterCapture {
     pub flags_04: u8,
 
@@ -768,7 +770,7 @@ impl CharacterCapture {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VibrationVector {
     /// `+0x04`: bit 0/1/2 write x/y/z; bit 3 wraps at pi instead of 2 pi;
     /// bit 4 steps the frequency once per wrap instead of per frame; bit 5 does
@@ -822,7 +824,7 @@ impl Default for VibrationVector {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct VibrationNoise(pub u32);
 
 impl VibrationNoise {
@@ -1013,7 +1015,7 @@ fn run_vibration_list(
 // Objects and lens
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SceneObject {
     pub position: [f32; 3],
     pub pivot: [f32; 4],
@@ -1108,14 +1110,14 @@ impl SceneObject {
 
 /// Command51 retains an object pointer. Retargeting +14 changes the look-at
 /// object, while +208 keeps the former object until an explicit parent write.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 enum CameraParent {
     CurrentTarget,
     RetainedTarget(SceneObject),
 }
 
 /// The active camera's CTargetObject +0x210.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CameraLook {
     /// The object at +0x14.
     Target,
@@ -1128,7 +1130,7 @@ pub enum CameraLook {
 }
 
 /// What CameraProcess's MakeMatrix leaves for CCamera::Run.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct CameraView {
     eye: [f32; 3],
     /// The +0x210 object's world, or for a posture view the point one +z
@@ -1140,7 +1142,7 @@ struct CameraView {
     looks_at: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CameraLens {
     pub roll_214: f32,
 
@@ -1248,7 +1250,7 @@ impl CameraLens {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AuthoredLens {
     pub angle_260: f32,
     /// `+0x274`, the clip-vector scale.
@@ -1585,7 +1587,7 @@ pub fn widescreen_aspect(aspect: f32) -> f32 {
 
 pub const WIDESCREEN_ZOOM_BASE: f32 = 1.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum DisplayMode {
     #[default]
     FourThree,
@@ -1641,13 +1643,13 @@ impl DisplayMode {
 // Per-tick input and output
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PosePair {
     pub camera: [f32; 3],
     pub target: [f32; 3],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TickInput {
     pub sync_count: f32,
 
@@ -1678,7 +1680,8 @@ pub type AnimationObjects = [AnimationValues; 2];
 /// from operator new (275A0C; MallocHigh 12C050 clears nothing) and whose
 /// constructor 22BF90 leaves +0x20..+0x2C and +0x4C alone, so `None` is heap
 /// no store has written yet. Every entry of the controller shares them.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SafControllerFields {
     /// +0x20..+0x28: the Euler lanes types 12/13 store (220900/220990),
     /// which MaxEuler 1EA670 reads whole once lane 2 is stored.
@@ -1712,7 +1715,8 @@ impl SafControllerFields {
 /// (221B58..2220CC; nothing while +0x94 is 0): FOGCOL +0x540 bytes, and the
 /// far +0x550 / near +0x554 rates SetFogFarRate 1B46E0 / SetFogNearRate
 /// 1B4690 store before rebuilding +0x548/+0x54C from all the fog fields.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FogFieldStores {
     /// R, G, B of FOGCOL. Every store also clears the top byte (221C50,
     /// 221D40, 221D68, 221D90), which the port's words never carry.
@@ -1774,7 +1778,8 @@ impl FogFieldStores {
 /// each rate when the map has that controller (+0x14D8 near, +0x14DC far),
 /// so a store it has since followed stands only for a field it does not
 /// write.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CameraFogStores {
     /// Stores this Run's SetWldFog came after: SetOneValue ones, and every
     /// store of an earlier Run.
@@ -1832,7 +1837,8 @@ fn fog_colour_byte(value: f32) -> u8 {
 /// `None` unless an applied entry's SetValue (2203F0) case stored it. The
 /// provider folds the entries in list order with [`AnimationValues::store`],
 /// so a later store replaces an earlier one lane by lane.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AnimationValues {
     /// Types 0-2: SetPosition (1AD890), object +0x20.
     pub position: Option<[f32; 3]>,
@@ -1915,7 +1921,7 @@ pub struct AnimationValues {
 
 /// One SetValue (USA 2203F0) case on a camera-system object, by what it
 /// stores. Every case jumps through table 370C70 on the entry's type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SetValueStore {
     /// Types 28/29 jump straight to the exit 2290C8; types 30-36 and 65-78
     /// store through the entry's +0x0C object, which CreateControllers
@@ -2048,7 +2054,7 @@ pub enum SetValueStore {
 }
 
 /// The sample one [`SetValueStore`] takes from the entry's controller.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SetValueSample {
     None,
     Scalar(f32),
@@ -2067,7 +2073,7 @@ pub enum SetValueSample {
 
 /// An object's +0x208 as SetValue type 26 compares it with the name
 /// controller's object one frame later (220E00..220E04).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ObjectParent {
     /// 0: SelectCamera / SetCameraTarget cleared it (27A1E8, 27A0EC), or a
     /// tree root SetStandardParameter left none (2328B8).
@@ -2088,7 +2094,7 @@ pub enum ObjectParent {
 /// is 0, too) is sampled at the pass's frame through `cvt.w.s` and back
 /// (220174, 2201F4); any other entry clears it (220210) and takes the frame.
 /// SetOneValue (220290) never reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SetValuesMark(Option<[u8; 16]>);
 
 impl SetValuesMark {
@@ -2681,7 +2687,7 @@ impl Default for TickInput {
 /// This crate cannot name either type — `lycoris-engine` depends on
 /// `lycoris-core` and `lycoris-formats` only — so `lycoris_render::view`
 /// converts (`view::apply_camera_frame`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CameraFrame {
     pub world: MatrixRows,
     pub eye: [f32; 3],
@@ -2720,7 +2726,7 @@ pub struct CameraFrame {
 // The system
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum CameraMode {
     #[default]
     None,
@@ -2751,7 +2757,7 @@ impl CameraMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CameraSystem {
     mode: CameraMode,
     pub orbit: orbit::OrbitCamera,
@@ -4007,12 +4013,12 @@ impl CameraSystem {
 // Typed script requests
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MoveSource(pub u8);
 
 pub const MOVE_SOURCE_NAME_BYTES: usize = 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MoveSourceNodeName {
     Operand([u8; MOVE_SOURCE_NAME_BYTES]),
 
@@ -4021,7 +4027,7 @@ pub enum MoveSourceNodeName {
     CharacterRoot,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MoveSourceNode {
     /// `Some` only for flags bit 0; `None` is `SCR_DATA+0x10`/`+0x12`, which
     /// the session substitutes from its own slot defaults before it resolves
@@ -4031,7 +4037,7 @@ pub struct MoveSourceNode {
 }
 
 /// Command_54's object sources (jump table 372C80).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MoveSourceObject {
     /// Sources 0/1 (2D6948): GetCameraObject / GetCameraTargetObject.
     Scene { selector: u8, cut: u32 },
@@ -4042,7 +4048,7 @@ pub enum MoveSourceObject {
 }
 
 /// One decoded camera command.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CameraRequest {
     SelectCamera {
         selector: u32,

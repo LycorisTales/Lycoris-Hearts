@@ -80,7 +80,6 @@ fn native_dispatch_keeps_full_se_voice_order_and_pause_without_legacy_bgm_demand
     };
     let converted = session_batch(&publication);
     assert_eq!(converted.bgm_dispatch, publication.bgm_dispatch);
-    assert!(!converted.bgm_precommitted);
     assert_eq!(
         (converted.tick, converted.generation, converted.sync_count),
         (3, 77, 2.5)
@@ -200,8 +199,8 @@ fn keyed_dialogue_stop_domain_covers_all_identity_bits_and_keeps_other_classes_i
 }
 
 /// The former 4,096-receipt bound refused the next delivery and stopped the
-/// service. A full history now admits it on either lane, and folding at the
-/// floor keeps only the receipt the floor selects.
+/// service. A full history now admits it on either lane, and folding at a
+/// tick keeps only the receipt that tick selects.
 #[test]
 fn a_full_completion_history_still_admits_both_lanes_and_folds() -> io::Result<()> {
     for secondary in [false, true] {
@@ -219,7 +218,7 @@ fn a_full_completion_history_still_admits_both_lanes_and_folds() -> io::Result<(
             inbox: Some(inbox),
             slots: &[],
             pending: HashSet::from([key]),
-            banks: BankHistory::new(SeBankSet::new()),
+            banks: BankHistory::default(),
             voices: history,
         };
         let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
@@ -274,194 +273,8 @@ fn a_full_completion_history_still_admits_both_lanes_and_folds() -> io::Result<(
 }
 
 #[test]
-fn partial_dual_completion_after_forward_then_backward_seek_reserves_the_true_boundary()
--> io::Result<()> {
-    let shared = voice_test_shared();
-    let config = ServiceConfig::default();
-    let mut banks = SeBankSet::new();
-    let mut bank_history = BankHistory::new(banks.clone());
+fn late_batch_controls_cannot_rewind_pause() -> io::Result<()> {
     let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
-    timeline.arm_secondary_voice_lane();
-    let retained = vec![Retained {
-        tick: 0,
-        log_serial: 0,
-        checkpoint: timeline.checkpoint(),
-    }];
-    let voice = VoiceRequest::new(1, 1).unwrap();
-    let mut held = vec![
-        HeldRequest {
-            request: TickAudioRequest {
-                tick: 100,
-                order: 5,
-                kind: AudioRequestKind::Voice(voice),
-            },
-            key: Some(AssetKey::Voice(voice.alias)),
-            secondary_key: Some(AssetKey::VoiceSecondary(voice.alias)),
-            domain: HoldDomain::Voice,
-            admission_floor: 100,
-            producer: VoiceProducerStamp {
-                tick: 100,
-                order: 5,
-                generation: 1,
-                serial: 0,
-            },
-        },
-        HeldRequest {
-            request: TickAudioRequest {
-                tick: 101,
-                order: 0,
-                kind: AudioRequestKind::Se(AudioRequest::StopSe {
-                    key: 0x2000_0000,
-                    mask: 0x7000_0000,
-                    fade: 6,
-                }),
-            },
-            key: None,
-            secondary_key: None,
-            domain: HoldDomain::SeAndVoice,
-            admission_floor: 101,
-            producer: VoiceProducerStamp {
-                tick: 101,
-                order: 0,
-                generation: 1,
-                serial: 1,
-            },
-        },
-    ];
-    let mut history = VoiceCompletionHistory::default();
-    let mut pending = HashSet::new();
-    history.record(100, AssetKey::Voice(voice.alias), VoiceCompletion::Pending);
-    history.record(
-        100,
-        AssetKey::VoiceSecondary(voice.alias),
-        VoiceCompletion::Pending,
-    );
-    let mut scratch = vec![0; 1600];
-    let mut sink = SimulatedSink::try_new(48_000, 48_000, 8192)?;
-    let mut ticks = Vec::new();
-    perform_seek(
-        SeekContext {
-            config: &config,
-            banks: &mut banks,
-            bank_history: &mut bank_history,
-            voice_history: &mut history,
-            voice_pending: &mut pending,
-            shared: &shared,
-            tick: 102,
-            generation: 2,
-            previous_generation: 1,
-        },
-        &mut timeline,
-        &mut sink,
-        &retained,
-        &[],
-        &mut scratch,
-        &mut ticks,
-    )?;
-    let secondary = VoiceLibrary::prepare(crate::voice_schedule::tests::looping_container([
-        0x31, 0x43, 0x65,
-    ]));
-    history.record(
-        102,
-        AssetKey::VoiceSecondary(voice.alias),
-        VoiceCompletion::Ready(secondary.clone()),
-    );
-    history.apply_at(102, &mut timeline, &mut pending);
-    assert_eq!(pending, HashSet::from([AssetKey::Voice(voice.alias)]));
-    perform_seek(
-        SeekContext {
-            config: &config,
-            banks: &mut banks,
-            bank_history: &mut bank_history,
-            voice_history: &mut history,
-            voice_pending: &mut pending,
-            shared: &shared,
-            tick: 101,
-            generation: 3,
-            previous_generation: 2,
-        },
-        &mut timeline,
-        &mut sink,
-        &retained,
-        &[],
-        &mut scratch,
-        &mut ticks,
-    )?;
-    assert!(
-        timeline
-            .arm_secondary_voice_lane()
-            .container(voice.alias)
-            .is_none()
-    );
-    assert!(pending.contains(&AssetKey::VoiceSecondary(voice.alias)));
-    let primary = VoiceLibrary::prepare(crate::voice_schedule::tests::looping_container([
-        0x77, 0x25, 0xb3,
-    ]));
-    history.record(
-        101,
-        AssetKey::Voice(voice.alias),
-        VoiceCompletion::Ready(primary.clone()),
-    );
-    history.apply_at(101, &mut timeline, &mut pending);
-    refresh_voice_hold_floors(&mut held, &history, 101);
-    assert_eq!(
-        held.iter()
-            .map(|entry| entry.admission_floor)
-            .collect::<Vec<_>>(),
-        [102, 102]
-    );
-    assert_eq!(
-        history.completion_floor(AssetKey::Voice(voice.alias), 101),
-        0
-    );
-    assert_eq!(
-        history.completion_floor(AssetKey::VoiceSecondary(voice.alias), 101),
-        102
-    );
-    assert!(
-        held.iter()
-            .all(|entry| entry.request.tick.max(entry.admission_floor) > 101),
-        "the worker can render101 instead of waiting forever for the actual secondary completion102"
-    );
-    let mut second = vec![0; 1600];
-    timeline.render_tick_dual(&banks, &mut scratch, Some(&mut second))?;
-    assert!(scratch.iter().chain(&second).all(|sample| *sample == 0));
-    history.apply_at(102, &mut timeline, &mut pending);
-    assert!(pending.is_empty());
-    for mut entry in held {
-        entry.request.tick = entry
-            .request
-            .tick
-            .max(entry.admission_floor)
-            .max(timeline.clock().tick());
-        submit_request(&mut timeline, &shared, &entry.request, entry.producer);
-    }
-    timeline.render_tick_dual(&banks, &mut scratch, Some(&mut second))?;
-    let inspection = timeline.voice_future_inspection();
-    for (lane, identity) in [
-        (&inspection.primary, primary.1),
-        (inspection.secondary.as_ref().unwrap(), secondary.1),
-    ] {
-        assert_eq!(lane.sequences[0].1.volume, 106);
-        assert_eq!(lane.sources[0].identity, identity);
-    }
-    assert!(scratch.iter().any(|sample| *sample != 0) && second.iter().any(|sample| *sample != 0));
-    Ok(())
-}
-
-#[test]
-fn late_batch_controls_cannot_rewind_pause_or_its_seek_journal() -> io::Result<()> {
-    let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
-    let shared = Shared {
-        host: Arc::new(HostAudioState::default()),
-        cell: Arc::new(ClockCell::default()),
-        counters: Arc::new(Counters::default()),
-        unsupported: Arc::new(Mutex::new(None)),
-        bgm_overrun: Arc::new(Mutex::new(None)),
-        failure: Arc::new(Mutex::new(None)),
-    };
-    let mut log = Vec::new();
-    let mut serial = 0;
     let mut last = None;
     for (tick, held) in [
         (0, false),
@@ -476,22 +289,9 @@ fn late_batch_controls_cannot_rewind_pause_or_its_seek_journal() -> io::Result<(
             scene_held: held,
             master_volume: if held { 0x17ff } else { 0x3fff },
         };
-        submit_tick_state_and_log(
-            &mut timeline,
-            &shared,
-            &mut log,
-            &mut serial,
-            100,
-            &mut last,
-            &batch,
-        );
+        submit_batch_state(&mut timeline, &mut last, &batch);
     }
-    assert_eq!(
-        log.iter()
-            .map(|entry| entry.event.tick())
-            .collect::<Vec<_>>(),
-        [0, 4, 8]
-    );
+    assert_eq!(last, Some(8));
     let banks = SeBankSet::new();
     let mut out = vec![0; 1_600];
     for tick in 0..9 {
@@ -511,14 +311,20 @@ fn residency_bank(slot: i32, label: &str) -> io::Result<SeBank> {
 }
 
 #[test]
-fn bank_activation_follows_ticks_and_seek_history_across_repeated_map_visits() -> io::Result<()> {
+fn bank_activation_follows_ticks_across_repeated_map_visits() -> io::Result<()> {
     let mut banks = SeBankSet::new();
     banks.insert(residency_bank(9, "event")?);
-    let mut history = BankHistory::new(banks.clone());
-    for (revision, tick, label) in [(0, 1, "map:A"), (1, 5, "map:B"), (2, 10, "map:A")] {
+    let mut history = BankHistory::default();
+    for (generation, revision, tick, label) in [
+        (1, 0, 1, "map:A"),
+        (1, 1, 5, "map:B"),
+        (1, 2, 10, "map:A"),
+        // A generation the service has left behind never activates.
+        (0, 3, 2, "map:C"),
+    ] {
         history.changes.push(BankChange {
             stamp: BankStamp {
-                generation: 1,
+                generation,
                 slot: 8,
                 revision,
                 tick,
@@ -526,33 +332,23 @@ fn bank_activation_follows_ticks_and_seek_history_across_repeated_map_visits() -
             ready: Some(Some(residency_bank(8, label)?)),
         });
     }
-    for (tick, label) in [
-        (0, None),
-        (1, Some("map:A")),
-        (4, Some("map:A")),
-        (5, Some("map:B")),
-        (9, Some("map:B")),
-        (10, Some("map:A")),
+    for (tick, label, left) in [
+        (0, None, 3),
+        (1, Some("map:A"), 2),
+        (4, Some("map:A"), 2),
+        (5, Some("map:B"), 1),
+        (9, Some("map:B"), 1),
+        (10, Some("map:A"), 0),
     ] {
         history.apply(1, tick, &mut banks, None)?;
         assert_eq!(banks.slot(8).map(SeBank::label), label);
+        assert_eq!(history.changes.len(), left, "applied changes are dropped");
     }
-    history.restore_before(1, 5, &mut banks)?;
-    assert_eq!(banks.slot(8).map(SeBank::label), Some("map:A"));
-    history.apply(1, 5, &mut banks, None)?;
-    assert_eq!(banks.slot(8).map(SeBank::label), Some("map:B"));
-    history.fork(1, 2, 7);
-    history.apply(2, 12, &mut banks, None)?;
-    assert_eq!(
-        banks.slot(8).map(SeBank::label),
-        Some("map:B"),
-        "discarded old future must not reactivate A"
-    );
     assert_eq!(banks.index_of_slot(9), Some(0));
     Ok(())
 }
 
-// --- the replay floor -------------------------------------------------------
+// --- dialogue receipts -------------------------------------------------------
 
 const FLOOR_KEYS: [AssetKey; 6] = [
     AssetKey::Voice(1),
@@ -563,8 +359,9 @@ const FLOOR_KEYS: [AssetKey; 6] = [
     AssetKey::Voice(5),
 ];
 
-/// Receipts in arrival order. The second group arrives after a backward seek
-/// to tick 20, so it carries smaller ticks than the old future before it.
+/// Receipts in arrival order. The second group arrives after a snapshot
+/// restore at tick 20, so it carries smaller ticks than the old future before
+/// it.
 fn forked_voice_history() -> VoiceCompletionHistory {
     let body = |wave| {
         VoiceCompletion::Ready(VoiceLibrary::prepare(
@@ -649,30 +446,21 @@ fn incremental_voice_application_matches_a_full_pass() -> io::Result<()> {
 }
 
 /// A long lazy session: a fresh dialogue alias every Run, a map bank change
-/// every fourth Run and one logged request per Run. The former bounds (4,096
-/// receipts, 512 bank changes) stopped the service near Run 2,048. Now the
-/// replay histories fold at the floor, a seek on either side of it completes,
-/// and the service renders to the end.
+/// every fourth Run and one request per Run. The former bounds (4,096
+/// receipts, 512 bank changes) stopped the service near Run 2,048. Now applied
+/// bank changes are dropped, dialogue receipts fold at the current tick, and
+/// the service renders to the end.
 #[test]
-fn a_long_lazy_session_folds_its_replay_history_and_seeks_on_both_sides_of_the_floor()
--> io::Result<()> {
+fn a_long_lazy_session_keeps_its_live_histories_bounded() -> io::Result<()> {
     struct LongSession {
         delivery: AssetDelivery,
-        phases: Receiver<(u64, u64, u64, bool)>,
         next: u64,
         end: u64,
-        generation: u64,
-        last: bool,
         revision: u64,
         alias: u32,
     }
     impl AudioRequestSource for LongSession {
         fn next_tick(&mut self) -> Option<TickAudioRequests> {
-            if self.next >= self.end
-                && let Ok((from, end, generation, last)) = self.phases.try_recv()
-            {
-                (self.next, self.end, self.generation, self.last) = (from, end, generation, last);
-            }
             if self.next >= self.end {
                 return None;
             }
@@ -687,7 +475,7 @@ fn a_long_lazy_session_folds_its_replay_history_and_seeks_on_both_sides_of_the_f
             if tick.is_multiple_of(4) {
                 let stamp = BankStamp {
                     tick,
-                    generation: self.generation,
+                    generation: 1,
                     revision: self.revision,
                     slot: 8,
                 };
@@ -704,7 +492,7 @@ fn a_long_lazy_session_folds_its_replay_history_and_seeks_on_both_sides_of_the_f
                     reason: None,
                 });
             }
-            let mut batch = TickAudioRequests::empty(tick, self.generation);
+            let mut batch = TickAudioRequests::empty(tick, 1);
             batch.requests.push(TickAudioRequest {
                 tick,
                 order: 0,
@@ -717,29 +505,15 @@ fn a_long_lazy_session_folds_its_replay_history_and_seeks_on_both_sides_of_the_f
             Some(batch)
         }
         fn finished(&self) -> bool {
-            self.last && self.next >= self.end
+            self.next >= self.end
         }
-    }
-    fn wait(what: &str, mut done: impl FnMut() -> bool) -> io::Result<()> {
-        let started = Instant::now();
-        while !done() {
-            if started.elapsed() > Duration::from_secs(60) {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, what.to_owned()));
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-        Ok(())
     }
 
     let (delivery, inbox) = asset_channel();
-    let (phases, phase_source) = mpsc::channel();
     let source = LongSession {
         delivery,
-        phases: phase_source,
         next: 0,
         end: 3_000,
-        generation: 1,
-        last: false,
         revision: 0,
         alias: 0,
     };
@@ -755,61 +529,118 @@ fn a_long_lazy_session_folds_its_replay_history_and_seeks_on_both_sides_of_the_f
         source,
         sink,
     )?;
-    let reached = |service: &AudioPlaybackService, generation: u64, tick: u64| {
-        let reading = service.clock().reading();
-        reading.generation == generation && reading.tick + 12 >= tick
-    };
-    wait("the first 3,000 Runs", || {
-        service.failure().is_some() || reached(&service, 1, 3_000)
-    })?;
-    assert_eq!(service.failure(), None);
-    // 6,000 receipts and 750 bank changes were observed.
-    let first = service.diagnostics();
-    assert!(first.history_trims >= 1, "{first:?}");
-    assert!(first.history_floor_tick >= 1_000, "{first:?}");
-    assert!(
-        first.bank_changes_retained < BANK_HISTORY_ENTRIES as u64,
-        "{first:?}"
-    );
-    assert!(first.voice_receipts_retained < 6_000, "{first:?}");
-    assert!(first.request_log_retained < 3_000, "{first:?}");
-
-    // At or after the floor: the floor's pinned checkpoint serves it exactly.
-    let exact = first.history_floor_tick + 10;
-    service.seek(exact, 2)?;
-    wait("the exact seek", || {
-        service.clock().reading().generation == 2
-    })?;
-    phases
-        .send((exact, exact + 400, 2, false))
-        .map_err(io::Error::other)?;
-    wait("the Runs after the exact seek", || {
-        service.failure().is_some() || reached(&service, 2, exact + 400)
-    })?;
-    assert_eq!(service.diagnostics().seeks_before_history_floor, 0);
-
-    // Before the floor: approximate from the initial state, never refused.
-    service.seek(100, 3)?;
-    wait("the approximate seek", || {
-        service.clock().reading().generation == 3
-    })?;
-    phases.send((100, 500, 3, true)).map_err(io::Error::other)?;
     let report = service.join()?;
-    let diagnostics = report.diagnostics;
-    assert_eq!(report.final_positions.tick, 500);
-    assert_eq!(diagnostics.seeks, 2);
-    assert_eq!(diagnostics.seeks_refused, 0);
-    assert_eq!(diagnostics.seeks_before_history_floor, 1);
-    assert_eq!(diagnostics.request_log_dropped, 0);
-    assert_eq!(diagnostics.assets_refused, 0);
-    assert!(diagnostics.history_floor_tick <= 500);
+    assert_eq!(report.final_positions.tick, 3_000);
+    assert_eq!(report.diagnostics.assets_refused, 0);
+    // 6,000 receipts were observed; the folded history keeps far fewer.
     assert!(
-        report
-            .notes
-            .iter()
-            .any(|note| note.code == "audio.service.seek_before_history_floor")
+        report.voice_completion_receipts.len() < 6_000,
+        "{} receipts",
+        report.voice_completion_receipts.len()
     );
     Ok(())
+}
+
+/// The first ordinary publication after a snapshot restore carries the
+/// restored logical state; the legacy path re-declares the SE banks loaded
+/// before the save point and restarts the playing BGM, once.
+#[test]
+fn the_first_publication_after_a_snapshot_restore_redeclares_banks_and_music() -> io::Result<()> {
+    let (delivery, _inbox) = asset_channel();
+    let (demand_sender, demands) = mpsc::channel();
+    let (sender, mut source, link) = session_publication_channel(1);
+    let sender = sender.with_demand(AssetDemandSender::new(demand_sender, delivery));
+    assert!(link.begin_snapshot_generation(2, 500));
+    assert_eq!(link.last_submitted_tick(), Some(500));
+    assert_eq!(link.published_bgm_state()?, None);
+    let mut publication = EngineAudioPublication {
+        tick: 501,
+        generation: 1,
+        sync: 1.0,
+        ..Default::default()
+    };
+    publication.state.event_bank_alias = Some(4_321);
+    publication.state.battle_bank_aliases[6] = Some(77);
+    publication.state.bgm_playing_bank = Some(1);
+    publication.state.bgm[1].staged_music = Some(25);
+    publication.state.bgm[1].staged_volume = 90;
+    publication.state.bgm[1].committed = true;
+    sender.publish_with_map(&publication, Some(3))?;
+
+    let batch = source
+        .next_tick()
+        .ok_or_else(|| io::Error::other("restored batch absent"))?;
+    assert_eq!((batch.tick, batch.generation), (501, 2));
+    let kinds: Vec<_> = batch.requests.iter().map(|request| &request.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            &AudioRequestKind::Bgm(BgmRequest::Set(crate::bgm_schedule::BgmInfo {
+                bank: 1,
+                music: 25,
+                volume: 90,
+                field_08: 0,
+                field_0c: 0,
+                flags: 0,
+            })),
+            &AudioRequestKind::Bgm(BgmRequest::Play { bank: 1 }),
+        ]
+    );
+    let observed: Vec<AssetDemand> = demands.try_iter().collect();
+    let banks: Vec<(i32, u64, BankSource)> = observed
+        .iter()
+        .filter_map(|demand| demand.bank)
+        .map(|load| (load.stamp.slot, load.stamp.generation, load.source))
+        .collect();
+    for expected in [
+        (0, 2, BankSource::Keep),
+        (8, 2, BankSource::Map(3)),
+        (7, 2, BankSource::Battle { kind: 4, alias: 77 }),
+        (9, 2, BankSource::Event(4_321)),
+    ] {
+        assert!(banks.contains(&expected), "{expected:?} in {banks:?}");
+    }
+    assert!(
+        observed
+            .iter()
+            .any(|demand| demand.key == AssetKey::Bgm(25))
+    );
+    let state = link
+        .published_bgm_state()?
+        .ok_or_else(|| io::Error::other("restarted music unobserved"))?;
+    assert_eq!(
+        (state.generation, state.bank, state.music),
+        (2, 1, Some(25))
+    );
+
+    publication.tick = 502;
+    sender.publish_with_map(&publication, Some(3))?;
+    let batch = source
+        .next_tick()
+        .ok_or_else(|| io::Error::other("second batch absent"))?;
+    assert!(batch.requests.is_empty(), "the restart happens once");
+    assert!(
+        demands.try_iter().all(|demand| demand.bank.is_none()),
+        "residency is declared once per generation"
+    );
+    Ok(())
+}
+
+#[test]
+fn folded_host_output_keeps_the_logical_clock_exact() {
+    let host = HostAudioState::default();
+    let music = crate::timeline::SourceLevels::default();
+    for start in [8_000, 16_000, 24_000] {
+        host.record(start, 800, music);
+    }
+    let readings = [17_000, 20_000, 24_400, 30_000];
+    let before = readings.map(|sample| host.logical_sample(sample));
+    assert_eq!(before, [15_400, 18_400, 22_400, 27_600]);
+    host.fold_output_before(17_000);
+    assert_eq!(host.output.lock().unwrap().spans, [(24_000, 800)]);
+    assert_eq!(readings.map(|sample| host.logical_sample(sample)), before);
+    host.clear_output();
+    assert_eq!(host.logical_sample(30_000), 30_000);
 }
 
 #[test]

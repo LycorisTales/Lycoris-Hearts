@@ -18,7 +18,7 @@ const VALUES_OFFSET: usize = 0x410;
 const CURRENT_CHARACTER_OFFSET: usize = 0x830;
 const PARTY_OFFSET: usize = 0x834;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SeedSource {
     Blank,
     FreshR1,
@@ -30,7 +30,7 @@ pub enum SeedSource {
     NormalSave,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SeedProvenance {
     pub source: SeedSource,
     pub build: GameBuild,
@@ -77,13 +77,14 @@ impl SeedProvenance {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReturnLocation {
     pub map: u32,
     pub position: [i32; 3],
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SeedEntry {
     pub active_map: Option<u32>,
     pub return_location: Option<ReturnLocation>,
@@ -96,7 +97,7 @@ pub struct SeedEntry {
 }
 
 /// The native Voices setting in config byte0 bits4..5.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DialogueMode {
     #[default]
     VoiceAndText,
@@ -167,7 +168,7 @@ pub const DEFAULT_SPEAKER_ANGLES: [f32; 4] = [
 
 /// The complete config allocation, retained byte-for-byte. Typed accessors
 /// name only fields whose debug writers/readers have been recovered.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConfigState {
     bytes: Box<[u8]>,
 }
@@ -590,9 +591,11 @@ impl ConfigState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersistentGameState {
     pub flags: EventFlags,
+    #[serde_as(as = "[_; GLOBAL_EVENT_VALUES]")]
     pub global_values: [u32; GLOBAL_EVENT_VALUES],
     pub config: ConfigState,
     pub people: PersonalStore,
@@ -715,12 +718,14 @@ impl PersistentGameState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SeedResources {
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub item_parameters: Arc<[u8]>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InitializerReport {
     pub fixed_flag_writes: usize,
     pub jack_inventory_rows: usize,
@@ -728,7 +733,7 @@ pub struct InitializerReport {
     pub note: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReadySessionSeed {
     pub provenance: SeedProvenance,
     pub state: PersistentGameState,
@@ -787,7 +792,7 @@ impl ReadySessionSeed {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SessionSeed {
     #[default]
     Uninitialized,

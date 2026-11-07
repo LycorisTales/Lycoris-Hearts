@@ -147,7 +147,7 @@ pub fn clone_scissor(variant: u8) -> Option<[i32; 4]> {
 
 pub const PLAYER_CHARACTER: u16 = 9900;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BustupMode {
     Hide,
 
@@ -180,7 +180,7 @@ impl BustupMode {
 }
 
 /// What a session could not do for a bust-up, once per run and by name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BustupRefusal {
     CloneUnowned,
 
@@ -214,7 +214,7 @@ impl BustupRefusal {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bustup {
     pub character: SpeakerEntry,
     /// `+0x10` whole, so a report can show the byte the console holds.
@@ -317,7 +317,7 @@ impl Bustup {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BustupOffsets {
     /// `[position.x, position.y, position.z, rotation.x, rotation.y,
     /// rotation.z]` per pose, as the block's own little-endian words.
@@ -370,7 +370,7 @@ impl BustupOffsets {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BustupCamera {
     pub field_of_view: f32,
     pub aspect: f32,
@@ -442,14 +442,14 @@ impl BustupCamera {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloneAttachment {
     pub actor: crate::actors::ActorId,
     pub offsets: Option<BustupOffsets>,
 }
 
 /// One request the port applied or refused, for the report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BustupRequest {
     pub tick: u64,
     pub character: SpeakerEntry,
@@ -461,7 +461,8 @@ pub struct BustupRequest {
     pub call_site: u32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BustupRuntime {
     slots: [Option<Bustup>; SLOTS],
     /// `+0x45`: the whole control refuses while this is set.
@@ -846,7 +847,7 @@ impl BustupRuntime {
 }
 
 /// One published slot.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BustupSlotSnapshot {
     pub character: SpeakerEntry,
     pub slot: u8,
@@ -870,7 +871,7 @@ pub struct BustupSlotSnapshot {
 }
 
 /// The published camera pair.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BustupCameraSnapshot {
     pub field_of_view: f32,
     pub aspect: f32,
@@ -885,7 +886,8 @@ pub struct BustupCameraSnapshot {
     pub near_far: [f32; 2],
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BustupSnapshot {
     pub slots: Vec<Option<BustupSlotSnapshot>>,
     pub camera: Option<BustupCameraSnapshot>,

@@ -2,18 +2,18 @@ use crate::actors::ActorId;
 use std::io;
 
 /// Exact eight-byte RVTC_DATA payload preceding its embedded vtable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LifeCondition {
     pub kind: u8,
     pub subkind: u8,
     pub flags: u16,
     pub value: u32,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeleteDecision {
     pub include_children: bool,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LifeState {
     pub owner: ActorId,
 
@@ -115,8 +115,10 @@ impl LifeState {
         )
     }
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LifeControllers {
+    #[serde_as(as = "[_; 196]")]
     slots: [Option<LifeState>; 196],
 }
 impl Default for LifeControllers {

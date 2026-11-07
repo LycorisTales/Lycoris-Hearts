@@ -5,7 +5,7 @@ use std::io;
 
 /// Original mode 2 retains damaged input; other inspected modes advance it.
 /// Choose from verified playback setup, not from the frame header.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum DamagedInput {
     Retain,
     Advance,
@@ -33,7 +33,8 @@ pub enum Outcome<T> {
     },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Recovery {
     awaiting_independent: bool,
 }

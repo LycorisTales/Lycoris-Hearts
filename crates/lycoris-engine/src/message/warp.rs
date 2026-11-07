@@ -3,7 +3,7 @@ use std::{io, sync::Arc};
 pub const TEXTURE_MEMBERS: [[u16; 3]; 3] = [[50, 51, 52], [53, 54, 55], [56, 57, 58]];
 pub const MAX_SELECTED: usize = 24;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WarpPoint {
     pub id: u16,
     pub map: u16,
@@ -22,7 +22,7 @@ pub struct WarpPoint {
     pub cover: u8,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WarpSnapshot {
     pub base: Option<crate::world::game_mode::MapCamp>,
     pub region: u8,
@@ -72,15 +72,17 @@ pub fn world_map_covers(mut flag: impl FnMut(u32) -> bool) -> u16 {
         .fold(0, |mask, (bit, _)| mask | (1 << bit))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WarpRegion {
     pub points: Vec<WarpPoint>,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub name_rmf: Arc<[u8]>,
 }
 
 /// Native name candidates are separate from kind-1 Warp icons. Conditions
 /// come from the live configuration before each manager Run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WarpNamePoint {
     pub map: u16,
     pub position: [i16; 2],

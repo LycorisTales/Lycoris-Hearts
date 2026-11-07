@@ -31,7 +31,7 @@ fn unsupported(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, message.into())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TexturePage {
     pub raw: u32,
     pub page: u8,
@@ -69,7 +69,7 @@ impl TexturePage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sprite {
     pub attribute: u32,
     pub depth: u32,
@@ -119,7 +119,7 @@ impl Sprite {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RenderSupport {
     AxisAlignedUntextured,
     Textured,
@@ -127,7 +127,8 @@ pub enum RenderSupport {
 }
 
 /// Immutable state handed to a publication/rendering owner.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedSprite {
     pub group: u8,
     pub slot: u8,
@@ -137,6 +138,7 @@ pub struct PublishedSprite {
     pub sequence: u32,
     pub sprite: Sprite,
     pub render_support: RenderSupport,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub texture: Option<Arc<paf::TexturePageImage>>,
     pub texture_identity: u32,
     /// Sprite (0,0)'s GIF REGS byte +0xC (descriptors 8 and 9) once
@@ -152,7 +154,7 @@ pub struct PublishedSprite {
 /// with ABE 0x40 and TME|FST 0x110 from the attribute, SetAttribute
 /// 30DE94..30DED8). Descriptor 8 takes vertex 1's XYZ (+0x50) and 9 vertex
 /// 2's RGBAQ (+0x58).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PacketDraw {
     /// Triangles v0 v1 v2 and v1 v2 v3: the sprite quad.
     Strip,
@@ -259,7 +261,7 @@ impl PublishedSprite {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Diagnostic {
     MoveCapacity { limit: usize },
 }
@@ -273,13 +275,14 @@ impl Diagnostic {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CommandResult {
     pub executed: bool,
     pub diagnostics: Vec<Diagnostic>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Property {
     SourceUv(usize),
     Colour(usize),
@@ -289,7 +292,7 @@ enum Property {
 }
 
 /// CPrimAnim_Move installed by MovePrimitiveSPRTG (USA 30A7F0).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Move {
     order: u64,
     group: usize,
@@ -355,7 +358,8 @@ impl Move {
 }
 
 /// Persistent script-sprite state. Clone is the checkpoint representation.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct State {
     /// False only for the untouched constructor state. A host uses this to
     /// preserve historical digests for scripts that never enter this family.
@@ -363,12 +367,15 @@ pub struct State {
     priorities: [u32; GROUP_COUNT],
     /// PrimitiveHelper+0F bit7, independent of each sprite's attributes.
     helper_display: [bool; GROUP_COUNT],
+    #[serde_as(as = "[[_; SLOTS_PER_GROUP]; GROUP_COUNT]")]
     sprites: [[Sprite; SLOTS_PER_GROUP]; GROUP_COUNT],
     moves: Vec<Move>,
     next_order: u64,
     system_texture_initialized: bool,
     helper_pages: [u8; GROUP_COUNT],
+    #[serde_as(as = "[_; TEXTURE_SLOTS]")]
     textures: [Option<LoadedTexture>; TEXTURE_SLOTS],
+    #[serde_as(as = "[Option<crate::snapshot::Shared>; 32]")]
     pafs: [Option<Arc<paf::PafArchive>>; 32],
     sequences: Vec<Playback>,
     /// Sprite (0,0)'s GS packet REGS byte +0xC, stored through helper 5

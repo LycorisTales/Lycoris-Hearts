@@ -6,7 +6,7 @@
 use crate::actors::ActorId;
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AilmentOp {
     MakeEffect {
         number: u16,
@@ -46,7 +46,8 @@ pub enum AilmentOp {
     },
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AilmentObservation {
     /// Animation +C0 low24: the currently running motion number, or zero.
     pub effect_motion: u32,
@@ -58,7 +59,7 @@ pub struct AilmentObservation {
     pub owner_tiny: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AilmentControl {
     /// Portable identity of the native allocated controller pointer. Zero is
     /// an unowned pure constructor; World assigns a fresh identity on admission.

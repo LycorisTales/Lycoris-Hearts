@@ -2,7 +2,7 @@ use super::{AiFault, AiFaultKind, AiResult, ComThinkEngine, ComThinkHost};
 
 /// Native register type 3 means uninitialised. Bits are retained verbatim so
 /// clone/digest preserve signed zero, float bits, and bit-write arithmetic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiRegister {
     pub bits: u32,
     pub kind: u8,
@@ -66,7 +66,7 @@ pub(super) fn truncate_u32_bits(value: f32) -> AiResult<u32> {
 /// Storage includes the single saved register and the shelter flag. USA
 /// PushRegT's 12-byte stride aliases these fields, so an ordinary value array
 /// would lose observable behavior when Push/Pop occur inside sender handlers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiShelter {
     pub(super) bytes: [u8; 28],
 }
@@ -116,7 +116,7 @@ impl AiShelter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiRegisterRef {
     pub class: u8,
     pub index: u8,
@@ -136,14 +136,15 @@ impl AiRegisterRef {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiUtBank {
     pub team: u8,
     pub id: i32,
     pub registers: [AiRegister; 8],
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AiSearchState {
     pub handles: Vec<u32>,
     pub origin: Option<u32>,
@@ -151,7 +152,8 @@ pub struct AiSearchState {
     pub filled: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct AiCommandState {
     pub pc: u32,
     pub flags: u32,
@@ -160,7 +162,7 @@ pub(super) struct AiCommandState {
 
 /// USA file-scope banks are shared by every AI engine in a battle. Keep one
 /// value in the battle owner; cloning it checkpoints every mutable VM word.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ComThinkShared {
     pub t: [AiShelter; 8],
     pub r: [AiRegister; 16],

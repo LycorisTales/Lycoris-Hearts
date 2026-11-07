@@ -15,7 +15,7 @@ pub const COUNT_ANIM_FRAMES: f32 = 7.0;
 pub const RESULT_IDLE: i32 = 0;
 pub const RESULT_END: i32 = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemSelectKind {
     Bookshelf,
     Library,
@@ -48,7 +48,7 @@ impl ItemSelectKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemSelectPhase {
     WaitingParameter,
     Entering,
@@ -59,7 +59,7 @@ pub enum ItemSelectPhase {
     Decided,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemSelectFocus {
     List,
     Quantity,
@@ -69,13 +69,13 @@ pub enum ItemSelectFocus {
     Leave,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum ChildResult {
     Confirm(bool),
     Leave(bool),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemSelectRow {
     pub item: u16,
     pub count: u8,
@@ -91,7 +91,7 @@ pub struct ItemSelectRow {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemSelectAction {
     /// USA399010 consumes the donor's selected item; it does not add it to
     /// the recipient's possession inventory.
@@ -127,7 +127,7 @@ pub enum ItemSelectAction {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemSelectSound {
     Cursor,
     Decide,
@@ -143,7 +143,7 @@ pub enum ItemSelectSound {
 /// R1, CShopChrParamWindow (+0x304, PAF 0x8C/0x8E/0x90).
 /// CShopWindowBase::SwitchParamWindow 2FA360 deletes the live one (its exit
 /// plays) and creates the other (its entry plays).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ShopPanel {
     pub param: bool,
     clock_bits: u32,
@@ -163,7 +163,8 @@ pub const SHOP_PARAM_ENTRY: u16 = 0x8E;
 pub const SHOP_PARAM_EXIT: u16 = 0x90;
 
 /// The customer's live facts behind CShopChrParamWindow::Update 2F6EE0.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ShopParamFacts {
     /// Character record +0xC and its ceiling: SetGauge / SetNumber2 (obj 4/9).
     pub hp: i32,
@@ -181,7 +182,7 @@ pub struct ShopParamFacts {
 }
 
 /// What Update writes for one tried-on item (+0xF0).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ShopParamNumbers {
     pub hp: i32,
     pub ceiling: i32,
@@ -242,7 +243,7 @@ impl ShopParamFacts {
 }
 
 /// Values belong to the dismissed card, even after the transaction updates inventory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemSelectModalValues {
     pub closing_quantity: bool,
     /// The count card's arrows stand over the tens digit.
@@ -255,7 +256,7 @@ pub struct ItemSelectModalValues {
 
 /// The read-only CCampDtlCmtWinBase child (CShopDtlCmtWindow, or
 /// CPresentDtlCmtWindow for every CPresentItemList kind) retains its item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemSelectDetail {
     pub item: u16,
     clock_bits: u32,
@@ -268,7 +269,7 @@ impl ItemSelectDetail {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemSelectSnapshot {
     pub shown: bool,
     pub suspended: bool,
@@ -339,7 +340,7 @@ impl ItemSelectSnapshot {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemSelectWindow {
     pub shown: bool,
     pub suspended: bool,

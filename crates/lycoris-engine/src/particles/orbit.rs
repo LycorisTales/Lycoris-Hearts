@@ -1,7 +1,8 @@
 //! USA `Emit` 1FC510..1FD080 and rotation `Procedure` 263330..2634C0.
 use super::{Vector, parameters::EmitterParameters, random::ParticleRandom};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Parameter {
     pub ranged: bool,
     pub base: Vector,
@@ -12,7 +13,8 @@ pub struct Parameter {
 /// acceleration, in the native birth/RNG order. Angles are already radians.
 pub const LANES: [usize; 6] = [2, 3, 2, 3, 2, 3];
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Orbit {
     pub values: [Vector; 6],
     pub previous: Vector,

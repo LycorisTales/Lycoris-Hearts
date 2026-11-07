@@ -11,7 +11,7 @@ pub enum ImageReference {
     Unsupported { kind: i16, raw_relative: i32 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NamedTarget {
     FilterTexture,
     Multipass { one_based_index: u32 },
@@ -36,7 +36,7 @@ pub struct Entry<'a> {
     pub raw: &'a [u8],
     pub image: ImageReference,
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct DecodeOptions {
     pub max_image_bytes: usize,
     pub max_pixels: usize,

@@ -96,14 +96,15 @@ impl DecodedArgs<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AbstractionEntry {
     pub code: u32,
     pub number: u32,
     pub variant: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ActorView {
     pub index: u16,
 
@@ -138,7 +139,8 @@ pub struct ActorView {
     pub collision_override: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BackgroundView {
     pub kind: u16,
 
@@ -285,7 +287,7 @@ impl WorldView<'_> {
 }
 
 /// A resolved live character.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ActorRef {
     pub index: u16,
     pub number: u32,
@@ -294,7 +296,7 @@ pub struct ActorRef {
 
 /// A node-name selector, the three-way `(selector) & 3` every attach, detach,
 /// persistence, particle, effect and rotate arm shares.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NodeName {
     None,
     /// Selector 1: sixteen bytes inline in the operand stream.
@@ -308,7 +310,7 @@ pub enum NodeName {
 // ---------------------------------------------------------------------------
 
 /// A sub-mode this port has not transcribed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Unimplemented {
     pub opcode: u8,
     pub mode: SubMode,
@@ -331,7 +333,7 @@ impl From<Unimplemented> for io::Error {
 }
 
 /// Where a sub-mode selector came from, and what it was.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SubMode {
     /// The handler has no selector; nothing in it is transcribed.
     Whole,
@@ -368,7 +370,7 @@ impl std::fmt::Display for SubMode {
 }
 
 /// Which live object a write lands on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Target {
     Character(ActorRef),
     /// The display sub-manager's record for this slot (index 16).
@@ -392,7 +394,7 @@ pub enum Target {
 }
 
 /// The value a field write stores.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FieldValue {
     /// A read-modify-write of one bit, `x = (x & !(1 << bit)) | (v << bit)`.
     Bit {
@@ -411,7 +413,7 @@ pub enum FieldValue {
 }
 
 /// One field write.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FieldWrite {
     pub target: Target,
     /// The byte offset inside the target object.
@@ -420,7 +422,7 @@ pub struct FieldWrite {
 }
 
 /// A script error with its diagnostic location and error code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EngineFail {
     /// The diagnostic location reported by the handler.
     pub line: u32,
@@ -428,7 +430,7 @@ pub struct EngineFail {
     pub code: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ModellingSelector {
     /// The operand's low byte, used verbatim.
     Literal(u8),
@@ -436,7 +438,7 @@ pub enum ModellingSelector {
     FromPersonalData(Option<u8>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DataCentrePriority {
     /// `(short)(word >> 16) > 0` — load at that priority.
     Load(i32),
@@ -446,7 +448,7 @@ pub enum DataCentrePriority {
     Release(u32),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SubAnimationRequest {
     /// `+0x00` low 24 bits.
     pub index: u32,
@@ -466,7 +468,8 @@ pub struct SubAnimationRequest {
     pub blend: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AnimDatCopies {
     /// Bit 1 **and** `SCR_DATA+0x00` bit 7: `strncpy(block+0x44,
     /// SCR_DATA+0x14, 16)`.
@@ -478,7 +481,7 @@ pub struct AnimDatCopies {
     pub slot_quads: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PositionRequest {
     /// The decoder's second parameter.
     pub source: PositionSource,
@@ -500,7 +503,7 @@ pub struct PositionRequest {
     pub words: usize,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RotateTarget {
     Vector(Vector3),
 
@@ -541,7 +544,7 @@ pub enum RotateTarget {
     None,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RotatePostProcess {
     Product,
 
@@ -558,7 +561,7 @@ pub enum RotatePostProcess {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RotateRequest {
     pub target: RotateTarget,
 
@@ -574,7 +577,7 @@ pub struct RotateRequest {
 }
 
 /// A call the handler makes into another subsystem.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Call {
     CreateCharacter {
         number: u32,
@@ -960,7 +963,7 @@ pub enum Call {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DataCentreKind {
     Modeling,
 
@@ -971,7 +974,7 @@ pub enum DataCentreKind {
     Algorithm,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NodeQuery {
     DrawFlags,
 
@@ -988,7 +991,7 @@ pub enum NodeQuery {
     AnimationSignal,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum QueryCombine {
     /// 0: store the query result as it is.
     Replace,
@@ -1009,7 +1012,7 @@ pub enum QueryCombine {
     Or,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CharaPutQuery {
     Total,
 
@@ -1021,7 +1024,7 @@ pub enum CharaPutQuery {
 }
 
 /// One ordered thing a handler did.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Effect {
     Write(FieldWrite),
     Call(Call),
@@ -1041,7 +1044,8 @@ pub enum Effect {
 }
 
 /// What one actor command does to the world, in the handler's own order.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WorldMutation {
     /// The character the handler resolved, when it resolved one.
     pub target: Option<ActorRef>,
@@ -1437,7 +1441,7 @@ fn command_20_inner(args: &DecodedArgs<'_>, view: &WorldView<'_>) -> io::Result<
     Ok(mutation)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeroState {
     pub live: Option<ActorRef>,
 

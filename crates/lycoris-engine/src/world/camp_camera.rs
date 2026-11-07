@@ -1,6 +1,6 @@
 use super::camera::{CameraCut, SessionCamera};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CampCameraSnapshot {
     saved: SessionCamera,
 }

@@ -1,7 +1,6 @@
 //! Debug state UI: simulation freezes before any native modal dialog opens.
 use super::*;
-use crate::lycostate::LycoState;
-use lycoris_engine::session::ReplayTranscript;
+use crate::lycostate::{LycoState, SessionSnapshot};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 const AUTOMATIC_CAPTURE_TIMEOUT: Duration = Duration::from_secs(12);
@@ -37,12 +36,26 @@ struct AutomaticWrite {
 
 struct PreparedAutomaticWrite {
     capture: AutomaticCapture,
-    transcript: ReplayTranscript,
+    snapshot: SessionSnapshot,
     request: PlayRequest,
-    media: serde_json::Value,
+    media: FrozenMedia,
     wait_for_resume: bool,
     prepared_at: Instant,
     boundary: crate::playtest_log::BoundaryContext,
+}
+
+/// Host media frozen with a capture: JSON values, plus the host AA history's
+/// pixels, which the state file stores as raw binary rather than as a JSON
+/// array of numbers.
+struct FrozenMedia {
+    json: serde_json::Value,
+    host_aa_pixels: Option<Vec<u8>>,
+}
+
+/// The saved boundary a load expects its restored session to report.
+struct RestoringState {
+    tick: u64,
+    digest: String,
 }
 
 pub(super) struct StateIo {
@@ -55,15 +68,15 @@ pub(super) struct StateIo {
     automatic: Option<(PathBuf, u64)>,
     automatic_destination: Option<PathBuf>,
     last_path: Option<PathBuf>,
-    capture: Option<Receiver<Result<ReplayTranscript, String>>>,
-    frozen: Option<ReplayTranscript>,
+    capture: Option<Receiver<Result<SessionSnapshot, String>>>,
+    frozen: Option<SessionSnapshot>,
     save_request: Option<PlayRequest>,
-    save_media: Option<serde_json::Value>,
+    save_media: Option<FrozenMedia>,
     picker: Option<source_picker::SourcePicker>,
     saving: bool,
     read: Option<Receiver<Result<(LycoState, PlayRequest, lycoris_core::GameBuild), String>>>,
     write: Option<Receiver<Result<PathBuf, String>>>,
-    restoring: Option<serde_json::Value>,
+    restoring: Option<RestoringState>,
     restoring_title_picture: bool,
     automatic_capture: Option<AutomaticCapture>,
     automatic_write: Option<AutomaticWrite>,
@@ -277,13 +290,13 @@ impl Game {
         {
             self.state_io.capture = None;
             match result {
-                Ok(transcript) => {
+                Ok(snapshot) => {
                     let different_generation = self
                         .state_io
                         .automatic_capture
                         .as_ref()
                         .is_some_and(|capture| {
-                            capture.generation != 0 && capture.generation != transcript.generation
+                            capture.generation != 0 && capture.generation != snapshot.generation
                         });
                     if different_generation {
                         self.finish_automatic_state_capture(
@@ -291,9 +304,9 @@ impl Game {
                         );
                     } else {
                         if let Some(capture) = &mut self.state_io.automatic_capture {
-                            capture.generation = transcript.generation;
+                            capture.generation = snapshot.generation;
                         }
-                        self.state_io.frozen = Some(transcript);
+                        self.state_io.frozen = Some(snapshot);
                     }
                 }
                 Err(error) => self.finish_state_io(format!("Could not save state: {error}")),
@@ -400,7 +413,7 @@ impl Game {
     }
     fn write_frozen_state(&mut self, mut path: PathBuf) {
         path.set_extension("lycostate");
-        let (Some(transcript), Some(request), Some(media)) = (
+        let (Some(snapshot), Some(request), Some(media)) = (
             self.state_io.frozen.take(),
             self.state_io.save_request.take(),
             self.state_io.save_media.take(),
@@ -414,7 +427,8 @@ impl Game {
         self.ui_redraw_pending = true;
         std::thread::spawn(move || {
             let result = (|| {
-                let state = LycoState::capture(&request, transcript, media)?;
+                let state =
+                    LycoState::capture(&request, snapshot, media.json, media.host_aa_pixels)?;
                 crate::lycostate::write(&path, &state)?;
                 Ok(path.clone())
             })()
@@ -425,38 +439,40 @@ impl Game {
     }
     fn install_saved_state(
         &mut self,
-        state: LycoState,
+        mut state: LycoState,
         mut request: PlayRequest,
         build: lycoris_core::GameBuild,
     ) -> Result<(), String> {
-        let transcript = state.transcript().map_err(|e| e.to_string())?;
+        let snapshot = state.take_session_snapshot();
+        let host_aa_pixels = state.take_host_aa_pixels();
+        let saved_tick = snapshot.tick;
         let host: HostState =
             serde_json::from_value(state.media().clone()).map_err(|e| e.to_string())?;
+        drop(state);
         // Explicit command-line verification continues *after* the recorded
-        // boundary. It must not inject input or picture holds into replay.
+        // boundary. It must not inject input or picture holds before it.
         // Normal interactive F8 restores still retire any prior test schedule.
         let scripted_continuation = self.state_io.resume_startup && host.field_mode;
         if scripted_continuation {
-            self.field_pad
-                .retain(|(tick, _, _)| *tick > transcript.target_tick);
+            self.field_pad.retain(|(tick, _, _)| *tick > saved_tick);
             request.capture_hold = None;
             request.window_capture_holds = self
                 .captures
                 .iter()
                 .map(|capture| capture.tick)
-                .filter(|tick| *tick > transcript.target_tick)
+                .filter(|tick| *tick > saved_tick)
                 .collect();
             request.window_capture_fast_forward_lead = None;
             eprintln!(
-                "lycostate: explicit verification continuation after tick {}: {} input edges, {} exact capture holds",
-                transcript.target_tick,
+                "lycostate: explicit verification continuation after tick {saved_tick}: {} input edges, {} exact capture holds",
                 self.field_pad.len(),
                 request.window_capture_holds.len()
             );
         }
-        let media: MediaEnvelope =
-            serde_json::from_value(host.media.clone()).map_err(|e| e.to_string())?;
-        media.validate_host_aa(transcript.target_tick)?;
+        let mut media: MediaEnvelope =
+            serde_json::from_value(host.media).map_err(|e| e.to_string())?;
+        media.restore_host_aa_pixels(host_aa_pixels);
+        media.validate_host_aa(saved_tick)?;
         let boot = match host.boot.as_str() {
             "Init" => BootState::Init,
             "ReturnTitle" => BootState::ReturnTitle,
@@ -507,8 +523,8 @@ impl Game {
         }
         // Validate the media leaves before retiring the current session.
         let mut presenter = game_presenter(self.settings.aspect_ratio);
-        presenter.stage_persistence_media(media.persistence.clone(), transcript.target_tick)?;
-        presenter.stage_host_aa_media(media.host_aa.clone(), transcript.target_tick)?;
+        presenter.stage_persistence_media(media.persistence.take(), saved_tick)?;
+        presenter.stage_host_aa_media(media.host_aa.take(), saved_tick)?;
         presenter.set_texture_filter(self.playback_settings.texture_filter);
         presenter.set_texture_filtering(self.playback_settings.texture_filtering);
         presenter.depth_of_field_enabled = self.playback_settings.depth_of_field.enabled();
@@ -584,23 +600,17 @@ impl Game {
                 configured.label()
             ));
         }
+        let restoring = RestoringState {
+            tick: snapshot.tick,
+            digest: snapshot.digest.clone(),
+        };
         let runtime = cutscene_view::PlaybackRuntime::start_with_lycostate(
             request,
             build,
             &audio_options,
             self.movies.bridge(),
             self.media.client(),
-            transcript,
-            media
-                .audio_holds
-                .into_iter()
-                .map(
-                    |(tick, frames)| lycoris_audio::playback_service::HostAudioHold {
-                        tick,
-                        frames,
-                    },
-                )
-                .collect(),
+            snapshot,
         );
         self.presenter
             .set_overlay(Some(Arc::new(overlay)), Some(runtime.overlay_channel()));
@@ -609,7 +619,7 @@ impl Game {
         self.runtime_generation = self.runtime_generation.saturating_add(1);
         self.runtime = Some(runtime);
         self.publish_playtest_boundary();
-        self.state_io.restoring = Some(host.media);
+        self.state_io.restoring = Some(restoring);
         self.state_io.message = Some("Restoring saved session…".into());
         self.ui_redraw_pending = true;
         Ok(())
@@ -626,14 +636,37 @@ struct MediaEnvelope {
     #[serde(default)]
     battle_in: Option<presentation::BattleInMediaState>,
     movie: Option<movie_view::MovieMediaState>,
-    #[serde(default)]
-    audio_holds: Vec<(u64, u64)>,
 }
 impl MediaEnvelope {
     fn validate_host_aa(&self, target: u64) -> Result<(), String> {
         self.host_aa
             .as_ref()
             .map_or(Ok(()), |host| host.validate(target))
+    }
+
+    /// Move the host AA history's pixels out; the JSON media keeps the
+    /// history's stamp and dimensions with an empty pixel array.
+    fn take_host_aa_pixels(&mut self) -> Option<Vec<u8>> {
+        self.host_aa
+            .as_mut()
+            .map(|host| std::mem::take(&mut host.pixels.pixels))
+    }
+
+    /// Put back the pixels a state file stored as raw binary. A history
+    /// whose pixels are missing is dropped, so the AA pass starts fresh as
+    /// it does on a first frame.
+    fn restore_host_aa_pixels(&mut self, pixels: Option<Vec<u8>>) {
+        let Some(host) = self.host_aa.as_mut() else {
+            return;
+        };
+        if let Some(pixels) = pixels {
+            host.pixels.pixels = pixels;
+        } else {
+            eprintln!(
+                "load state: saved host AA history has no pixels; starting the AA pass fresh"
+            );
+            self.host_aa = None;
+        }
     }
 }
 
@@ -718,7 +751,7 @@ impl Game {
     pub(super) fn finish_automatic_state_on_exit(&mut self) {
         if self.state_io.automatic_capture.is_some() {
             self.finish_automatic_state_capture(
-                "The game closed before the transcript and media snapshot completed; no state was written.".into(),
+                "The game closed before the session and media snapshot completed; no state was written.".into(),
             );
         }
         let resume_deadline = Instant::now() + Duration::from_secs(1);
@@ -755,7 +788,7 @@ impl Game {
         let capture = self.state_io.automatic_capture.as_ref()?;
         if capture.started.elapsed() >= AUTOMATIC_CAPTURE_TIMEOUT {
             return Some(format!(
-                "The automatic snapshot timed out after {} seconds while waiting for its transcript or exact picture/media; no state was written.",
+                "The automatic snapshot timed out after {} seconds while waiting for its session snapshot or exact picture/media; no state was written.",
                 AUTOMATIC_CAPTURE_TIMEOUT.as_secs()
             ));
         }
@@ -775,7 +808,7 @@ impl Game {
             PlaybackPhase::Failed { message } => Some(format!(
                 "Playback failed before the automatic snapshot: {message}; no state was written."
             )),
-            PlaybackPhase::Stopped | PlaybackPhase::Completed | PlaybackPhase::Seeking { .. } => {
+            PlaybackPhase::Stopped | PlaybackPhase::Completed => {
                 Some("Playback left the captured boundary before the automatic snapshot; no state was written.".into())
             }
             _ => None,
@@ -836,7 +869,6 @@ impl Game {
                 PlaybackPhase::Failed { .. }
                     | PlaybackPhase::Stopped
                     | PlaybackPhase::Completed
-                    | PlaybackPhase::Seeking { .. }
                     | PlaybackPhase::Preparing
                     | PlaybackPhase::Idle
             )
@@ -883,29 +915,29 @@ impl Game {
             self.finish_automatic_state_capture("The runtime or playback generation changed while snapshot media was frozen; no state was written.".into());
             return;
         }
-        let (Some(transcript), Some(request), Some(mut media)) = (
+        let (Some(snapshot), Some(request), Some(mut media)) = (
             self.state_io.frozen.take(),
             self.state_io.save_request.take(),
             self.state_io.save_media.take(),
         ) else {
             self.finish_automatic_state_capture(
-                "The automatic snapshot is missing its transcript, launch request, or host media."
+                "The automatic snapshot is missing its session snapshot, launch request, or host media."
                     .into(),
             );
             return;
         };
         let mut boundary = self.playtest_boundary_context();
-        boundary.tick = Some(transcript.target_tick);
-        if status.boundary_map_tick.map(|tick| tick.0) != Some(transcript.target_tick) {
+        boundary.tick = Some(snapshot.tick);
+        if status.boundary_map_tick.map(|tick| tick.0) != Some(snapshot.tick) {
             boundary.map = None;
             boundary.map_tick = None;
         }
-        media["playtest_capture"] = serde_json::json!({
+        media.json["playtest_capture"] = serde_json::json!({
             "request_id": capture.id,
             "epoch": capture.epoch,
-            "generation": transcript.generation,
-            "tick": transcript.target_tick,
-            "digest": transcript.target_digest,
+            "generation": snapshot.generation,
+            "tick": snapshot.tick,
+            "digest": snapshot.digest,
             "current_event": status.current_event,
             "boundary_context": boundary,
             "boundary_map": boundary.map,
@@ -929,7 +961,7 @@ impl Game {
         };
         self.state_io.automatic_prepared_write = Some(PreparedAutomaticWrite {
             capture,
-            transcript,
+            snapshot,
             request,
             media,
             wait_for_resume,
@@ -979,7 +1011,7 @@ impl Game {
         };
         let PreparedAutomaticWrite {
             capture,
-            transcript,
+            snapshot,
             request,
             media,
             boundary,
@@ -991,9 +1023,10 @@ impl Game {
             .name("lycoris-playtest-state".into())
             .spawn(move || {
                 let result = (|| -> std::io::Result<AutomaticStateArtifact> {
-                    let tick = transcript.target_tick;
-                    let digest = transcript.target_digest.clone();
-                    let state = LycoState::capture(&request, transcript, media)?;
+                    let tick = snapshot.tick;
+                    let digest = snapshot.digest.clone();
+                    let state =
+                        LycoState::capture(&request, snapshot, media.json, media.host_aa_pixels)?;
                     write_automatic_state(&capture.path, &state, capture.max_bytes)?;
                     Ok(AutomaticStateArtifact {
                         path: capture.path,
@@ -1118,10 +1151,10 @@ mod automatic_state_tests;
 
 impl Game {
     fn open_frozen_state_picker(&mut self) {
-        let Some(transcript) = &self.state_io.frozen else {
+        let Some(snapshot) = &self.state_io.frozen else {
             return;
         };
-        let target = transcript.target_tick;
+        let target = snapshot.tick;
         if !self.movies.script_picture_pending_or_owned()
             && self.presenter.uploaded_tick() != Some(target)
             && !self.native_reset_retained_cut(target)
@@ -1157,7 +1190,7 @@ impl Game {
             self.presenter
                 .cancel_ahead(window.surface.render_state(), runtime.slot());
         }
-        let result = (|| -> Result<serde_json::Value, String> {
+        let result = (|| -> Result<FrozenMedia, String> {
             let window = self.window.as_ref().ok_or("No game window")?;
             let dissolve = self
                 .presenter
@@ -1172,16 +1205,7 @@ impl Game {
             {
                 return Err("The active script movie has no portable presented media snapshot; no movie frame was fabricated.".into());
             }
-            let audio_holds = self
-                .runtime
-                .as_ref()
-                .ok_or("No playback session")?
-                .capture_audio_holds()?
-                .into_iter()
-                .filter(|hold| hold.tick <= target.saturating_add(1))
-                .map(|hold| (hold.tick, hold.frames))
-                .collect();
-            let media = serde_json::to_value(MediaEnvelope {
+            let mut envelope = MediaEnvelope {
                 host_aa: self
                     .presenter
                     .export_host_aa_media(window.surface.render_state(), target)?,
@@ -1191,10 +1215,13 @@ impl Game {
                 dissolve,
                 battle_in,
                 movie,
-                audio_holds,
+            };
+            let host_aa_pixels = envelope.take_host_aa_pixels();
+            let media = serde_json::to_value(envelope).map_err(|e| e.to_string())?;
+            Ok(FrozenMedia {
+                json: serde_json::to_value(self.host_state(media)).map_err(|e| e.to_string())?,
+                host_aa_pixels,
             })
-            .map_err(|e| e.to_string())?;
-            serde_json::to_value(self.host_state(media)).map_err(|e| e.to_string())
         })();
         match result {
             Err(error) => self.finish_state_io(format!("Could not capture state: {error}")),
@@ -1243,13 +1270,6 @@ impl Game {
                 self.state_io.restoring = None;
                 self.state_io.was_paused = true;
                 self.finish_state_io(format!("State restoration failed: {message}"));
-            }
-            PlaybackPhase::Seeking { target, reached } => {
-                self.state_io.message = Some(format!(
-                    "Restoring state… {} / {} ticks",
-                    reached.0, target.0
-                ));
-                self.ui_redraw_pending = true;
             }
             PlaybackPhase::Paused if !status.preparation_pending => {
                 if let Err(error) = self
@@ -1300,20 +1320,26 @@ impl Game {
                     self.ui_redraw_pending = true;
                     return;
                 }
-                self.state_io.restoring = None;
+                let saved = self.state_io.restoring.take();
                 self.title_picture_epoch =
                     std::mem::take(&mut self.state_io.restoring_title_picture)
                         .then_some(runtime.epoch());
                 let resume = std::mem::take(&mut self.state_io.resume_startup)
                     && status.unsupported_pause.is_none();
                 self.state_io.was_paused = !resume;
-                eprintln!(
-                    "lycostate: verified tick {} digest {}",
-                    status.tick.0,
-                    runtime.status().last_digest
-                );
-                // Reapply the host choice only after the replay has verified
-                // its historical boundary, so save loading never changes it.
+                let digest = runtime.status().last_digest;
+                match saved {
+                    Some(saved) if saved.tick == status.tick.0 && saved.digest == digest => {
+                        eprintln!("lycostate: verified tick {} digest {digest}", status.tick.0);
+                    }
+                    Some(saved) => eprintln!(
+                        "lycostate: restored tick {} digest {digest} differs from the saved tick {} digest {}",
+                        status.tick.0, saved.tick, saved.digest
+                    ),
+                    None => eprintln!("lycostate: restored tick {} digest {digest}", status.tick.0),
+                }
+                // Reapply the host choice only after the restored session has
+                // published its saved boundary, so loading never changes it.
                 if let Err(error) =
                     runtime.set_wide_display(self.settings.aspect_ratio == AspectRatio::Wide16x9)
                 {
@@ -1358,13 +1384,26 @@ mod visual_tests {
                 vec![35; 1280 * 720 * 4],
             )?,
         };
-        let envelope = MediaEnvelope {
+        let mut envelope = MediaEnvelope {
             host_aa: Some(host.clone()),
             ..Default::default()
         };
+        // The pixels leave the JSON media; the state file stores them raw.
+        let pixels = envelope.take_host_aa_pixels();
+        assert_eq!(pixels.as_ref().map(Vec::len), Some(1280 * 720 * 4));
         let bytes = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
-        let restored: MediaEnvelope =
+        assert!(bytes.len() < 4096, "JSON media carries no pixel array");
+        let mut restored: MediaEnvelope =
             serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        assert!(restored.validate_host_aa(0).is_err(), "pixels are missing");
+        let mut missing: MediaEnvelope =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        missing.restore_host_aa_pixels(None);
+        assert!(
+            missing.host_aa.is_none(),
+            "a history without pixels starts fresh"
+        );
+        restored.restore_host_aa_pixels(pixels);
         restored.validate_host_aa(0)?;
         assert_eq!(restored.host_aa.as_ref(), Some(&host));
         assert!(restored.validate_host_aa(1).is_err());

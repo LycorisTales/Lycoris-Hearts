@@ -32,7 +32,7 @@ pub mod disable {
     pub const REFUSAL_SOUND: u32 = 0x8000_0000;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PadAction {
     BackStep,
     Forward,
@@ -49,7 +49,7 @@ pub enum PadAction {
     Camp,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PadFacts {
     pub public_status: u8,
     pub effective_ailment: u8,
@@ -87,7 +87,8 @@ impl Default for PadFacts {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PadFrame {
     /// Native CharacterMove/Action.DoMove input; animation owns root motion.
     pub movement: Option<[f32; 3]>,
@@ -104,7 +105,8 @@ pub struct PadFrame {
     pub struggle: f32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PadControl {
     pub disable_mask: u32,
     /// Native FunctionHalt's two independently replaced masks (+64/+68).
@@ -553,14 +555,14 @@ impl PadControl {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HitCameraEffect {
     pub scale: f32,
     pub offset_z: f32,
     pub frames: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TargetFacts {
     pub owner: ActorId,
     pub current_target: Option<ActorId>,
@@ -569,7 +571,7 @@ pub struct TargetFacts {
     pub facing_yaw: f32,
     pub public_status: u8,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TargetCandidate {
     pub actor: ActorId,
     pub position: [f32; 3],
@@ -609,14 +611,14 @@ fn native_distance_sort(values: &mut [(TargetCandidate, f32)]) {
         }
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(i8)]
 pub enum TargetSearch {
     Kept = 0,
     Changed = -1,
     Nothing = -2,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TargetFrame {
     pub search: TargetSearch,
     pub target: Option<ActorId>,
@@ -698,12 +700,13 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 /// Escape controller's60-tick departure is independent of animation timing.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct EscapeControl {
     phase: u8,
     remaining: f32,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EscapeFrame {
     pub direction: Option<f32>,
     pub get_up: bool,
@@ -764,14 +767,15 @@ pub fn automatic_get_up(public_status: u8) -> bool {
 /// Action +294/+298/+29C keeps a requested character turn through motions
 /// that temporarily prohibit rotation. The action's finite facing timer is
 /// a separate request and takes precedence when it is nonzero.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleRotationControl {
     pub target: Option<ActorId>,
     pub angle: f32,
     /// 0 absent, 1 captured, 2 waiting for IsCanRotate.
     pub state: u8,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RotationEffect {
     Capture { target: ActorId, angle: f32 },
     Freeze,
@@ -828,12 +832,13 @@ impl BattleRotationControl {
 
 /// Battle camera controller (USA 0x388B10). Field camera ownership remains in
 /// the world; these commands retain its separate stored/request accelerations.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleCameraControl {
     timer: f32,
     previous_analog: f32,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CameraFacts {
     pub yaw: f32,
     pub pending_yaw: Option<f32>,
@@ -843,7 +848,7 @@ pub struct CameraFacts {
     pub player_yaw: Option<f32>,
     pub target_yaw: Option<f32>,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CameraEffect {
     Snap {
         yaw: f32,

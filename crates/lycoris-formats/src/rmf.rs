@@ -647,7 +647,7 @@ impl<'a> Token<'a> {
 /// when it fits its packet, so `max_payload_bytes` already bounds it, and
 /// `max_packets` bounds the offset-table slots this reader materialises, not
 /// the count the file declares.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     pub max_payload_bytes: usize,
     pub max_packets: usize,
@@ -667,7 +667,7 @@ impl Default for Limits {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TableBase {
     English,
@@ -685,7 +685,7 @@ impl TableBase {
 }
 
 /// Where the last packet ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PacketEnd {
     /// End of the payload, as the legacy structural decoder does.
@@ -694,7 +694,7 @@ pub enum PacketEnd {
     LocalGlyphBlock,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Options {
     pub table_base: TableBase,
     pub packet_end: PacketEnd,

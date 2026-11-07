@@ -10,7 +10,6 @@
 //! the same Run.
 use crate::common;
 
-use lycoris_core::Tick;
 use lycoris_engine::{session::PlaybackSession, world::PlaybackPolicy};
 use std::{io, time::Duration};
 
@@ -83,23 +82,5 @@ fn run_and_run_once_execute_the_same_run() -> io::Result<()> {
         assert_eq!(left.finished, right.finished);
     }
     assert_eq!(plain.tick(), timed.tick());
-    Ok(())
-}
-
-#[test]
-fn a_silent_replay_is_still_timed_but_publishes_nothing_new() -> io::Result<()> {
-    let mut session = session()?;
-    for _ in 0..8 {
-        session.run_once()?;
-    }
-    let before = session.tick();
-    let report = session.seek(Tick(4), |_| false)?;
-    assert_eq!(report.target, Tick(4));
-    assert!(before >= Tick(4));
-    // The seek's replay Runs went through the same hooks; the application
-    // counts them as silent replays and refuses to call the window calibrated,
-    // which is the point of counting them at all.
-    let (_, timings) = session.run_once()?;
-    assert!(timings.accounts_for_total());
     Ok(())
 }

@@ -1,13 +1,14 @@
 //! The existing native Csd integer level ramp, shared below audio/source work.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RampState {
     Idle,
     Running,
     Finished,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct LevelRampSnapshot {
     pub trigger: bool,
     pub active: bool,
@@ -19,7 +20,8 @@ pub struct LevelRampSnapshot {
     pub delta: i16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct LevelRamp {
     state: LevelRampSnapshot,
 }

@@ -724,11 +724,10 @@ fn session_with(
     options.random = lycoris_engine::rng::EngineRandom::from_seed(seeds.1);
 
     options.policy.hero_loaded_at_entry = false;
-    options.checkpoints = lycoris_engine::checkpoint::CheckpointLimits {
-        interval: 4,
-        ..lycoris_engine::checkpoint::CheckpointLimits::default()
-    };
-    PlaybackSession::start(prepared(payload), Box::new(assets), options)
+    let mut session = PlaybackSession::start(prepared(payload), Box::new(assets), options)?;
+    // These tests replay the recording on a fresh session to check restores.
+    session.record_inputs(true);
+    Ok(session)
 }
 
 fn snapshot(session: &PlaybackSession, tick: u64) -> io::Result<TickSnapshot> {
@@ -896,7 +895,7 @@ fn the_floor_follow_regrounds_an_actor_on_the_displayed_maps_landscape() -> io::
 /// (`dynamics.md`, "Gravity pulls to **+Y**"), and a checkpoint round trip
 /// restores the swing rather than snapping the joint to rest.
 #[test]
-fn a_dynamics_rig_integrates_inside_a_run_and_survives_a_checkpoint() -> io::Result<()> {
+fn a_dynamics_rig_integrates_inside_a_run_and_survives_a_replay() -> io::Result<()> {
     let assets = TestAssets {
         rig: true,
         ..TestAssets::default()
@@ -941,14 +940,10 @@ fn a_dynamics_rig_integrates_inside_a_run_and_survives_a_checkpoint() -> io::Res
     );
     assert!(free[1].is_finite());
 
-    // Host machinery: the checkpoint carries the joint state because the rig
+    // Host machinery: a checkpoint carries the joint state because the rig
     // lives on the actor and `WorldState` clones the store.
-    let checkpoint = session
-        .checkpoints()
-        .nearest_at_or_before(8)
-        .ok_or_else(|| io::Error::other("no checkpoint at or before tick 8"))?;
+    let checkpoint = lycoris_engine::checkpoint::WorldState::capture(session.world());
     let captured = checkpoint
-        .world
         .actors
         .iter()
         .next()
@@ -960,16 +955,23 @@ fn a_dynamics_rig_integrates_inside_a_run_and_survives_a_checkpoint() -> io::Res
         "the checkpoint's joint has a real position"
     );
 
-    // And a seek reproduces the digest uninterrupted play published, which
+    // And a replay reproduces the digest uninterrupted play published, which
     // covers the pose the solver wrote.
     let expected = snapshot(&session, 12)?.digest();
-    let report = session.seek(Tick(12), |_| false)?;
+    let fresh = session_with(
+        scene(&[]),
+        TestAssets {
+            rig: true,
+            ..TestAssets::default()
+        },
+        (0, 0),
+    )?;
+    let (replayed, _) = common::replay_to(fresh, &common::recorded(&mut session)?, 12)?;
     assert_eq!(
-        snapshot(&session, 12)?.digest(),
+        snapshot(&replayed, 12)?.digest(),
         expected,
-        "the seek reproduced the swing"
+        "the replay reproduced the swing"
     );
-    assert!(report.from.0 <= 12);
     Ok(())
 }
 
@@ -978,7 +980,7 @@ fn a_dynamics_rig_integrates_inside_a_run_and_survives_a_checkpoint() -> io::Res
 // ---------------------------------------------------------------------------
 
 #[test]
-fn an_actor_effect_tree_runs_from_its_own_package_and_survives_a_checkpoint() -> io::Result<()> {
+fn an_actor_effect_tree_runs_from_its_own_package_and_survives_a_replay() -> io::Result<()> {
     let assets = TestAssets {
         actor_pack: Some(synthetic_actor_pack(synthetic_emitter())),
         ..TestAssets::default()
@@ -1030,27 +1032,34 @@ fn an_actor_effect_tree_runs_from_its_own_package_and_survives_a_checkpoint() ->
     assert!(published.bytes() >= actors[0].pack.retained_bytes());
 
     // Host machinery: the tree, the pool and both generator positions are in
-    // the checkpoint, so a seek reproduces the same burst rather than building
-    // a second tree.
+    // a checkpoint, and a replay reproduces the same burst with one tree.
     let expected = published.digest();
     let checkpoint = lycoris_engine::checkpoint::WorldState::capture(session.world());
     assert_eq!(checkpoint.actor_particle_owners.len(), 1);
-    let _report = session.seek(Tick(40), |_| false)?;
+    let fresh = session_with(
+        scene(&[]),
+        TestAssets {
+            actor_pack: Some(synthetic_actor_pack(synthetic_emitter())),
+            ..TestAssets::default()
+        },
+        (0x1234_5678, 99),
+    )?;
+    let (replayed, _) = common::replay_to(fresh, &common::recorded(&mut session)?, 40)?;
     assert_eq!(
-        snapshot(&session, 40)?.digest(),
+        snapshot(&replayed, 40)?.digest(),
         expected,
         "the same two seeds replayed the same births"
     );
     assert_eq!(
-        session.world().particles.emitters.len(),
+        replayed.world().particles.emitters.len(),
         1,
-        "seek must not recreate the tree"
+        "a replay must not create a second tree"
     );
     Ok(())
 }
 
 #[test]
-fn map_particles_publish_once_per_engine_and_replay_from_a_checkpoint() -> io::Result<()> {
+fn map_particles_publish_once_per_engine_and_replay_from_the_recording() -> io::Result<()> {
     use lycoris_engine::{
         checkpoint::WorldState,
         particles::{ParticleTreeEmitter, math},
@@ -1133,18 +1142,26 @@ fn map_particles_publish_once_per_engine_and_replay_from_a_checkpoint() -> io::R
     assert!(checkpoint.retained_bytes() >= pack.retained_bytes());
     assert_eq!(checkpoint.particle_observed_map, Some(300));
     assert!(checkpoint.map_particle_owner.is_some());
-    session.seek(Tick(37), |_| false)?;
-    assert_eq!(snapshot(&session, 37)?.digest(), expected.digest());
-    let restored = session
+    let fresh = session_with(
+        scene(&[]),
+        TestAssets {
+            map_pack: Some(Arc::clone(&pack)),
+            ..TestAssets::default()
+        },
+        (73, 91),
+    )?;
+    let (replayed, _) = common::replay_to(fresh, &common::recorded(&mut session)?, 37)?;
+    assert_eq!(snapshot(&replayed, 37)?.digest(), expected.digest());
+    let restored = replayed
         .world()
         .map_particle_owner
         .as_ref()
-        .ok_or_else(|| io::Error::other("map owner lost during seek"))?;
+        .ok_or_else(|| io::Error::other("map owner lost during the replay"))?;
     assert!(Arc::ptr_eq(&pack, &restored.pack));
     assert_eq!(
-        session.world().particles.emitters.len(),
+        replayed.world().particles.emitters.len(),
         2,
-        "seek must not recreate the tree"
+        "a replay must not create a second tree"
     );
     Ok(())
 }
@@ -1185,20 +1202,20 @@ fn shared_rng_session(
     options.policy.particle_fast_seed = 0x1234_5678;
     let (table, cursor) = shared_rng_fixture();
     options.random = lycoris_engine::rng::EngineRandom::from_state(table, cursor)?;
-    options.checkpoints.interval = 2;
-    PlaybackSession::start(
+    let mut session = PlaybackSession::start(
         prepared(evd(&words)),
         Box::new(TestAssets {
             actor_pack: Some(synthetic_actor_pack(parameters)),
             ..TestAssets::default()
         }),
         options,
-    )
+    )?;
+    session.record_inputs(true);
+    Ok(session)
 }
 
 #[test]
-fn shared_knuth_command38_interleaves_script_reads_refusals_and_checkpoint_restore()
--> io::Result<()> {
+fn shared_knuth_command38_interleaves_script_reads_refusals_and_replay() -> io::Result<()> {
     for count in [1, 2] {
         let mut parameters = synthetic_emitter();
         parameters.renderer = 3;
@@ -1216,7 +1233,7 @@ fn shared_knuth_command38_interleaves_script_reads_refusals_and_checkpoint_resto
         words.extend(keep_running(particle_control(1, 0, b"MISSING", 1)));
         words.extend(read_random_value(41)); // all four consumers are in tick 3
         words.extend(command(0x03, 0, &[1, 100.0f32.to_bits()]));
-        let mut session = shared_rng_session(words, parameters)?;
+        let mut session = shared_rng_session(words.clone(), parameters.clone())?;
         assert!(
             session.world().particles.random().parts().1.is_none(),
             "session owns no second Knuth table"
@@ -1283,14 +1300,18 @@ fn shared_knuth_command38_interleaves_script_reads_refusals_and_checkpoint_resto
             );
         }
         let digest = snapshot(&session, 3)?.digest();
-        session.seek(Tick(2), |_| false)?;
-        assert_eq!(session.interpreter().random.state(), before);
-        assert_eq!(session.world().particles.live_elements(), 0);
-        session.advance(1)?;
-        assert_eq!(session.interpreter().random.state(), reference);
-        assert_eq!(snapshot(&session, 3)?.digest(), digest);
+        let (mut replayed, _) = common::replay_to(
+            shared_rng_session(words, parameters)?,
+            &common::recorded(&mut session)?,
+            2,
+        )?;
+        assert_eq!(replayed.interpreter().random.state(), before);
+        assert_eq!(replayed.world().particles.live_elements(), 0);
+        replayed.advance(1)?;
+        assert_eq!(replayed.interpreter().random.state(), reference);
+        assert_eq!(snapshot(&replayed, 3)?.digest(), digest);
         assert_eq!(
-            session.world().particles.engines[0].pool.position[0],
+            replayed.world().particles.engines[0].pool.position[0],
             position
         );
     }

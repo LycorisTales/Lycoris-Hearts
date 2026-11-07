@@ -95,6 +95,7 @@ pub mod runtime;
 pub mod script;
 pub mod script_sprites;
 pub mod session;
+pub mod snapshot;
 pub mod tail_effects;
 pub mod timing;
 pub mod trigger_entry;

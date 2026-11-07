@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 macro_rules! parameter_view {
     ($($field:ident: $kind:ty),* $(,)?) => {
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
         struct ParameterView { $($field: $kind),* }
         impl ParameterView {
             fn capture(character: &BattleCharacter) -> Self {
@@ -36,7 +36,7 @@ parameter_view! {
     last_attack: Option<LastHit>, last_damage: Option<LastHit>, last_intersected_point: [f32; 3],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RetainedBattleParameter {
     pub parameters: Option<BattleParameters>,
     view: ParameterView,

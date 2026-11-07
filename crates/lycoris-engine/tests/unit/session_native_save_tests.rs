@@ -80,7 +80,7 @@ fn fixture_with_commands(commands: &[u32]) -> io::Result<PlaybackSession> {
     ));
     session.world.audio.bgm_playing_bank = Some(2);
     session.world.audio.bgm[2].staged_music = Some(73);
-    session.refresh_initial_checkpoint();
+    session.record_inputs(true);
     Ok(session)
 }
 
@@ -130,7 +130,7 @@ fn native_save_completed_run_and_seek_preserve_rng_payload_and_request() -> io::
     assert_eq!(&image.bytes()[0x50..0x54], &99u32.to_le_bytes());
     assert_eq!(&image.bytes()[0x49..0x50], &[56, 34, 12, 27, 9, 0xea, 7]);
     assert_eq!(&image.bytes()[0x8d0..0x8d4], &[2, 0, 73, 0]);
-    let transcript = session.export_replay_transcript();
+    let transcript = crate::session::test_replay::recorded(&mut session)?;
     assert_eq!(
         transcript
             .boundaries
@@ -147,14 +147,15 @@ fn native_save_completed_run_and_seek_preserve_rng_payload_and_request() -> io::
     let expected = session.take_native_save_result().expect("second reply")?;
     let expected_seed = session.world.particles.random().parts().0.seed();
     assert_eq!(expected_seed, advance53(advance53(initial)));
-    session.seek(first.tick, |_| false)?;
+    let (mut session, _) =
+        crate::session::test_replay::replay_to(fixture()?, &transcript, first.tick.0)?;
     assert_eq!(
         session.world.particles.random().parts().0.seed(),
         advance53(initial)
     );
     assert!(
         session.take_native_save_result().is_none(),
-        "seek must not republish files"
+        "a replay must not republish files"
     );
     session.request_native_save(request)?;
     let replay = session.run()?;
@@ -194,8 +195,7 @@ fn rejected_native_save_leaves_same_run_state_and_no_success_marker() -> io::Res
     );
     assert_eq!(requested.world.particles.random().parts().0.seed(), initial);
     assert!(
-        requested
-            .export_replay_transcript()
+        crate::session::test_replay::recorded(&mut requested)?
             .boundaries
             .iter()
             .all(|b| b.native_save.is_none())

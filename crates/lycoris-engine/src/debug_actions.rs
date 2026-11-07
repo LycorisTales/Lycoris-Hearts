@@ -16,7 +16,7 @@ pub const HUD_COLOR: u32 = 0x80ff_ffff;
 pub const HUD_SHADOW: u32 = 0x8010_1010;
 
 /// CText submitted by the free-camera task before that Run's controls.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DebugFreeCameraHud {
     Position {
         eye: [f32; 3],
@@ -100,7 +100,7 @@ impl DebugFreeCameraHud {
 }
 
 /// The rotating native target and independently admitted free-camera text.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DebugFreeCameraFrame {
     pub marker_position: [f32; 3],
     pub marker_quaternion: [f32; 4],
@@ -125,7 +125,7 @@ impl DebugFreeCameraFrame {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DebugClockComponent {
     Day,
     Hour,
@@ -133,7 +133,7 @@ pub enum DebugClockComponent {
     Second,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DebugMenuCommand {
     ChangeMap(u16),
     ToggleHeroSpeed,
@@ -162,7 +162,7 @@ pub enum DebugMenuCommand {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DebugStandPositions {
     pub selected: u8,
     pub poses: Vec<Option<StandPose>>,
@@ -172,14 +172,14 @@ pub struct DebugStandPositions {
 }
 
 /// CObjectManager's cached world pose, copied to the painting buffer next Run.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DebugFreeCameraMarker {
     pub position: [f32; 3],
     pub quaternion: [f32; 4],
     pub alpha: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DebugFreeCamera {
     pub eye: [f32; 3],
     pub target: [f32; 3],
@@ -202,7 +202,7 @@ pub struct DebugFreeCamera {
     pub last_menu_ready: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DebugRuntimeState {
     /// Transient gDebugFlag, separate from saved config/event flags.
     pub native_flags: u64,
@@ -330,7 +330,7 @@ impl DebugRuntimeState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DebugRuntimeSnapshot {
     pub map: u16,
     pub map_change_pending: bool,

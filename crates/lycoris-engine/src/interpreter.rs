@@ -25,7 +25,7 @@ pub const LOCAL_VALUES: usize = 10;
 
 /// Command0E's descriptor at SCR_DATA+24/+25/+30. The native pointer is
 /// represented as a checked byte offset into the slot's retained EVD payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptSignalDescriptor {
     pub argument: u8,
     pub count: u8,
@@ -33,10 +33,12 @@ pub struct ScriptSignalDescriptor {
 }
 
 /// One `SCR_DATA` block.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptSlot {
     /// Host-only invocation identity for passive preparation hints. It is not
     /// a native value or digest input; replacing a slot always replaces it.
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub invocation: Arc<()>,
     pub index: usize,
 
@@ -46,6 +48,7 @@ pub struct ScriptSlot {
     /// `+0x04`.
     pub script_number: u32,
     /// `+0x08`. Owned here because a Rust session has no single script arena.
+    #[serde_as(as = "Option<crate::snapshot::SharedBytes>")]
     pub payload: Option<Arc<[u8]>>,
     /// `+0x0C`.
     pub cursor: Cursor,
@@ -230,7 +233,8 @@ impl ScriptValueAccess<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SlotQuery {
     pub character: u16,
     pub variant: u16,
@@ -239,7 +243,7 @@ pub struct SlotQuery {
 }
 
 /// Where a script started, and why the interpreter believes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StartOutcome {
     pub slot: Option<usize>,
 
@@ -253,7 +257,8 @@ pub struct StartOutcome {
 }
 
 /// One executed command, in dispatch order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TraceEntry {
     pub tick: u64,
     pub slot: usize,
@@ -265,14 +270,16 @@ pub struct TraceEntry {
     pub operand_count: u8,
     pub keep_going: bool,
     pub operands: Vec<u32>,
-    pub family: &'static str,
-    pub name: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub family: crate::snapshot::StaticName,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub name: crate::snapshot::StaticName,
     pub status: CommandRoute,
 
     pub result: i32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SlotHold {
     pub slot: usize,
     /// Record index inside the slot's eight at `SCR_DATA+0x80`.
@@ -281,7 +288,8 @@ pub struct SlotHold {
     pub blocking: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RunReport {
     pub tick: u64,
     pub commands: usize,
@@ -696,7 +704,7 @@ impl<'a> ConditionSlots<'a> {
 }
 
 /// Identity a diagnostic is stamped with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EventContext {
     pub build: GameBuild,
     pub event: Option<EventId>,
@@ -714,7 +722,7 @@ impl Default for EventContext {
 }
 
 /// Bounds this port imposes because the engine has none.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct InterpreterLimits {
     pub commands_per_step: usize,
     /// Largest EVD payload accepted from the host.
@@ -756,7 +764,8 @@ pub struct Interpreter {
     native_cleanup: Option<usize>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Command14Counts {
     pub destination: [u64; 16],
 
@@ -953,9 +962,8 @@ impl Interpreter {
         self.tick = tick;
     }
 
-    /// Drop the retained command trace. A silent replay to a seek destination
-    /// re-executes commands that already have trace entries; without this the
-    /// trace would double-count them.
+    /// Drop the retained command trace, e.g. after a snapshot install
+    /// replaced the state its entries describe.
     pub fn clear_trace(&mut self) {
         self.trace.clear();
         self.trace_dropped = 0;

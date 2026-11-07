@@ -15,7 +15,8 @@ use super::{
 use crate::{actors::ActorId, rng::EngineRandom};
 use std::{collections::BTreeSet, io};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct VoltyGauge {
     pub value: u8,
     pub carry: f32,
@@ -86,7 +87,8 @@ pub(super) fn volty_float(word: i32) -> f32 {
 
 /// Resolved person/enemy/shot parameters. The loader, not combat, chooses the
 /// native record and equipment. Enemy and person levels must remain explicit.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CharacterParameters {
     pub hp: u32,
     pub hp_max: u32,
@@ -95,14 +97,15 @@ pub struct CharacterParameters {
     pub ailment: u8,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BattleInvestigator {
     pub finish: FinishInvestigator,
     pub current_chain: u8,
     pub tactics_breached: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LastHit {
     pub other: ActorId,
     pub owner: Option<ActorId>,
@@ -113,7 +116,8 @@ pub struct LastHit {
     pub kind: u8,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct HpDamageResult {
     pub displayed: u32,
     pub removed: u32,
@@ -122,7 +126,7 @@ pub struct HpDamageResult {
     pub low_hp: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleCharacter {
     pub actor: ActorId,
     pub order: BattleOrder,

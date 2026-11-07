@@ -52,7 +52,7 @@ pub mod state {
 
 pub const WINDOW_RESULT_ABSENT: i32 = -1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ObiWindow {
     pub stage: u32,
     /// `+0x0C`: bit 0 visible (`OnShow`/`OnHide`), bit 1 suspended
@@ -265,7 +265,7 @@ impl ObiWindow {
 ///
 /// Everything a presentation needs to place the two bars: the state byte the
 /// script polls, the ramp `Run` advances, and the two flag bits.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ObiState {
     pub running: bool,
     /// `+0x08`.

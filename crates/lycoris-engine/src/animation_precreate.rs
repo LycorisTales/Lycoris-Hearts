@@ -3,9 +3,11 @@ pub mod modifiers;
 use lycoris_formats::kods::Kods;
 use std::{io, sync::Arc};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PrecreatedSourceTable {
     /// One native slot retains the allocation backing every source pointer.
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     source: Arc<[u8]>,
     /// Distinct controller rows even when multiple rows alias source bytes.
     /// None is GetKodsAddress==-1, never an omitted/compacted row.
@@ -23,7 +25,7 @@ pub struct PrecreatedSourceTable {
     modifiers: Vec<Option<Vec<modifiers::ModifierEntryBinding>>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PrecreatedRowState {
     Missing,
     Bare,
@@ -31,7 +33,7 @@ pub enum PrecreatedRowState {
     Deleted,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RowAcquisition {
     Missing,
     Constructed,
@@ -477,8 +479,11 @@ impl PrecreatedSourceTable {
 
 /// A short-lived view of a controller's source. The slot remains the owner;
 /// cloning this view only retains the allocation across a provider call.
-#[derive(Clone, Default)]
-pub(crate) struct ControllerSource(Option<Arc<[u8]>>);
+#[serde_with::serde_as]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ControllerSource(
+    #[serde_as(as = "Option<crate::snapshot::SharedBytes>")] Option<Arc<[u8]>>,
+);
 impl crate::animation_driver::ActorAnimation {
     pub fn precreated_mode(&self, slot: u8) -> Option<u8> {
         self.precreated_sources

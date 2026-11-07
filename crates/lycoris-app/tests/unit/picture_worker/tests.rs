@@ -306,11 +306,11 @@ fn selection_by_audio_position_never_shows_a_future_tick() -> Result<(), String>
 }
 
 #[test]
-fn an_old_epoch_read_cannot_consume_the_first_new_seek_lease() -> Result<(), String> {
+fn an_old_epoch_read_cannot_consume_the_first_new_epoch_lease() -> Result<(), String> {
     let mailbox = SnapshotMailbox::new(3);
     let mut history = TickHistory::new(HistoryLimits::default());
     mailbox.retire(SessionGeneration(1), 7);
-    // The worker read epoch 7, but a seek retires it before mailbox take.
+    // The worker read epoch 7, but a new epoch retires it before mailbox take.
     mailbox.retire(SessionGeneration(1), 8);
     let _ = history.append(snapshot(1));
     let lease = history.acquire_latest().ok_or("missing new-seek lease")?;
@@ -614,7 +614,8 @@ fn worker_prepares_two_ticks_before_collection_with_only_three_sets() -> Result<
 }
 
 #[test]
-fn a_current_seek_first_picture_selects_its_snapshot_while_audio_is_behind() -> Result<(), String> {
+fn a_current_boundary_first_picture_selects_its_snapshot_while_audio_is_behind()
+-> Result<(), String> {
     let mailbox = Arc::new(SnapshotMailbox::new(FRAME_BUFFER_SETS));
     mailbox.retire(SessionGeneration(1), 7);
     let mut history = TickHistory::new(HistoryLimits::default());
@@ -642,14 +643,11 @@ fn a_current_seek_first_picture_selects_its_snapshot_while_audio_is_behind() -> 
         simulation.tick = Tick(2);
         simulation.first_picture_pending = Some(Tick(2));
         simulation
-            .seek_reports
-            .push(crate::simulation_worker::SeekOutcome {
+            .boundary_reports
+            .push(crate::simulation_worker::BoundaryOutcome {
                 epoch: 7,
                 target: 2,
-                from_checkpoint: 0,
-                replayed: 2,
                 digest: "target".to_owned(),
-                cancelled: false,
             });
     }
     let thread = std::thread::spawn(move || picture.run());

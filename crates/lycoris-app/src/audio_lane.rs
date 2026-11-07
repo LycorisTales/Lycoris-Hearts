@@ -1084,7 +1084,7 @@ impl AudioLane {
         if let Some(owner) = &self.retained_title_sound {
             owner.set_paused(paused)?;
         }
-        if let Some(control) = self.seeker() {
+        if let Some(control) = self.control_handle() {
             if paused {
                 control.pause();
             } else {
@@ -1147,10 +1147,10 @@ impl AudioLane {
             .map(|sender| sender.with_tick_origin(self.tick_origin))
     }
 
-    /// The seek half, handed to the simulation worker beside the sender.
+    /// The control half, handed to the simulation worker beside the sender.
     #[must_use]
-    pub fn seeker(&self) -> Option<AudioSeek> {
-        Some(AudioSeek {
+    pub fn control_handle(&self) -> Option<AudioControl> {
+        Some(AudioControl {
             link: self.link.clone()?,
             control: self.service.as_ref().map(AudioPlaybackService::control)?,
             tick_origin: self.tick_origin,
@@ -1529,10 +1529,10 @@ impl Drop for AudioLane {
     }
 }
 
-/// The simulation worker's handle on a seek: flush the adapter, then re-prime
-/// the service, under one new generation.
+/// The simulation worker's handle on the audio service: pause and resume it,
+/// hold it for host work, and re-prime it at a restored snapshot's tick.
 #[derive(Clone, Debug)]
-pub struct AudioSeek {
+pub struct AudioControl {
     link: PublicationLink,
     control: lycoris_audio::playback_service::ServiceControl,
     tick_origin: u64,
@@ -1602,51 +1602,61 @@ impl Drop for AudioHostWork {
     }
 }
 
-impl AudioSeek {
-    /// Arm the native consumer before any engine prefix batch is published.
-    /// A live seek moves the ordinary request attachment separately, after the
-    /// silent native consumer has been installed. Cold replay uses its current
-    /// attachment and the existing SE/voice reconstruction path.
-    pub(crate) fn begin_bgm_reconstruction(
+impl AudioControl {
+    /// Re-prime the service at the restored session's `tick` with **no
+    /// history**: nothing before it is rendered, replayed or reconstructed, and
+    /// no publication is resent. Returns the new request generation, which the
+    /// next publications are stamped with (the sender adopts it on its own).
+    ///
+    /// `tick` is `PlaybackSession::tick()` after the snapshot was installed;
+    /// the first publication afterwards is `tick + 1`.
+    /// `native_bgm` is `(session.bgm_attachment(), bridge.consumer_cut()?)`
+    /// for a session with a native music owner, `None` otherwise: the next
+    /// batch of that attachment (service serial `cut.service_serial + 1`)
+    /// continues the music from its restored position.
+    ///
+    /// The service is left paused at `tick`; `resume` starts it. Call this
+    /// before any Run of the restored session publishes and before the native
+    /// BGM owner delivers a batch of its restored attachment. Sound that was
+    /// still playing at the save point and is not owned by the native source
+    /// is not carried over: legacy SEs and dialogue voices are dropped, and a
+    /// playing legacy BGM restarts from its beginning on the first publication
+    /// (see `PublicationLink::begin_snapshot_generation`).
+    pub(crate) fn restore_snapshot(
         &self,
-        target_tick: u64,
-        bgm_attachment: u64,
-        live_seek: bool,
+        tick: u64,
+        native_bgm: Option<(u64, lycoris_audio::playback_service::BgmConsumerCut)>,
     ) -> io::Result<u64> {
-        let attachment = if live_seek {
-            let next = self.link.next_generation();
-            if !self.link.begin_generation(next) {
-                return Err(io::Error::other(
-                    "native BGM seek attachment could not advance",
-                ));
-            }
-            next
-        } else {
-            self.link.generation()
-        };
-        let translated_tick = target_tick
+        let service_tick = tick
             .checked_add(self.tick_origin)
-            .ok_or_else(|| io::Error::other("native BGM reconstruction tick overflow"))?;
-        wait_bgm_control(
-            self.control
-                .begin_bgm_reconstruction(bgm_attachment, translated_tick)?,
-        )?;
-        if live_seek {
-            self.control.seek(translated_tick, attachment)?;
+            .ok_or_else(|| io::Error::other("audio snapshot restore tick overflow"))?;
+        let native_bgm = native_bgm
+            .map(|(attachment, mut cut)| {
+                cut.ee_tick = cut
+                    .ee_tick
+                    .checked_add(self.tick_origin)
+                    .ok_or_else(|| io::Error::other("native BGM restored cut overflow"))?;
+                Ok::<_, io::Error>((attachment, cut))
+            })
+            .transpose()?;
+        // Flush the adapter first and tell the service second, both on this
+        // thread, so no batch of the new generation exists before the worker
+        // has adopted it.
+        let generation = self.link.next_generation();
+        if !self
+            .link
+            .begin_snapshot_generation(generation, service_tick)
+        {
+            return Err(io::Error::other(
+                "audio snapshot restore generation could not advance",
+            ));
         }
-        Ok(attachment)
-    }
-
-    pub(crate) fn finish_bgm_reconstruction(
-        &self,
-        attachment: u64,
-        mut cut: lycoris_audio::playback_service::BgmConsumerCut,
-    ) -> io::Result<()> {
-        cut.ee_tick = cut
-            .ee_tick
-            .checked_add(self.tick_origin)
-            .ok_or_else(|| io::Error::other("native BGM reconstruction cut overflow"))?;
-        wait_bgm_control(self.control.finish_bgm_reconstruction(attachment, cut)?)
+        wait_service_control(
+            self.control
+                .restore_snapshot(service_tick, generation, native_bgm)?,
+            "audio snapshot restore",
+        )?;
+        Ok(generation)
     }
 
     pub(crate) fn bgm_delivery_overrun(
@@ -1726,35 +1736,10 @@ impl AudioSeek {
     pub fn finish_host_work(&self) {
         self.control.set_host_hold(false);
     }
-    pub fn host_holds(&self) -> io::Result<Vec<lycoris_audio::playback_service::HostAudioHold>> {
-        self.control.host_holds()
+    /// PCM rendered so far while the host held an EE boundary.
+    pub fn host_audio_progress(&self) -> lycoris_audio::playback_service::HostAudioProgress {
+        self.control.host_audio_progress()
     }
-    pub fn reconstruct_with_holds(
-        &self,
-        tick: u64,
-        holds: Vec<lycoris_audio::playback_service::HostAudioHold>,
-    ) -> io::Result<std::sync::mpsc::Receiver<io::Result<()>>> {
-        self.control.reconstruct_with_holds(tick, holds)
-    }
-    /// Declare the seek under a **new** generation, and return it.
-    ///
-    /// The token is the adapter's own, not the session's:
-    /// `PlaybackSession::seek` reports the generation it was already running
-    /// under (only `invalidate` moves it), so passing that on would be refused
-    /// by both halves of the contract. The adapter is flushed first and the
-    /// service told second, both on this thread, so no batch stamped with the
-    /// new token can exist before the service has been told about it.
-    pub fn seek(&self, tick: u64) -> Option<u64> {
-        let generation = self.link.next_generation();
-        if !self.link.begin_generation(generation) {
-            return None;
-        }
-        self.control
-            .seek(tick, generation)
-            .ok()
-            .map(|()| generation)
-    }
-
     pub fn pause(&self) {
         let _ = self.control.pause();
     }
@@ -1764,13 +1749,16 @@ impl AudioSeek {
     }
 }
 
-fn wait_bgm_control(completion: std::sync::mpsc::Receiver<io::Result<()>>) -> io::Result<()> {
+fn wait_service_control(
+    completion: std::sync::mpsc::Receiver<io::Result<()>>,
+    what: &str,
+) -> io::Result<()> {
     completion
         .recv_timeout(std::time::Duration::from_secs(10))
         .map_err(|error| {
             io::Error::new(
                 io::ErrorKind::TimedOut,
-                format!("native BGM consumer control did not finish: {error}"),
+                format!("{what} did not finish: {error}"),
             )
         })?
 }

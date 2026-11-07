@@ -2,7 +2,7 @@
 use crate::combat::movement::LandscapeLine;
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AiLandscapePoint {
     pub point: [f32; 3],
     pub normal: [f32; 3],

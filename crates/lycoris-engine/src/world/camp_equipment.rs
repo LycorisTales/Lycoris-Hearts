@@ -2,7 +2,8 @@ use super::{World, game_mode::CampSound};
 use lycoris_formats::item_parameters::ItemParameters;
 use std::io;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct EquipRow {
     pub item: u16,
     pub index: u8,
@@ -15,7 +16,7 @@ pub struct EquipRow {
 
 /// USA31DFC0/31E480. Dimensions are the USA equipment PAF140 anchors:
 /// rows5..12 span224, plus the native inclusive endpoint; PAF364 hand width32.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EquipmentScrollHand {
     pub x_bits: u32,
     pub y_bits: u32,
@@ -132,8 +133,10 @@ impl EquipmentScrollHand {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalEquipment {
+    #[serde_as(as = "[_; 110]")]
     pub rows: [EquipRow; 110],
     pub count: u8,
     pub selected: u8,

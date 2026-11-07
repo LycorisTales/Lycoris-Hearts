@@ -33,7 +33,9 @@ pub const ANIM_ENTRY_MASK: u32 = 0x3FF;
 
 pub const FIELD_GROUP_STRIDE: u32 = 30;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct ClipAddress {
     pub disk: DiskIndex,
     /// The packed animation-set id the actor's slot holds.
@@ -114,7 +116,7 @@ pub(crate) fn kods_member_absent(source: &[u8], member: u32) -> bool {
 // The Ez arm's resolution
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EzProcessor {
     /// Requests below `0x11`, through the 17-entry field table.
     Field,
@@ -122,7 +124,7 @@ pub enum EzProcessor {
     Battle,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EzResolution {
     pub processor: EzProcessor,
     /// The motion the request names, before the transition sub-table.
@@ -179,7 +181,7 @@ pub fn counter_rotate_root_delta(step: [f32; 3], yaw: f32) -> [f32; 3] {
     ]
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TrackPose {
     pub position: Option<[f32; 3]>,
     /// `SetRotation`, the node's local quaternion, sign as stored.
@@ -352,7 +354,8 @@ impl TrackPose {
 
 /// What one [`ActorPose::overlay`] pass did — the second controller's reach
 /// into the rows the first one filled.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Overlay {
     /// Source tracks the second controller actually drove.
     pub driven_tracks: usize,
@@ -372,7 +375,8 @@ pub struct Overlay {
 }
 
 /// One actor's reusable pose store, one contiguous row per track.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ActorPose {
     names: Vec<[u8; TRACK_NAME_BYTES]>,
     tracks: Vec<TrackPose>,
@@ -1079,14 +1083,14 @@ impl ActorPose {
 }
 
 /// One particle-targeted controller result in original control-list order.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TrackParticleWrite {
     pub track: usize,
     pub channel: usize,
     pub write: crate::world::map_particles::ParticleWrite,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TrackMorphWrite {
     pub track: usize,
     pub channel: usize,
@@ -1095,7 +1099,7 @@ pub struct TrackMorphWrite {
 }
 
 /// One sampled modifier channel before native owner resolution.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModifierWrite {
     pub track: usize,
     pub channel: usize,
@@ -1103,13 +1107,13 @@ pub struct ModifierWrite {
     pub value: ModifierWriteValue,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ModifierWriteValue {
     Scalar(f32),
     Vector([f32; 3]),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ObjectWrite {
     pub track: usize,
     pub channel: usize,
@@ -1123,7 +1127,7 @@ pub struct ObjectWrite {
 
 /// One track's live local transform at the instant of a switch — the engine
 /// side of `lycoris_assets::complement::ComplementPoint`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StampedTransform {
     pub position: [f32; 3],
     pub rotation: [f32; 4],
@@ -1145,7 +1149,8 @@ impl Default for StampedTransform {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PoseSnapshot {
     names: Vec<[u8; TRACK_NAME_BYTES]>,
     /// The live character root replaces its category3 FSS record. Its PRS
@@ -1567,15 +1572,18 @@ pub struct PoseRequest<'a> {
 /// A source-qualified sampled SAF channel whose live actor publication
 /// currently loses a native write. The provider reports the actual sampled
 /// track; the animation driver applies the session's strict/preview policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PoseChannelGap {
-    pub finding: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub finding: crate::snapshot::StaticName,
     pub channel: i16,
     pub track: usize,
 }
 
 /// What one sample did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PoseOutcome {
     pub unsupported_channel: Option<PoseChannelGap>,
     pub tracks: usize,
@@ -1592,7 +1600,7 @@ pub struct PoseOutcome {
 // ---------------------------------------------------------------------------
 
 /// The stages one Run's character work executes, in engine order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnimationStage {
     AllAnimationProcess,
 
@@ -1637,7 +1645,8 @@ pub const ENGINE_STAGES: [AnimationStage; 9] = [
 /// Everything the animation stage refuses to invent, typed rather than
 /// stringly. Plan section 1: "never invent behavior to make an event appear
 /// complete."
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnimationDiagnostic {
     SlotUnset {
         actor: ActorId,
@@ -1747,7 +1756,8 @@ pub enum AnimationDiagnostic {
     ColourWriteUnowned {
         actor: ActorId,
         address: ClipAddress,
-        reason: &'static str,
+        #[serde_as(as = "crate::snapshot::StaticStr")]
+        reason: crate::snapshot::StaticName,
     },
     SubColourRateQuadReplaced {
         actor: ActorId,
@@ -1966,20 +1976,21 @@ impl AnimationDiagnostic {
 /// keeps its counters exact and stops growing the list.
 pub const MAX_RECORDED_CLIPS: usize = 32;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MotionSpeedState {
     pub fall: f32,
     pub restore: f32,
     pub applied: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FieldStopTransition {
     pub plan: crate::complement::FieldMotionPlan,
     pub request_flags: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattlePendingTransition {
     pub plan: crate::animation_request_scheduler::BattleMotionPlan,
     pub request_flags: u8,
@@ -1992,7 +2003,9 @@ pub struct BattlePendingTransition {
 /// carries the ring, the cursors *and* the complement snapshots — which is what
 /// makes a seek into the middle of a blend reproduce the digest uninterrupted
 /// play published there.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ActorAnimation {
     /// Native animation+90 halt bits, independent of Character's global halt.
     pub halt_flags_90: u8,
@@ -2000,6 +2013,7 @@ pub struct ActorAnimation {
     /// before any attach callback can change them or colour facts arrive.
     pub renderer_constructors: Option<crate::animation_colour::RendererConstructors>,
     /// Exact set bytes captured at the load edge, independent of cache mode.
+    #[serde_as(as = "[Option<crate::snapshot::SharedBytes>; 8]")]
     pub(crate) loaded_sources: [Option<std::sync::Arc<[u8]>>; 8],
     /// Native mode1 bare rows or mode2 constructed controllers and their lifetime.
     pub(crate) precreated_sources: [Option<crate::animation_precreate::PrecreatedSourceTable>; 8],
@@ -2127,7 +2141,7 @@ pub struct ActorAnimation {
     pub(crate) retained_uv_shift: Vec<([u8; TRACK_NAME_BYTES], usize, [Option<f32>; 4])>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FieldLasting {
     pub resolution: EzResolution,
     pub request: crate::complement::EzRequest,
@@ -2358,7 +2372,7 @@ impl AnimationDriver {
 // ---------------------------------------------------------------------------
 
 /// Bounds the animation stage puts on its own reporting memory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationLimits {
     /// Diagnostics retained before the stage starts counting drops.
     pub diagnostics: usize,
@@ -2378,7 +2392,8 @@ impl Default for AnimationLimits {
 }
 
 /// Counters a report prints.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AnimationStats {
     pub parked: u64,
 
@@ -2433,7 +2448,9 @@ pub struct AnimationStats {
 /// [`crate::checkpoint`] deliberately does **not** restore, for the same reason
 /// world diagnostics are not restored: they are the record of what a run did,
 /// not simulation state, and a silent replay must not re-emit them.
-#[derive(Debug, Clone, Default)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AnimationDriver {
     /// Refilled by World at each Run; no checkpoint state lives here.
     pub accuracy: crate::accuracy::AccuracyPolicy,
@@ -2444,7 +2461,8 @@ pub struct AnimationDriver {
     dropped: u64,
     /// Every [`AnimationDiagnostic::key`] already reported, so a limitation is
     /// stated once per thing it names rather than once per Run.
-    reported_once: Vec<(&'static str, u64)>,
+    #[serde_as(as = "Vec<(crate::snapshot::StaticStr, _)>")]
+    reported_once: Vec<(crate::snapshot::StaticName, u64)>,
 
     root_endpoint: ActorPose,
     /// Scratch for the clamped root-proxy sample `$f23` names once the counter
@@ -5499,7 +5517,8 @@ impl AnimationDriver {
 // What the provider answers for a switch
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ResolvedClip {
     pub clip: ClipFacts,
     /// The package's track count, so [`ActorPose`] is sized once.
@@ -5714,7 +5733,7 @@ mod live_speed_tests;
 mod differ_control_tests;
 
 /// Outgoing sample retained before callbacks can mutate controller identity.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct OutgoingRoot {
     translation: Option<[f32; 3]>,
     rotation: Option<[f32; 4]>,
@@ -5732,7 +5751,7 @@ fn fold_rotation(left: Option<[f32; 4]>, right: Option<[f32; 4]>) -> Option<[f32
 }
 
 /// Native marker bounds and outgoing motion retained across callbacks.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MainMarkerPhase {
     pub previous: f32,
     pub endpoint: f32,
@@ -5768,7 +5787,7 @@ impl MainMarkerPhase {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MainTransitionPhase {
     serials: (u64, u64),
     provisional: TickState,
@@ -5783,7 +5802,7 @@ impl MainTransitionPhase {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TransitionSeek {
     pub frame: f32,
     pub overshoot: f32,

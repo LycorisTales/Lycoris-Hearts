@@ -17,7 +17,7 @@ pub const NO_PROGRESS_VSYNCS: f32 = 900.0;
 pub const PAD_START: u16 = 0x0008;
 pub const PAD_CIRCLE: u16 = 0x2000;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovieMetadata {
     pub width: u16,
     pub height: u16,
@@ -40,7 +40,7 @@ impl Default for MovieMetadata {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlayMovieCommand {
     pub id: u16,
     pub x: i16,
@@ -62,7 +62,7 @@ pub fn decode_play(command: &DecodedCommand) -> Option<PlayMovieCommand> {
 }
 
 /// The complete play request a host needs to open and present one movie.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MoviePlayRequest {
     pub id: u16,
 
@@ -76,7 +76,7 @@ pub struct MoviePlayRequest {
 }
 
 /// Why the manager asked an already-started host player to stop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MovieStopReason {
     Script,
 
@@ -86,7 +86,7 @@ pub enum MovieStopReason {
 }
 
 /// One host action emitted by the manager.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MovieRequestKind {
     Play(MoviePlayRequest),
     Stop { reason: MovieStopReason },
@@ -95,7 +95,7 @@ pub enum MovieRequestKind {
 /// One bounded host request. `generation + serial` is the ownership token:
 /// feedback for an earlier Play or a retired session cannot mutate the live
 /// manager.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovieRequestRecord {
     pub tick: u64,
     pub generation: u64,
@@ -104,7 +104,8 @@ pub struct MovieRequestRecord {
 }
 
 /// Explicit controller input consumed once at a Run boundary.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MovieInput {
     pub buttons: u16,
 }
@@ -122,7 +123,7 @@ impl MovieInput {
 }
 
 /// What the decoder/presenter reports about the active request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MovieFeedbackKind {
     Started,
 
@@ -140,14 +141,14 @@ pub enum MovieFeedbackKind {
 }
 
 /// Feedback is qualified by the exact Play ownership token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MovieFeedback {
     pub generation: u64,
     pub serial: u64,
     pub kind: MovieFeedbackKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovieState {
     pub state_4c: bool,
     /// Presented-picture count or [`MOVIE_FINISHED`].
@@ -208,7 +209,7 @@ impl MovieState {
 }
 
 /// Everything one Run publishes to the host.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MoviePublication {
     pub tick: u64,
     pub generation: u64,
@@ -239,28 +240,29 @@ impl MoviePublication {
 }
 
 /// A successful play, a defined no-op, or the exact manager-side refusal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PlayOutcome {
     Started { serial: u64 },
     NoOp,
     Failed(PlayFailure),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PlayFailure {
     AlreadyActive,
     IdOutOfRange,
     RequestLimit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FeedbackOutcome {
     None,
     Applied,
     Stale,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MovieManager {
     state: MovieState,
     requests: Vec<MovieRequestRecord>,

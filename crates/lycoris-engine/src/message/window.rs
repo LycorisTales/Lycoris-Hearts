@@ -9,7 +9,7 @@ pub const PROCESS_COUNT: u32 = 28;
 
 pub const OBI_ID: u32 = 25;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Overlay {
     /// `0` — `0002 - step0_00.bin`, resident for the whole game.
     Resident,
@@ -52,17 +52,19 @@ impl Overlay {
 }
 
 /// How much of a window class this port owns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WindowSupport {
     Modelled,
 
     Lifecycle,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WindowClass {
     pub id: u32,
-    pub name: &'static str,
+    #[serde_as(as = "crate::snapshot::StaticStr")]
+    pub name: crate::snapshot::StaticName,
     pub overlay: Overlay,
     pub support: WindowSupport,
 }
@@ -280,7 +282,7 @@ pub mod pad {
 
 /// One session input, which is what a viewer's arrow keys and Enter/Escape
 /// become. The four are exactly the four bits `pad` names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum WindowInput {
     Up,
     Down,
@@ -320,7 +322,7 @@ impl WindowInput {
 // Sound effects
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WindowSe {
     pub bank: i32,
     pub id: u32,
@@ -328,7 +330,7 @@ pub struct WindowSe {
 }
 
 /// Which native window `PlaySe` wrapper a request came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WindowSeReason {
     Open,
 
@@ -548,7 +550,8 @@ pub fn translate_page(page: &mut super::layout::LaidPage, by: [i32; 2]) {
 }
 
 /// One text block of a message box, as `Run` measures it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BoxTextBlock {
     pub width: i32,
     /// How many lines the sprite loop counted; the option block's count is the
@@ -571,7 +574,7 @@ impl BoxTextBlock {
 /// Regional measurements retained from the text sprites before frame placement.
 /// Japan keeps PutText's bounds and advances the cursor by the first option
 /// sprite's height. USA repitches to 28 and lifts the decoration by 14.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BoxTextMetrics {
     pub main_height: i32,
     pub option_height: i32,
@@ -617,7 +620,8 @@ impl BoxTextMetrics {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MessageBoxLayout {
     /// `s1` — the text column, the wider of the two blocks.
     pub column_width: i32,
@@ -787,7 +791,7 @@ pub mod box_stage {
     pub const FINISHED: u32 = 6;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MessageBoxParam {
     pub message_data: u32,
     /// `+0x08`, operand word 1's high halfword.
@@ -836,7 +840,7 @@ impl Default for MessageBoxParam {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MessageBoxWindow {
     /// USA 2FFB88/3003A4: retained orbit owned by this window's decoration.
     pub cursor_orbit: crate::cursor_orbit::CursorOrbit,
@@ -1279,7 +1283,8 @@ impl MessageBoxWindow {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct NameDispWindow {
     /// `+0x3D0`, the live record index (0 or 1).
     pub record: u32,
@@ -1310,7 +1315,8 @@ impl NameDispWindow {
 // Lifecycle-only windows
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct OpaqueWindow {
     /// `+0x10`-equivalent: bit 0 visible, bit 1 suspended.
     pub flags: u8,
@@ -1324,7 +1330,7 @@ pub struct OpaqueWindow {
 /// Camp-style managers carry fixed native-sized selector and layout tables.
 /// Keep that large state behind one stable allocation so every small message,
 /// name, map-name, and opaque process does not inherit its size.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WindowProcessState {
     /// Window19: source menu model with explicit host IO and animation boundaries.
     SaveLoad(super::window_manager::SaveLoadRuntime),
@@ -1349,7 +1355,8 @@ pub enum WindowProcessState {
     Opaque(OpaqueWindow),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WindowProcess {
     pub id: u32,
     pub state: WindowProcessState,
@@ -1357,6 +1364,7 @@ pub struct WindowProcess {
     pub opened_tick: u64,
 
     pub text: Vec<super::layout::LaidPage>,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub local_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
 }
 
@@ -1452,7 +1460,8 @@ impl WindowProcess {
 // ---------------------------------------------------------------------------
 
 /// What a Run publishes about the live window processes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WindowCursor {
     pub window: u32,
     pub opened_tick: u64,
@@ -1461,7 +1470,7 @@ pub struct WindowCursor {
     pub held_list_line: Option<HeldListLine>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeldListLine {
     pub visible_row: usize,
     clock_bits: u32,
@@ -1499,7 +1508,9 @@ impl WindowCursor {
 }
 
 /// What a Run publishes about the live window processes.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WindowsSnapshot {
     pub card_cursors: Vec<WindowCursor>,
     /// Window19 retained host request and menu state; presentation timing remains host-owned.
@@ -1515,6 +1526,7 @@ pub struct WindowsSnapshot {
     pub message_box: Option<MessageBoxSnapshot>,
 
     pub message_box_text: Vec<super::layout::LaidPage>,
+    #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub message_box_local_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
     /// The live id-7 item selector (bookshelf/library/record/present/shop).
     pub item_select: Option<super::item_select_window::ItemSelectSnapshot>,
@@ -1584,7 +1596,7 @@ impl WindowsSnapshot {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MessageBoxSnapshot {
     pub cursor_orbit: crate::cursor_orbit::CursorOrbit,
     pub cursor_moving: bool,
@@ -1672,7 +1684,7 @@ impl MessageBoxWindow {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PlainAttach {
     TrainingMapMessages,
 
@@ -1684,7 +1696,7 @@ pub enum PlainAttach {
 /// Only the fields the arm actually writes are named. Every arm is a fixed
 /// operand walk; the operand indices below are relative to the command's own
 /// operand list, whose word 0 is always `id | message << 16`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum WindowParam {
     /// Caller-created kind20 parameter (USA Camp Load40FA20..4C).
     MemoryCard {
@@ -1773,13 +1785,13 @@ pub enum WindowParam {
     Ignored,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WindowSend {
     pub message: i32,
     pub with_param: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WindowDispatch {
     pub window: u32,
 

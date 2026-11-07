@@ -9,14 +9,14 @@
 use crate::animation_driver::{ActorPose, TRACK_NAME_BYTES};
 use std::{io, sync::Arc};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ColourBinding {
     pub name: [u8; TRACK_NAME_BYTES],
     /// Index of the actual renderer object in this model's allocation table.
     pub renderer: Option<usize>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RendererColour {
     pub value: [f32; 4],
     pub written: bool,
@@ -33,8 +33,10 @@ impl Default for RendererColour {
 /// Own one model attachment's values. Construct anew on replacement/detach;
 /// clone preserves values for checkpoints. Equality of layouts is not proof
 /// that two attachments share object lifetime.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationColours {
+    #[serde_as(as = "crate::snapshot::Shared")]
     bindings: Arc<[ColourBinding]>,
     renderers: Vec<RendererColour>,
 }
@@ -144,12 +146,12 @@ mod tests;
 
 /// Source identity of one object. Node ordinals are local to their FSS segment;
 /// retaining both coordinates avoids aliasing node0 from different trees.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ColourObjectId {
     pub tree_offset: usize,
     pub node: usize,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ColourDestination {
     Mesh(ColourObjectId),
 
@@ -160,7 +162,7 @@ pub enum ColourDestination {
         node_type: u8,
     },
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ColourModelNode {
     /// SSF+0F; only mesh type1 uses the projected/volume class branch.
     pub source_node_type: u8,
@@ -173,7 +175,7 @@ pub struct ColourModelNode {
     pub object: ColourObjectId,
     pub destination: ColourDestination,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ColourModelLayout {
     pub nodes: Vec<ColourModelNode>,
 }
@@ -271,7 +273,7 @@ pub const fn persistence_flags_for_class(
 
 /// One genuine CreateTree admission, retained even if colour metadata arrives
 /// later. Clone keeps source bit1; model detach/replacement clears the owner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RendererConstructors {
     pub flags_59d: u8,
     pub force_shadow_volume: bool,
@@ -279,12 +281,14 @@ pub struct RendererConstructors {
 
 /// Mutable colour part of one attached model. Stored with ActorAnimation so
 /// model invalidation and checkpoint cloning have the same lifetime owner.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModelColourState {
     /// Native CreateTree's temporary global37F160, retained at admission.
     pub force_shadow_volume: bool,
     /// Retained native59D values. None belongs only to unadmitted fixtures.
     pub persistence_flags: Vec<Option<u8>>,
+    #[serde_as(as = "crate::snapshot::Shared")]
     pub layout: Arc<ColourModelLayout>,
     pub values: AnimationColours,
 
@@ -703,7 +707,7 @@ impl ModelColourState {
 #[path = "../tests/unit/animation_colour/actor_lifetime_tests.rs"]
 mod actor_lifetime_tests;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ColourControllerTrack {
     pub name: [u8; TRACK_NAME_BYTES],
     pub name_hash: u32,
@@ -712,7 +716,7 @@ pub struct ColourControllerTrack {
     pub channels: Vec<ControllerChannel>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ControllerChannel {
     pub type_id: i16,
     pub selector: u8,
@@ -929,13 +933,13 @@ mod ordered_colour_write_tests;
 #[path = "../tests/unit/animation_colour/sampled_write_tests.rs"]
 mod sampled_write_tests;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ControllerInterface {
     Absent,
     Present,
     Unqualified,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ControllerTarget {
     Absent,
     Node(usize),
@@ -948,7 +952,7 @@ pub enum ControllerTarget {
     },
     Unqualified,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ControllerEntry {
     pub track: usize,
     pub channel: usize,
@@ -956,7 +960,7 @@ pub struct ControllerEntry {
     pub target: ControllerTarget,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ColourWrite {
     pub track: usize,
     pub channel: usize,
@@ -1013,7 +1017,7 @@ fn build_controller_entries(
     entries
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PreparedColourControllerRow {
     pub tracks: Vec<ColourControllerTrack>,
     pub entries: Vec<ControllerEntry>,
@@ -1191,7 +1195,7 @@ impl ModelColourState {
 #[path = "../tests/unit/animation_colour/runtime_entry_tests.rs"]
 mod runtime_entry_tests;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloneControllerMode {
     ShareInterfaces,
     Recreate,

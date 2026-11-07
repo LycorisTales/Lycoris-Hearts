@@ -9,7 +9,7 @@ use crate::{
 };
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DebugMenuItem {
     ProcessingStatus,
     ChangeMap,
@@ -124,7 +124,7 @@ pub const DEBUG_MENU_PAGES: [&[DebugMenuItem]; 2] = [
     ],
 ];
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Mode {
     #[default]
     Closed,
@@ -135,7 +135,8 @@ enum Mode {
     Editor,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Repeat {
     held: u16,
     delay: u8,
@@ -161,7 +162,7 @@ impl Repeat {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DebugMenuState {
     mode: Mode,
     page: u8,
@@ -206,7 +207,7 @@ impl Default for DebugMenuState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Action {
     Runtime(DebugMenuCommand),
     Editor(DebugEditorKind),
@@ -522,12 +523,12 @@ impl DebugMenuState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DebugMenuRow {
     pub item: DebugMenuItem,
     pub value: String,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DebugMenuPage {
     pub page: u8,
     pub pages: u8,
@@ -537,13 +538,13 @@ pub struct DebugMenuPage {
     pub digits: u8,
     pub rows: Vec<DebugMenuRow>,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DebugStandFrame {
     pub selected: u8,
     pub arrow_offset: u8,
     pub positions: Vec<Option<([f32; 3], f32)>>,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DebugProcessingStatus {
     pub map: Option<u32>,
     pub map_location: Option<u32>,
@@ -553,7 +554,8 @@ pub struct DebugProcessingStatus {
     pub field_step: Option<(u32, u32)>,
     pub time: TimeParts,
 }
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DebugMenuFrame {
     pub page: Option<DebugMenuPage>,
     pub stand: Option<DebugStandFrame>,

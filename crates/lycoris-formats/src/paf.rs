@@ -34,7 +34,7 @@ pub const TALK_PAF_ID: u32 = 2;
 pub const OPERAND_BYTES: [usize; HANDLED_SLOTS] = [8, 4, 4, 4, 4, 4, 8, 4, 4, 4, 16, 4, 4];
 
 /// A command slot's presence, exactly as `andi v0, v0, 3` reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CommandKind {
     /// The operand replaces the field (`beq v0, 1`).
@@ -61,7 +61,7 @@ impl CommandKind {
 /// writes. `Unhandled` is a slot the mask can set that the jump table has no
 /// entry for; it can never appear, because the walk skips 13-15 before
 /// dispatch, and exists so `Command::field` is total.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Field {
     /// `prim+0x0C`, a value/mask merge.
@@ -115,7 +115,7 @@ impl Field {
 }
 
 /// One present command slot with its operand bytes kept verbatim.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Command {
     pub slot: usize,
     pub field: Field,
@@ -151,7 +151,7 @@ impl Command {
 }
 
 /// One record: a primitive index and the command slots present on it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Record {
     /// File offset of the record header, for reporting.
     pub offset: usize,
@@ -167,7 +167,7 @@ pub struct Record {
 }
 
 /// One frame block of the doubly linked list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct FrameBlock {
     /// File offset of the block header — the base its deltas are relative to.
     pub offset: usize,
@@ -199,7 +199,7 @@ impl FrameBlock {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LoopMode {
     Stop,
@@ -223,7 +223,7 @@ impl LoopMode {
 
 /// Reading budget. A PAF names its own extent only through its deltas, so both
 /// a block count and a record count are refusal points, never targets.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     pub max_blocks: usize,
     pub max_records: usize,
@@ -238,7 +238,7 @@ impl Default for Limits {
 }
 
 /// A parsed `PAF1` block: the header and its frame list in forward order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Paf {
     /// Offset of the `PAF1` word inside the archive member.
     pub offset: usize,
@@ -535,7 +535,7 @@ impl Paf {
 }
 
 /// What one clock advance left behind.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Advance {
     pub clock: f32,
     /// Whether the direction bit `+0x13` bit 5 flipped.
@@ -547,7 +547,7 @@ pub struct Advance {
 /// One primitive's fields as the commands leave them. Every field is `None`
 /// until a command writes it, so "the file never sets this" is distinguishable
 /// from "the file sets it to zero".
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, serde::Deserialize)]
 pub struct Primitive {
     /// `prim+0x0C` after every value/mask merge.
     pub masked_word: u32,
@@ -596,7 +596,7 @@ impl Primitive {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct TexturePageFields {
     pub helper_page: u8,
     /// `(word >> 8) & 0xFF`, with `0xFF` meaning `-1`.
@@ -607,7 +607,7 @@ pub struct TexturePageFields {
 }
 
 /// The primitive pool at one clock value.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 pub struct Sequence {
     pub clock: f32,
 
@@ -875,7 +875,7 @@ fn colours(current: Option<[u32; 4]>, values: [u32; 4], absolute: bool) -> [u32;
 
 /// One PAF archive: a data-centre PAF id, its span in disc file 203 and the
 /// decoded `Kods` its members live in.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PafArchive {
     pub id: u32,
     /// Byte span in disc file 203, as the index's own shifted sector values.
@@ -1056,7 +1056,7 @@ pub const fn is_four_bit_psm(psm: u8) -> bool {
 }
 
 /// Which half of an 8-bit body a `PSMT4H*` draw reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Nibble {
     /// `PSMT4HL`: `index & 0x0F`.
@@ -1075,7 +1075,7 @@ impl Nibble {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct TexturePage {
     /// `word & 0xFF`, or `None` for the [`PAGE_KEEP`] sentinel.
     pub page: Option<u8>,
@@ -1146,7 +1146,7 @@ impl TexturePage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct PageBinding {
     /// The draw word's PSM.
     pub psm: u8,
@@ -1221,7 +1221,7 @@ impl Primitive {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TexturePageImage {
     bytes: Vec<u8>,
     offset: usize,

@@ -95,7 +95,6 @@ pub struct BgmConsumerInspection {
     pub staged: Vec<BgmStagedBatchInspection>,
     pub applied_receipts: Vec<(u64, [u8; 32])>,
     pub overrun: Option<BgmDeliveryOverrun>,
-    pub reconstruction_target: Option<u64>,
     /// The last ordered source credit performed an actual DMA ring read.
     pub output_active: bool,
     pub digest: [u8; 32],
@@ -131,7 +130,6 @@ pub(crate) struct NativeBgmConsumer {
     last_batch_digest: Option<[u8; 32]>,
     applied_receipts: VecDeque<(u64, [u8; 32])>,
     overrun: Option<BgmDeliveryOverrun>,
-    reconstruction_target: Option<u64>,
     output_active: bool,
     sound: crate::native_sound_output::NativeSoundConsumer,
 }
@@ -163,10 +161,36 @@ impl NativeBgmConsumer {
             last_batch_digest: None,
             overrun: None,
             applied_receipts: VecDeque::new(),
-            reconstruction_target: None,
             output_active: false,
             sound: Default::default(),
         })
+    }
+
+    /// A consumer continuing a source owner that was restored at `cut` with
+    /// no history before it (an emulator-style snapshot load). Nothing is
+    /// held or replayed: the next ordered batch of `attachment` is
+    /// `cut.service_serial + 1`, its spans follow `cut.span_serial`, and the
+    /// source sound lane adopts the IOP ordinal of its first body.
+    pub(crate) fn restored(
+        attachment: u64,
+        timeline_rate: u32,
+        cut: BgmConsumerCut,
+    ) -> io::Result<Self> {
+        let mut consumer = Self::new(attachment, timeline_rate)?;
+        consumer.cut = cut;
+        consumer.sound =
+            crate::native_sound_output::NativeSoundConsumer::restored(cut.service_serial);
+        Ok(consumer)
+    }
+
+    /// Batches of `attachment` retained ahead of a missing predecessor. A
+    /// cold consumer that received a restored owner's first credits before
+    /// the restore itself holds them here, already acknowledged as accepted.
+    pub(crate) fn staged_batches(&self, attachment: u64) -> Vec<BgmCommittedBatch> {
+        if self.attachment != attachment {
+            return Vec::new();
+        }
+        self.staged.values().cloned().collect()
     }
 
     pub(crate) fn control(&self) -> Option<&BgmControlSnapshot> {
@@ -187,9 +211,6 @@ impl NativeBgmConsumer {
     }
 
     pub(crate) fn render_ready(&self, frames: usize) -> bool {
-        if self.reconstruction_target.is_some() {
-            return true;
-        }
         if self.overrun.is_some() {
             // A qualified combined sound bus cannot render a detached music
             // block as silence while consuming its retained sound credit.
@@ -209,22 +230,9 @@ impl NativeBgmConsumer {
     pub(crate) fn read_sound(
         &mut self,
         primary: &mut [i16],
-        mut alternate: Option<&mut [i16]>,
-        mut speech: Option<&mut [i16]>,
+        alternate: Option<&mut [i16]>,
+        speech: Option<&mut [i16]>,
     ) -> io::Result<([u8; 2], usize)> {
-        if self.reconstruction_target.is_some() {
-            // Canonical reconstruction has already consumed each committed
-            // prefix body as Discarded. Replaying the ordinary provenance
-            // schedule advances no additional source voice or DSP sample.
-            primary.fill(0);
-            if let Some(other) = alternate.as_deref_mut() {
-                other.fill(0);
-            }
-            if let Some(other) = speech.as_deref_mut() {
-                other.fill(0);
-            }
-            return Ok(([0; 2], primary.len() / 2));
-        }
         if self.sound.ready_frames() < primary.len() / 2 {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -242,8 +250,7 @@ impl NativeBgmConsumer {
         batch: &BgmCommittedBatch,
         frames: usize,
     ) -> bool {
-        if self.reconstruction_target.is_some()
-            || self.overrun.is_some()
+        if self.overrun.is_some()
             || batch.session_generation != self.attachment
             || batch.service_serial <= self.cut.service_serial
             || self.staged.contains_key(&batch.service_serial)
@@ -286,16 +293,6 @@ impl NativeBgmConsumer {
             overrun: self.overrun,
         }
     }
-    pub(crate) fn verifies_precommitted(&self, batch: &BgmCommittedBatch) -> bool {
-        batch.session_generation == self.attachment
-            && self.last_batch_digest.is_some()
-            && batch.service_serial != 0
-            && self.cut.service_serial >= batch.service_serial
-            && batch.ee_tick <= self.cut.ee_tick
-            && batch.control.validate().is_ok()
-            && self.overrun.is_none()
-    }
-
     pub(crate) fn detach(&mut self, attachment: u64, cut: BgmConsumerCut) -> io::Result<()> {
         if attachment != self.attachment {
             return Err(invalid(
@@ -324,10 +321,8 @@ impl NativeBgmConsumer {
         cut: BgmConsumerCut,
         iop_frame: u64,
     ) -> io::Result<()> {
-        if attachment <= self.attachment || self.reconstruction_target.is_some() {
-            return Err(invalid(
-                "native BGM rebind carries a stale attachment or interrupts reconstruction",
-            ));
+        if attachment <= self.attachment {
+            return Err(invalid("native BGM rebind carries a stale attachment"));
         }
         self.attachment = attachment;
         self.control = None;
@@ -348,47 +343,6 @@ impl NativeBgmConsumer {
             cut.service_serial,
             iop_frame,
         );
-        Ok(())
-    }
-
-    pub(crate) fn begin_reconstruction(&mut self, attachment: u64, target: u64) {
-        self.attachment = attachment;
-        self.control = None;
-        self.queue.clear();
-        self.retained_pcm_bytes = 0;
-        self.staged.clear();
-        self.staged_pcm_bytes = 0;
-        self.staged_spans = 0;
-        self.converter.reset();
-        self.cut = BgmConsumerCut::default();
-        self.last_effect_serial = 0;
-        self.last_batch_digest = None;
-        self.applied_receipts.clear();
-        self.overrun = None;
-        self.output_active = false;
-        self.sound = Default::default();
-        self.reconstruction_target = Some(target);
-    }
-
-    pub(crate) fn finish_reconstruction(
-        &mut self,
-        attachment: u64,
-        cut: BgmConsumerCut,
-    ) -> io::Result<()> {
-        if self.attachment != attachment
-            || self.reconstruction_target != Some(cut.ee_tick)
-            || self.cut != cut
-            || !self.queue.is_empty()
-            || !self.sound.empty()
-            || !self.staged.is_empty()
-            || self.overrun.is_some()
-            || self.converter.input_frames() != self.converter.output_frames()
-        {
-            return Err(invalid(
-                "native BGM reconstruction does not match its canonical consumer cut",
-            ));
-        }
-        self.reconstruction_target = None;
         Ok(())
     }
 
@@ -507,18 +461,6 @@ impl NativeBgmConsumer {
                 BgmDeliveryDisposition::DeliveryOverrun,
             ));
         }
-        let next = self
-            .cut
-            .service_serial
-            .checked_add(1)
-            .ok_or_else(|| invalid("native BGM service serial overflow"))?;
-        if self.reconstruction_target.is_some()
-            && (batch.service_serial != next || batch.ee_tick > self.reconstruction_target.unwrap())
-        {
-            return Err(invalid(
-                "native BGM canonical reconstruction is missing or exceeds its credit prefix",
-            ));
-        }
         let mut bytes = 0usize;
         let mut prior_span = 0;
         for span in batch.output.iter() {
@@ -599,14 +541,6 @@ impl NativeBgmConsumer {
         if self.last_batch_digest.is_some() && batch.service_serial <= self.cut.service_serial {
             return Err(invalid(
                 "native BGM service batch is stale or conflicts with an applied batch",
-            ));
-        }
-        if self
-            .reconstruction_target
-            .is_some_and(|target| batch.ee_tick > target)
-        {
-            return Err(invalid(
-                "native BGM reconstruction batch exceeds its target",
             ));
         }
         if self.overrun.is_some() {
@@ -707,8 +641,7 @@ impl NativeBgmConsumer {
         );
         self.retained_pcm_bytes += bytes;
         if let Some(sound) = &batch.sound_output {
-            self.sound
-                .accept(sound, self.reconstruction_target.is_some())?;
+            self.sound.accept(sound)?;
         }
         self.control = Some(batch.control.clone());
         // An empty, ordered credit is the source owner's actual inactive
@@ -725,9 +658,6 @@ impl NativeBgmConsumer {
             .push_back((batch.service_serial, digest));
         if self.applied_receipts.len() > MAX_BGM_DELIVERY_SPANS {
             self.applied_receipts.pop_front();
-        }
-        if self.reconstruction_target.is_some() {
-            self.consume_prefix()?;
         }
         Ok(self.receipt(batch.service_serial, BgmDeliveryDisposition::Accepted))
     }
@@ -749,31 +679,11 @@ impl NativeBgmConsumer {
         }
     }
 
-    fn consume_prefix(&mut self) -> io::Result<()> {
-        // The source-rate profile is identity. The converter still owns its
-        // exact counters, so normal and silent prefix consumption share a path.
-        let mut scratch = [[0i16; 2]; 1024];
-        while let Some(pending) = self.queue.front_mut() {
-            let report = self
-                .converter
-                .convert(&pending.span.pcm[pending.offset..], &mut scratch);
-            pending.offset += report.input_frames;
-            if pending.offset != pending.span.pcm.len() {
-                return Err(invalid(
-                    "native BGM prefix converter did not consume a bounded span",
-                ));
-            }
-            self.retained_pcm_bytes -= pending.span.pcm.len() * 4;
-            self.queue.pop_front();
-        }
-        Ok(())
-    }
-
     /// Fill only from already committed, causally available spans. Empty source
     /// periods are output silence, never a fabricated SAC readiness receipt.
     pub(crate) fn read_into(&mut self, _tick: u64, out: &mut [StereoFrame]) -> usize {
         out.fill([0; 2]);
-        if self.reconstruction_target.is_some() || self.overrun.is_some() {
+        if self.overrun.is_some() {
             return 0;
         }
         let mut written = 0;
@@ -844,7 +754,6 @@ impl NativeBgmConsumer {
                 .collect(),
             applied_receipts: self.applied_receipts.iter().copied().collect(),
             overrun: self.overrun,
-            reconstruction_target: self.reconstruction_target,
             output_active: self.output_active,
             digest: hash.finish(),
         }
@@ -887,10 +796,9 @@ impl NativeBgmConsumer {
         }
         self.converter.fold_future(word);
         self.sound.fold_future(word);
-        word(self.reconstruction_target.is_some() as u32);
-        if let Some(target) = self.reconstruction_target {
-            fold_u64(word, target);
-        }
+        // Formerly the seek reconstruction flag; kept so digests stay
+        // comparable with earlier builds.
+        word(0);
         word(self.output_active as u32);
         word(self.overrun.is_some() as u32);
         if let Some(overrun) = self.overrun {

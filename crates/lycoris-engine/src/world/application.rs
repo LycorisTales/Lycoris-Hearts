@@ -1,23 +1,28 @@
 /// Validated decoded task image retained across watcher and checkpoint.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TaskArtifact {
     pub number: u8,
     pub disk: u32,
     pub overlay_index: u32,
     pub sha256: String,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub decoded: std::sync::Arc<[u8]>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TaskPrimitive {
     pub id: u32,
     pub span_start: u64,
     pub span_end: u64,
     pub sha256: String,
+    #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub decoded: std::sync::Arc<[u8]>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ProcessTask {
     /// Native record+0 halfword, 0..9 in ordinary watcher operation.
     pub status: u16,
@@ -52,7 +57,7 @@ impl ProcessTask {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApplicationTasks {
     /// Set after a native task registration plus source-backed owner startup.
     /// A fresh World has no qualified application table.

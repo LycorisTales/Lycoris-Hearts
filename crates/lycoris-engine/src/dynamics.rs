@@ -54,7 +54,7 @@ pub const HALT_MASK: u16 = 0x59;
 ///
 /// Reporting is all a diagnostic does: the manager that carries it is still
 /// simulated, and only the named branch is skipped. See the module header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Diagnostic {
     LandscapeConstraint {
         manager: u32,
@@ -616,7 +616,7 @@ pub fn limited_plane_constraint(
 // ---------------------------------------------------------------------------
 
 /// One node's authored transform channels.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NodeChannels {
     pub position: [f32; 3],
     pub rotation: [f32; 4],
@@ -627,7 +627,7 @@ pub struct NodeChannels {
     pub runtime_root: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Skeleton {
     parents: Vec<Option<u32>>,
     child_start: Vec<u32>,
@@ -1070,7 +1070,7 @@ fn compose(position: [f32; 3], rotation: [f32; 4], scale: [f32; 3]) -> Matrix {
 // Joint storage
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Range {
     start: usize,
     len: usize,
@@ -1085,7 +1085,8 @@ impl Range {
 /// Every active manager's joints and links in one contiguous store, the same
 /// ownership rule the ctypes bridge's 22-float slab enforced: one buffer, views
 /// into it, never two copies that can drift.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct JointStore {
     node: Vec<u32>,
     fixed: Vec<bool>,
@@ -1118,7 +1119,7 @@ impl JointStore {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct ManagerState {
     halt_flags_54: u8,
     halt_flags_55: u8,
@@ -1157,7 +1158,7 @@ fn note_diagnostic(list: &mut Vec<Diagnostic>, dropped: &mut u64, diagnostic: Di
 }
 
 /// One node the solver overrode this tick, in the manager's joint order.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NodeOverride {
     pub node: u32,
     pub position: [f32; 3],
@@ -1169,7 +1170,7 @@ pub struct NodeOverride {
 }
 
 /// What the session hands the solver for one tick.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Tick {
     /// Monotonic tick index. Presenting the same tick twice must not step.
     pub tick: u64,
@@ -1204,7 +1205,7 @@ impl Default for Tick {
 
 /// One character's connect-dynamics state: the immutable tables, the skeleton
 /// it drives, and the reusable per-joint store.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Rig {
     specs: Vec<ManagerSpec>,
     managers: Vec<ManagerState>,

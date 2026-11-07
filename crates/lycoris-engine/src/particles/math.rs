@@ -2,7 +2,7 @@ use super::{Matrix, Vector};
 
 /// A `mathfunc.cpp` routine this port evaluates with host arithmetic instead of
 /// the engine's own polynomial.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Approximation {
     FastExp,
 

@@ -2,7 +2,7 @@
 use lycoris_formats::{evd::Instruction, reader::Reader};
 use std::io;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundSlot<T> {
     pub map: u16,
     pub status: u16,
@@ -10,7 +10,7 @@ pub struct BackgroundSlot<T> {
     pub resource: Option<T>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundSlots<T> {
     slots: [BackgroundSlot<T>; 4],
 }
@@ -174,7 +174,7 @@ pub enum LoadStart<T> {
 
 /// Stages retain original engine ordering. These are ownership boundaries,
 /// not substitutes for the required camera/script/audio/tree operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TeardownStage {
     /// Primary slot additionally clears environment, parents, cameras,
     /// scripts, talk, sound and manager arrays before common tree detachment.
@@ -187,7 +187,7 @@ pub enum TeardownStage {
     ReleaseRaw,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundLoad {
     pub slot: u8,
     pub map: u32,
@@ -196,7 +196,7 @@ pub struct BackgroundLoad {
 
 pub const VISIBILITY_NAME_BYTES: usize = 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VisibilityTarget {
     Background,
 
@@ -216,7 +216,7 @@ impl VisibilityTarget {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VisibilityRequest {
     pub slot: u8,
     pub target: VisibilityTarget,
@@ -299,7 +299,7 @@ pub fn command_47(
 /// byte `CSsfHandler::CreateTree` 0x23BAD4 seeded from TGIL `+0x39`. A name
 /// selects the first light `SearchLight` 0x239C60 finds (`StrnCmp` over 16
 /// bytes); no name walks every light through `SearchNext` 0x239340.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LightShadowRequest {
     pub value: u8,
     pub name: [u8; VISIBILITY_NAME_BYTES],
@@ -337,7 +337,8 @@ impl LightShadowRequest {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BackgroundVisibility {
     ops: Vec<VisibilityRequest>,
     light_shadows: Vec<LightShadowRequest>,
@@ -554,7 +555,7 @@ impl BackgroundVisibility {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LandscapeVisibilityRequest {
     pub slot: u8,
     pub kind: u8,
@@ -589,7 +590,7 @@ pub fn command_48(
 /// the displayed landscape's group header +8..+0x10, the origin GetHeight
 /// and SearchCrossLine subtract (an attached group's query overwrites it
 /// from its object).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LandscapePositionRequest {
     pub slot: u8,
     pub kind: u8,
@@ -631,7 +632,8 @@ pub fn command_49(
     })
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct LandscapeVisibility {
     ops: Vec<LandscapeVisibilityRequest>,
     /// Command_49 header origins, last writer per group; they live with the
@@ -753,7 +755,7 @@ pub mod auto_rate_element {
 
 /// A transparency, palette-morph or visibility arm. An absent start is the
 /// native -1.0, which the One overloads read as "from the object's value".
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundScalarRateArm {
     pub flags: u32,
     /// Transparency: the colour slot `b1 & 3`. Palette morph: the word read
@@ -763,14 +765,14 @@ pub struct BackgroundScalarRateArm {
     pub to: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundScaleRateArm {
     pub flags: u32,
     pub from: Option<[f32; 3]>,
     pub to: [f32; 3],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundColourRateArm {
     pub flags: u32,
 
@@ -781,7 +783,7 @@ pub struct BackgroundColourRateArm {
     pub to: [f32; 3],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundAutoRateRequest {
     pub duration: f32,
 
@@ -812,7 +814,8 @@ pub struct BackgroundAutoRateRequest {
 /// background manager, which deletes every element of that kind (and of
 /// that index, when one is given) whatever object it plays on. The selectors
 /// are the play form's "has start" bits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BackgroundAutoRateStop {
     /// Kind 1, byte 0 bit 0; `Some(index)` for a nonzero byte 0 bits 3..4.
     pub colour: Option<Option<u32>>,

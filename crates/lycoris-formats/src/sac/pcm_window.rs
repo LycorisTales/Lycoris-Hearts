@@ -1,7 +1,7 @@
 use super::decoder::DecodedFrame;
 use std::{io, ops::Range};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum OutputMarker {
     Ordinary,
     LoopEntry,

@@ -1,4 +1,4 @@
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FieldIntent {
     pub yaw: f32,
     /// Whether the native heading branch installs the requested yaw. Neutral

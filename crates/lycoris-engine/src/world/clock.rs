@@ -2,7 +2,8 @@ use crate::commands::DecodedCommand;
 use lycoris_core::Severity;
 use std::io;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TimeTransitionEnvironment {
     pub actors: std::collections::BTreeMap<crate::actors::ActorId, u8>,
     pub camera_halted: bool,
@@ -32,7 +33,7 @@ pub const DAY_FRAME_DIVISOR: f32 = 43_563.0;
 
 pub const TICKS_PER_SYNC: f32 = 60.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorldClock {
     /// `[cfg+0x08]` and `[cfg+0x0C]`, in ticks.
     pub counters: [i32; 2],
@@ -47,7 +48,7 @@ pub struct WorldClock {
     pub saved: Option<ClockEnvironment>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClockEnvironment {
     pub counters: [i32; 2],
     pub selected: u8,
@@ -207,7 +208,7 @@ impl WorldClock {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TimeParts {
     pub day: i32,
     pub hour: i32,
@@ -238,7 +239,7 @@ impl TimeParts {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TimeFields {
     pub day: i32,
     pub hour: i32,
@@ -297,7 +298,7 @@ pub fn condition_clock_index(byte0: u8) -> Option<i32> {
 // The three script commands, decoded
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ClockWrite {
     SetTime(TimeFields),
 
@@ -312,7 +313,7 @@ pub enum ClockWrite {
     None,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Command12 {
     pub index: i32,
     pub write: ClockWrite,
@@ -322,7 +323,7 @@ pub struct Command12 {
     pub day_refused_by_schedule_bit: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Command13 {
     /// `arg & 3`: `0` keeps the current clock (bit 29), otherwise `(arg&3)-1`.
     pub index: i32,
@@ -332,7 +333,7 @@ pub struct Command13 {
     pub enable: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Command11 {
     pub mask: u32,
     pub control: u32,
@@ -347,7 +348,7 @@ pub struct Command11 {
     pub map_animation_select: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Command12c5 {
     pub day: Option<DayArgument>,
 
@@ -362,7 +363,7 @@ pub struct Command12c5 {
     pub transition_mode: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DayArgument {
     /// The operand halfword itself.
     Absolute(i32),
@@ -399,7 +400,7 @@ pub const STEP4_CHANGE_MAP_FLAGS: u16 = 179;
 
 pub const STEP4_BACKGROUND_BIT: u8 = 0x40;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TimeTransition {
     pub mode: u8,
     /// `[cfg+0x848]`, `0..24`.
@@ -468,7 +469,7 @@ pub fn add_one_day(clock: i32) -> i32 {
 }
 
 /// The four world-clock commands, as one request payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ClockCommand {
     /// `0x11`.
     Environment(Command11),

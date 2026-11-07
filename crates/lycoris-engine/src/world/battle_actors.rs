@@ -82,7 +82,7 @@ impl World {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BattlePlugins {
     pub ids: [u16; 6],
     /// Native instantiated plugin list, in insertion order, excluding nulls.
@@ -164,7 +164,7 @@ pub struct BattlePlugins {
     pub full_volty_aura: Option<ActorId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleGrabConnection {
     pub target: ActorId,
     pub offset: [f32; 3],

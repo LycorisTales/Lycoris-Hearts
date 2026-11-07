@@ -27,13 +27,13 @@ pub const HAND_OBJECT: u16 = 4;
 pub const DAY_FACE_OBJECT: u16 = 5;
 pub const NIGHT_FACE_OBJECT: u16 = 6;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ClockFace {
     Day,
     Night,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ClockTransitionKind {
     ToDay,
     ToNight,
@@ -49,7 +49,7 @@ impl ClockTransitionKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClockTransitionState {
     pub kind: ClockTransitionKind,
     pub elapsed_frames: f32,
@@ -61,7 +61,7 @@ impl Eq for ClockTransitionState {}
 
 /// Renderer-facing state. Entry and exit remain explicit because the native
 /// nine-frame translations are visible even though the clock accepts no input.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClockWindowSnapshot {
     pub visible: bool,
     pub face: ClockFace,
@@ -77,7 +77,7 @@ pub struct ClockWindowSnapshot {
 impl Eq for ClockWindowSnapshot {}
 
 /// The native card and its base-window presentation state.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClockWindow {
     shown: bool,
     suspended: bool,

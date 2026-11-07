@@ -52,7 +52,7 @@ const GROUND_PRINT: [u32; 4] = [4014, 2, 2, 4];
 const GROUND_ENTRY: [u32; 4] = [4014, 2, 2, 3];
 
 /// One 24-byte `m_GroundTypeData` row, indexed by the land surface.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct GroundType {
     /// +0x00 and the +0x04/+0x08 count range: the per-step and wake dust.
     step: Option<NodeName>,
@@ -120,7 +120,7 @@ impl GroundType {
 /// The constructor's per-foot record (295FB8..2961AC) from the FootBox
 /// node's +40 scale: +10 the dust scale, +20 the print scale, +0C the step
 /// splash's.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct FootLane {
     dust: [f32; 3],
     print: [f32; 3],
@@ -142,7 +142,7 @@ impl FootLane {
 }
 
 /// What one ChrGroundEffectRun reads before its foot loop (2946C8..2947FC).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct GroundContext {
     pub row: GroundType,
     /// The root's world position after MakeMatrix, and its local posture.

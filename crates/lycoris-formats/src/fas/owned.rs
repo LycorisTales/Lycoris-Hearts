@@ -4,7 +4,7 @@ use std::{io, mem::size_of};
 
 /// A parsed clip with no borrowed source spans. Numeric keys move unchanged.
 /// The caller owns the original clip identity and aggregate cache allowance.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct OwnedAnimation {
     animation: Animation<'static>,
     retained_bytes: usize,

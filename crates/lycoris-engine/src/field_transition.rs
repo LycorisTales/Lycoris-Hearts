@@ -3,13 +3,13 @@ use std::io;
 pub const EXIT_RECORD_BYTES: usize = 0x28;
 const MAX_EXIT_RECORDS: usize = 4_096;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExitCondition {
     pub id: u8,
     pub operand: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExitRecord {
     pub conditions: [ExitCondition; 4],
     pub destination: u16,
@@ -18,7 +18,7 @@ pub struct ExitRecord {
     pub script: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PreloadExclusion {
     ConstantFalse,
     Shadowed,
@@ -104,7 +104,7 @@ pub fn decode_exit_records(bytes: &[u8]) -> io::Result<Vec<ExitRecord>> {
         .collect())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExitContact {
     /// Character collision +0x10, supplied by the real landscape query.
     pub normal_payload: u32,
@@ -116,7 +116,7 @@ pub struct ExitContact {
     pub request_busy: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StageDestination {
     pub map: u16,
     pub entrance: u8,
@@ -124,14 +124,14 @@ pub struct StageDestination {
     pub preload_only: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ExitAction {
     PreloadOnly,
     RunMapScript(u8),
     RequestTravel,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SelectedExit {
     pub record_index: usize,
     pub exit_id: u8,

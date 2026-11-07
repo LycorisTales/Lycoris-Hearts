@@ -85,7 +85,7 @@ fn spawned_worker_handles_failed_load_with_default_thread_stack() -> io::Result<
 }
 
 #[test]
-fn pending_normal_save_gets_terminal_stop_and_seek_replies() -> std::io::Result<()> {
+fn pending_normal_save_gets_terminal_stop_and_pause_replies() -> std::io::Result<()> {
     let mut stopped = preparing_worker(21)?;
     stopped
         .session
@@ -103,28 +103,6 @@ fn pending_normal_save_gets_terminal_stop_and_seek_replies() -> std::io::Result<
             .contains("session stopped")
     );
     assert!(stopped.session.is_none());
-
-    let mut seeking = preparing_worker(22)?;
-    seeking
-        .session
-        .as_mut()
-        .unwrap()
-        .request_prepare_normal_save()?;
-    let (reply, receiver) = sync_channel(1);
-    seeking.pending_normal_save_reply = Some(reply);
-    seeking.seek(Tick(0));
-    assert!(
-        receiver
-            .recv()
-            .unwrap()
-            .unwrap_err()
-            .contains("session seeked")
-    );
-    seeking
-        .session
-        .as_mut()
-        .unwrap()
-        .request_prepare_normal_save()?;
 
     let mut paused = preparing_worker(23)?;
     paused
@@ -166,7 +144,7 @@ fn native_save_requests_get_terminal_transport_replies() -> io::Result<()> {
         encoding: lycoris_formats::save::SaveEncoding::Native,
         bgm_state: 2,
     };
-    for action in 0..3 {
+    for action in 0..2 {
         let mut worker = preparing_worker(30 + action)?;
         worker
             .session
@@ -179,10 +157,6 @@ fn native_save_requests_get_terminal_transport_replies() -> io::Result<()> {
             0 => {
                 worker.release();
                 "stopped"
-            }
-            1 => {
-                worker.seek(Tick(0));
-                "seeked"
             }
             _ => {
                 worker.apply(TransportCommand::Pause);
@@ -355,7 +329,7 @@ fn preparing_worker_with_payload(
             epoch,
             ..SimulationStatus::default()
         })),
-        cancel_seek: Arc::new(AtomicBool::new(false)),
+        cancel_start: Arc::new(AtomicBool::new(false)),
         freeze_for_capture: Arc::new(AtomicBool::new(false)),
         epoch: Arc::new(AtomicU64::new(epoch)),
         session: Some(session),
@@ -371,17 +345,15 @@ fn preparing_worker_with_payload(
         awaiting_first_picture: None,
         first_picture_started: None,
         first_picture_timeout: FIRST_PICTURE_TIMEOUT,
-        deferred_seek: None,
         initial_picture_requested: false,
         step_budget: 0,
         resync: true,
         measuring: std::cell::Cell::new(false),
         interrupted_runs: std::cell::Cell::new(0),
-        seeks: 0,
-        silent_replays: 0,
         runs_measured: 0,
-        restore_transcript: None,
-        restore_audio_holds: Vec::new(),
+        restore_snapshot: None,
+        restored: None,
+        run_observer: None,
         preparation: None,
     })
 }
@@ -397,7 +369,7 @@ fn camp_music_handoff_requires_a_paused_matching_boundary_without_executing_a_ru
         "a live caller cannot lend audio"
     );
     worker.apply(TransportCommand::Pause);
-    let before = worker.session.as_ref().unwrap().export_replay_transcript();
+    let before = worker.session.as_ref().unwrap().last_digest().to_owned();
     let executed = worker.clock.executed();
     let status = worker.status.lock().unwrap().clone();
     assert!(
@@ -409,7 +381,7 @@ fn camp_music_handoff_requires_a_paused_matching_boundary_without_executing_a_ru
         "detached audio requires no hold"
     );
     assert_eq!(
-        worker.session.as_ref().unwrap().export_replay_transcript(),
+        worker.session.as_ref().unwrap().last_digest().to_owned(),
         before
     );
     assert_eq!(worker.clock.executed(), executed);
@@ -426,44 +398,38 @@ fn camp_music_handoff_requires_a_paused_matching_boundary_without_executing_a_ru
 #[test]
 fn tick_zero_accuracy_stop_captures_and_restores_without_advancing() -> std::io::Result<()> {
     let mut source = preparing_worker(1)?;
-    let mut initial = source
-        .session
-        .as_ref()
-        .expect("source session")
-        .export_replay_transcript();
-    initial.accuracy_stop = Some(lycoris_engine::accuracy::UnsupportedBehavior::new(
-        "SC17",
-        "unowned loading manager bit 0x0040",
-        1,
-    ));
     source
         .session
         .as_mut()
         .expect("source session")
-        .install_replay_transcript(initial)?;
+        .halt_for_accuracy(lycoris_engine::accuracy::UnsupportedBehavior::new(
+            "SC17",
+            "unowned loading manager bit 0x0040",
+            1,
+        ));
     let (reply, receiver) = sync_channel(1);
     source.capture_lycostate(reply);
     let saved = receiver
         .recv()
         .map_err(std::io::Error::other)?
         .map_err(std::io::Error::other)?;
-    assert_eq!(saved.target_tick, 0);
-    assert!(!saved.target_digest.is_empty());
-    assert_eq!(
-        saved
-            .accuracy_stop
-            .as_ref()
-            .map(|stop| stop.finding.as_str()),
-        Some("SC17")
-    );
+    assert_eq!(saved.tick, 0);
+    assert!(!saved.digest.is_empty());
+    assert!(!saved.bytes.is_empty());
 
+    // A load installs into a fresh session before visual preparation and
+    // publishes the boundary after it; no Run executes in between.
     let mut restored = preparing_worker(2)?;
-    restored
+    let installed = restored
         .session
         .as_mut()
         .expect("restored session")
-        .install_replay_transcript(saved.clone())?;
-    restored.restore_transcript = Some(saved);
+        .install_snapshot(&saved.bytes, lycoris_snapshot::CODEC)?;
+    assert_eq!(installed.tick, 0);
+    restored.restored = Some(RestoredBoundary {
+        tick: installed.tick,
+        saved_digest: saved.digest.clone(),
+    });
     let generation = restored
         .session
         .as_ref()
@@ -471,7 +437,8 @@ fn tick_zero_accuracy_stop_captures_and_restores_without_advancing() -> std::io:
         .generation();
     restored.mailbox.retire(generation, 2);
     restored.restore_lycostate();
-    assert!(restored.halted);
+    assert!(restored.restored.is_none());
+    assert!(restored.halted, "the saved accuracy stop is session state");
     let status = restored
         .status
         .lock()
@@ -706,50 +673,6 @@ fn host_epoch_mint_is_checked_and_old_workers_cannot_admit_new_pictures() -> std
     Ok(())
 }
 
-#[test]
-fn paused_seek_publishes_and_holds_the_exact_target_in_the_new_epoch() -> std::io::Result<()> {
-    let mut worker = preparing_worker(1)?;
-    worker.first_picture_policy = FirstPicturePolicy::WaitForPresenter;
-    worker.first_picture_armed = true;
-    worker.finish_preparation(1, Ok(()));
-    assert!(worker.execute_one());
-    let old = worker
-        .awaiting_first_picture
-        .ok_or_else(|| std::io::Error::other("no first picture"))?;
-    assert!(worker.apply(TransportCommand::Pause));
-    worker.finish_first_picture(old.0, old.1, Ok(()));
-    assert!(!worker.playing);
-    worker.seek(Tick(3));
-    let epoch = worker.epoch.load(Ordering::Acquire);
-    assert!(epoch > 1);
-    assert!(!worker.first_picture_armed);
-    let new = worker
-        .awaiting_first_picture
-        .ok_or_else(|| std::io::Error::other("no exact post-seek first picture"))?;
-    assert_eq!(new, (epoch, Tick(3)));
-    assert_eq!(worker.awaiting_capture, None);
-    assert_eq!(worker.clock.executed(), 3);
-    let lease = worker
-        .mailbox
-        .take_exact_in_epoch(Tick(3), epoch)
-        .ok_or_else(|| std::io::Error::other("exact seek target was not published"))?;
-    assert_eq!(lease.tick(), Tick(3));
-    worker.finish_first_picture(old.0, old.1, Ok(()));
-    assert_eq!(worker.awaiting_first_picture, Some(new));
-    worker.finish_first_picture(new.0, new.1, Ok(()));
-    assert!(worker.awaiting_first_picture.is_none());
-    assert!(worker.awaiting_capture.is_none());
-    assert!(
-        !worker.playing,
-        "a paused seek stays paused after its picture"
-    );
-    assert_eq!(
-        worker.session.as_ref().map(PlaybackSession::tick),
-        Some(Tick(3))
-    );
-    Ok(())
-}
-
 /// Run the actual command/debt loop, including a Step budget interrupted by
 /// GPU admission. The bounded sleep models a host that has not painted yet.
 #[test]
@@ -833,11 +756,11 @@ fn ordered_field_backpressure_bounds_the_long_audio_selection_window() -> io::Re
     for _ in 0..6 {
         worker.execute_one();
     }
-    let before = worker.session.as_ref().unwrap().export_replay_transcript();
+    let before = worker.session.as_ref().unwrap().last_digest().to_owned();
     assert!(!worker.execute_one());
     assert_eq!(worker.clock.executed(), 6);
     assert_eq!(
-        worker.session.as_ref().unwrap().export_replay_transcript(),
+        worker.session.as_ref().unwrap().last_digest().to_owned(),
         before
     );
     let first = worker.mailbox.take_newest_in_epoch(Tick(100), 7).unwrap();
@@ -1013,7 +936,7 @@ fn a_pause_accrues_no_active_time() {
 }
 
 #[test]
-fn rebasing_after_a_seek_puts_the_clock_at_the_destination() {
+fn rebasing_puts_the_clock_at_the_restored_tick() {
     let mut clock = clock();
     clock.advance(Duration::from_secs(1));
     clock.rebase(1800);

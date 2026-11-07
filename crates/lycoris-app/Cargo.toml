@@ -33,11 +33,13 @@ lycoris-mpeg2.workspace = true
 lycoris-assets.workspace = true
 lycoris-engine.workspace = true
 lycoris-session-assets.workspace = true
+lycoris-snapshot.workspace = true
 lycoris-audio.workspace = true
 lycoris-render.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 serde.workspace = true
+rmp-serde.workspace = true
 flate2 = "1.1.10"
 # settings_text.toml; the same version another dependency already locks.
 toml_edit = { version = "0.25.15", default-features = false, features = ["parse"] }

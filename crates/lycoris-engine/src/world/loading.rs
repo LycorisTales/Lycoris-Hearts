@@ -127,7 +127,8 @@ pub fn loading_bit(bit: u32) -> &'static str {
 /// bound; no shipped event comes close.
 pub const MAX_WAITS: usize = 64;
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct LoadingWait {
     pub flags: u16,
 
@@ -160,7 +161,8 @@ impl LoadingWait {
 }
 
 /// Every type-2 wait this session has seen, open and closed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct LoadingWaits {
     waits: Vec<LoadingWait>,
 

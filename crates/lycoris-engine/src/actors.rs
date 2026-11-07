@@ -20,7 +20,9 @@ pub const ACTOR_SLOTS: usize = 196;
 /// occupant resolves to nothing instead of to whoever moved in. Plan section 2
 /// ("typed, generational identifiers"); it replaces the legacy `id()`-keyed
 /// identity that `runtime-modules-audit.md` finding 10 records.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct ActorId {
     pub index: u16,
     pub generation: u32,
@@ -29,7 +31,7 @@ pub struct ActorId {
 /// The separately allocated CChrGroundEffect's constructor D0 scale and EC
 /// instance. EC is a native instance byte, so lookup deliberately follows a
 /// current4014 incarnation rather than retaining a generational actor pointer.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroundWaterEffectState {
     pub scale: [f32; 4],
     pub instance: Option<u8>,
@@ -74,7 +76,8 @@ impl GroundWaterEffectState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RenderState {
     /// Bit 0. The actor exists but draws nothing.
     pub no_render: bool,
@@ -104,7 +107,7 @@ impl RenderState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ModelFacts {
     /// No package has been resolved for this actor yet.
     #[default]
@@ -113,7 +116,7 @@ pub enum ModelFacts {
     Installed(Option<u8>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InteractionBounds {
     pub radius: f32,
     pub min_y: f32,
@@ -130,7 +133,7 @@ impl ModelFacts {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ModelLoadState {
     #[default]
     Idle,
@@ -140,7 +143,7 @@ pub enum ModelLoadState {
 }
 
 /// One live character.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Actor {
     pub id: ActorId,
 
@@ -727,7 +730,8 @@ impl Actor {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FaceState {
     pub eyeball: Option<u8>,
 
@@ -842,7 +846,8 @@ impl Actor {
 /// Copied out of `lycoris_formats::catalog::CharaAttrData` so an actor does not
 /// keep a borrow on package bytes; the immutable asset stays where it is and
 /// only these facts are published.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AttributeFacts {
     pub face_morph: bool,
     pub attach_flag: bool,
@@ -862,7 +867,7 @@ pub struct AttributeFacts {
     pub effect_root_sync: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModelPackage {
     pub disk: u32,
     /// The selector asked for; `None` is the package default entry.
@@ -872,13 +877,14 @@ pub struct ModelPackage {
     pub address: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Slot {
     actor: Option<Actor>,
     generation: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CreateOutcome {
     Created(ActorId),
     /// The manager found the identity already live and returned it without
@@ -893,7 +899,7 @@ pub enum CreateOutcome {
 
 pub const CLONE_WITH_CHILDREN: u32 = 0x100;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloneOutcome {
     Created(ActorId),
     /// The source id resolves to nothing.
@@ -907,7 +913,7 @@ pub enum CloneOutcome {
 }
 
 /// The 196 slots, reused in place.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ActorStore {
     slots: Vec<Slot>,
     active_run: Option<ManagerRun>,
@@ -921,7 +927,7 @@ pub struct ActorStore {
 
 /// Native manager+1C pointer array, +20 count, +24 active flag. Pointers
 /// identify slots, not occupant generations; deletion nulls entries in place.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct ManagerRun {
     entries: Vec<Option<u16>>,
     cursor: usize,

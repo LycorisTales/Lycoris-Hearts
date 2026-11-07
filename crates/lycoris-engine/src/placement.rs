@@ -1,7 +1,8 @@
 use lycoris_core::{DiskIndex, GameBuild};
 use lycoris_formats::catalog::{self, Category};
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Vector3 {
     pub x: f32,
     pub y: f32,
@@ -39,7 +40,8 @@ impl Vector3 {
 /// scripted rotate command supplies. Yaw is measured from `+Z` toward `+X` and
 /// pitch is `atan2(-dy, ...)`, per the movement fixtures named in the module
 /// docs. Roll is carried verbatim and never synthesised.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Posture {
     pub pitch: f32,
     pub yaw: f32,
@@ -64,7 +66,8 @@ impl Posture {
 }
 
 /// One actor's placement in the world.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Placement {
     pub position: Vector3,
     pub posture: Posture,
@@ -130,7 +133,8 @@ impl Placement {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AttachedTransform {
     /// `[obj+0x20]` / `[obj+0x30]`, in the attach node's frame.
     pub local: Placement,
@@ -142,7 +146,7 @@ pub struct AttachedTransform {
     pub keep_world: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Attachment {
     CharacterBone {
         parent: super::actors::ActorId,
@@ -171,7 +175,7 @@ pub(crate) fn attach_local(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CharacterFile {
     pub entity: u32,
     pub disk: DiskIndex,
@@ -195,7 +199,7 @@ pub fn character_file(entity: u32, build: GameBuild) -> Option<CharacterFile> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PositionSource {
     /// Code `4`: three float words follow and are the absolute position.
     Inline,

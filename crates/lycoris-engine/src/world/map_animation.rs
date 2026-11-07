@@ -8,7 +8,7 @@ pub const HALT_SCENE_ENVIRONMENT: u8 = 0x08;
 
 pub const HALT_SCRIPT: u8 = 0x10;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MapAnimationClock {
     pub frame: f32,
 

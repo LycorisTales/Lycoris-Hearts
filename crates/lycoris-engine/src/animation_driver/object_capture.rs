@@ -5,7 +5,8 @@ use crate::animation_colour::{
 use lycoris_formats::{chain, ssf};
 use std::io;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ObjectFieldValues {
     pub target_roll_214: Option<f32>,
     pub visibility_200: Option<f32>,
@@ -45,13 +46,14 @@ impl ObjectFieldValues {
 
 /// Constructor fields of ordinary FSS objects, keyed by the exact source
 /// tree/node identity. Unknown classes and conditional stores remain absent.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ObjectFieldSeed {
     pub object: ColourObjectId,
     pub values: ObjectFieldValues,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ObjectFieldLayout {
     pub seeds: Vec<ObjectFieldSeed>,
 }

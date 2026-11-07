@@ -2,7 +2,7 @@ use super::packet::SpeakerEntry;
 use crate::commands::DecodedCommand;
 use std::io;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AttachMode {
     None,
 
@@ -35,7 +35,7 @@ impl AttachMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TalkRmfRequest {
     pub attach_mode: AttachMode,
 
@@ -87,7 +87,7 @@ impl TalkRmfRequest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WindowModeRequest {
     pub argument: u8,
 
@@ -123,7 +123,7 @@ impl WindowModeRequest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BustupDisplay {
     pub explicit_character: bool,
     pub character: SpeakerEntry,

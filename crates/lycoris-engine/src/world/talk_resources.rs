@@ -5,49 +5,57 @@ pub const SLOT_COUNT: usize = 4;
 pub const FIXED_SLOT: u8 = 1;
 pub const SCRIPT_SLOT: u8 = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceSpan {
     pub disk: u32,
     pub length: u32,
     pub sector: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SlotSource {
     Fixed { number: u16, span: SourceSpan },
     Attached { identity: u32 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LoadAdmission {
     /// The source service accepted the load and will signal completion later.
     Pending,
     /// A prepared source already has the exact bytes available.
-    Ready(Arc<[u8]>),
+    Ready(#[serde_as(as = "crate::snapshot::SharedBytes")] Arc<[u8]>),
 
     Refused,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SlotPhase {
-    Pending { ticket: u64 },
-    Ready { bytes: Arc<[u8]>, digest: [u8; 32] },
+    Pending {
+        ticket: u64,
+    },
+    Ready {
+        #[serde_as(as = "crate::snapshot::SharedBytes")]
+        bytes: Arc<[u8]>,
+        digest: [u8; 32],
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Slot {
     pub source: SlotSource,
     pub phase: SlotPhase,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Release {
     pub had_file: bool,
 
     pub closed_window: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LoadResult {
     /// Same native source span while the file object still has status.
     Reused,
@@ -63,7 +71,7 @@ pub enum LoadResult {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CompleteResult {
     Installed,
     Refused,
@@ -72,7 +80,7 @@ pub enum CompleteResult {
 
 /// Clone is the checkpoint contract: a pending ticket and its source identity
 /// survive restoration, and a later completion still has to match that ticket.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TalkResources {
     slots: [Option<Slot>; SLOT_COUNT],
     active_window: Option<u8>,
@@ -174,10 +182,12 @@ impl TalkResources {
         if usize::from(index) >= SLOT_COUNT {
             return None;
         }
+        // Content, not allocation: a loaded snapshot holds its own copy of a
+        // file the provider hands out again as a fresh allocation.
         if matches!(self.slot(index), Some(Slot {
             phase: SlotPhase::Ready { bytes: old_bytes, .. },
             ..
-        }) if Arc::ptr_eq(old_bytes, &bytes))
+        }) if *old_bytes == bytes)
         {
             return Some(Release {
                 had_file: false,

@@ -861,7 +861,8 @@ fn ordered_packet_fifo_drains_predecessors_through_capture_and_retained_draw() -
 }
 
 #[test]
-fn only_a_first_picture_from_the_current_successful_seek_bypasses_audio() -> Result<(), String> {
+fn only_a_first_picture_from_the_current_republished_boundary_bypasses_audio() -> Result<(), String>
+{
     let sets = Arc::new(FrameBufferSets::new(3));
     let clock = SampleClockTimeline::new(48_000, "seek picture fixture".to_owned());
     clock.publish(800); // audio has reached tick 1
@@ -871,13 +872,10 @@ fn only_a_first_picture_from_the_current_successful_seek_bypasses_audio() -> Res
         tick: Tick(2),
         active_nanos: 2_000_000_000u128.div_ceil(60),
         first_picture_pending: Some(Tick(2)),
-        seek_reports: vec![crate::simulation_worker::SeekOutcome {
+        boundary_reports: vec![crate::simulation_worker::BoundaryOutcome {
             epoch: 7,
             target: 2,
-            from_checkpoint: 0,
-            replayed: 2,
             digest: "old target".to_owned(),
-            cancelled: false,
         }],
         ..Default::default()
     }));
@@ -898,14 +896,11 @@ fn only_a_first_picture_from_the_current_successful_seek_bypasses_audio() -> Res
     simulation
         .lock()
         .map_err(|_| "seek picture status fixture poisoned")?
-        .seek_reports
-        .push(crate::simulation_worker::SeekOutcome {
+        .boundary_reports
+        .push(crate::simulation_worker::BoundaryOutcome {
             epoch: 8,
             target: 2,
-            from_checkpoint: 0,
-            replayed: 2,
             digest: "current target".to_owned(),
-            cancelled: false,
         });
     let target = slot
         .take()

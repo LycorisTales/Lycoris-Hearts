@@ -476,10 +476,6 @@ impl<'a> AudioTimeline<'a> {
             secondary: self.secondary.as_ref().map(|lane| lane.voices.inspection()),
         }
     }
-    /// Service seeks re-emit destination publications in the new epoch.
-    pub(crate) fn discard_voice_operations_from(&mut self, tick: u64) {
-        self.voice_schedule.discard_from(tick);
-    }
     pub(crate) fn voice_admission_floor(&self, producer: VoiceProducerStamp) -> u64 {
         self.voice_schedule.admission_floor(producer)
     }
@@ -532,7 +528,7 @@ impl<'a> AudioTimeline<'a> {
     }
 
     /// Native scene state for a published Run. Kept on its tick so lookahead
-    /// cannot duck an earlier block; checkpoints and seek replay retain it.
+    /// cannot duck an earlier block; checkpoints retain it.
     /// Returns false if that Run has already rendered; a late publication
     /// cannot change the master of a different Run.
     pub fn submit_tick_state(&mut self, tick: u64, sync: f32, pause: InGameAudioPause) -> bool {
@@ -545,11 +541,6 @@ impl<'a> AudioTimeline<'a> {
 
     pub fn in_game_pause(&self) -> InGameAudioPause {
         self.in_game_pause
-    }
-
-    /// A new generation re-publishes controls at and after its seek boundary.
-    pub fn discard_tick_states_from(&mut self, tick: u64) {
-        self.tick_states.retain(|key, _| *key < tick);
     }
 
     fn apply_tick_state(&mut self, tick: u64) {
@@ -664,40 +655,6 @@ impl<'a> AudioTimeline<'a> {
             .apply(batch)
     }
 
-    pub fn begin_bgm_reconstruction(&mut self, attachment: u64, target: u64) -> io::Result<()> {
-        if self.native_bgm.is_none() {
-            self.native_bgm = Some(NativeBgmConsumer::new(
-                attachment,
-                self.clock.sample_rate(),
-            )?);
-        }
-        self.native_bgm
-            .as_mut()
-            .expect("native consumer was installed")
-            .begin_reconstruction(attachment, target);
-        self.bgm = None;
-        self.bgm_tail = None;
-        self.bgm_pushed = None;
-        self.bgm_stopping = false;
-        Ok(())
-    }
-
-    pub fn finish_bgm_reconstruction(
-        &mut self,
-        attachment: u64,
-        cut: BgmConsumerCut,
-    ) -> io::Result<()> {
-        self.native_bgm
-            .as_mut()
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "native BGM reconstruction has not begun",
-                )
-            })?
-            .finish_reconstruction(attachment, cut)
-    }
-
     pub fn bgm_consumer_inspection(&self) -> Option<BgmConsumerInspection> {
         self.native_bgm.as_ref().map(NativeBgmConsumer::inspection)
     }
@@ -735,21 +692,6 @@ impl<'a> AudioTimeline<'a> {
             consumer.admission_waits_for_render(batch, self.frames_in_next_tick())
         })
     }
-    pub(crate) fn verify_precommitted_bgm(&self, batch: &BgmCommittedBatch) -> io::Result<()> {
-        if self
-            .native_bgm
-            .as_ref()
-            .is_some_and(|consumer| consumer.verifies_precommitted(batch))
-        {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "ordinary native BGM prefix has no acknowledged source-service cut",
-            ))
-        }
-    }
-
     /// Resume physical delivery under a newer epoch at the producer's cut,
     /// after a delivery overrun. Only an installed native consumer rebinds.
     pub fn rebind_bgm_delivery(
@@ -786,20 +728,6 @@ impl<'a> AudioTimeline<'a> {
             .detach(attachment, cut)
     }
 
-    pub(crate) fn bgm_reconstruction_checkpoint(&self) -> Option<NativeBgmConsumer> {
-        self.native_bgm
-            .as_ref()
-            .filter(|consumer| consumer.inspection().reconstruction_target.is_some())
-            .cloned()
-    }
-
-    pub(crate) fn restore_bgm_reconstruction(&mut self, consumer: NativeBgmConsumer) {
-        self.native_bgm = Some(consumer);
-        self.bgm = None;
-        self.bgm_tail = None;
-        self.bgm_pushed = None;
-        self.bgm_stopping = false;
-    }
     pub fn submit_voice(&mut self, request: ScheduledVoice) -> Option<LateVoice> {
         let producer = self
             .voice_schedule
@@ -852,8 +780,8 @@ impl<'a> AudioTimeline<'a> {
     /// `se_block` and `bgm_block` are mixed twice — so track 2 stands alone as
     /// a complete second-language mix and its music and effects are
     /// sample-identical to track 1's. The second lane's driver is always
-    /// stepped when it is armed, `second` or not, so a silent replay (a seek)
-    /// leaves it exactly where an uninterrupted run would have.
+    /// stepped when it is armed, `second` or not, so a silent render (a device
+    /// recovery) leaves it exactly where an uninterrupted run would have.
     pub fn render_tick_dual(
         &mut self,
         banks: &SeBankSet,
@@ -1568,6 +1496,54 @@ impl<'a> AudioTimeline<'a> {
             }),
             diagnostics: self.diagnostics,
         }
+    }
+
+    /// Continue at `tick` with no history: restore `pristine` (a checkpoint
+    /// taken before this timeline rendered or scheduled anything), move the
+    /// clock to `tick`'s first sample without rendering the ticks before it,
+    /// and, for a native BGM owner restored at `native_bgm`'s cut, install a
+    /// consumer that resumes after that cut. Libraries and cumulative
+    /// diagnostics are kept; schedules, drivers and streams start empty.
+    pub(crate) fn restart_from_snapshot(
+        &mut self,
+        pristine: &AudioCheckpoint<'a>,
+        tick: u64,
+        native_bgm: Option<(u64, BgmConsumerCut)>,
+    ) -> io::Result<()> {
+        // Everything that can fail is checked before any state changes.
+        let consumer = native_bgm
+            .map(|(attachment, cut)| {
+                let mut consumer =
+                    NativeBgmConsumer::restored(attachment, self.clock.sample_rate(), cut)?;
+                // Credits of the restored attachment that reached the cold
+                // consumer first were staged waiting for credit 1 and already
+                // acknowledged: they continue this cut. A refused one ends the
+                // carry-over (the consumer is unchanged by it).
+                let early = self
+                    .native_bgm
+                    .as_ref()
+                    .map_or_else(Vec::new, |previous| previous.staged_batches(attachment));
+                for batch in early
+                    .iter()
+                    .filter(|batch| batch.service_serial > cut.service_serial)
+                {
+                    if consumer.apply(batch).is_err() {
+                        break;
+                    }
+                }
+                Ok::<_, io::Error>(consumer)
+            })
+            .transpose()?;
+        let mut clock = pristine.clock;
+        clock
+            .seek_tick(tick)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let diagnostics = self.diagnostics;
+        self.restore(pristine)?;
+        self.clock = clock;
+        self.native_bgm = consumer;
+        self.diagnostics = diagnostics;
+        Ok(())
     }
 
     /// Restore a checkpoint taken from this timeline's own libraries.

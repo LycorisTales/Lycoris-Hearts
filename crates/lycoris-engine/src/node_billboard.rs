@@ -12,7 +12,7 @@ pub const BILLBOARD_Z: u32 = 0x40;
 pub const BILLBOARD_AXES: u32 = BILLBOARD_X | BILLBOARD_Y | BILLBOARD_Z;
 
 /// Immutable package facts needed to seed one live billboard object.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BillboardSource {
     pub node: u32,
     pub name: [u8; TRACK_NAME_BYTES],
@@ -22,14 +22,14 @@ pub struct BillboardSource {
 }
 
 /// One post-`Run` local quaternion, published to every hierarchy consumer.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BillboardRotation {
     pub node: u32,
     pub name: [u8; TRACK_NAME_BYTES],
     pub rotation: [f32; 4],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct LiveBillboard {
     source: BillboardSource,
     rotation: [f32; 4],
@@ -37,7 +37,7 @@ struct LiveBillboard {
     pose_sample: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct CompensationParent {
     node: u32,
     name: [u8; TRACK_NAME_BYTES],
@@ -45,7 +45,8 @@ struct CompensationParent {
 }
 
 /// Per-character billboard locals. Cloning an Actor checkpoints these values.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct NodeBillboardState {
     nodes: Vec<LiveBillboard>,
     compensation: Vec<CompensationParent>,

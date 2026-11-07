@@ -30,11 +30,13 @@ fn native_result(result: io::Result<()>) -> io::Result<i32> {
 
 /// CBtlFormationPauseTask::Initialize/Run (3C5290/3C5200). Its timer is
 /// independent of motion and summon completion; the native constructor sets75.
-#[derive(Debug, Clone, PartialEq)]
+#[serde_with::serde_as]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FormationPause {
     pub leader: ActorId,
     pub remaining: f32,
     map_halt: u8,
+    #[serde_as(as = "[_; crate::actors::ACTOR_SLOTS]")]
     actor_halts: [u8; crate::actors::ACTOR_SLOTS],
     windows: Option<super::camp_window_status::CampWindowStatus>,
     restored: bool,

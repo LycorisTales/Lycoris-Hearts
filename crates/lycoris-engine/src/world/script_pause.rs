@@ -1,6 +1,7 @@
 /// Only known native inputs belong here. None means the caller has no
 /// qualified owner for that field in this Run, not that the native bit is clear.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PauseGate {
     pub app_flags_176: Option<u8>,
     pub app_flags_177: Option<u8>,
@@ -14,7 +15,7 @@ pub struct PauseGate {
     pub background_mode_low6: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PauseAdmission {
     Denied,
     Allowed,
@@ -48,7 +49,8 @@ impl PauseGate {
 }
 
 /// The exact IEEE-754 word at Radi+0x178, zero in the native BSS.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ScriptPauseFloat {
     bits: u32,
 }

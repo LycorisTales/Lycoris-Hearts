@@ -18,6 +18,8 @@ lycoris-core.workspace = true
 # (`world::audio`) and this crate's playback service consumes them.
 # `lycoris-engine` depends on neither, so no cycle exists.
 lycoris-engine.workspace = true
+serde.workspace = true
+serde_with.workspace = true
 lycoris-formats.workspace = true
 
 [[test]]

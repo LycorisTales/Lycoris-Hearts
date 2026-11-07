@@ -17,7 +17,7 @@ use super::{
 
 /// Where a request came from, so a session can attribute it without carrying
 /// the interpreter's borrow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RequestOrigin {
     pub tick: u64,
     pub slot: usize,
@@ -31,7 +31,7 @@ macro_rules! family_request {
     ($($name:ident => $doc:literal),* $(,)?) => {
         $(
             #[doc = $doc]
-            #[derive(Debug, Clone, PartialEq, Eq)]
+            #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
             pub struct $name {
                 pub origin: RequestOrigin,
                 pub command: DecodedCommand,
@@ -56,7 +56,7 @@ family_request! {
 }
 
 /// A window or dialogue command (`0x1B`, `0x88`-`0x8F`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MessageCommand {
     pub origin: RequestOrigin,
     pub command: DecodedCommand,
@@ -64,7 +64,7 @@ pub struct MessageCommand {
     pub resolved_character: Option<(u16, u16)>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum EngineRequest {
     LoadScriptFile {
         origin: RequestOrigin,

@@ -10,7 +10,7 @@ pub const PAUSED_MASTER_VOLUME: u16 = 0x17ff;
 
 /// The sprite submitted by the most recently completed outer Run. Native
 /// `PauseProcess` selects this frame before incrementing scene+0x1C.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PauseSprite {
     pub frame: u8,
 }
@@ -26,7 +26,7 @@ impl PauseSprite {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PauseTransition {
     #[default]
     Unchanged,
@@ -34,7 +34,7 @@ pub enum PauseTransition {
     Exited,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PauseStep {
     pub mask: u32,
     pub transition: PauseTransition,
@@ -51,7 +51,7 @@ impl PauseStep {
 }
 
 /// CRadiScene+0x18/+0x1C and its last rendered sign, retained in checkpoints.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PauseState {
     pub last_mask: u32,
     pub counter: u32,

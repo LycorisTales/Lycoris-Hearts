@@ -111,7 +111,7 @@ fn assert_title_handoff_preserves_pcm(
     settings.finish();
     let report = settings.lane.test_service_report().unwrap();
     assert_eq!(report.totals.missing_frames, 0);
-    assert_eq!(report.diagnostics.seeks, 0);
+    assert_eq!(report.diagnostics.snapshot_restores, 0);
     assert_eq!(report.final_generation, 1);
     assert_eq!(report.diagnostics.late_se, 0);
     assert_eq!(settings.lane.status().publication.out_of_order, 0);

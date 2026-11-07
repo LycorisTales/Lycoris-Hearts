@@ -3,7 +3,7 @@ use crate::particles::{Matrix, parameters::EmitterParameters};
 use std::io;
 
 /// Loader-owned immutable SAF and tree decode, shared by checkpoints.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct PreparedAnimation {
     pub bytes: Vec<u8>,
     pub parsed: lycoris_formats::fas::OwnedAnimation,
@@ -13,7 +13,7 @@ pub struct PreparedAnimation {
     pub authored_scale: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct PreparedNode {
     pub local: lycoris_formats::ssf::TransformChannels,
     pub pivot: lycoris_formats::ssf::TransformChannels,
@@ -25,7 +25,7 @@ pub struct PreparedNode {
 
 /// Native object fields for static camera-facing emitters. This is source
 /// hierarchy metadata, independent of whether the map owns a SAF controller.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct PreparedCameraHierarchy {
     pub nodes: Vec<PreparedNode>,
     pub order: Vec<usize>,
@@ -52,7 +52,7 @@ impl PreparedAnimation {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ParticleFrame {
     pub slot: usize,
     pub emitter: Matrix,
@@ -62,7 +62,7 @@ pub struct ParticleFrame {
     pub writes: Vec<ParticleWrite>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ParticleWrite {
     Scalar { id: i16, value: f32 },
     Vector { id: i16, value: [f32; 3] },

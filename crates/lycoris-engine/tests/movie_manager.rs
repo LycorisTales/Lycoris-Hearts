@@ -1,8 +1,6 @@
 use crate::common;
 
-use lycoris_core::Tick;
 use lycoris_engine::{
-    checkpoint::CheckpointLimits,
     movie::{
         FeedbackOutcome, MOVIE_FINISHED, MovieFeedback, MovieFeedbackKind, MovieInput,
         MovieManager, MovieRequestKind, MovieStopReason, PAD_CIRCLE, PAD_START, PlayMovieCommand,
@@ -202,26 +200,26 @@ fn options() -> SessionOptions {
 
 /// `SessionCheckpoint` restores manager `+0x4C/+0x5C/+0x60/+0x64`, active
 /// id and generation/serial. A feedback record accepted on a Run boundary is
-/// replayable between checkpoint ticks, so a seek reproduces the same movie
-/// digest instead of auto-settling the wait.
+/// a recorded input, so a replay reproduces the same movie digest instead of
+/// auto-settling the wait.
 #[test]
-fn checkpoint_seek_restores_movie_state_and_digest() -> io::Result<()> {
+fn a_replay_restores_movie_state_and_digest() -> io::Result<()> {
     let mut words = vec![0, 0];
     words.extend(command(0x7c, 0, &[7, 0, 9]));
     for _ in 0..8 {
         words.extend(command(0x0f, 0, &[]));
     }
-    let mut options = options();
-    options.checkpoints = CheckpointLimits {
-        interval: 1,
-        bytes: 16 * 1024 * 1024,
+    let start = || {
+        let mut options = options();
+        options.policy = PlaybackPolicy::default();
+        PlaybackSession::start(
+            prepared(500, 1, evd(&words)),
+            Box::new(Scripts::default()),
+            options,
+        )
     };
-    options.policy = PlaybackPolicy::default();
-    let mut session = PlaybackSession::start(
-        prepared(500, 1, evd(&words)),
-        Box::new(Scripts::default()),
-        options,
-    )?;
+    let mut session = start()?;
+    session.record_inputs(true);
     let first = session.run()?;
     let request = first
         .movie
@@ -251,8 +249,8 @@ fn checkpoint_seek_restores_movie_state_and_digest() -> io::Result<()> {
     session.run()?;
     assert!(!session.movie_state().state_4c);
 
-    let seek = session.seek(Tick(3), |_| false)?;
-    assert_eq!(seek.digest, at_three.digest);
+    let (session, digest) = common::replay_to(start()?, &common::recorded(&mut session)?, 3)?;
+    assert_eq!(digest, at_three.digest);
     assert_eq!(session.movie_state(), wanted_state);
     assert!(session.movie_state().state_4c);
     Ok(())
