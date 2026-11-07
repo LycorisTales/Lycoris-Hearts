@@ -424,6 +424,29 @@ pub const WIDESCREEN_X_SCALE: f32 = 1.334_375;
 
 pub const WIDESCREEN_FLAG_BIT: u8 = 1;
 
+/// USA 2FF4D8..534: before the 16:9 pre-scale, `CMessageBoxWindow::Run` pushes
+/// each slide point at or past a screen edge (x < -319 or x >= 320, y < -239
+/// or y >= 240) out by half the frame, so an off-screen end clears the box.
+#[must_use]
+pub fn push_offscreen_points(points: [i16; 6], frame: [i32; 2]) -> [i16; 6] {
+    // `sra 1` then the 16-bit sign extension at 2FF4C4..D0.
+    let half = [(frame[0] >> 1) as i16, (frame[1] >> 1) as i16];
+    let mut out = points;
+    for point in out.chunks_exact_mut(2) {
+        for (axis, value) in point.iter_mut().enumerate() {
+            let (low, high) = if axis == 0 { (-319, 320) } else { (-239, 240) };
+            if *value < low {
+                *value = value.wrapping_sub(half[axis]);
+            } else if *value >= high {
+                *value = value.wrapping_add(half[axis]);
+            }
+        }
+    }
+    out
+}
+
+/// USA 2FF538..5CC: with config bit 1 set, the three x values (+0x80, +0x84,
+/// +0x88) are multiplied by 0x3FAACCCD.
 #[must_use]
 pub fn squeeze_points(points: [i16; 6]) -> [i16; 6] {
     let mut out = points;
@@ -892,7 +915,8 @@ pub struct MessageBoxWindow {
     pub idle_runs: u32,
 
     frame_clock_bits: u32,
-
+    /// Live config bit 1 (`[Radi+0x164]`), kept current by
+    /// `WindowRuntime::set_display_mode`; the build stage reads it.
     pub widescreen: bool,
 }
 
@@ -1093,6 +1117,7 @@ impl MessageBoxWindow {
                     });
                 }
 
+                self.points = push_offscreen_points(self.points, self.layout().frame);
                 if self.widescreen {
                     self.points = squeeze_points(self.points);
                 }

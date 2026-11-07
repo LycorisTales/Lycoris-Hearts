@@ -63,6 +63,9 @@ pub mod battle_transition;
 pub(crate) mod battle_visual_effects;
 mod battle_window_frame;
 mod bustup_anchor;
+#[cfg(test)]
+#[path = "../tests/unit/world/bustup_display_tests.rs"]
+mod bustup_display_tests;
 pub mod camera;
 pub mod camp_book;
 pub mod camp_camera;
@@ -3621,7 +3624,13 @@ impl World {
                 crate::world::camera::DisplayOption::from_policy(widescreen),
             ),
             camera_display_instant: [0; 4],
-            messages: MessageState::default(),
+            messages: {
+                // Windows start in the launch mode rather than 4:3 until the
+                // first per-Run sync of the live configuration bit.
+                let mut messages = MessageState::default();
+                messages.windows.set_display_mode(widescreen);
+                messages
+            },
             debug_text: crate::debug_text::DebugTextState::default(),
             pad: pad::PadState::default(),
             warp_axis: [0; 2],
@@ -3712,12 +3721,25 @@ impl World {
     }
 
     pub fn set_wide_display(&mut self, on: bool) {
-        self.camera_system.display_option = self.camera_system.display_option.with_wide_display(on);
+        self.set_display_option(self.camera_system.display_option.with_wide_display(on));
     }
 
     /// The whole configuration byte, for a host that reads a real one.
     pub fn set_display_option(&mut self, option: crate::world::camera::DisplayOption) {
+        let widescreen = option.widescreen();
+        let changed = self.camera_system.display_option.widescreen() != widescreen;
         self.camera_system.display_option = option;
+        // SetConfigWideDisplay 276F44..F60 writes bit 1 into the live config,
+        // which normal saves copy and the title reset reads back.
+        if let Some(seed) = self.session_seed.as_mut() {
+            seed.state.config.set_wide_display(widescreen);
+        }
+        // Windows created on this Run read the new bit, not the per-Run sync.
+        self.messages.windows.set_display_mode(widescreen);
+        if changed {
+            // CConfigSetWindowMode::Decide 4198E0..92C renews every open window.
+            self.renew_battle_windows_for_display(widescreen);
+        }
     }
 
     /// The live configuration byte this Run will read.
@@ -3726,7 +3748,12 @@ impl World {
         self.camera_system.display_option
     }
 
-    pub fn install_session_seed(&mut self, seed: crate::game_state::ReadySessionSeed) {
+    pub fn install_session_seed(&mut self, mut seed: crate::game_state::ReadySessionSeed) {
+        // The live option owns config bit 1 (SetConfigWideDisplay 276F44).
+        let widescreen = self.camera_system.display_option.widescreen();
+        seed.state.config.set_wide_display(widescreen);
+        // Windows the first Run creates read it before the per-Run sync.
+        self.messages.windows.set_display_mode(widescreen);
         self.vibration
             .set_option(seed.state.config.vibration_enabled());
         self.policy.current_character = seed.state.config.current_character();
@@ -11970,9 +11997,13 @@ impl World {
 
     fn run_bustup(&mut self, sync: f32) {
         let (width, height) = crate::message::bustup::DISPLAY_BUFFER;
+        // SetBustupCameraParameter 2EE83C..2EE860 reads bit 1 of the live
+        // configuration byte ([Radi+0x164]), not the launch policy, so a
+        // 16:9 <-> 4:3 switch reaches the bust-up camera on the next Run.
+        let widescreen = self.camera_system.display_option.widescreen();
         self.messages
             .bustup
-            .configure_camera(width, height, self.policy.widescreen);
+            .configure_camera(width, height, widescreen);
         self.messages.bustup.run(sync);
 
         let fades: Vec<(crate::actors::ActorId, f32)> = self

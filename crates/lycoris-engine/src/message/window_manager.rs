@@ -465,8 +465,12 @@ impl WindowRuntime {
     pub fn set_display_mode(&mut self, widescreen: bool) {
         self.session_widescreen = widescreen;
         for process in &mut self.processes {
-            if let WindowProcessState::MapName(window) = &mut process.state {
-                window.widescreen = widescreen;
+            match &mut process.state {
+                WindowProcessState::MapName(window) => window.widescreen = widescreen,
+                // CMessageBoxWindow::Run 2FF538 reads the live bit at its
+                // build stage, so a box not yet built takes the new value.
+                WindowProcessState::MessageBox(window) => window.widescreen = widescreen,
+                _ => {}
             }
         }
     }
@@ -1486,7 +1490,9 @@ impl WindowRuntime {
                     Some(WindowParam::MessageBox(param)) => *param,
                     _ => super::window::MessageBoxParam::defaults(),
                 };
-                WindowProcessState::MessageBox(MessageBoxWindow::new(param))
+                let mut window = MessageBoxWindow::new(param);
+                window.widescreen = self.session_widescreen;
+                WindowProcessState::MessageBox(window)
             }
             6 => WindowProcessState::NameDisp(NameDispWindow::default()),
             5 => {
@@ -2069,11 +2075,14 @@ fn deliver(process: &mut WindowProcess, message_number: i32, param: Option<&Wind
         WindowProcessState::Clock(_) => true,
         WindowProcessState::MessageBox(window) => {
             if message_number == message::SET_PARAMETER {
+                // The rebuilt box keeps the live display bit the manager set.
+                let widescreen = window.widescreen;
                 if let Some(WindowParam::MessageBox(param)) = param {
                     *window = MessageBoxWindow::new(*param);
                 } else {
                     *window = MessageBoxWindow::new(super::window::MessageBoxParam::defaults());
                 }
+                window.widescreen = widescreen;
                 return true;
             }
             window.send(message_number)
@@ -2190,3 +2199,7 @@ fn auto_confirm_due(process: &WindowProcess, after: u32) -> bool {
 #[cfg(test)]
 #[path = "../../tests/unit/message/window_manager/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/message/window_manager/message_box_display_tests.rs"]
+mod message_box_display_tests;

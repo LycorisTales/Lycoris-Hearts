@@ -1088,6 +1088,12 @@ impl Game {
         self.window_icon.attach(&path);
         self.touch_bar.attach(&path, self.normal_save_build);
         self.touch_icons.attach(&path);
+        // Read the Settings artwork behind the splash. Loading it at the
+        // first Settings entry blocked the main thread for ~65 ms, a visible
+        // freeze on the first Camp -> Config (open_settings retries a failure).
+        if let Err(error) = self.native_settings.set_source(Some(&path)) {
+            eprintln!("settings artwork not preloaded: {error}");
+        }
         self.next_tick = Instant::now();
         if self.error.is_none() && self.persist_boot_source && self.settings.remember_boot_source {
             self.settings.boot_source = Some(path);
@@ -2422,6 +2428,11 @@ impl Game {
         } else {
             lycoris_render::view::DisplayMode::FourThree
         };
+        // The native picture's own aspect: the one its packet was drawn for,
+        // which follows the engine's live wide-display bit. A picture drawn
+        // before a switch keeps its shape while it stays on screen; host
+        // menus and Settings keep the setting.
+        let picture_ratio = self.presenter.picture_display().display_aspect();
         let window_pixels = crate::frame_surface::window_size(&state.window);
         let ratio = f64::from(menu_display.display_aspect());
         let menu_canvas = [
@@ -2528,11 +2539,17 @@ impl Game {
                 } else {
                     4.0 / 3.0
                 };
-                let size = egui::vec2(
-                    (available.height() * ratio).min(available.width()),
-                    (available.width() / ratio).min(available.height()),
-                );
-                let picture = egui::Rect::from_center_size(available.center(), size);
+                let fit = |ratio: f32| {
+                    egui::vec2(
+                        (available.height() * ratio).min(available.width()),
+                        (available.width() / ratio).min(available.height()),
+                    )
+                };
+                let picture = egui::Rect::from_center_size(available.center(), fit(ratio));
+                // The presenter's picture is placed at its packet's aspect,
+                // not the setting's (`Presenter::picture_display`).
+                let native_picture =
+                    egui::Rect::from_center_size(available.center(), fit(picture_ratio));
                 if self.source.is_none() {
                     if self.library.is_none()
                         && let Some(games) = crate::game_library::games_dir()
@@ -2575,9 +2592,17 @@ impl Game {
                         });
                     } else if !self.logo_visible && let Some(texture) = self.presenter.texture() {
                         let target = self.presenter.display_dimensions();
-                        let content=self.presenter.display_content_rect(ratio);
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(picture),|ui| {
-                            crate::picture_placement::show(ui,texture,target,picture.size(),ratio,content,egui::Sense::hover());
+                        let content = self.presenter.display_content_rect(picture_ratio);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(native_picture), |ui| {
+                            crate::picture_placement::show(
+                                ui,
+                                texture,
+                                target,
+                                native_picture.size(),
+                                picture_ratio,
+                                content,
+                                egui::Sense::hover(),
+                            );
                         });
                     }
                     if self.logo_visible && let Some(logo) = &self.logo {
@@ -2590,7 +2615,9 @@ impl Game {
                         );
                         ui.painter().image(logo.id(), rect, uv, egui::Color32::WHITE);
                     }
-                    ui.painter().rect_filled(picture, 0.0,
+                    // The host fade covers the native picture too when its
+                    // aspect differs from the setting's.
+                    ui.painter().rect_filled(picture.union(native_picture), 0.0,
                         egui::Color32::from_black_alpha((self.black.clamp(0.0, 1.0) * 255.0) as u8));
                     if native_reset::startup_splash_visible(
                         self.title_warmed_up,
@@ -4545,11 +4572,9 @@ impl Game {
             return Default::default();
         }
         if let Some(state) = &self.window {
-            let aspect = if self.settings.aspect_ratio == AspectRatio::Wide16x9 {
-                16.0 / 9.0
-            } else {
-                4.0 / 3.0
-            };
+            // Camp taps hit targets the presenter laid out for the shown
+            // picture's own aspect, not the setting's.
+            let aspect = self.presenter.picture_display().display_aspect();
             self.touch_overlay
                 .resize(touch_screen(&state.window), aspect);
         }

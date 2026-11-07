@@ -290,6 +290,11 @@ pub struct Presenter {
     /// The viewer's inspection orbit, used by [`CameraMode::Free`].
     pub free_camera: Camera,
     pub camera_mode: CameraMode,
+    /// The host's aspect setting. A drawn picture does not read it: its
+    /// viewport and 2-D plane follow its own packet's live wide-display bit
+    /// ([`packet_display`]), so a picture drawn before a switch keeps its
+    /// shape. It is the fallback for host UI while no picture is shown
+    /// ([`Presenter::picture_display`]).
     pub display: DisplayMode,
     /// Filtering used by ordinary 3-D map, actor and particle materials.
     pub texture_filter: crate::materials::TextureFilter,
@@ -395,6 +400,9 @@ pub struct Presenter {
     uploaded_tick: Option<u64>,
     /// Camera admission of the committed display image, not a staged packet.
     uploaded_native_camera: bool,
+    /// The aspect the committed display image was drawn for (its packet's
+    /// live wide-display bit), not a staged packet's.
+    uploaded_display: Option<DisplayMode>,
     /// Failed selected picture, distinct from an earlier scene failure.
     failed_picture: Option<(u64, String)>,
     /// The map's prepared scene shadow pass for the uploaded scene, when a map
@@ -685,6 +693,35 @@ pub(crate) fn published_game_camera(packet: &FramePacket) -> Option<GameCamera> 
     lycoris_render::view::camera_from_frame(&basis, frame).ok()
 }
 
+/// The aspect `packet` is drawn at: the engine's live wide-display bit when
+/// its Run published, never the host setting. The camera frame's projection
+/// comes from that same Run, so the viewport, the 3-D picture and the 2-D
+/// plane's squeeze agree even when the setting has moved since.
+#[must_use]
+pub(crate) fn packet_display(packet: &FramePacket) -> DisplayMode {
+    if packet.camera.widescreen {
+        DisplayMode::SixteenNine
+    } else {
+        DisplayMode::FourThree
+    }
+}
+
+/// The content rectangle `packet`'s picture occupies in a `target` of the
+/// given pixel size: the letterbox for its own aspect.
+pub(crate) fn packet_viewport(packet: &FramePacket, target: [u32; 2]) -> Result<[u32; 4], String> {
+    let aspect = lycoris_render::view::frame_aspect(
+        packet_display(packet),
+        lycoris_render::view::Presentation::Display,
+        [target[0] as f32, target[1] as f32],
+    );
+    // The capture's own placement, and the same function the window's
+    // picture widgets read their source rectangle from
+    // (`crate::picture_placement`): 3-D, movie and capture cannot drift
+    // apart because there is one rule and one call.
+    crate::picture_placement::content_rect(target[0], target[1], aspect)
+        .map_err(|error| error.to_string())
+}
+
 fn capture_epoch_admitted(after: Option<u64>, presented: u64) -> bool {
     after.is_none_or(|origin| presented > origin)
 }
@@ -745,6 +782,7 @@ impl Default for Presenter {
             pending_picture: None,
             uploaded_tick: None,
             uploaded_native_camera: false,
+            uploaded_display: None,
             failed_picture: None,
             shadows: None,
             shadow_volume_stats: None,
@@ -842,6 +880,16 @@ impl Presenter {
 
     pub fn uploaded_native_camera(&self) -> bool {
         self.uploaded_native_camera
+    }
+
+    /// The aspect of the picture [`Self::texture`] shows: the one its packet
+    /// was drawn for. The host setting only while no picture is committed,
+    /// e.g. the title before its first packet. A window places the picture
+    /// with this, never with the setting, so a picture drawn before an aspect
+    /// switch is neither stretched nor squeezed while it stays on screen.
+    #[must_use]
+    pub fn picture_display(&self) -> DisplayMode {
+        self.uploaded_display.unwrap_or(self.display)
     }
 
     /// The displayed picture's dimensions in target pixels.
@@ -1109,6 +1157,7 @@ impl Presenter {
         self.pending_picture = None;
         self.uploaded_tick = None;
         self.uploaded_native_camera = false;
+        self.uploaded_display = None;
         self.failed_picture = None;
         self.ticks.clear();
         self.gui_seconds.clear();
@@ -1162,6 +1211,7 @@ impl Presenter {
                     self.failed_picture.take(),
                     self.uploaded_tick,
                     self.uploaded_native_camera,
+                    self.uploaded_display,
                     self.pending_picture.take(),
                     self.staged_persistence_media.take(),
                     self.staged_persistence_pass.take().or_else(|| {
@@ -1204,6 +1254,7 @@ impl Presenter {
                 failed,
                 tick,
                 camera,
+                display,
                 picture,
                 persistence_media,
                 persistence_pass,
@@ -1213,6 +1264,7 @@ impl Presenter {
                 self.failed_picture = failed;
                 self.uploaded_tick = tick;
                 self.uploaded_native_camera = camera;
+                self.uploaded_display = display;
                 self.pending_picture = picture;
                 self.staged_persistence_media = persistence_media;
                 self.staged_persistence_pass = persistence_pass;
@@ -1839,6 +1891,7 @@ impl Presenter {
         self.pending_picture = None;
         self.uploaded_tick = None;
         self.uploaded_native_camera = false;
+        self.uploaded_display = None;
         self.failed_picture = None;
         if self.view.take().is_some() {
             self.retired_layouts = self.retired_layouts.saturating_add(1);
@@ -2100,6 +2153,7 @@ impl Presenter {
         self.display_snapshot = snapshot;
         self.uploaded_tick = Some(tick);
         self.uploaded_native_camera = published_game_camera(packet).is_some();
+        self.uploaded_display = Some(packet_display(packet));
         crate::metrics::cadence_probe::preparation("picture_upload", || {
             format!(
                 "{},{},{},{:.3},{:.3}",
@@ -2329,6 +2383,7 @@ impl Presenter {
                     self.reported_map_shadows = self.current_map_shadow_report();
                     self.uploaded_tick = Some(tick);
                     self.uploaded_native_camera = published_game_camera(&packet).is_some();
+                    self.uploaded_display = Some(packet_display(&packet));
                     if packet.global_visual.source_qualified_host_aa() {
                         self.capture_tick(render, packet.epoch, tick);
                     }
@@ -2774,17 +2829,9 @@ impl Presenter {
             return Err("no scene is uploaded".to_owned());
         };
         let target = view.target;
-        let aspect = lycoris_render::view::frame_aspect(
-            self.display,
-            lycoris_render::view::Presentation::Display,
-            [target.width as f32, target.height as f32],
-        );
-        // The capture's own placement, and the same function the window's
-        // picture widgets read their source rectangle from
-        // (`crate::picture_placement`): 3-D, movie and capture cannot drift
-        // apart because there is one rule and one call.
-        let viewport = crate::picture_placement::content_rect(target.width, target.height, aspect)
-            .map_err(|error| error.to_string())?;
+        // This packet's own aspect, not the setting: a re-sent picture drawn
+        // before a switch keeps the shape its projection was made for.
+        let viewport = packet_viewport(packet, [target.width, target.height])?;
 
         let (clip, view_rows) = match &game_camera {
             Some(camera) => (
@@ -3085,7 +3132,7 @@ impl Presenter {
             assets.glyph_raster().as_ref(),
             &packet.overlay.debug_text,
             crate::debug_text_draw::DEBUG_TEXT_FIRST_SEQUENCE,
-            self.display,
+            packet_display(packet),
         ) {
             Ok(debug_text) => {
                 if debug_text.glyphs != 0 {
@@ -3134,6 +3181,9 @@ impl Presenter {
         let Some(message) = packet.overlay.message.as_ref() else {
             return Ok(());
         };
+        // The 2-D plane is laid out and squeezed for the aspect this packet
+        // was published in, the same one its viewport letterboxes to.
+        let display = packet_display(packet);
         let probe = std::env::var("LYCORIS_OVERLAY_PROBE_TICK")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -3232,7 +3282,7 @@ impl Presenter {
                 local_tiles: live.as_ref().and_then(|live| live.local_tiles.as_deref()),
             },
             &packet.overlay.fade,
-            self.display,
+            display,
             self.black_bars,
         ) {
             Ok(composed) => composed,
@@ -3255,7 +3305,7 @@ impl Presenter {
                 &mut composed.items,
                 &mut composed.images,
                 frame,
-                self.display,
+                display,
             )
             .map_err(|error| {
                 self.refuse_overlay("overlay.battle-window-draw-failed", packet.tick.0, error)
@@ -3270,7 +3320,7 @@ impl Presenter {
                     &mut composed.images,
                     frame,
                     page,
-                    self.display,
+                    display,
                     &assets.font,
                     assets.glyph_raster().as_ref(),
                     &mut composed.diagnostics,
@@ -3290,7 +3340,7 @@ impl Presenter {
                     frame,
                     &frame.results,
                     page,
-                    self.display,
+                    display,
                     &assets.font,
                     assets.glyph_raster().as_ref(),
                     &mut composed.diagnostics,
@@ -3334,7 +3384,7 @@ impl Presenter {
                 &assets.font,
                 assets.debug_font.as_ref(),
                 frame,
-                self.display,
+                display,
             ) {
                 Ok((items, images)) => {
                     composed.items.extend(items);
@@ -3371,7 +3421,7 @@ impl Presenter {
                     items_page,
                     textures,
                     book,
-                    self.display,
+                    display,
                     &assets.font,
                     assets.glyph_raster().as_ref(),
                     &mut composed.diagnostics,
@@ -3419,7 +3469,7 @@ impl Presenter {
                         assets.camp_items.as_ref(),
                         menu,
                         packet.overlay.camp_presentation.as_ref(),
-                        self.display,
+                        display,
                         &assets.font,
                         assets.glyph_raster().as_ref(),
                         &mut composed.diagnostics,
@@ -3461,7 +3511,7 @@ impl Presenter {
                         textures,
                         assets.item_card.as_ref(),
                         menu,
-                        self.display,
+                        display,
                         &assets.font,
                         assets.glyph_raster().as_ref(),
                         &mut composed.diagnostics,
@@ -3497,7 +3547,7 @@ impl Presenter {
                         assets.item_card.as_ref(),
                         menu,
                         packet.overlay.camp_presentation.as_ref(),
-                        self.display,
+                        display,
                         &assets.font,
                         assets.glyph_raster().as_ref(),
                         &mut composed.diagnostics,
@@ -3651,7 +3701,7 @@ impl Presenter {
                     }
                     crate::camp_dynamic_draw::widen_plane_items(
                         &mut composed.items[before..],
-                        self.display,
+                        display,
                     );
                 }
                 None => self.require_camp_asset(
@@ -3673,7 +3723,7 @@ impl Presenter {
                         items_page,
                         textures,
                         menu,
-                        self.display,
+                        display,
                         &assets.font,
                         assets.glyph_raster().as_ref(),
                         &mut composed.diagnostics,
@@ -3704,17 +3754,19 @@ impl Presenter {
                     assets.camp_items.as_ref(),
                     menu,
                     packet.overlay.camp_presentation.as_ref(),
-                    self.display,
+                    display,
                     packet.tick.0,
                     prompts,
                 ));
             }
         }
         for sprite in &packet.overlay.script_sprites {
+            // SetSprite reads the live configuration byte, as the rest of
+            // this plane does; the camera frame's own copy lags it.
             match lycoris_render::script_sprites::compose(
                 sprite,
                 &mut self.script_texture_cache,
-                packet.camera.widescreen,
+                display == DisplayMode::SixteenNine,
             ) {
                 Ok(Some((item, image))) => {
                     if let Some(image) = image {
@@ -4448,3 +4500,7 @@ fn probe(outcome: &str, tick: i64, interval_ms: Option<f64>) {
 #[cfg(test)]
 #[path = "../tests/unit/presentation/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/presentation/picture_display_tests.rs"]
+mod picture_display_tests;

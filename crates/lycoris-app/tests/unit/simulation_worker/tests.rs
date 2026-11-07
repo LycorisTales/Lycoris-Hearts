@@ -315,6 +315,7 @@ fn preparing_worker_with_payload(
         audio_lifecycle_fault: None,
         bgm: None,
         bgm_frozen_for_host: false,
+        settings_music_retained: false,
         committed_motor: None,
         committed_motor_unpaced: false,
         finish_audio_on_completion: false,

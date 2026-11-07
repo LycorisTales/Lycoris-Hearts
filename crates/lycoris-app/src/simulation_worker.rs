@@ -925,6 +925,7 @@ impl SimulationWorker {
                         audio,
                         bgm: None,
                         bgm_frozen_for_host: false,
+                        settings_music_retained: false,
                         committed_motor: None,
                         committed_motor_unpaced: false,
                         audio_lifecycle_fault: None,
@@ -1327,6 +1328,9 @@ struct Worker {
     audio: AudioAttachment,
     bgm: Option<NativeBgm>,
     bgm_frozen_for_host: bool,
+    /// The Camp Config music hold keeps the bridge held until the caller's
+    /// next Run, after the settings request itself has cleared.
+    settings_music_retained: bool,
     committed_motor: Option<MotorPublication>,
     committed_motor_unpaced: bool,
     /// A reached audio gap terminates this runtime's service. Only a fresh
@@ -1509,6 +1513,7 @@ impl Worker {
         let held = !self.halted
             && !self.bgm_frozen_for_host
             && (self.settings_pending()
+                || self.settings_music_retained
                 || self.awaiting_transition_picture.is_some()
                 || (self.mailbox.ordered()
                     && !self
@@ -1536,6 +1541,7 @@ impl Worker {
         if let Some(session) = &mut self.session {
             session.freeze_bgm_for_host()?;
         }
+        self.settings_music_retained = false;
         self.bgm_frozen_for_host = true;
         Ok(())
     }
@@ -1630,6 +1636,7 @@ impl Worker {
         if let Some(bgm) = &self.bgm {
             bgm.set_held(true);
         }
+        self.settings_music_retained = true;
         let hold = self
             .audio
             .control
@@ -1806,9 +1813,9 @@ impl Worker {
                         true
                     }
                     WorkerCommand::WideDisplay(on) => {
-                        if self.halted {
-                            continue;
-                        }
+                        // Queued even while accuracy-paused: it only applies
+                        // at the next Run boundary, and a restore that comes
+                        // back halted must not lose the post-load host choice.
                         if let Some(session) = self.session.as_mut() {
                             session.set_wide_display(on);
                         }
@@ -2270,6 +2277,8 @@ impl Worker {
         // Source preparation remains a native IOP hold during Play or Step.
         // The engine freezes it for the Run; close the host scope at Run return
         // before its normal publication, capture, or status work can be delayed.
+        // The caller's Run takes the music back from the Camp Config hold.
+        self.settings_music_retained = false;
         let native_preparation = self
             .bgm
             .as_ref()
@@ -3145,7 +3154,16 @@ impl Worker {
             }
             TransportCommand::Pause => {
                 self.playing = false;
-                if let Err(error) = self.freeze_bgm_host() {
+                if self.settings_pending() && self.audio.control.is_some() {
+                    // Camp ConfigLoop keeps its music: the bridge stays held
+                    // with no Hold barrier, so the IOP clock and the queued
+                    // lead continue into the music hold (no dropout at open).
+                    self.mute_motor_publication();
+                    if let Err(error) = self.update_bgm_host_activity() {
+                        self.apply_bgm_source_fault(error);
+                        return true;
+                    }
+                } else if let Err(error) = self.freeze_bgm_host() {
                     self.apply_bgm_source_fault(error);
                     return true;
                 }

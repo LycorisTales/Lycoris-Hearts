@@ -351,6 +351,9 @@ impl<'a> HostEffects<'a> {
             .set_texture_filtering(target.app.texture_filtering);
         self.game.presenter.depth_of_field_enabled = target.app.depth_of_field.enabled();
         self.game.presenter.black_bars = target.app.black_bars;
+        // Only the fallback for host UI with no picture: a shown picture keeps
+        // the aspect its packet was drawn for, and the engine's switch above
+        // reaches the next packet at its next Run.
         self.game.presenter.display = if target.game.aspect_ratio == AspectRatio::Wide16x9 {
             lycoris_render::view::DisplayMode::SixteenNine
         } else {
@@ -1067,7 +1070,15 @@ impl Game {
                 self.deferred_boot_picture.clear();
                 self.next_tick = Instant::now();
             }
-            SettingsOutcome::ReturnToCaller => {}
+            SettingsOutcome::ReturnToCaller => {
+                // The Camp music hold's tail still has to play once the caller
+                // resumes; pictures lead it instead of freezing (fix log §144).
+                if session.caller() == SettingsCaller::Camp
+                    && let Some(runtime) = &self.runtime
+                {
+                    runtime.grant_picture_lead();
+                }
+            }
         }
         self.pause_if_needed();
         self.settings_return_probe = Some(Instant::now() + Duration::from_millis(250));

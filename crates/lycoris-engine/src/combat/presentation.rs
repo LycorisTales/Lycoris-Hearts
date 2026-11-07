@@ -842,6 +842,20 @@ struct PafTrack {
     /// CPafSeqInfo+20 -> CPrimAnim_Base+34; None is native -1.
     remaining_repeats: Option<u32>,
 }
+impl PafTrack {
+    fn new(id: u16, source: Arc<Paf>, remaining_repeats: Option<u32>) -> Self {
+        let backwards = source.attribute & 0x2000 != 0;
+        Self {
+            id,
+            source,
+            clock: 0.0,
+            next: Some(0),
+            backwards,
+            finished: false,
+            remaining_repeats,
+        }
+    }
+}
 
 /// Battle CCampWindow primitive pool; warning tracks may restart/pingpong.
 /// Slots and boundary sampling match CPrimAnim_Seq/BaseRun, and Play executes
@@ -886,11 +900,16 @@ impl BattlePafWindow {
         wide: bool,
         remaining_repeats: Option<u32>,
     ) -> Self {
+        let mut result = Self::seeded(layout.primitive_count, offset, wide);
+        result.play_with_repeats(member, layout, sync, remaining_repeats);
+        result
+    }
+    fn seeded(primitive_count: u16, offset: [i16; 2], wide: bool) -> Self {
         let mut result = Self {
             pool: paf::Sequence {
                 clock: 0.0,
                 offset,
-                primitives: vec![paf::Primitive::default(); usize::from(layout.primitive_count)],
+                primitives: vec![paf::Primitive::default(); usize::from(primitive_count)],
                 scratch_records: 0,
             },
             tracks: Vec::new(),
@@ -907,8 +926,71 @@ impl BattlePafWindow {
                 primitive.attribute_mask |= 0x0800_0000;
             }
         }
-        result.play_with_repeats(member, layout, sync, remaining_repeats);
         result
+    }
+    /// The sequence offset later absolute records receive (CPafSeqInfo+2C).
+    pub fn offset(&self) -> [i16; 2] {
+        self.pool.offset
+    }
+    /// Port-only display renewal: the host can switch the aspect mid-battle,
+    /// retail only in Camp Config. This re-derives in place what creation read
+    /// from the mode: Setup32119C's sprite bit 27, rewritten as
+    /// CConfigSettingWindowBase::Renewal 419B88..C08 does, and the GetPafAlias
+    /// part of the sequence offset (Setup321210..258). Only placed sprites
+    /// move, so the pool matches one created in the new mode; handles keep
+    /// their sources and clocks.
+    pub fn renew_display(&mut self, wide: bool, offset: [i16; 2]) {
+        let delta = std::array::from_fn::<_, 2, _>(|lane| {
+            offset[lane].wrapping_sub(self.pool.offset[lane])
+        });
+        for primitive in &mut self.pool.primitives {
+            if wide {
+                primitive.masked_word |= paf::ATTRIBUTE_WIDE_SCALE;
+                primitive.attribute_mask |= paf::ATTRIBUTE_WIDE_SCALE;
+            } else {
+                // A 4:3 Setup leaves bit 27 to the draw seed (zero).
+                primitive.masked_word &= !paf::ATTRIBUTE_WIDE_SCALE;
+                primitive.attribute_mask &= !paf::ATTRIBUTE_WIDE_SCALE;
+            }
+            if let Some(position) = primitive.position.as_mut() {
+                for lane in 0..2 {
+                    position[lane] = position[lane].wrapping_add(delta[lane]);
+                }
+            }
+        }
+        self.pool.offset = offset;
+    }
+    /// Port-only renewal for a window whose creation member follows the mode
+    /// (FenceIn 2ED1D0..24C plays member 6 over 5). Like Config's Renewal
+    /// 418920 (ClearObjects, then Init), the pool is rebuilt from `layout`,
+    /// but each live handle keeps its clock: it is replayed up to that clock,
+    /// and a creation handle that already finished is settled to its end.
+    pub fn renew_layout(&mut self, member: u16, layout: Arc<Paf>, offset: [i16; 2], wide: bool) {
+        let tracks = std::mem::take(&mut self.tracks);
+        let mut renewed = Self::seeded(layout.primitive_count, offset, wide);
+        if !tracks.iter().any(|track| track.id == member) {
+            let mut track = PafTrack::new(member, layout.clone(), None);
+            let sync = f32::from(layout.duration) + 1.0;
+            // A dropped handle stopped (BaseRun309A30); its blocks all ran.
+            for _ in 0..64 {
+                if !Self::run_track(&mut renewed.pool, &mut track, sync) {
+                    break;
+                }
+            }
+        }
+        for mut track in tracks {
+            if track.id == member {
+                track.source = layout.clone();
+            }
+            track.next = if track.backwards {
+                track.source.blocks.len().checked_sub(1)
+            } else {
+                Some(0)
+            };
+            Self::apply_blocks(&mut renewed.pool, &mut track);
+            renewed.tracks.push(track);
+        }
+        *self = renewed;
     }
     pub fn pose(&self) -> Paf {
         self.pool.snapshot()
@@ -964,16 +1046,7 @@ impl BattlePafWindow {
         if self.tracks.len() >= 16 {
             return false;
         }
-        let mut track = PafTrack {
-            id,
-            source,
-            clock: 0.0,
-            next: Some(0),
-            backwards: false,
-            finished: false,
-            remaining_repeats,
-        };
-        track.backwards = track.source.attribute & 0x2000 != 0;
+        let mut track = PafTrack::new(id, source, remaining_repeats);
         Self::run_track(&mut self.pool, &mut track, sync);
         self.tracks.push(track);
         true
@@ -1703,25 +1776,51 @@ impl ConversationFence {
             window.run(sync);
         }
         if self.remaining.is_some() {
-            // SetParamSPRTG 309740 selects Hermite for bit1000, with
-            // null (zero) tangents at both keys (1D2EF0). Coefficients
-            // and cvt.w(value+0.5) retain the native operation order.
-            let phase = (self.curve_clock / self.duration).clamp(0.0, 1.0);
-            let first = ((phase - 1.0) * (phase - 1.0)) * (1.0 + 2.0 * phase);
-            let second = (phase * phase) * (3.0 - 2.0 * phase);
-            if let Some(window) = self.window.as_mut() {
-                for (index, colors) in self.exit_colors.iter().enumerate() {
-                    if let (Some(colors), Some(primitive)) = (colors, window.primitive_mut(index)) {
-                        primitive.colours = Some(colors.map(|color| {
-                            let start = (color >> 24) as f32;
-                            let value = first * start + second * (start - 128.0);
-                            let alpha = ((value + 0.5).trunc() as i32).clamp(0, 255) as u32;
-                            (color & 0xff_ffff) | (alpha << 24)
-                        }));
-                    }
+            self.apply_exit_alpha();
+            self.curve_clock += sync;
+        }
+    }
+    fn apply_exit_alpha(&mut self) {
+        // SetParamSPRTG 309740 selects Hermite for bit1000, with
+        // null (zero) tangents at both keys (1D2EF0). Coefficients
+        // and cvt.w(value+0.5) retain the native operation order.
+        let phase = (self.curve_clock / self.duration).clamp(0.0, 1.0);
+        let first = ((phase - 1.0) * (phase - 1.0)) * (1.0 + 2.0 * phase);
+        let second = (phase * phase) * (3.0 - 2.0 * phase);
+        if let Some(window) = self.window.as_mut() {
+            for (index, colors) in self.exit_colors.iter().enumerate() {
+                if let (Some(colors), Some(primitive)) = (colors, window.primitive_mut(index)) {
+                    primitive.colours = Some(colors.map(|color| {
+                        let start = (color >> 24) as f32;
+                        let value = first * start + second * (start - 128.0);
+                        let alpha = ((value + 0.5).trunc() as i32).clamp(0, 255) as u32;
+                        (color & 0xff_ffff) | (alpha << 24)
+                    }));
                 }
             }
-            self.curve_clock += sync;
+        }
+    }
+    /// Port-only display renewal of a live fence. FenceIn 2ED1D0..24C reads
+    /// bit 1 only to play member 6 over 5; it seeds no bit 27 and no alias.
+    /// An absent member leaves no window, as FenceIn then creates none.
+    pub fn renew_window(&mut self, layout: Option<Arc<Paf>>) {
+        if self.window.is_none() {
+            return;
+        }
+        let Some(layout) = layout.filter(|paf| paf.primitive_count != 0) else {
+            self.window = None;
+            self.exit_colors.clear();
+            return;
+        };
+        let Some(window) = self.window.as_mut() else {
+            return;
+        };
+        window.renew_layout(0x50, layout, [0; 2], false);
+        if self.remaining.is_some() {
+            // FenceOut's fade keeps the colours its sprites had at the
+            // request; those are now the rebuilt member's.
+            self.exit_colors = window.primitives().iter().map(|p| p.colours).collect();
+            self.apply_exit_alpha();
         }
     }
     /// CTalkPrimitiveControl::Process2ECD70 decrements the fence expiry
@@ -2221,6 +2320,9 @@ impl BattleVoltyDamage {
     }
 }
 
+#[cfg(test)]
+#[path = "../../tests/unit/combat/presentation_display_renewal_tests.rs"]
+mod display_renewal_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/combat/presentation.rs"]
 mod tests;

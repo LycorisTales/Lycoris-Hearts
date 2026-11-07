@@ -979,6 +979,63 @@ fn the_filter_stays_inside_the_device_bracket_and_never_steps_back() {
     assert_eq!(jumped, 48_000);
 }
 
+/// A granted lead (the Camp Config music hold returning) keeps the answer
+/// moving on the wall clock while the device position stands still for the
+/// held tail, never more than the grant past the device's bracket, and eases
+/// back inside the bracket within `LEAD_SECONDS`.
+#[test]
+fn a_granted_lead_runs_through_a_held_tail_and_eases_back() {
+    let filter = DevicePositionFilter::default();
+    let origin = Instant::now();
+    let held = 9_600u64;
+    let before = filter.position(held, CALLBACK_FRAMES, 48_000, origin);
+    let tail = 2_880u64; // 60 ms of held music still to play.
+    filter.begin_lead(tail, origin);
+
+    // The device stands still for the tail; the answer keeps moving.
+    let mut last = before;
+    for millis in [10u64, 20, 30, 40, 50] {
+        let now = origin + Duration::from_millis(millis);
+        let position = filter.position(held, CALLBACK_FRAMES, 48_000, now);
+        assert!(
+            position > last,
+            "the picture clock does not freeze at {millis} ms"
+        );
+        assert!(position <= held + CALLBACK_FRAMES + tail);
+        last = position;
+    }
+
+    // Then the device moves on at its own rate, `tail` behind the wall clock.
+    let mut previous = last;
+    for millis in (60..1_000u64).step_by(10) {
+        let now = origin + Duration::from_millis(millis);
+        let device = held + (millis - 60) * 48;
+        let position = filter.position(device, CALLBACK_FRAMES, 48_000, now);
+        assert!(position >= previous, "never steps back");
+        previous = position;
+    }
+    // After the window the answer is back inside the device's bracket.
+    let device = held + 1_100 * 48 - 60 * 48;
+    let after = filter.position(
+        device,
+        CALLBACK_FRAMES,
+        48_000,
+        origin + Duration::from_millis(1_100),
+    );
+    assert!(after <= device + CALLBACK_FRAMES);
+
+    // Without a grant the same held tail freezes inside the bracket.
+    let plain = DevicePositionFilter::default();
+    plain.position(held, CALLBACK_FRAMES, 48_000, origin);
+    let frozen = plain.position(
+        held,
+        CALLBACK_FRAMES,
+        48_000,
+        origin + Duration::from_millis(50),
+    );
+    assert!(frozen <= held + CALLBACK_FRAMES);
+}
+
 /// `until_next_tick` is what the picture worker sleeps for. It must be the
 /// time to the next boundary on whichever clock decided the eligible tick,
 /// and never longer than one tick.

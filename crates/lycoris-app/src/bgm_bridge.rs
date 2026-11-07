@@ -72,6 +72,19 @@ impl HeldClock {
     pub(crate) fn reanchor(&mut self) {
         *self = Self::default();
     }
+
+    /// A running <-> held flip while the clock stays active (Pause into the
+    /// Camp Config music hold, Play out of it). The IOP did not stop, so the
+    /// elapsed part of the current period is kept rather than restarting a
+    /// full period, which starved the queued lead by up to 16.7 ms of music.
+    /// At most the one credit already due is kept, so no catch-up burst.
+    pub(crate) fn hand_over(&mut self) {
+        let next = u128::from(self.accepted)
+            .saturating_add(1)
+            .saturating_mul(NANOS_PER_SECOND)
+            .div_ceil(IOP_HZ);
+        self.elapsed_nanos = self.elapsed_nanos.min(next);
+    }
 }
 
 /// The app driver observes the accepted engine boundary. It cannot thaw a
@@ -278,13 +291,12 @@ fn run_driver(service: &dyn HeldService, shared: &SharedControl) {
         let result = (|| -> io::Result<()> {
             let status = service.status()?;
             let active = (running || held) && !status.clock_paused;
-            if !active
-                || !clock_running
-                || running != previous_running
-                || (!running && current_revision != previous_revision)
-            {
+            if !active || !clock_running || (!running && current_revision != previous_revision) {
                 clock.reanchor();
             } else {
+                if running != previous_running {
+                    clock.hand_over();
+                }
                 clock.advance(elapsed);
             }
             clock_running = active;
@@ -1039,6 +1051,23 @@ mod tests {
         }
         assert!(!clock.due());
         assert_eq!(clock.until_next(), Duration::from_nanos(16_666_667));
+    }
+
+    #[test]
+    fn a_running_to_held_hand_over_keeps_the_period_phase_without_a_burst() {
+        let mut clock = HeldClock::default();
+        // 10 ms into a period: a reanchor would wait a full 16.7 ms again.
+        clock.advance(Duration::from_millis(10));
+        clock.hand_over();
+        assert_eq!(clock.until_next(), Duration::from_nanos(6_666_667));
+
+        // A long gap before the flip still allows only the one due credit.
+        let mut clock = HeldClock::default();
+        clock.advance(Duration::from_millis(100));
+        clock.hand_over();
+        assert!(clock.due());
+        clock.accepted();
+        assert!(!clock.due(), "no catch-up burst across the hand-over");
     }
 
     #[test]

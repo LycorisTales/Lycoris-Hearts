@@ -498,7 +498,14 @@ pub struct ServiceTimeline {
     /// The interpolation itself, with its rule and its tests, lives in
     /// `playback.rs` beside the selector that consumes it.
     filter: crate::playback::DevicePositionFilter,
+    /// Host grants of a one-resume picture lead, see
+    /// [`AudioLane::grant_picture_lead`], and the last one acted on.
+    lead_requests: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    lead_seen: std::cell::Cell<u64>,
 }
+
+/// The largest picture lead a grant opens: 100 ms of output.
+const MAX_PICTURE_LEAD_MICROS: u64 = 100_000;
 
 impl ServiceTimeline {
     #[must_use]
@@ -508,6 +515,8 @@ impl ServiceTimeline {
             description,
             origin_frames: 0,
             filter: crate::playback::DevicePositionFilter::default(),
+            lead_requests: std::sync::Arc::default(),
+            lead_seen: std::cell::Cell::new(0),
         }
     }
 }
@@ -535,14 +544,29 @@ impl AudioTimeline for ServiceTimeline {
             reading.playback_delay_micros,
             reading.sample_rate,
         );
+        let now = std::time::Instant::now();
+        let requested = self
+            .lead_requests
+            .load(std::sync::atomic::Ordering::Acquire);
+        if requested != self.lead_seen.get() {
+            self.lead_seen.set(requested);
+            // What the audible clock must play out before it moves again:
+            // the queued output plus the device's own (capped) delay.
+            let frames = |micros: u64| {
+                u64::try_from(u128::from(micros) * u128::from(reading.sample_rate) / 1_000_000)
+                    .unwrap_or(u64::MAX)
+            };
+            let tail = reading
+                .lead_frames
+                .saturating_add(frames(
+                    reading.playback_delay_micros.min(MAX_PICTURE_DELAY_MICROS),
+                ))
+                .min(frames(MAX_PICTURE_LEAD_MICROS));
+            self.filter.begin_lead(tail, now);
+        }
         Some(
             self.filter
-                .position(
-                    audible,
-                    callback,
-                    reading.sample_rate,
-                    std::time::Instant::now(),
-                )
+                .position(audible, callback, reading.sample_rate, now)
                 .saturating_sub(self.origin_frames),
         )
     }
@@ -726,6 +750,8 @@ pub struct AudioLane {
     picture_samples: Vec<PictureAudioSample>,
     /// The finished service report, once the worker has been joined.
     report: Option<ServiceReport>,
+    /// Shared with every [`ServiceTimeline`] this lane hands out.
+    picture_lead: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl AudioLane {
@@ -753,6 +779,7 @@ impl AudioLane {
             samples: Vec::new(),
             picture_samples: Vec::new(),
             report: None,
+            picture_lead: std::sync::Arc::default(),
         }
     }
 
@@ -978,6 +1005,7 @@ impl AudioLane {
             samples: Vec::new(),
             picture_samples: Vec::new(),
             report: None,
+            picture_lead: std::sync::Arc::default(),
         }
     }
 
@@ -1001,6 +1029,14 @@ impl AudioLane {
             .is_some_and(|clock| clock.reading().playing)
     }
 
+    /// Let the picture clock lead the audible clock for one resume, easing
+    /// back over a second (`DevicePositionFilter::begin_lead`). The host
+    /// grants it when the Camp Config music hold returns to its caller.
+    pub fn grant_picture_lead(&self) {
+        self.picture_lead
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
     /// The hook the picture worker takes, when this lane is the master.
     #[must_use]
     pub fn timeline(&self) -> Option<ServiceTimeline> {
@@ -1009,6 +1045,9 @@ impl AudioLane {
         }
         self.clock.clone().map(|clock| {
             let mut timeline = ServiceTimeline::new(clock, self.device.clone());
+            timeline.lead_requests = std::sync::Arc::clone(&self.picture_lead);
+            timeline.lead_seen =
+                std::cell::Cell::new(self.picture_lead.load(std::sync::atomic::Ordering::Acquire));
             timeline.origin_frames = self
                 .tick_origin
                 .saturating_mul(u64::from(timeline.clock.sample_rate()))

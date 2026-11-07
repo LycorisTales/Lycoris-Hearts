@@ -334,6 +334,12 @@ impl PlaybackRuntime {
         Ok((audio, bank))
     }
 
+    /// The Camp Config music hold is returning to this caller: let pictures
+    /// lead the held music tail instead of waiting for it.
+    pub(crate) fn grant_picture_lead(&self) {
+        self.audio.grant_picture_lead();
+    }
+
     /// Applied after Pause at a completed Run boundary. Only IOP sound sources
     /// continue.
     pub(crate) fn settings_music_hold(
@@ -3314,8 +3320,10 @@ impl CutsceneState {
             ui.label(self.presenter.label());
         }
         let target = crate::geometry_view::CaptureTarget::default();
+        // The shown picture's own mode: the engine's live bit when it was
+        // drawn, which can differ from the setting for a frame after a switch.
         let aspect = lycoris_render::view::frame_aspect(
-            self.presenter.display,
+            self.presenter.picture_display(),
             lycoris_render::view::Presentation::Display,
             [target.width as f32, target.height as f32],
         );

@@ -223,6 +223,15 @@ impl ConfigState {
         self.bytes[0] = (self.bytes[0] & !1) | u8::from(enabled);
     }
 
+    /// CRadiApp::SetConfigWideDisplay USA276F44..F60 retains 16:9 in config
+    /// byte0 bit1 (`[Radi+0x164]`); the other option bits are independent.
+    pub fn wide_display(&self) -> bool {
+        self.bytes[0] & 2 != 0
+    }
+    pub fn set_wide_display(&mut self, on: bool) {
+        self.bytes[0] = (self.bytes[0] & !2) | (u8::from(on) << 1);
+    }
+
     /// CRadiApp::SetConfigSoundOutput USA276EE0 retains the selected output in
     /// config byte0 bits2..3. The surrounding option bits are independent.
     pub fn sound_output(&self) -> u8 {
@@ -1202,3 +1211,7 @@ const _: () = assert!(PERSONAL_COUNT * PERSONAL_BYTES == 174_460);
 #[cfg(test)]
 #[path = "../tests/unit/game_state/party_selection_tests.rs"]
 mod party_selection_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/game_state/wide_display_config_tests.rs"]
+mod wide_display_config_tests;

@@ -126,6 +126,113 @@ impl World {
         self.battle_paf_member(slot, member)
     }
 
+    /// CCampWindow::Setup321210..248 stores GetPafAlias30ACD0 of the revised
+    /// member in 16:9 and zero in 4:3 (321240), then adds it to the sequence
+    /// x offset. battle_tactics_paf_offset is this for the live bit.
+    pub(super) fn battle_paf_alias(&self, member: u16, wide: bool) -> io::Result<i16> {
+        if !wide {
+            return Ok(0);
+        }
+        let archive = self
+            .script_sprites
+            .prepared_paf(0x18)
+            .ok_or_else(|| missing("battle layout alias requires prepared PAF slot 24"))?;
+        let kods = archive.kods()?;
+        let mut selected = usize::from(member);
+        if let Some(next) = member.checked_add(1)
+            && usize::from(next) < kods.count
+            && archive
+                .member(usize::from(next), &paf::Limits::default())?
+                .is_some()
+        {
+            selected = usize::from(next);
+        }
+        if selected >= kods.count || !kods.has_second_table {
+            return Ok(0);
+        }
+        Ok(kods.raw(selected, true)? as i16)
+    }
+
+    /// Port-only: host Settings can switch the aspect mid-battle and a
+    /// snapshot can resume under the other one. Retail changes bit 1 only in
+    /// Camp Config, where CConfigSetWindowMode::Decide 4198E0..92C renews
+    /// every open window. Each live battle window takes again what its
+    /// creation read from the bit: CCampWindow::Setup's sprite bit 27
+    /// (32119C) and alias offset (321210..258) for HUD, Volty and status
+    /// icons, and FenceIn's member 6 over 5 (2ED1D0..24C). Member 4 has no
+    /// id+1 member for those slot-0x18 windows (only 0xEB, the hit counter),
+    /// so they keep their sources; later plays revise live (RevisePafID
+    /// via PlayPafAnim 320704). Damage numbers read no bit at creation.
+    pub(crate) fn renew_battle_windows_for_display(&mut self, widescreen: bool) {
+        let presentation = &self.battle.presentation;
+        // Each alias is read only when its window lives; one that cannot be
+        // read keeps the window's offset and still renews bit 27.
+        let alias_offset = |live: bool, member: u16| {
+            live.then(|| self.battle_paf_alias(member, widescreen).ok())
+                .flatten()
+                .map(|x| [x, 0])
+        };
+        let hud_offset = alias_offset(
+            presentation.hud.is_some() || !presentation.retiring_huds.is_empty(),
+            0x50,
+        );
+        let volty_offset = alias_offset(
+            presentation.volty_damage.is_some() || !presentation.retiring_volty_damage.is_empty(),
+            0x10E,
+        );
+        // Projection replaces a status icon's creation alias with its screen
+        // point every Run; an icon not yet projected moves alias to alias.
+        let icon_offsets: [Option<([i16; 2], [i16; 2])>; 14] = std::array::from_fn(|index| {
+            let layout = presentation.status_icons[index].as_ref()?.layout;
+            let old = self.battle_paf_alias(layout, !widescreen).ok()?;
+            let new = self.battle_paf_alias(layout, widescreen).ok()?;
+            Some(([old, 0], [new, 0]))
+        });
+        // Outer None keeps the fence: its archive is unreadable here.
+        let fence = if presentation.fence.window.is_some()
+            && let Some(archive) = self.script_sprites.prepared_paf(3)
+        {
+            archive
+                .member(if widescreen { 6 } else { 5 }, &paf::Limits::default())
+                .ok()
+                .map(|member| member.map(Arc::new))
+        } else {
+            None
+        };
+
+        let presentation = &mut self.battle.presentation;
+        for hud in presentation
+            .retiring_huds
+            .iter_mut()
+            .chain(presentation.hud.iter_mut())
+        {
+            let offset = hud_offset.unwrap_or_else(|| hud.window.offset());
+            hud.window.renew_display(widescreen, offset);
+        }
+        for damage in presentation
+            .retiring_volty_damage
+            .iter_mut()
+            .chain(presentation.volty_damage.iter_mut())
+        {
+            let offset = volty_offset.unwrap_or_else(|| damage.window.offset());
+            damage.window.renew_display(widescreen, offset);
+        }
+        for (icon, offsets) in presentation.status_icons.iter_mut().zip(icon_offsets) {
+            let Some(icon) = icon else {
+                continue;
+            };
+            let current = icon.window.offset();
+            let offset = match offsets {
+                Some((old, new)) if current == old => new,
+                _ => current,
+            };
+            icon.window.renew_display(widescreen, offset);
+        }
+        if let Some(layout) = fence {
+            presentation.fence.renew_window(layout);
+        }
+    }
+
     pub(crate) fn battle_presentation_lifecycle_effect(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -1635,6 +1742,9 @@ impl World {
     }
 }
 
+#[cfg(test)]
+#[path = "../../tests/unit/world/battle_display_renewal_tests.rs"]
+mod display_renewal_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/world/battle_presentation.rs"]
 mod tests;

@@ -402,6 +402,7 @@ fn change_icon(
     anchor: Option<[i16; 2]>,
     offset: [i16; 2],
     clock: f32,
+    widescreen: bool,
     sequence: &mut u32,
 ) -> io::Result<()> {
     let (Some((setup, loop_anim)), Some(anchor)) = (page.change_icons.get(kind), anchor) else {
@@ -411,13 +412,19 @@ fn change_icon(
     let period = f32::from(loop_anim.duration.max(1));
     replay_paf_animation(&mut icon, loop_anim, clock.rem_euclid(period));
     // The list's L1/R1 sort tabs and the detail's Up/Down arrows, for touch.
+    // The icons are drawn with the 16:9 window squeeze, so the targets are too.
     use lycoris_engine::pad::{DOWN, L1, R1, UP};
+    use lycoris_render::view::DisplayMode;
     crate::touch_camp::tag_prompt(
         [L1, R1, UP, DOWN][kind & 3],
         &icon,
         [anchor[0] + offset[0], anchor[1] + offset[1]],
-        lycoris_render::view::DisplayMode::FourThree,
-        false,
+        if widescreen {
+            DisplayMode::SixteenNine
+        } else {
+            DisplayMode::FourThree
+        },
+        true,
     );
     for p in icon.evaluate(0.0, [0, 0]).primitives {
         sprite(
@@ -610,6 +617,7 @@ pub fn draw_friend_dictionary(
                             anchors.get(object).and_then(|p| p.position),
                             offset,
                             clock - settle,
+                            widescreen,
                             &mut seq,
                         )?;
                     }
@@ -741,6 +749,7 @@ pub fn draw_friend_dictionary(
                         anchors.get(object).and_then(|p| p.position),
                         offset,
                         clock - settle,
+                        widescreen,
                         &mut seq,
                     )?;
                 }

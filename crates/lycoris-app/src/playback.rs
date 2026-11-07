@@ -924,6 +924,18 @@ pub struct DevicePositionFilter {
     tracked: std::cell::Cell<Option<(f64, Instant)>>,
     /// The last position handed out; the answer never steps back.
     published: std::cell::Cell<u64>,
+    /// A host-granted lead for one resume, see [`Self::begin_lead`].
+    lead: std::cell::Cell<Option<PictureLead>>,
+}
+
+/// The window [`DevicePositionFilter::begin_lead`] opens.
+#[derive(Debug, Clone, Copy)]
+struct PictureLead {
+    /// The answer when the window opened, and when that was.
+    anchor_frames: f64,
+    anchor: Instant,
+    /// How far past the device's own interval the answer may run at first.
+    max_frames: f64,
 }
 
 impl Clone for DevicePositionFilter {
@@ -931,6 +943,7 @@ impl Clone for DevicePositionFilter {
         Self {
             tracked: std::cell::Cell::new(self.tracked.get()),
             published: std::cell::Cell::new(self.published.get()),
+            lead: std::cell::Cell::new(self.lead.get()),
         }
     }
 }
@@ -946,11 +959,33 @@ impl DevicePositionFilter {
     /// dwells near it for seconds at a time.
     const TIME_CONSTANT_SECONDS: f64 = 0.25;
 
+    /// How long a granted lead takes to give back. Its full size spread over
+    /// a second costs a few single repeated pictures, not one long hold.
+    pub const LEAD_SECONDS: f64 = 1.0;
+
     /// Forget the position. A stopped service has none, and the next
     /// one starts fresh rather than extrapolating across the gap.
     pub fn reset(&self) {
         self.tracked.set(None);
         self.published.set(0);
+        self.lead.set(None);
+    }
+
+    /// Let the answer run on the wall clock, up to `max_frames` ahead of the
+    /// device's own interval, from now; the allowance shrinks linearly to zero
+    /// over [`Self::LEAD_SECONDS`], so the answer eases back onto the device.
+    ///
+    /// Port-only presentation policy, granted by the host for one resume
+    /// (fix log §144): after the Camp Config music hold the audible clock
+    /// stands still until the held music tail has played, and pictures that
+    /// waited for it froze for about 60 ms. The sound is unchanged; pictures
+    /// briefly lead it instead. Nothing else opens a window.
+    pub fn begin_lead(&self, max_frames: u64, now: Instant) {
+        self.lead.set((max_frames > 0).then(|| PictureLead {
+            anchor_frames: self.published.get() as f64,
+            anchor: now,
+            max_frames: max_frames as f64,
+        }));
     }
 
     /// The position to select against, given the device's own latest report.
@@ -983,7 +1018,18 @@ impl DevicePositionFilter {
         let servo = position;
         position = position.clamp(low, high);
         self.tracked.set(Some((position, now)));
-        let frames = (position as u64).max(self.published.get());
+        let mut answer = position;
+        if let Some(lead) = self.lead.get() {
+            let since = now.saturating_duration_since(lead.anchor).as_secs_f64();
+            if since >= Self::LEAD_SECONDS {
+                self.lead.set(None);
+            } else {
+                let allowance = lead.max_frames * (1.0 - since / Self::LEAD_SECONDS);
+                let wall = lead.anchor_frames.max(low) + rate * since;
+                answer = answer.max(wall.min(high + allowance));
+            }
+        }
+        let frames = (answer as u64).max(self.published.get());
         self.published.set(frames);
         if crate::metrics::cadence_probe::enabled() {
             crate::metrics::cadence_probe::record(

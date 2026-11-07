@@ -1724,6 +1724,13 @@ pub struct CameraPresentation {
     pub target: Vector3,
     pub fov: f32,
     pub selected: Option<u32>,
+    /// The live configuration byte's wide-display bit
+    /// ([`crate::world::World::display_option`]) when this Run published: the
+    /// aspect this picture is presented at, its viewport and its 2-D plane
+    /// alike. It follows a host switch, a script's system parameter 0 store
+    /// and the debug lens toggle from the Run that applies them, and a
+    /// re-sent picture keeps the aspect it was drawn for. Not
+    /// `CameraState::widescreen`, which only a camera frame refreshes.
     pub widescreen: bool,
     pub rail_busy: bool,
 }
@@ -6610,7 +6617,11 @@ impl PlaybackSession {
             background_query: self.world.background_query.clone(),
             actors,
             poses,
-            camera: camera(&self.world.camera, &self.world.camera_system.system),
+            camera: camera(
+                &self.world.camera,
+                &self.world.camera_system.system,
+                self.world.display_option(),
+            ),
             camera_frame: self.world.camera_system.frame,
             message,
             debug_text: self.world.debug_text.clone(),
@@ -7113,13 +7124,19 @@ impl PlaybackSession {
     }
 }
 
-fn camera(state: &CameraState, system: &crate::camera_runtime::CameraSystem) -> CameraPresentation {
+fn camera(
+    state: &CameraState,
+    system: &crate::camera_runtime::CameraSystem,
+    display: crate::world::camera::DisplayOption,
+) -> CameraPresentation {
     CameraPresentation {
         position: state.position,
         target: state.target,
         fov: state.fov,
         selected: state.selected,
-        widescreen: state.widescreen,
+        // The live byte, not the camera frame's copy: that one lags until
+        // the next camera frame runs and is cleared by a title reset.
+        widescreen: display.widescreen(),
         rail_busy: system.rail_busy(),
     }
 }
@@ -7891,6 +7908,10 @@ pub(crate) mod battle_digest_publication_tests;
 #[cfg(test)]
 #[path = "../tests/unit/session/model_camera_publication_tests.rs"]
 mod model_camera_publication_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/session/camera_display_publication_tests.rs"]
+mod camera_display_publication_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/session/seeded_event_visual_bootstrap_tests.rs"]
