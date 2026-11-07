@@ -2474,7 +2474,6 @@ impl Game {
             _ => None,
         };
         let mut settings_actions = Vec::new();
-        let mut open_application_settings = false;
         let mut choose = None;
         let mut library_play = None;
         let mut library_remove = None;
@@ -2710,12 +2709,6 @@ impl Game {
                             ui.small(message);
                         });
                     });
-            }
-            let settings_corner=egui::Rect::from_min_max(egui::pos2(root.max_rect().right()-120.0,root.max_rect().top()),egui::pos2(root.max_rect().right(),root.max_rect().top()+48.0));
-            if self.source.is_some() && !self.settings_session.is_some() && ctx.input(|i|i.pointer.hover_pos().is_some_and(|p|settings_corner.contains(p))) {
-                egui::Area::new(egui::Id::new("game-settings-access")).anchor(egui::Align2::RIGHT_TOP,egui::vec2(-12.0,12.0)).show(&ctx,|ui|{
-                    if ui.button("Settings").clicked(){open_application_settings = true;}
-                });
             }
             if touch_visible {
                 let painter = ctx.layer_painter(egui::LayerId::new(
@@ -2983,12 +2976,8 @@ impl Game {
         if remember_changed {
             self.persist_startup_preferences();
         }
-        if startup_settings || open_application_settings {
-            self.open_settings(if self.source.is_none() {
-                crate::settings_service::SettingsCaller::Startup
-            } else {
-                crate::settings_service::SettingsCaller::Application
-            });
+        if startup_settings {
+            self.open_settings(crate::settings_service::SettingsCaller::Startup);
         }
         for action in settings_actions {
             self.handle_settings_action(action);
@@ -4345,8 +4334,9 @@ fn fail(context: &str, error: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 /// macOS shortcuts beside the remappable keys, as in other Mac apps: Cmd+,
-/// opens Settings and Ctrl+Cmd+F toggles full screen. A Mac keyboard's F-keys
-/// need fn, and macOS keeps fn+F11 for Show Desktop.
+/// opens Settings on the library screen (in a game it is Camp → Config) and
+/// Ctrl+Cmd+F toggles full screen. A Mac keyboard's F-keys need fn, and macOS
+/// keeps fn+F11 for Show Desktop.
 fn apple_shortcut(
     mac: bool,
     modifiers: ModifiersState,
@@ -4604,12 +4594,14 @@ impl Game {
     }
     fn perform_application_action(&mut self, action: ApplicationAction) {
         match action {
+            // In a game Settings is Camp → Config only, as on the console:
+            // events choose their framing from the aspect when they set a
+            // shot up, so a switch mid-event would leave the old framing
+            // (fix log §145). The library screen has no game running.
             ApplicationAction::Settings => {
-                self.open_settings(if self.source.is_none() {
-                    crate::settings_service::SettingsCaller::Startup
-                } else {
-                    crate::settings_service::SettingsCaller::Application
-                });
+                if self.source.is_none() {
+                    self.open_settings(crate::settings_service::SettingsCaller::Startup);
+                }
             }
             ApplicationAction::SaveState => self.begin_state_save(),
             ApplicationAction::LoadState => self.begin_state_load(),

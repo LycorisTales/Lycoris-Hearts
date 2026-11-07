@@ -980,7 +980,8 @@ impl Game {
             .filter(|session| session.native_battle_camera_changed())
             .map(|session| session.draft.game.battle_camera_homing)
         {
-            // F1 has no Camp request. Queue the same native config write as
+            // A session opened outside Camp (the verification entry) has no
+            // Camp request. Queue the same native config write as
             // a replayable Sync input and wait for its epoch-qualified acceptance.
             if self.settings_completion.is_some() {
                 return;

@@ -238,7 +238,7 @@ fn conflicts_require_explicit_replacement_and_allow_other_contexts() {
     assert!(
         assign(
             &mut bindings,
-            "settings",
+            "save_state",
             Some(PhysicalBinding::Key("KeyX".into())),
             false
         )

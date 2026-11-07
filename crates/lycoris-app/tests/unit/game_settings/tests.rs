@@ -56,7 +56,7 @@ fn action_profile_round_trip_and_section_reset() -> io::Result<()> {
     let mut editor = ControlsEditor::new();
     editor.assign(
         &mut settings,
-        BindingEditTarget::Advanced("settings".into()),
+        BindingEditTarget::Advanced("save_state".into()),
         BindingSource::Keyboard,
         Some(PhysicalBinding::Key("KeyZ".into())),
         false,
@@ -65,7 +65,7 @@ fn action_profile_round_trip_and_section_reset() -> io::Result<()> {
     editor.reset_group(&mut settings, ActionGroup::Overworld);
     assert!(
         settings
-            .action_assignment("settings", BindingSource::Keyboard)
+            .action_assignment("save_state", BindingSource::Keyboard)
             .0
             .is_empty()
     );
@@ -103,6 +103,28 @@ fn saved_bindings_gain_actions_added_later() -> io::Result<()> {
     );
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
+}
+/// A file saved while F1 Settings existed loads without its shortcut row.
+#[test]
+fn a_removed_settings_shortcut_is_dropped_on_load() {
+    let mut old = GameSettings::default();
+    old.keyboard_actions.push(game_actions::ActionBinding {
+        action: "settings".into(),
+        bindings: vec![PhysicalBinding::Key("F2".into())],
+    });
+    let loaded = GameSettings::from_json_bytes(&serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(
+        loaded
+            .keyboard_actions
+            .iter()
+            .all(|binding| binding.action != "settings")
+    );
+    assert!(
+        loaded
+            .resolve_keyboard(InputContext::Overworld, &["F2".into()])
+            .applications
+            .is_empty()
+    );
 }
 #[test]
 fn radial_deadzone_preserves_diagonal_direction() {
@@ -503,11 +525,18 @@ fn simple_keyboard_covers_the_entire_pad_in_every_context() {
             );
         }
     }
-    assert_eq!(
+    // Settings is Camp → Config only in a game; F1 opens nothing.
+    assert!(
         settings
             .resolve_keyboard(InputContext::Overworld, &["F1".into()])
+            .applications
+            .is_empty()
+    );
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["F5".into()])
             .applications,
-        vec![game_actions::ApplicationAction::Settings]
+        vec![game_actions::ApplicationAction::SaveState]
     );
     assert_eq!(Ps2Target::all().len(), 28);
 }

@@ -876,6 +876,16 @@ impl GameSettings {
             }
         }
         settings.binding_version = 3;
+        // A shortcut whose action was removed (Settings, 2026-11-06) stays
+        // in older files; drop it so the controls page shows no stray row.
+        let known = |binding: &ActionBinding| game_actions::action(&binding.action).is_some();
+        settings.keyboard_actions.retain(known);
+        for profile in &mut settings.profiles {
+            profile.keyboard_overrides.retain(known);
+            if let Some(actions) = &mut profile.actions {
+                actions.retain(known);
+            }
+        }
         preserve_existing_playtest_keys(
             settings.keyboard_base.as_ref(),
             &mut settings.keyboard_actions,

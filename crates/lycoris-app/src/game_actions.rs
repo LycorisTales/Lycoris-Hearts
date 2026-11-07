@@ -349,7 +349,6 @@ pub(crate) const ACTIONS: &[Action] = &[
     axis!("debug_y", "Left stick vertical", DebugEntry, 1),
     axis!("debug_right_x", "Right stick horizontal", DebugEntry, 2),
     axis!("debug_right_y", "Right stick vertical", DebugEntry, 3),
-    app!("settings", "Settings", "F1", Settings),
     app!("save_state", "Save state", "F5", SaveState),
     app!("load_state", "Load state", "F9", LoadState),
     app!("pause", "Pause", "F6", Pause),
