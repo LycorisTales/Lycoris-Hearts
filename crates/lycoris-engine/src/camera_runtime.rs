@@ -92,26 +92,21 @@ pub enum CameraDiagnostic {
 // Vector helpers, in the engine's own operand order
 // ---------------------------------------------------------------------------
 
+/// Three sub.s lanes (CalcTangent 2A83FC.. forms its differences this way).
 fn subtract(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    use crate::fall_control::ee;
     [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
+        ee::sub(a[0], b[0]),
+        ee::sub(a[1], b[1]),
+        ee::sub(a[2], b[2]),
     ]
 }
 
-fn normalize3(v: [f32; 3]) -> [f32; 3] {
-    let squared = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-    let scale = 1.0 / squared.sqrt();
-    [v[0] * scale, v[1] * scale, v[2] * scale]
-}
-
+/// The VU0 length (vmul.xyz, vadday.x, vmaddz.x, VSQRT) CCamera::Run
+/// 1B4620..1B4640 forms.
 fn length3(v: [f32; 3]) -> f32 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    use crate::fall_control::ee;
+    ee::vsqrt(ee::length2([v[0], v[1], v[2], 0.0]))
 }
 
 fn unsupported(message: impl Into<String>) -> io::Error {
@@ -127,27 +122,50 @@ fn unsupported(message: impl Into<String>) -> io::Error {
 /// basis by `[[c, s], [-s, c]]` from `precious_sincosf` (1E8AF0..1E8B24):
 /// `right' = c*right - s*down`, `down' = s*right + c*down`.
 pub fn look_at_world(eye: [f32; 3], target: [f32; 3], roll: f32) -> io::Result<MatrixRows> {
-    let direction = subtract(target, eye);
-    if !length3(direction).is_finite() || length3(direction) == 0.0 {
-        return Err(unsupported(
-            "camera eye and target coincide; MakeLookAtMatrix would divide by zero",
-        ));
-    }
-    let forward = normalize3(direction);
-    let up = if forward[1].abs() <= UP_HINT_LIMIT {
+    // CTargetObject::MakeMatrix 2699CC..2699D4: sub.s target - eye per lane.
+    let direction: [f32; 3] =
+        std::array::from_fn(|lane| crate::fall_control::ee::sub(target[lane], eye[lane]));
+    // A coincident eye and target is not refused: Normalize3's rsqrt.s of 0
+    // is +Fmax and each zero lane times it stays zero, so retail goes on with
+    // a zero forward, right and down (only column 3, the eye, survives).
+    // MakeLookAtMatrix 1E89CC..1E8AD8 on COP1: Normalize3 1EB6A0 (mul.s,
+    // adda.s/madd.s, rsqrt.s, mul.s), `abs.s`/`c.le.s` against the up-hint
+    // limit, and each cross product lane as mula.s/msub.s.
+    use crate::fall_control::ee;
+    let ee_normalize3 = |v: [f32; 3]| {
+        let inverse = ee::rsqrt(1.0, ee::length2([v[0], v[1], v[2], 0.0]));
+        v.map(|lane| ee::mul(lane, inverse))
+    };
+    let ee_cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            ee::sub(ee::mul(a[1], b[2]), ee::mul(a[2], b[1])),
+            ee::sub(ee::mul(a[2], b[0]), ee::mul(a[0], b[2])),
+            ee::sub(ee::mul(a[0], b[1]), ee::mul(a[1], b[0])),
+        ]
+    };
+    let forward = ee_normalize3(direction);
+    let up = if ee::le(
+        f32::from_bits(forward[1].to_bits() & 0x7fff_ffff),
+        UP_HINT_LIMIT,
+    ) {
         [0.0, -1.0, 0.0]
     } else {
         [0.0, 0.0, forward[1]]
     };
-    let right = normalize3(cross(direction, up));
-    let down = cross(forward, right);
+    let right = ee_normalize3(ee_cross(direction, up));
+    let down = ee_cross(forward, right);
     let (right, down) = if roll == 0.0 {
         (right, down)
     } else {
+        // 1E8AF0..1E8BCC: precious_sincosf 1E8D30, then the VU0 row times
+        // the roll matrix (vmulax/vmadday): right*c + down*(-s) and
+        // right*s + down*c.
         let [cosine, sine] = crate::head_look::precious_sincos(roll)?;
         (
-            std::array::from_fn(|i| cosine * right[i] - sine * down[i]),
-            std::array::from_fn(|i| sine * right[i] + cosine * down[i]),
+            std::array::from_fn(|i| {
+                ee::add(ee::mul(right[i], cosine), ee::mul(down[i], ee::neg(sine)))
+            }),
+            std::array::from_fn(|i| ee::add(ee::mul(right[i], sine), ee::mul(down[i], cosine))),
         )
     };
     Ok([
@@ -276,11 +294,16 @@ pub fn calc_tangent_scalar(points: &mut [ControlPoint], ease_in: bool, ease_out:
     if points.len() < 3 {
         return;
     }
+    use crate::fall_control::ee;
     let count = points.len();
     let mut first = 0;
     let mut limit = count;
+    // 2A7F94..2A7FA0 / 2A7FD8..2A7FE4: sub.s, mul.s by 3.0, add.s.
     let virtual_first = if ease_in {
-        3.0 * (points[0].value[0] - points[1].value[0]) + points[2].value[0]
+        ee::add(
+            ee::mul(ee::sub(points[0].value[0], points[1].value[0]), 3.0),
+            points[2].value[0],
+        )
     } else {
         points[0].tangent_in = [0.0; 3];
         points[0].tangent_out = [0.0; 3];
@@ -288,7 +311,13 @@ pub fn calc_tangent_scalar(points: &mut [ControlPoint], ease_in: bool, ease_out:
         0.0
     };
     let virtual_last = if ease_out {
-        3.0 * (points[count - 1].value[0] - points[count - 2].value[0]) + points[count - 3].value[0]
+        ee::add(
+            ee::mul(
+                ee::sub(points[count - 1].value[0], points[count - 2].value[0]),
+                3.0,
+            ),
+            points[count - 3].value[0],
+        )
     } else {
         points[count - 1].tangent_in = [0.0; 3];
         points[count - 1].tangent_out = [0.0; 3];
@@ -298,24 +327,29 @@ pub fn calc_tangent_scalar(points: &mut [ControlPoint], ease_in: bool, ease_out:
     for index in first..limit {
         let (before, after) = if index == 0 {
             (
-                points[0].value[0] - virtual_first,
-                points[1].value[0] - points[0].value[0],
+                ee::sub(points[0].value[0], virtual_first),
+                ee::sub(points[1].value[0], points[0].value[0]),
             )
         } else if index == count - 1 {
             (
-                points[index].value[0] - points[index - 1].value[0],
-                virtual_last - points[index].value[0],
+                ee::sub(points[index].value[0], points[index - 1].value[0]),
+                ee::sub(virtual_last, points[index].value[0]),
             )
         } else {
             (
-                points[index].value[0] - points[index - 1].value[0],
-                points[index + 1].value[0] - points[index].value[0],
+                ee::sub(points[index].value[0], points[index - 1].value[0]),
+                ee::sub(points[index + 1].value[0], points[index].value[0]),
             )
         };
-        let tangent = if before == 0.0 || after == 0.0 {
+        // CalcTangent(CFloatHermiteController*) 2A8080..2A80B4: `c.eq.s 0`
+        // on both, then mula.s/madd.s squares div.s by the add.s sum.
+        let tangent = if ee::eq(0.0, before) || ee::eq(0.0, after) {
             0.0
         } else {
-            (before * before + after * after) / (before + after)
+            ee::div(
+                ee::add(ee::mul(before, before), ee::mul(after, after)),
+                ee::add(before, after),
+            )
         };
         points[index].tangent_in[0] = tangent;
         points[index].tangent_out[0] = tangent;
@@ -326,14 +360,19 @@ pub fn calc_tangent_vector(points: &mut [ControlPoint], ease_in: bool, ease_out:
     if points.len() < 3 {
         return;
     }
+    use crate::fall_control::ee;
     let count = points.len();
     let mut first = 0;
     let mut limit = count;
     let mut virtual_first = [0.0f32; 3];
     let mut virtual_last = [0.0f32; 3];
+    // 2A81A4..2A822C / 2A82DC..2A8364: sub.s, mul.s by 3.0, add.s.
     if ease_in {
         for (lane, slot) in virtual_first.iter_mut().enumerate() {
-            *slot = 3.0 * (points[0].value[lane] - points[1].value[lane]) + points[2].value[lane];
+            *slot = ee::add(
+                ee::mul(ee::sub(points[0].value[lane], points[1].value[lane]), 3.0),
+                points[2].value[lane],
+            );
         }
     } else {
         points[0].tangent_in = [0.0; 3];
@@ -342,8 +381,13 @@ pub fn calc_tangent_vector(points: &mut [ControlPoint], ease_in: bool, ease_out:
     }
     if ease_out {
         for (lane, slot) in virtual_last.iter_mut().enumerate() {
-            *slot = 3.0 * (points[count - 1].value[lane] - points[count - 2].value[lane])
-                + points[count - 3].value[lane];
+            *slot = ee::add(
+                ee::mul(
+                    ee::sub(points[count - 1].value[lane], points[count - 2].value[lane]),
+                    3.0,
+                ),
+                points[count - 3].value[lane],
+            );
         }
     } else {
         points[count - 1].tangent_in = [0.0; 3];
@@ -367,16 +411,24 @@ pub fn calc_tangent_vector(points: &mut [ControlPoint], ease_in: bool, ease_out:
                 subtract(points[index + 1].value, points[index].value),
             )
         };
-        let before_squared = before[0] * before[0] + before[1] * before[1] + before[2] * before[2];
-        let after_squared = after[0] * after[0] + after[1] * after[1] + after[2] * after[2];
+        // CalcTangent(CVectorHermiteController*) 2A8658..2A87CC: VU0 squared
+        // lengths, `c.eq.s 0` on each, sqrt.s, each vector mul.s by the other's
+        // length, one div.s 1.0 / (sum), the add.s lanes mul.s by it.
+        let before_squared = ee::length2([before[0], before[1], before[2], 0.0]);
+        let after_squared = ee::length2([after[0], after[1], after[2], 0.0]);
         let mut tangent = [0.0f32; 3];
-        if before_squared != 0.0 && after_squared != 0.0 {
-            let before_length = before_squared.sqrt();
-            let after_length = after_squared.sqrt();
-            let divisor = before_length + after_length;
+        if !ee::eq(0.0, before_squared) && !ee::eq(0.0, after_squared) {
+            let before_length = ee::sqrt(before_squared);
+            let after_length = ee::sqrt(after_squared);
+            let reciprocal = ee::div(1.0, ee::add(before_length, after_length));
             for lane in 0..3 {
-                tangent[lane] =
-                    (before[lane] * after_length + after[lane] * before_length) / divisor;
+                tangent[lane] = ee::mul(
+                    ee::add(
+                        ee::mul(before[lane], after_length),
+                        ee::mul(after[lane], before_length),
+                    ),
+                    reciprocal,
+                );
             }
         }
         points[index].tangent_in = tangent;
@@ -725,11 +777,23 @@ impl CharacterCapture {
         if self.life_0c <= 0.0 {
             return false;
         }
-        let Some(source) = source else {
-            diagnostics.push(CameraDiagnostic::CaptureSourceUnavailable);
-            return false;
+        let captured = source.is_some();
+        let source = match source {
+            // Capture_sub 291588..2915B0: MakeMatrixEx's +0x90 becomes +0x50.
+            Some(source) => source,
+            // Capture 2919C0..2919DC: Capture_sub returned -1 (no character,
+            // no model): +0x50 becomes the unit matrix, +0x10 and +0x30 are
+            // zeroed with +0x3C = 1.0, and Calculate and the life count still
+            // run (2919E0..291A08). +0x05 bit 4 stays clear, so it returns 0.
+            None => {
+                self.position_10 = [0.0; 4];
+                self.posture_30 = [0.0, 0.0, 0.0, 1.0];
+                CapturedObject {
+                    world: unit_matrix(),
+                    ground_height: None,
+                }
+            }
         };
-        // Capture_sub 291588..2915B0: MakeMatrixEx's +0x90 becomes +0x50.
         self.matrix_50 = source.world;
 
         if self.flags_04 & 0x04 != 0 {
@@ -783,6 +847,9 @@ impl CharacterCapture {
 
         if self.flags_05 & 0x80 == 0 {
             self.life_0c -= sync_count;
+        }
+        if !captured {
+            return false;
         }
         self.flags_05 |= 0x10;
         true
@@ -1210,6 +1277,11 @@ pub struct CameraLens {
     pub dof_3c8: Option<f32>,
     pub word_3d4: Option<u32>,
     pub stored_3d8: [Option<u8>; 8],
+    /// +0x244 as CCameraManager::Run's depth of field block read it (1B5E4C)
+    /// when CAutoFocus::Run (task level 0x0E, after the manager's 8) wrote
+    /// +0x244 later in the same frame (1B3838); `None` when it did not.
+    #[serde(default)]
+    pub dof_focus_244: Option<f32>,
 }
 
 pub const DEFAULT_CAMERA_ANGLE: f32 = f32::from_bits(0x3f32_b8c2);
@@ -1248,6 +1320,7 @@ impl CameraLens {
             dof_3c8: None,
             word_3d4: None,
             stored_3d8: [None; 8],
+            dof_focus_244: None,
         }
     }
 
@@ -1266,6 +1339,62 @@ impl CameraLens {
         }
         self.field_274 = authored.field_274;
         self.angle_260 = authored.angle_260;
+    }
+
+    /// CCamera::CalcProjectorDistance USA1B5220..1B528C:
+    /// `(+0x258 * +0x254 * (+0x2A0.x - +0x290.x) / 2) / tanf(+0x260 / 2)`,
+    /// the distance at which the camera's screen width fills its view.
+    #[must_use]
+    pub fn calc_projector_distance(&self) -> f32 {
+        use r5900::{add_register, div_register, mul_register};
+        // 1B5248..1B5254: mul.s, sub.s, mul.s, div.s by 2.0.
+        let scale = mul_register(self.scale_258, self.scale_254);
+        let width = add_register(self.viewport_2a0[0], -self.viewport_290[0]);
+        let half = div_register(mul_register(scale, width), 2.0);
+        // 1B5260..1B527C: tanf(+0x260 / 2.0), then div.s.
+        let tangent = libm::tanf(div_register(self.angle_260, 2.0));
+        div_register(half, tangent)
+    }
+}
+
+/// What CProjector::SyncCamera USA2177D0 stores into a projector that
+/// follows a camera (projector +0x2C4 set, camera at +0x2B8), from the
+/// camera's world matrix (+0x90, made first through vcall +0x60 when +0x61
+/// is clear) and lens. CProjectorManager::Run 2175F0 calls it for every
+/// projector with +0x2C4 before IncrementFrame and MakeProjectionMatrix.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProjectorCameraSync {
+    /// 217800..217838: vcall +0x20 SetPosition of the matrix translation
+    /// (+0x9C, +0xAC, +0xBC) with w = 1.0.
+    pub position: [f32; 4],
+    /// 217828..217854: vcall +0x34 SetPosture of FromMatrix(+0x90).
+    pub posture: [f32; 4],
+    /// 217858..21787C: unless +0x2C5 is set, +0x218 = 2.0 *
+    /// CalcProjectorDistance(camera); `None` leaves +0x218 alone.
+    pub distance_218: Option<f32>,
+}
+
+/// CProjector::SyncCamera USA2177D0..21788C. `keep_distance` is the
+/// projector's +0x2C5 byte.
+#[must_use]
+pub fn projector_sync_camera(
+    camera_world: &MatrixRows,
+    lens: &CameraLens,
+    keep_distance: bool,
+) -> ProjectorCameraSync {
+    let position = [
+        camera_world[0][3],
+        camera_world[1][3],
+        camera_world[2][3],
+        1.0,
+    ];
+    let posture = crate::dynamics::quaternion_from_matrix(camera_world);
+    let distance_218 =
+        (!keep_distance).then(|| r5900::mul_register(2.0, lens.calc_projector_distance()));
+    ProjectorCameraSync {
+        position,
+        posture,
+        distance_218,
     }
 }
 
@@ -1288,6 +1417,15 @@ impl Default for CameraLens {
     }
 }
 
+/// The EE COP1 float model. Rounding follows the console evidence in
+/// `docs/development/audit/findings/ee-division-rounding.md` (every dump in
+/// the repo): `add.s`/`sub.s`/`mul.s` (and the `madd.s` family) and
+/// `cvt.s.w` truncate toward zero, the adder keeping one guard bit of the
+/// smaller operand ([`r5900::add`]); `div.s` and `sqrt.s` round to nearest
+/// (ties to even); `rsqrt.s` truncates both its root and its divide, whatever
+/// the division mode. The VU0 macro VDIV/VSQRT/VRSQRT are not covered by that
+/// evidence and keep the truncating `*_truncated` forms. There is no Inf or
+/// NaN: a zero divisor gives +/-Fmax and an overflow clamps to +/-Fmax.
 pub mod r5900 {
     /// The next `f32` toward zero — one ulp of magnitude removed, sign kept.
     fn toward_zero(value: f32) -> f32 {
@@ -1314,13 +1452,23 @@ pub mod r5900 {
         }
     }
 
-    /// `div.s`: the exact quotient truncated toward zero.
+    /// `div.s`: the exact quotient rounded to nearest, ties to even, which is
+    /// the dumps' division mode (ee-division-rounding.md cases A and B: the
+    /// camera scale 0x44480001 and the fog key 0x3F139394 are nearest
+    /// quotients). The host's `f32` division is exactly that rounding.
+    #[must_use]
+    pub fn div(a: f32, b: f32) -> f32 {
+        a / b
+    }
+
+    /// The exact quotient truncated toward zero: VU0 VDIV as the port models
+    /// it (the dumps do not cover VU0), and the divide inside `rsqrt.s`.
     ///
     /// The `f64` quotient is itself rounded, so the narrowing is corrected
     /// against the residual `a - q * b`, which is exact in `f64` (the product
     /// needs 48 bits and the subtraction cancels).
     #[must_use]
-    pub fn div(a: f32, b: f32) -> f32 {
+    pub fn div_truncated(a: f32, b: f32) -> f32 {
         let (a64, b64) = (f64::from(a), f64::from(b));
         let nearest = (a64 / b64) as f32;
         if !nearest.is_finite() || nearest == 0.0 {
@@ -1336,19 +1484,44 @@ pub mod r5900 {
         }
     }
 
-    /// `add.s`: the exact sum truncated toward zero.
-    ///
-    /// The exact sum of two `f32`s does not always fit an `f64`, so it is held
-    /// as the unevaluated pair `(hi, lo)` of Knuth's 2Sum — `hi + lo` is the
-    /// sum with no rounding left. `hi` alone already agrees with the exact sum
-    /// to 53 bits, far finer than an `f32` step, so `lo` can only matter when
-    /// `hi` lands exactly on an `f32` and points the wrong way; that is the one
-    /// case corrected below.
+    /// The adder's operand alignment, PCSX2's `FPU_ADD_SUB`, which the dumps
+    /// follow (ee-division-rounding.md "Screen matrix check": ScreenMatrix
+    /// 1EBE78 `sub.s far - near` decides 18 + 20 dump words only this way).
+    /// The operand with the smaller exponent is shifted right by the exponent
+    /// difference `d` keeping one guard bit: its `d - 1` lowest word bits are
+    /// cleared; at `d >= 25` even the hidden bit falls below the guard and the
+    /// operand is a signed zero. The sum of the aligned operands is then
+    /// chopped. Equal exponents align nothing.
+    fn guard_align(a: u32, b: u32) -> (u32, u32) {
+        let difference = ((a >> 23) & 0xff) as i32 - ((b >> 23) & 0xff) as i32;
+        match difference {
+            25.. => (a, b & 0x8000_0000),
+            1..=24 => (a, b & (u32::MAX << (difference - 1) as u32)),
+            -24..=-1 => (a & (u32::MAX << (-difference - 1) as u32), b),
+            ..=-25 => (a & 0x8000_0000, b),
+            0 => (a, b),
+        }
+    }
+
+    /// `add.s` (and the add of `adda.s`/`madd.s`/`msub.s`, whose product is
+    /// rounded first): the operands aligned with one guard bit
+    /// ([`guard_align`]), then their sum, exact in `f64` (it spans at most
+    /// 26 bits), truncated toward zero. 16770000 - 50.000004 is 16769950 here,
+    /// where the exact difference chops to 16769949.
     #[must_use]
     pub fn add(a: f32, b: f32) -> f32 {
+        let (a, b) = guard_align(a.to_bits(), b.to_bits());
+        chop(f64::from(f32::from_bits(a)) + f64::from(f32::from_bits(b)))
+    }
+
+    /// The exact sum truncated toward zero, with no operand alignment: the
+    /// port's model before the guard-bit evidence, kept for a VU0 lane model
+    /// that wants it (the dumps test COP1 only). Knuth's 2Sum holds the exact
+    /// sum as `hi + lo`; `lo` matters only when `hi` lands on an `f32`.
+    #[must_use]
+    pub fn add_unaligned(a: f32, b: f32) -> f32 {
         let (a64, b64) = (f64::from(a), f64::from(b));
         let hi = a64 + b64;
-        // 2Sum: exact for any two finite `f64`s that do not overflow.
         let bb = hi - a64;
         let lo = (a64 - (hi - bb)) + (b64 - bb);
         let mut out = chop(hi);
@@ -1432,9 +1605,20 @@ pub mod r5900 {
         f32::from_bits(sign | ((exponent as u32) << 23) | (((bits >> 29) as u32) & 0x7f_ffff))
     }
 
-    /// `add.s` on register patterns: 2Sum as in [`add`], then the pattern.
+    /// `add.s` on register patterns: exponent-0 operands read as signed zero,
+    /// then the guard-bit alignment of [`add`]; the aligned sum is exact in
+    /// `f64` and stored as a pattern (chopped, +/-Fmax past exponent 255,
+    /// flushed below 2^-126).
     #[must_use]
     pub fn add_register(a: f32, b: f32) -> f32 {
+        let (a, b) = guard_align(operand(a).to_bits(), operand(b).to_bits());
+        register_pattern(register_value(f32::from_bits(a)) + register_value(f32::from_bits(b)))
+    }
+
+    /// [`add_register`] without the operand alignment (exact sum, chopped):
+    /// the earlier model, kept for VU0 lanes (see [`add_unaligned`]).
+    #[must_use]
+    pub fn add_register_unaligned(a: f32, b: f32) -> f32 {
         let (a, b) = (register_value(a), register_value(b));
         let hi = a + b;
         let bb = hi - a;
@@ -1453,10 +1637,31 @@ pub mod r5900 {
         register_pattern(register_value(a) * register_value(b))
     }
 
-    /// `div.s` on register patterns, corrected against the residual as in
-    /// [`div`]. A zero divisor gives +/-Fmax by the sign product (D flag).
+    /// `div.s` on register patterns: the exact quotient rounded to nearest,
+    /// ties to even (ee-division-rounding.md cases A/B). A zero divisor gives
+    /// +/-Fmax by the sign product (D flag); a quotient past Fmax clamps to
+    /// +/-Fmax and one below 2^-126 flushes to signed zero, as before.
+    ///
+    /// The truncated quotient `t` is exact (see [`div_register_truncated`]);
+    /// the nearest one is `t` or the next pattern up, decided by the exact
+    /// residual at their midpoint `m`: `|a| - m * |b|` is exact in `f64`
+    /// (`m` has 25 bits, `b` 24, and the subtraction cancels).
     #[must_use]
     pub fn div_register(a: f32, b: f32) -> f32 {
+        let truncated = div_register_truncated(a, b);
+        if register_value(b) == 0.0 {
+            return truncated;
+        }
+        let (a64, b64) = (register_value(a).abs(), register_value(b).abs());
+        round_up_past_midpoint(truncated, |midpoint| a64 - midpoint * b64)
+    }
+
+    /// The exact quotient of register patterns truncated toward zero, the
+    /// residual-corrected narrowing of [`div_truncated`]: VU0 VDIV as the
+    /// port models it, and the divide inside `rsqrt.s` ([`rsqrt_register`]).
+    /// A zero divisor gives +/-Fmax by the sign product.
+    #[must_use]
+    pub fn div_register_truncated(a: f32, b: f32) -> f32 {
         let (a64, b64) = (register_value(a), register_value(b));
         if b64 == 0.0 {
             return f32::from_bits(((a.to_bits() ^ b.to_bits()) & 0x8000_0000) | 0x7fff_ffff);
@@ -1472,6 +1677,66 @@ pub mod r5900 {
             operand(toward_zero(out))
         } else {
             out
+        }
+    }
+
+    /// `sqrt.s`: the root of |x| (the EE takes the magnitude of a negative
+    /// operand) rounded to nearest, ties to even. ee-division-rounding.md
+    /// case C: ReadPad's radius `sqrt.s` at 2BE1A0 stored 0x42B3FFFF, the
+    /// nearest root of 8099.998, where the truncated root is 0x42B3FFFE.
+    /// A register root lies between 2^-63 and 2^65, so it is a normal word.
+    #[must_use]
+    pub fn sqrt_register(value: f32) -> f32 {
+        let square = register_value(value).abs();
+        let truncated = sqrt_register_truncated(value);
+        // `m * m` is exact in `f64` (25-bit midpoint).
+        round_up_past_midpoint(truncated, |midpoint| square - midpoint * midpoint)
+    }
+
+    /// The root of |x| truncated toward zero: VU0 VSQRT as the port models it
+    /// (the dumps do not cover VU0), and the root inside `rsqrt.s`.
+    #[must_use]
+    pub fn sqrt_register_truncated(value: f32) -> f32 {
+        let root = register_value(value).abs().sqrt();
+        let nearest = root as f32;
+        // The f64 root is far finer than an f32 step: it lands on an f32
+        // only when that f32 is the exact root.
+        if f64::from(nearest) > root {
+            f32::from_bits(nearest.to_bits() - 1)
+        } else {
+            nearest
+        }
+    }
+
+    /// `rsqrt.s fd, fs, ft`: `fs / sqrt(ft)` with both steps truncated. Its
+    /// divide does not follow the `div.s` mode: ee-division-rounding.md case
+    /// C (CRadiPad::ReadPad 2BDF90, `rsqrt.s(1, 8100)`) stored the truncated
+    /// quotient 0x3C360B60 while `div.s` rounds to nearest in the same dumps.
+    /// The root step is not discriminated by any dump (8100 is a square); it
+    /// is truncated as PCSX2's chopped SQRTSS gives. A zero root gives
+    /// +/-Fmax.
+    #[must_use]
+    pub fn rsqrt_register(a: f32, b: f32) -> f32 {
+        div_register_truncated(a, sqrt_register_truncated(b))
+    }
+
+    /// Round-to-nearest from a truncated register result: `residual(m)` is
+    /// the exact magnitude minus the midpoint `m` between `truncated` and the
+    /// next pattern away from zero (positive when the exact value is past
+    /// it). Zero (a flushed result) and +/-Fmax stay as they are.
+    fn round_up_past_midpoint(truncated: f32, residual: impl Fn(f64) -> f64) -> f32 {
+        let bits = truncated.to_bits();
+        let magnitude = bits & 0x7fff_ffff;
+        if magnitude == 0 || magnitude == 0x7fff_ffff {
+            return truncated;
+        }
+        let low = register_value(f32::from_bits(magnitude));
+        let high = register_value(f32::from_bits(magnitude + 1));
+        let past = residual((low + high) * 0.5);
+        if past > 0.0 || (past == 0.0 && magnitude & 1 == 1) {
+            f32::from_bits((bits & 0x8000_0000) | (magnitude + 1))
+        } else {
+            truncated
         }
     }
 
@@ -1493,6 +1758,341 @@ pub mod r5900 {
 
 pub mod libm {
     use super::r5900;
+    use crate::fall_control::ee;
+
+    /// fdlibm's mask for the high part of a split float.
+    fn high(value: f32) -> f32 {
+        f32::from_bits(value.to_bits() & 0xffff_f000)
+    }
+
+    /// __ieee754_sqrtf 120250 as LIBM.A ships it: a zero or denormal word is
+    /// returned as it is, a negative one is (x-x)/(x-x) (+Fmax on the EE), and
+    /// any other word, exponent 255 included, takes the integer bit-by-bit
+    /// root (120298..120314) rounded half-up on a non-zero remainder.
+    #[must_use]
+    pub fn sqrtf(x: f32) -> f32 {
+        let hx = x.to_bits() as i32;
+        if hx & 0x7fff_ffff <= 0x7f_ffff {
+            return x;
+        }
+        if hx < 0 {
+            let zero = ee::sub(x, x);
+            return ee::div(zero, zero);
+        }
+        let mut m = (hx >> 23) - 0x7f;
+        let mut ix = ((hx & 0x7f_ffff) | 0x80_0000) << (m & 1);
+        m >>= 1;
+        ix <<= 1;
+        let (mut q, mut s, mut r) = (0i32, 0i32, 0x0100_0000i32);
+        while r != 0 {
+            let t = s + r;
+            if t <= ix {
+                s = t + r;
+                ix -= t;
+                q += r;
+            }
+            ix <<= 1;
+            r >>= 1;
+        }
+        if ix != 0 {
+            q += q & 1;
+        }
+        f32::from_bits(((q >> 1) + 0x3f00_0000 + (m << 23)) as u32)
+    }
+
+    /// The R(z) = p(z)/q(z) pair __ieee754_acosf 11E8F0 forms on all three
+    /// arms (11E990..11EA80): p by mul.s/add.s from pS5 down, times z; q from
+    /// qS4 down, plus 1.0.
+    fn acos_ratio(z: f32) -> f32 {
+        const P: [u32; 6] = [
+            0x3811_ef08,
+            0x3a4f_7f04,
+            0xbd24_1146,
+            0x3e4e_0aa8,
+            0xbea6_b08f,
+            0x3e2a_aaaa,
+        ];
+        const Q: [u32; 4] = [0x3d9d_c62d, 0xbf30_3360, 0x4001_572c, 0xc019_d138];
+        let mut p = ee::mul(z, f32::from_bits(P[0]));
+        for bits in &P[1..] {
+            p = ee::mul(z, ee::add(p, f32::from_bits(*bits)));
+        }
+        let mut q = ee::mul(z, f32::from_bits(Q[0]));
+        for bits in &Q[1..] {
+            q = ee::mul(z, ee::add(q, f32::from_bits(*bits)));
+        }
+        ee::div(p, ee::add(q, 1.0))
+    }
+
+    /// __ieee754_acosf 11E8F0 as LIBM.A ships it (no NaN arm): |x| == 1 gives
+    /// 0 or pi, |x| > 1 gives (x-x)/(x-x), |x| <= 2^-57 gives pi/2.
+    #[must_use]
+    pub fn acosf(x: f32) -> f32 {
+        const PI: f32 = f32::from_bits(0x4049_0fda);
+        const PIO2_HI: f32 = f32::from_bits(0x3fc9_0fda);
+        const PIO2_LO: f32 = f32::from_bits(0x33a2_2168);
+        let hx = x.to_bits() as i32;
+        let ix = hx & 0x7fff_ffff;
+        if ix == 0x3f80_0000 {
+            return if hx > 0 { 0.0 } else { PI };
+        }
+        if ix > 0x3f80_0000 {
+            let zero = ee::sub(x, x);
+            return ee::div(zero, zero);
+        }
+        if ix < 0x3f00_0000 {
+            if ix <= 0x2300_0000 {
+                return PIO2_HI;
+            }
+            // 11E990..11EA94.
+            let r = acos_ratio(ee::mul(x, x));
+            return ee::sub(PIO2_HI, ee::sub(x, ee::sub(PIO2_LO, ee::mul(x, r))));
+        }
+        if hx < 0 {
+            // 11EAA0..11EBC0.
+            let z = ee::mul(ee::add(x, 1.0), 0.5);
+            let s = sqrtf(z);
+            let r = acos_ratio(z);
+            let w = ee::add(s, ee::sub(ee::mul(r, s), PIO2_LO));
+            return ee::sub(PI, ee::add(w, w));
+        }
+        // 11EBC8..11ECF8.
+        let z = ee::mul(ee::sub(1.0, x), 0.5);
+        let s = sqrtf(z);
+        let df = high(s);
+        let c = ee::div(ee::sub(z, ee::mul(df, df)), ee::add(s, df));
+        let r = acos_ratio(z);
+        let w = ee::add(df, ee::add(ee::mul(r, s), c));
+        ee::add(w, w)
+    }
+
+    /// copysignf 108730: `magnitude` with the sign bit of `sign`.
+    fn copysignf(magnitude: f32, sign: f32) -> f32 {
+        f32::from_bits((magnitude.to_bits() & 0x7fff_ffff) | (sign.to_bits() & 0x8000_0000))
+    }
+
+    /// scalbnf 108770 as libg.a ships it: a zero or denormal word is returned,
+    /// an exponent past 254 is copysign(huge, x) * huge, a non-positive one is
+    /// the same overflow when n > 50000 and copysign(tiny, x) * tiny otherwise.
+    fn scalbnf(x: f32, n: i32) -> f32 {
+        const HUGE: f32 = f32::from_bits(0x7149_f2c9);
+        const TINY: f32 = f32::from_bits(0x0da2_425f);
+        let hx = x.to_bits();
+        let ix = hx & 0x7fff_ffff;
+        if ix <= 0x7f_ffff {
+            return x;
+        }
+        let k = (ix >> 23) as i32 + n;
+        if k >= 0x100 {
+            return ee::mul(copysignf(HUGE, x), HUGE);
+        }
+        if k > 0 {
+            return f32::from_bits((hx & 0x807f_ffff) | ((k as u32) << 23));
+        }
+        if n > 50_000 {
+            ee::mul(copysignf(HUGE, x), HUGE)
+        } else {
+            ee::mul(copysignf(TINY, x), TINY)
+        }
+    }
+
+    /// __ieee754_powf 11F6C0 as LIBM.A ships it, transcribed from the USA
+    /// disassembly: no NaN/Inf arms (a zero or denormal y gives 1, a zero or
+    /// denormal |x| takes the |x| == 1 arm), the |y| > 2^27 arm uses x - 1
+    /// (not |x| - 1) at 11F910, and its saturations load 0x7F7FFFFF.
+    #[must_use]
+    pub fn powf(x: f32, y: f32) -> f32 {
+        const BP: [f32; 2] = [1.0, 1.5];
+        const DP_H: [u32; 2] = [0, 0x3f15_c000];
+        const DP_L: [u32; 2] = [0, 0x35d1_cfdc];
+        const HUGE: f32 = f32::from_bits(0x7149_f2c9);
+        const TINY: f32 = f32::from_bits(0x0da2_425f);
+        const SATURATED: f32 = f32::from_bits(0x7f7f_ffff);
+        let c = f32::from_bits;
+        let (hx, hy) = (x.to_bits() as i32, y.to_bits() as i32);
+        let (ix, iy) = (hx & 0x7fff_ffff, hy & 0x7fff_ffff);
+        if iy <= 0x7f_ffff {
+            return 1.0;
+        }
+        // 11F71C..11F774: 0 not an integer, 1 odd, 2 even (negative x only).
+        let mut yisint = 0;
+        if hx < 0 {
+            if iy > 0x4b7f_ffff {
+                yisint = 2;
+            } else if iy > 0x3f7f_ffff {
+                let shift = 0x96 - (iy >> 23);
+                let j = iy >> shift;
+                if j << shift == iy {
+                    yisint = 2 - (j & 1);
+                }
+            }
+        }
+        // 11F77C..11F7EC: y = +-1, 2, and 0.5 for x >= 0.
+        if iy == 0x3f80_0000 {
+            return if hy >= 0 { x } else { ee::div(1.0, x) };
+        }
+        if hy == 0x4000_0000 {
+            return ee::mul(x, x);
+        }
+        if hy == 0x3f00_0000 && hx >= 0 {
+            return sqrtf(x);
+        }
+        // fabsf 1213D0.
+        let ax = f32::from_bits(ix as u32);
+        if ix <= 0x7f_ffff || ix == 0x3f80_0000 {
+            // 11F818..11F874.
+            let mut z = ax;
+            if hy < 0 {
+                z = ee::div(1.0, z);
+            }
+            if hx < 0 {
+                if (ix - 0x3f80_0000) | yisint == 0 {
+                    let zero = ee::sub(z, z);
+                    z = ee::div(zero, zero);
+                } else if yisint == 1 {
+                    z = ee::neg(z);
+                }
+            }
+            return z;
+        }
+        let sign = ((hx as u32) >> 31) as i32;
+        if (sign - 1) | yisint == 0 {
+            let zero = ee::sub(x, x);
+            return ee::div(zero, zero);
+        }
+        let (t1, t2);
+        if iy > 0x4d00_0000 {
+            // 11F8AC..11F8F8: |y| past 2^27.
+            if ix <= 0x3f7f_fff7 {
+                return if hy < 0 { SATURATED } else { 0.0 };
+            }
+            if ix > 0x3f80_0007 {
+                return if hy > 0 { SATURATED } else { 0.0 };
+            }
+            // 11F900..11F994.
+            let t = ee::sub(x, 1.0);
+            let w = ee::mul(
+                ee::mul(t, t),
+                ee::sub(0.5, ee::mul(t, ee::sub(c(0x3eaa_aaaa), ee::mul(t, 0.25)))),
+            );
+            let u = ee::mul(t, c(0x3fb8_aa00));
+            let v = ee::sub(ee::mul(t, c(0x36ec_a56f)), ee::mul(w, c(0x3fb8_aa3a)));
+            t1 = high(ee::add(u, v));
+            t2 = ee::sub(v, ee::sub(t1, u));
+        } else {
+            // 11F998..11F9D8: normalise |x| into [1, 2) or [0.75, 1.5).
+            let j = ix & 0x7f_ffff;
+            let mut n = (ix >> 23) - 0x7f;
+            let mut ix = j | 0x3f80_0000;
+            let mut k = 0usize;
+            if j > 0x1c_c471 {
+                if j > 0x5d_b3d6 {
+                    n += 1;
+                    ix -= 0x80_0000;
+                } else {
+                    k = 1;
+                }
+            }
+            // 11F9DC..11FB28: s = (ax - bp) / (ax + bp) and log2 of it.
+            let ax = f32::from_bits(ix as u32);
+            let u = ee::sub(ax, BP[k]);
+            let v = ee::div(1.0, ee::add(ax, BP[k]));
+            let s = ee::mul(u, v);
+            let s_h = high(s);
+            let t_h = f32::from_bits(
+                ((((ix >> 1) | 0x2000_0000) + ((k as i32) << 21)) + 0x4_0000) as u32,
+            );
+            let t_l = ee::sub(ax, ee::sub(t_h, BP[k]));
+            let s_l = ee::mul(v, ee::sub(ee::sub(u, ee::mul(s_h, t_h)), ee::mul(s_h, t_l)));
+            let s2 = ee::mul(s, s);
+            let mut r = ee::mul(s2, c(0x3e53_f142));
+            for bits in [0x3e6c_3254, 0x3e8b_a304, 0x3eaa_aaab, 0x3edb_6db7] {
+                r = ee::mul(s2, ee::add(r, c(bits)));
+            }
+            r = ee::mul(ee::mul(s2, s2), ee::add(r, c(0x3f19_9999)));
+            r = ee::add(r, ee::mul(s_l, ee::add(s_h, s)));
+            let s2 = ee::mul(s_h, s_h);
+            let t_h = high(ee::add(ee::add(s2, 3.0), r));
+            let t_l = ee::sub(r, ee::sub(ee::sub(t_h, 3.0), s2));
+            let u = ee::mul(s_h, t_h);
+            let v = ee::add(ee::mul(s_l, t_h), ee::mul(t_l, s));
+            let p_h = high(ee::add(u, v));
+            let p_l = ee::sub(v, ee::sub(p_h, u));
+            // 11FB40..11FBC8: 2/(3 ln 2) * (s + ...), plus dp_h, dp_l and n.
+            let z_h = ee::mul(p_h, c(0x3f76_3800));
+            let z_l = ee::add(
+                ee::add(ee::mul(p_h, c(0x369d_c39f)), ee::mul(p_l, c(0x3f76_384e))),
+                c(DP_L[k]),
+            );
+            let t = ee::cvt_s_w(n);
+            t1 = high(ee::add(ee::add(ee::add(z_h, z_l), c(DP_H[k])), t));
+            t2 = ee::sub(z_l, ee::sub(ee::sub(ee::sub(t1, t), c(DP_H[k])), z_h));
+        }
+        // 11FBCC..11FC1C: (-1)**odd for a negative x, y split as y1 + (y - y1).
+        let s = if (sign - 1) | (yisint - 1) == 0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let y1 = high(y);
+        let p_l = ee::add(ee::mul(ee::sub(y, y1), t1), ee::mul(y, t2));
+        let mut p_h = ee::mul(y1, t1);
+        let z = ee::add(p_l, p_h);
+        let j = z.to_bits() as i32;
+        let i = j & 0x7fff_ffff;
+        if j > 0 {
+            if i > 0x4301_0000
+                || (i == 0x4301_0000 && ee::lt(ee::sub(z, p_h), ee::add(p_l, c(0x3338_aa3b))))
+            {
+                return ee::mul(ee::mul(s, HUGE), HUGE);
+            }
+        } else if i > 0x42fc_0000 || (i == 0x42fc_0000 && ee::le(p_l, ee::sub(z, p_h))) {
+            return ee::mul(ee::mul(s, TINY), TINY);
+        }
+        // 11FCE4..11FD4C: n = [z + 0.5] off the exponent bits.
+        let mut n = 0;
+        let mut z_bits = z.to_bits();
+        if i > 0x3f00_0000 {
+            let m = (j + (0x80_0000 >> ((i >> 23) - 0x7e))) as u32;
+            let k = ((m >> 23) & 0xff) as i32 - 0x7f;
+            let t = f32::from_bits(m & !(0x7f_ffffu32 >> k));
+            n = (((m & 0x7f_ffff) | 0x80_0000) >> (23 - k)) as i32;
+            if j < 0 {
+                n = -n;
+            }
+            p_h = ee::sub(p_h, t);
+            z_bits = ee::add(p_l, p_h).to_bits();
+        }
+        // 11FD50..11FE44: exp of the remainder.
+        let t = f32::from_bits(z_bits & 0xffff_f000);
+        let u = ee::mul(t, c(0x3f31_7200));
+        let v = ee::add(
+            ee::mul(ee::sub(p_l, ee::sub(t, p_h)), c(0x3f31_7217)),
+            ee::mul(t, c(0x35bf_be8c)),
+        );
+        let z = ee::add(u, v);
+        let w = ee::sub(v, ee::sub(z, u));
+        let t = ee::mul(z, z);
+        let mut p = ee::mul(t, c(0x3331_bb4b));
+        for bits in [0xb5dd_ea0e, 0x388a_b354, 0xbb36_0b60] {
+            p = ee::mul(t, ee::add(p, c(bits)));
+        }
+        let t1 = ee::sub(z, ee::mul(t, ee::add(p, c(0x3e2a_aaaa))));
+        let r = ee::sub(
+            ee::div(ee::mul(z, t1), ee::sub(t1, 2.0)),
+            ee::add(w, ee::mul(z, w)),
+        );
+        let z = ee::sub(1.0, ee::sub(r, z));
+        // 11FE48..11FE74: add n to the exponent, through scalbnf 108770 when
+        // that leaves it non-positive.
+        let j = (z.to_bits() as i32).wrapping_add(n << 23);
+        let z = if j >> 23 > 0 {
+            f32::from_bits(j as u32)
+        } else {
+            scalbnf(z, n)
+        };
+        ee::mul(s, z)
+    }
 
     const T: [f32; 13] = [
         f32::from_bits(0x3eaa_aaab),
@@ -2826,6 +3426,9 @@ pub struct CameraSystem {
 
     environment_colour: Option<u32>,
     diagnostics: Vec<CameraDiagnostic>,
+    /// gpCameraManager+0x90's CAutoFocus (USA 1B3270).
+    #[serde(default)]
+    pub auto_focus: crate::world::auto_focus::AutoFocus,
 }
 
 impl Default for CameraSystem {
@@ -2868,6 +3471,7 @@ impl Default for CameraSystem {
             fog_colour_anim: None,
             environment_colour: None,
             diagnostics: Vec::new(),
+            auto_focus: crate::world::auto_focus::AutoFocus::default(),
         }
     }
 }
@@ -4016,17 +4620,22 @@ impl CameraSystem {
             looks_at,
         } = view;
         if self.lens.track_3de && looks_at {
-            self.lens.distance_244 = length3(subtract(target, eye));
+            // 1B45D0..1B4610: sub.s camera +0x9C.. minus the target's.
+            self.lens.distance_244 = length3(std::array::from_fn(|lane| {
+                crate::fall_control::ee::sub(eye[lane], target[lane])
+            }));
         }
-        let half_span = (self.lens.viewport_2a0[0] - self.lens.viewport_290[0]) / 2.0;
-        let tangent = (self.lens.angle_260 / 2.0).tan();
+        let tangent = libm::tanf(r5900::div_register(self.lens.angle_260, 2.0));
         if tangent == 0.0 {
             return Err(unsupported("camera half-angle has a zero tangent"));
         }
-        let scale_x = ((self.lens.scale_258 * self.lens.scale_254) * half_span) / tangent;
+        // MakeCameraMatrix 1B4FD4..1B5024 is CalcProjectorDistance's sequence
+        // (mul.s, sub.s, mul.s, div.s 2, tanf, div.s 1B501C rounding to
+        // nearest), then +0x298 = +0x278 / 16 by div.s 1B5044.
+        let scale_x = self.lens.calc_projector_distance();
         let scale_y = self.lens.ratio_27c * scale_x;
         let near_z = if self.lens.flag_3dd != 0 {
-            scale_x / AUTO_NEAR_DIVISOR
+            r5900::div_register(scale_x, AUTO_NEAR_DIVISOR)
         } else {
             self.lens.viewport_290[2]
         };
@@ -4679,3 +5288,15 @@ mod vibration_tests;
 #[cfg(test)]
 #[path = "../tests/unit/camera_runtime/character_position_tests.rs"]
 mod character_position_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/camera_runtime/projector_sync_tests.rs"]
+mod projector_sync_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/camera_runtime/ee_libm_tests.rs"]
+mod ee_libm_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/camera_runtime/ee_rounding_tests.rs"]
+mod ee_rounding_tests;

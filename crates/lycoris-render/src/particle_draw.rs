@@ -135,11 +135,28 @@ where
             word(&mut hash, draw.node_index);
             word(&mut hash, u32::from(draw.bucket));
             bytes(&mut hash, draw.blend.name().as_bytes());
+            word(
+                &mut hash,
+                match draw.zmsk {
+                    None => 2,
+                    Some(masked) => u32::from(masked),
+                },
+            );
             word(&mut hash, u32::from(draw.textured));
             match draw.shape {
                 ElementShape::Point => word(&mut hash, 0),
                 ElementShape::Sprite => word(&mut hash, 1),
                 ElementShape::Sprite3D => word(&mut hash, 2),
+                ElementShape::LineStrip => word(&mut hash, 5),
+                ElementShape::FilterSprite {
+                    uv_scale,
+                    uv_offset,
+                } => {
+                    word(&mut hash, 6);
+                    float(&mut hash, uv_scale);
+                    float(&mut hash, uv_offset[0]);
+                    float(&mut hash, uv_offset[1]);
+                }
                 ElementShape::BroadLine {
                     vertices,
                     extend_line,
@@ -277,6 +294,24 @@ pub enum ElementShape {
 
         tail_alpha_step: f32,
     },
+    /// `vu1_lineparticle_renderer` (program 4, `_$prnf_loop` DEBUG 392730):
+    /// one GS LINESTRIP + IIP through every element's stream vertices, head
+    /// first, each vertex its own `FTOI0` colour, no texture. The first vertex
+    /// of each element is stored with ADC (`fcset 0xFFFFFF` before it), so
+    /// elements never join. Each [`DrawElement`] is one segment: `centre` to
+    /// `tail`, one native pixel wide.
+    LineStrip,
+    /// `vu1_filterspriteparticle_renderer` (program 8, `_$prnf_loop` DEBUG
+    /// 386788): a camera-facing square of half size quad lane w, turned by
+    /// `R(theta)` and scaled by `(Sx, Sy)`, textured with the FilterTexture
+    /// capture at `ST/Q = m_vClipToUvScale * (uv_scale * Sx, uv_scale * Sy) *
+    /// clip.xy / clip.w + m_vClipToUvOffset + uv_offset`.
+    FilterSprite {
+        /// Engine `+0xA70`/`+0xA74` (both `SSFPARTICLE+0x224`).
+        uv_scale: f32,
+        /// Engine `+0xA78`/`+0xA7C`.
+        uv_offset: [f32; 2],
+    },
 }
 
 impl ElementShape {
@@ -289,6 +324,7 @@ impl ElementShape {
     ) -> (Self, Option<String>) {
         match Renderer::from_byte(renderer) {
             Some(Renderer::Dot) => (Self::Point, None),
+            Some(Renderer::Line) => (Self::LineStrip, None),
             Some(Renderer::BroadLine) => (
                 Self::BroadLine {
                     vertices: connection,
@@ -371,6 +407,10 @@ pub struct EngineDraw {
 
     pub bucket: u8,
     pub blend: BlendMode,
+    /// `ZBUF_1.ZMSK` as [`depth_write_masked`] reads it for this engine.
+    /// `None` when the bytes that decide it did not resolve; the consumer then
+    /// masks depth for every blended equation.
+    pub zmsk: Option<bool>,
     /// `PRIM.TME`: false is the non-textured element renderer, which draws its
     /// element colour alone.
     pub textured: bool,
@@ -469,6 +509,23 @@ impl DrawElement {
                 ElementShape::Line { width, .. } | ElementShape::BroadLine { width, .. },
                 Some(tail),
             ) => self.line_quad(tail, width, right, up),
+            (ElementShape::LineStrip, tail) => {
+                // Both endpoints of the GS segment; the scene shader widens it
+                // to one native pixel after projection, the side in `u`:
+                // corners 0/1 sit on `centre`, 2/3 on `tail`, and `u` flips at
+                // the far end because that vertex measures towards `centre`.
+                let tail = tail.unwrap_or(self.centre);
+                SpriteQuad {
+                    corners: [self.centre, self.centre, tail, tail],
+                    uvs: [[1.0, 0.0], [-1.0, 0.0], [-1.0, 0.0], [1.0, 0.0]],
+                    colours: [
+                        self.colour,
+                        self.colour,
+                        self.tail_colour.unwrap_or(self.colour),
+                        self.tail_colour.unwrap_or(self.colour),
+                    ],
+                }
+            }
             (ElementShape::Point, _) => SpriteQuad {
                 corners: [self.centre; 4],
                 uvs: [[0.0; 2]; 4],
@@ -673,6 +730,73 @@ pub fn depth_write_masked(
     packet_104 || blend_index != 0
 }
 
+/// The filter sprite's four strip corners before `R(theta)·diag(Sx, Sy)`.
+///
+/// `_$prnf_loop` (DEBUG 3867A0..386840) loads quad lane w as `h` and builds
+/// `(-h,-h) (h,-h) (-h,h) (h,h)` (`subw.xy` / `addw.xy` and the two lane
+/// swaps), the same strip order a sprite record's corners take.
+#[must_use]
+pub fn filter_corners(half_size: f32) -> [[f32; 2]; 4] {
+    let (low, high) = (-half_size, half_size);
+    [[low, low], [high, low], [low, high], [high, high]]
+}
+
+/// The filter sprite's per-element clip-space UV scale relative to the
+/// identity screen mapping: `uv_scale * (Sx, Sy)`.
+///
+/// `_$prnf_loop` (DEBUG 386850..386890) multiplies VU 0x26 (packet `+0x270`,
+/// `m_vClipToUvScale.xy * (+0xA70, +0xA74)`, prepare for rendering USA
+/// 202040..20207C) by the element's own `Sx` and `Sy` before forming
+/// `ST = scale * clip.xy + offset * clip.w` with `Q = clip.w`.
+#[must_use]
+pub fn filter_uv_scale(uv_scale: f32, rotation: [f32; 3]) -> [f32; 2] {
+    [uv_scale * rotation[1], uv_scale * rotation[2]]
+}
+
+/// The filter sprite's UV offset (`+0xA78`/`+0xA7C`) as a shift in native
+/// GS pixels, for the CFilterTexture capture mode in force.
+///
+/// `CFilterTexture::PrepareForRendering` (USA 1C3080) sets
+/// `m_vClipToUvScale = (2045 / W, 2045 / H)` and `m_vClipToUvOffset = (0.5,
+/// 0.5)` (1C3214..1C3270), `W`/`H` being the draw buffer's `+0x3C6C/+0x3C6E`
+/// (576 x 416, the same words SetDefaultCameraPara USA 27B060 centres the
+/// camera window on). Mode 0 then replaces both (1C3298..1C334C) with
+/// `4090 / 2048` and `W / 2048`, `H / 2048`; modes 1, 2 and any other byte keep
+/// them. The camera's ClipMatrix (USA 1EB970, window centred on 2048 by
+/// SetDefaultCameraPara) puts the clip box at 2045 GS pixels from the centre,
+/// so ST lands on the screen pixel under the vertex: in mode 0 one UV unit is
+/// 1024 GS pixels (the capture's TEX0 TW = TH = 10, header bytes `+0x7E/+0x7F`
+/// at 1C31C8..1C31D8 and 1C3330..1C3338, packed by TransTexture USA 20E1C8..
+/// 20E214), otherwise one UV unit is the whole `W` x `H` screen.
+#[must_use]
+pub fn filter_uv_offset_pixels(uv_offset: [f32; 2], capture_mode: u8) -> [f32; 2] {
+    let unit = if capture_mode == 0 {
+        [1024.0, 1024.0]
+    } else {
+        crate::overlay::AA_SIZE.map(|span| span as f32)
+    };
+    [uv_offset[0] * unit[0], uv_offset[1] * unit[1]]
+}
+
+/// One LINESTRIP segment between two consecutive stream vertices of one
+/// element, each with its own untextured colour (`ftoi0` of the stream colour,
+/// DEBUG 392718 / 392780; no record RGBA).
+#[must_use]
+pub fn line_segment(start: &SpriteElement, end: &SpriteElement) -> DrawElement {
+    DrawElement {
+        centre: [start.position[0], start.position[1], start.position[2]],
+        tail: Some([end.position[0], end.position[1], end.position[2]]),
+        rotation: [0.0; 3],
+        colour: start.element_colour,
+        tail_colour: Some(end.element_colour),
+        element_colour: start.element_colour,
+        tail_element_colour: Some(end.element_colour),
+        record_rgba: [1.0; 4],
+        corners: [[0.0; 2]; 4],
+        uvs: [[0.0; 2]; 4],
+    }
+}
+
 pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
     let mut entries: Vec<Option<PackEntry>> = Vec::new();
     let mut notes = Vec::new();
@@ -686,9 +810,13 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
             entries.push(None);
             continue;
         }
-        if matches!(node.parameters.renderer, 0 | 2) {
+        if matches!(node.parameters.renderer, 0 | 1 | 2 | 5) {
             // These native classes attach no FISP/FIS. SetAttribute's own
-            // ALPHA table is their material, and TME remains clear.
+            // ALPHA table is their material. TME remains clear except for
+            // renderer 5, whose SetFilterTexture (USA 2023B0) clears +0x618
+            // and binds the FilterTexture capture instead (InitFilterTexturePage
+            // 1FFAA0); its +0x6F0 packet carries only TEX0, because the filter
+            // program sends VU 0x2E1..0x2E3 alone (DEBUG 3865D0..386600).
             let state = facts
                 .get(index)
                 .and_then(|entry| entry.blend)
@@ -716,19 +844,30 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
                 transparent: transparent_gate(None, selector).unwrap_or(true),
                 layer: node.parameters.layer,
             });
-            let (shape, _) = ElementShape::classify(
-                node.parameters.renderer,
-                node.parameters.connection,
-                node.parameters.extend_line,
-                node.parameters.width,
-                node.parameters.tail_alpha_step,
-            );
+            let filter = node.parameters.renderer == 5;
+            let shape = if filter {
+                // CreateParticles USA 235BA8..235BC4: +0xA70 = +0xA74 =
+                // SSFPARTICLE+0x224, +0xA78/+0xA7C = +0x228/+0x22C.
+                ElementShape::FilterSprite {
+                    uv_scale: node.parameters.filter.uv_scale,
+                    uv_offset: node.parameters.filter.uv_offset,
+                }
+            } else {
+                ElementShape::classify(
+                    node.parameters.renderer,
+                    node.parameters.connection,
+                    node.parameters.extend_line,
+                    node.parameters.width,
+                    node.parameters.tail_alpha_step,
+                )
+                .0
+            };
             let extent = node.parameters.extent;
             entries.push(Some(PackEntry {
                 node_index,
                 bucket,
                 blend,
-                textured: false,
+                textured: filter,
                 image: None,
                 bounds: BoundsInputs::with_width(
                     0.0,
@@ -746,7 +885,7 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
             // no material for it; the tree is still simulated and the draw is
             // named rather than invented.
             notes.push(format!(
-                "particles.renderer-unowned: {} node {node_index} has no material for renderer {}; native renderer1 LINESTRIP and renderer5 framebuffer filtering retain missing consumers, and textured renderers require their authored FISP material. This engine has no prepared draw",
+                "particles.renderer-unowned: {} node {node_index} has no material for renderer {}; textured renderers require their authored FISP material. This engine has no prepared draw",
                 pack.source_address, node.parameters.renderer
             ));
             entries.push(None);
@@ -820,16 +959,10 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
             (None, Some(byte)) if byte != 0 => Some(true),
             _ => None,
         };
-        // What a consumer that masks depth for every blended equation draws.
-        let drawn_masked = blend != BlendMode::Opaque;
-        if let Some(zmsk) = zmsk
-            && zmsk != drawn_masked
-        {
+        if zmsk.is_none() {
             notes.push(format!(
-                "particles.zmsk-source-split: {} node {node_index}: the element's +0x0C bytes and authored selector {selector:?} give ZBUF_1.ZMSK {} (particle renderer first chunk, VU 0x0F.y | VU 0x61.w), while masking depth for every blended equation gives {}",
-                pack.source_address,
-                u8::from(zmsk),
-                u8::from(drawn_masked)
+                "particles.zmsk-unresolved: {} node {node_index}: neither the element's +0x0C bytes nor authored selector {selector:?} resolved ZBUF_1.ZMSK (particle renderer first chunk, VU 0x0F.y | VU 0x61.w); depth is masked for every blended equation instead",
+                pack.source_address
             ));
         }
         let extent = node.parameters.extent;
@@ -1082,14 +1215,39 @@ pub fn map_draws_of(
         let mut minimum = [f32::INFINITY; 3];
         let mut maximum = [f32::NEG_INFINITY; 3];
         let mut live = 0usize;
+        // A filter sprite samples the FilterTexture capture and has no FISP
+        // sequence, so only an engine with an image reads sprite records.
+        let records = entry.textured && entry.image.is_some();
+        // The previous published row: a line strip joins consecutive stream
+        // vertices of one element (the same slot) and never two elements.
+        let mut previous: Option<&SpriteElement> = None;
         for element in sprites.iter().filter(|element| element.engine == engine) {
             live += 1;
             bound += 1;
 
+            if entry.shape == ElementShape::LineStrip {
+                let start = previous.filter(|head| head.slot == element.slot);
+                previous = Some(element);
+                let centre = [
+                    element.position[0],
+                    element.position[1],
+                    element.position[2],
+                ];
+                for axis in 0..3 {
+                    minimum[axis] = minimum[axis].min(centre[axis]);
+                    maximum[axis] = maximum[axis].max(centre[axis]);
+                }
+                if let Some(start) = start {
+                    elements.try_reserve(1).map_err(io::Error::other)?;
+                    elements.push(line_segment(start, element));
+                }
+                continue;
+            }
+
             let record = usize::try_from(element.record)
                 .ok()
                 .filter(|i| *i < sequence);
-            if entry.textured && record.is_none() {
+            if records && record.is_none() {
                 return Err(invalid(format!(
                     "{} node {}: sprite record {} is outside its {sequence}-record sequence (birth index)",
                     pack.source_address, entry.node_index, element.record
@@ -1108,12 +1266,18 @@ pub fn map_draws_of(
             // multiplies. `sprite_elements` already folded it into `colour`;
             // it is carried separately so `apply_colour_rate` can insert the
             // engine's rate between the two, where the microcode's clamp is.
-            let record_rgba = if entry.textured {
+            let record_rgba = if records {
                 record
                     .and_then(|index| node.and_then(|node| node.sequence.get(index)))
                     .map_or([1.0; 4], |record| record.rgba)
             } else {
                 [1.0; 4]
+            };
+            let (corners, uvs) = match entry.shape {
+                ElementShape::FilterSprite { .. } => {
+                    (filter_corners(element.quad[3]), [[0.0; 2]; 4])
+                }
+                _ => (element.corners, element.uvs),
             };
 
             let tail = match entry.shape {
@@ -1147,7 +1311,7 @@ pub fn map_draws_of(
                 centre,
                 tail,
                 rotation: [element.quad[0], element.quad[1], element.quad[2]],
-                colour: if entry.textured {
+                colour: if records {
                     element.colour
                 } else {
                     element.element_colour
@@ -1156,8 +1320,8 @@ pub fn map_draws_of(
                 element_colour: element.element_colour,
                 tail_element_colour,
                 record_rgba,
-                corners: element.corners,
-                uvs: element.uvs,
+                corners,
+                uvs,
             });
         }
         draws.push(EngineDraw {
@@ -1169,6 +1333,7 @@ pub fn map_draws_of(
             screen_locked: node.is_some_and(|node| node.specified_camera),
             bucket: entry.bucket,
             blend: entry.blend,
+            zmsk: entry.zmsk,
             textured: entry.textured,
             shape: entry.shape,
             image: entry.image,

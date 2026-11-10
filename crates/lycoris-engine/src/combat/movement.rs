@@ -3,9 +3,10 @@
 //! CharacterMove and FloorFollow owners apply root motion and collision.
 use super::{
     character::fold_actor,
-    control::{finite3, rotate_y, valid_sync},
+    control::{finite3, libm_turn_y, valid_sync},
 };
 use crate::actors::{ACTOR_SLOTS, ActorId};
+use crate::{fall_control::ee, vu0};
 use std::io;
 
 /// Matches the prepared field landscape edge budget, applied to the combined
@@ -368,17 +369,24 @@ impl MovementState {
             let mut exclude_target = None;
             match request {
                 MovementRequest::Direction { yaw, .. } => {
-                    let (sin, cos) = yaw.sin_cos();
-                    destination = Some([
-                        facts.position[0] + self.avert_distance * sin,
-                        facts.position[1],
-                        facts.position[2] + self.avert_distance * cos,
-                    ]);
+                    // State_Run_MoveToDirection 3A89E4..3A8B44: the libm turn
+                    // of +0x50 times (0, 0, 1, 0), `vmulx` by +0x78, `vadd`
+                    // the own position.
+                    let ahead = libm_turn_y([0.0, 0.0, 1.0], yaw);
+                    destination = Some(std::array::from_fn(|axis| {
+                        vu0::add(
+                            vu0::mul(ahead[axis], self.avert_distance),
+                            facts.position[axis],
+                        )
+                    }));
                 }
                 MovementRequest::Point { point, .. } => {
-                    if horizontal_square(facts.position, point)
-                        < self.suitable_distance * self.suitable_distance
-                    {
+                    // State_Run_MoveToPoint 3A8C80..3A8D24: point - own on
+                    // (x, z, 1), `c.lt.s` against +0x74 squared.
+                    if ee::lt(
+                        planar_square(planar_delta(point, facts.position)),
+                        ee::mul(self.suitable_distance, self.suitable_distance),
+                    ) {
                         finish = Some(MovementResult::Arrived);
                     } else {
                         destination = Some([point[0], facts.position[1], point[2]]);
@@ -415,19 +423,34 @@ impl MovementState {
                             {
                                 return Err(invalid("invalid attack approach geometry"));
                             }
-                            let gap = if physical {
-                                // USA3A9968 retains |aux-target| in f7;3A99BC
-                                // computes |aux-own| in f1, then3A99C0 is f7-f1.
-                                horizontal_square(points.intersection, points.target_point).sqrt()
-                                    - horizontal_square(points.intersection, points.own_point)
-                                        .sqrt()
+                            let near = if physical {
+                                // Area_Near 3A9918..3A99C4: VU0 `vsub` of the
+                                // (x, z, 1) points, COP1 squares and `sqrt.s`:
+                                // |aux - target point| (f7) - |aux - own point|,
+                                // `c.lt.s` against +0x54.
+                                let gap = ee::sub(
+                                    ee::sqrt(planar_square(planar_delta(
+                                        points.intersection,
+                                        points.target_point,
+                                    ))),
+                                    ee::sqrt(planar_square(planar_delta(
+                                        points.intersection,
+                                        points.own_point,
+                                    ))),
+                                );
+                                ee::lt(gap, attack.stop_range)
                             } else {
-                                horizontal_square(facts.position, points.target_point).sqrt()
+                                // Area_Far 3A95C4..3A961C: own - point, the
+                                // squared length against +0x54 squared (no root).
+                                ee::lt(
+                                    planar_square(planar_delta(
+                                        facts.position,
+                                        points.target_point,
+                                    )),
+                                    ee::mul(attack.stop_range, attack.stop_range),
+                                )
                             };
-                            if !gap.is_finite() {
-                                return Err(invalid("attack approach distance overflow"));
-                            }
-                            if gap < attack.stop_range || query.special_stop(facts.owner, target)? {
+                            if near || query.special_stop(facts.owner, target)? {
                                 finish = Some(MovementResult::Arrived);
                             } else {
                                 destination = Some([
@@ -439,9 +462,12 @@ impl MovementState {
                                     exclude_target = Some(target);
                                 }
                             }
-                        } else if horizontal_square(facts.position, target_facts.position)
-                            < self.suitable_distance * self.suitable_distance
-                        {
+                        } else if ee::lt(
+                            // State_Run_MoveToChara 3A9110..3A91D0: target -
+                            // own on (x, z, 1), against +0x74 squared.
+                            planar_square(planar_delta(target_facts.position, facts.position)),
+                            ee::mul(self.suitable_distance, self.suitable_distance),
+                        ) {
                             finish = Some(MovementResult::Arrived);
                         } else {
                             destination = Some([
@@ -480,7 +506,7 @@ impl MovementState {
                         request,
                         MovementRequest::Point { .. } | MovementRequest::Character { .. }
                     ) {
-                        rotate_y(steering.direction, angle)
+                        libm_turn_y(steering.direction, angle)
                     } else {
                         steering.direction
                     },
@@ -502,21 +528,20 @@ impl MovementState {
         {
             // USA3A7F30..84 gates only on status and IsSucking. Move+1C
             // selects landscape follow earlier in Process, not AdjustHeight.
+            // MoveFly::AdjustHeight 3A7BD0: `sub.s` ground - +0x80; mode 2
+            // sets Y; otherwise `sub.s` target - y, and mode 0 limits it to
+            // `mul.s` +0x84 * gfSyncCount (`abs.s`, `c.lt.s`, `neg.s`).
             let floor = query.floor_height(facts.owner, facts.position)?;
-            finite(floor)?;
-            let desired_y = floor - self.flying_height;
-            finite(desired_y)?;
+            let desired_y = ee::sub(floor, self.flying_height);
             if self.height_mode == 2 {
                 out.set_position = Some([facts.position[0], desired_y, facts.position[2]]);
             } else {
-                let difference = desired_y - facts.position[1];
-                let step = self.height_speed * facts.sync;
-                finite(difference)?;
-                finite(step)?;
-                out.position_delta[1] = if self.height_mode != 0 || difference.abs() < step {
+                let difference = ee::sub(desired_y, facts.position[1]);
+                let step = ee::mul(self.height_speed, facts.sync);
+                out.position_delta[1] = if self.height_mode != 0 || ee::lt(difference.abs(), step) {
                     difference
-                } else if desired_y < facts.position[1] {
-                    -step
+                } else if ee::lt(desired_y, facts.position[1]) {
+                    ee::neg(step)
                 } else {
                     step
                 };
@@ -584,10 +609,16 @@ pub fn movement_motion(
     hero: bool,
     speed_bonus: i16,
 ) -> Option<MoveMotion> {
-    let magnitude = (direction[0] * direction[0] + direction[2] * direction[2]).sqrt();
-    if magnitude == 0.0 || !magnitude.is_finite() {
+    // ActionStandard::DoMove 39AC14..39AC30: `mula.s` z*z, `madd.s` + x*x,
+    // `c.le.s` 0 returns, `sqrt.s`; 39ACE8..39AD04 raises it to 0x3F333333.
+    let square = ee::add(
+        ee::mul(direction[2], direction[2]),
+        ee::mul(direction[0], direction[0]),
+    );
+    if ee::le(square, 0.0) {
         return None;
     }
+    let magnitude = ee::sqrt(square);
     let mut variant = match ailment {
         9 => 3,
         2 => 2,
@@ -602,10 +633,60 @@ pub fn movement_motion(
     } else {
         speed_bonus.min(50)
     };
-    Some(MoveMotion {
-        variant,
-        rate: magnitude.max(f32::from_bits(0x3f33_3333)) * (100.0 + f32::from(bonus)) / 100.0,
-    })
+    // vt+0x188 is DoForward 39AD50 -> CBtlCharaMotionController::SetMove
+    // 392D00: a non-zero bonus scales the rate by `div.s`(cvt.s.w(bonus +
+    // 100), 100) and `mul.s` (392E50..392E70); a zero bonus leaves it.
+    let mut rate = ee::max(magnitude, f32::from_bits(0x3f33_3333));
+    if bonus != 0 {
+        rate = ee::mul(rate, ee::div(ee::cvt_s_w(i32::from(bonus) + 100), 100.0));
+    }
+    Some(MoveMotion { variant, rate })
+}
+
+/// NotObstacleDirection 3AC0A0..3AC304, row 2 (+0x2B0) of the basis it hands
+/// to _Landscape and _Character: the handler quaternion q (+0x30) applied as
+/// conj(q) * (0, 0, w, 0) * q, where w is the model position's (+0x20) w
+/// lane. conj is VU0 `vsub.xyz` from vf0 (the second product's q is
+/// 0 - (0 - q.xyz)); each product is the inlined VU0 quaternion multiply.
+#[must_use]
+pub fn model_forward(quaternion: [f32; 4], position_w: f32) -> [f32; 3] {
+    let conjugate = [
+        vu0::sub(0.0, quaternion[0]),
+        vu0::sub(0.0, quaternion[1]),
+        vu0::sub(0.0, quaternion[2]),
+        quaternion[3],
+    ];
+    let again = [
+        vu0::sub(0.0, conjugate[0]),
+        vu0::sub(0.0, conjugate[1]),
+        vu0::sub(0.0, conjugate[2]),
+        conjugate[3],
+    ];
+    let turned = vu0_quaternion_multiply(conjugate, [0.0, 0.0, position_w, 0.0]);
+    let forward = vu0_quaternion_multiply(turned, again);
+    [forward[0], forward[1], forward[2]]
+}
+
+/// 3AC124..3AC148: `vmul` a*b; xyz: `vopmula` (a.y b.z, a.z b.x, a.x b.y),
+/// `vmaddaw` a * b.w, `vmaddaw` b * a.w, `vopmsub` minus (b.y a.z, b.z a.x,
+/// b.x a.y); w: ((a.w b.w - a.z b.z) - a.y b.y) - a.x b.x through vf0.w = 1.
+fn vu0_quaternion_multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let products: [f32; 4] = std::array::from_fn(|lane| vu0::mul(a[lane], b[lane]));
+    let lane = |i: usize, j: usize, k: usize| {
+        let acc = vu0::mul(a[j], b[k]);
+        let acc = vu0::madd(acc, a[i], b[3]);
+        let acc = vu0::madd(acc, b[i], a[3]);
+        vu0::msub(acc, b[j], a[k])
+    };
+    let w = vu0::mul(1.0, products[3]);
+    let w = vu0::msub(w, 1.0, products[2]);
+    let w = vu0::msub(w, 1.0, products[1]);
+    [
+        lane(0, 1, 2),
+        lane(1, 2, 0),
+        lane(2, 0, 1),
+        vu0::msub(w, 1.0, products[0]),
+    ]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -623,6 +704,10 @@ pub struct WalkFloorFacts {
 pub struct LandscapeLine {
     pub start: [f32; 2],
     pub end: [f32; 2],
+    /// The iterator vertices' w lanes (RLF vertex word 3 + offset w 0,
+    /// CLandscapeLineIterator::Next 1B66A0..1B66F8), start then end.
+    #[serde(default)]
+    pub w: [f32; 2],
     pub attribute: Option<[u8; 2]>,
 }
 
@@ -635,57 +720,87 @@ pub struct LandscapeCross {
     pub point: [f32; 3],
 }
 
-/// USA CbtlLandscape::FindCrossLine2D0x3CDAF0. Endpoint contacts are accepted,
-/// parallel/collinear lines are skipped, and ties keep the first source line.
+/// USA CbtlLandscape::FindCrossLine2D 0x3CDAF0 on the (x, z, 1) points of
+/// `from` (P) and `to` (Q): a zero `sqrt.s` length of P - Q (VU0 `vsub`, COP1
+/// squares, `c.le.s 0`) finds nothing; the path line is the VU0 outer
+/// product P x Q. Per line (attribute exclusions as the iterator loop
+/// 3CDCB0..3CDCFC), the end sides `adda.s`/`madd.s` must multiply to <= 0,
+/// the line S x E is dotted with P and Q through the VU0 matrix rows (a, b)
+/// and `a * b` must be <= 0; every such line counts. The nearest one is the
+/// largest `div.s` b / (b - a) above the running best (from 0xFF7FFFFF) with
+/// a non-zero `(b - a)^2`; its point is the VU0 from * rev - to * (a / (b - a)).
+/// A zero `b - a` still counts (it divides to +/-Fmax) and is never kept.
 pub fn find_cross_line_2d(
     from: [f32; 3],
     to: [f32; 3],
     lines: &[LandscapeLine],
 ) -> io::Result<Option<LandscapeCross>> {
+    Ok(cross_line_2d(from, to, lines)?.1)
+}
+
+/// FindCrossLine2D's return value (the crossing count, which the steering
+/// callers test on its own: 3AB6E0, 3ABE0C, 3AB308) and its outputs.
+fn cross_line_2d(
+    from: [f32; 3],
+    to: [f32; 3],
+    lines: &[LandscapeLine],
+) -> io::Result<(u32, Option<LandscapeCross>)> {
     validate_lines(lines)?;
-    if !finite3(from) || !finite3(to) {
-        return Err(invalid("invalid battle line query"));
+    let p = [from[0], from[2], 1.0];
+    let q = [to[0], to[2], 1.0];
+    // 3CDB6C..3CDBC4.
+    if ee::le(ee::sqrt(planar_square(homogeneous_delta(p, q))), 0.0) {
+        return Ok((0, None));
     }
-    let p = [from[0], from[2]];
-    let q = [to[0], to[2]];
-    if distance2(p, q) == 0.0 {
-        return Ok(None);
-    }
-    let path = plane(p, q);
+    // 3CDBE4..3CDBF4.
+    let path = outer(p, q);
+    let mut best = -f32::MAX;
     let mut nearest: Option<(f32, f32, LandscapeLine)> = None;
     let mut count = 0u32;
     for line in lines {
         if excluded_line(line) {
             continue;
         }
-        if dot_plane(path, line.start) * dot_plane(path, line.end) > 0.0 {
+        let start = [line.start[0], line.start[1], 1.0];
+        let end = [line.end[0], line.end[1], 1.0];
+        // 3CDD64..3CDD8C.
+        if !ee::le(ee::mul(side_cop1(path, start), side_cop1(path, end)), 0.0) {
             continue;
         }
-        let boundary = plane(line.start, line.end);
-        let a = dot_plane(boundary, p);
-        let b = dot_plane(boundary, q);
-        if a * b > 0.0 {
+        // 3CDD9C..3CDE54.
+        let boundary = outer(start, end);
+        let a = side_vu0(boundary, p);
+        let b = side_vu0(boundary, q);
+        if !ee::le(ee::mul(a, b), 0.0) {
             continue;
         }
-        let divisor = b - a;
-        if divisor * divisor <= 0.0 {
-            continue;
+        // 3CDE58..3CDF40.
+        let divisor = ee::sub(b, a);
+        let reverse = ee::div(b, divisor);
+        if !ee::le(reverse, best) && !ee::le(ee::mul(divisor, divisor), 0.0) {
+            best = reverse;
+            nearest = Some((reverse, ee::div(a, divisor), *line));
         }
-        let reverse_fraction = b / divisor;
-        finite(reverse_fraction)?;
         count += 1;
-        if nearest.is_none_or(|(old, _, _)| reverse_fraction > old) {
-            nearest = Some((reverse_fraction, a / divisor, *line));
-        }
     }
-    Ok(nearest.map(|(reverse, forward, line)| LandscapeCross {
+    Ok((
         count,
-        line,
-        point: std::array::from_fn(|axis| reverse * from[axis] - forward * to[axis]),
-    }))
+        nearest.map(|(reverse, forward, line)| LandscapeCross {
+            count,
+            line,
+            point: std::array::from_fn(|axis| {
+                vu0::sub(vu0::mul(from[axis], reverse), vu0::mul(to[axis], forward))
+            }),
+        }),
+    ))
 }
 
-/// USA Move::SpecialStop0x3AA500, using the existing Collision attribute/radius.
+/// USA Move::SpecialStop 0x3AA500: the collision class with flag 8, exactly
+/// one FindCrossLine2D crossing from the owner to the target, the (x, z, 1)
+/// cross - owner square (`c.le.s`) within (`add.s` 10 + radius)^2, then the
+/// unit of that delta and of the line normal (S x E with its third lane
+/// cleared), each `div.s` 1 / `sqrt.s` and VU0 `vmulx`, and
+/// `neg.s`(dot) not below 0x3F333333 (`c.lt.s`).
 pub fn special_stop_2d(
     from: [f32; 3],
     to: [f32; 3],
@@ -698,25 +813,33 @@ pub fn special_stop_2d(
     if collision.flags & 8 == 0 {
         return Ok(false);
     }
-    finite(collision.radius)?;
     let Some(cross) = find_cross_line_2d(from, to, lines)? else {
         return Ok(false);
     };
     if cross.count != 1 {
         return Ok(false);
     }
-    let delta = [cross.point[0] - from[0], cross.point[2] - from[2]];
-    let square = dot2(delta, delta);
-    let radius = collision.radius + 10.0;
-    if square > radius * radius {
+    // 3AA680..3AA72C.
+    let delta = planar_delta(cross.point, from);
+    let radius = ee::add(10.0, collision.radius);
+    if !ee::le(planar_square(delta), ee::mul(radius, radius)) {
         return Ok(false);
     }
-    let direction = unit2(delta)?;
-    let normal = unit2([
-        cross.line.start[1] - cross.line.end[1],
-        cross.line.end[0] - cross.line.start[0],
-    ])?;
-    Ok(-dot2(normal, direction) >= f32::from_bits(0x3f33_3333))
+    // 3AA750..3AA8E8.
+    let direction = planar_unit(delta);
+    let line = outer(
+        [cross.line.start[0], cross.line.start[1], 1.0],
+        [cross.line.end[0], cross.line.end[1], 1.0],
+    );
+    let normal = planar_unit([line[0], line[1], 0.0]);
+    let dot = ee::add(
+        ee::mul(normal[2], direction[2]),
+        ee::add(
+            ee::mul(normal[0], direction[0]),
+            ee::mul(normal[1], direction[1]),
+        ),
+    );
+    Ok(!ee::lt(ee::neg(dot), f32::from_bits(0x3f33_3333)))
 }
 
 /// Exact source walk-circle facts used only by native obstacle steering.
@@ -731,8 +854,14 @@ pub struct SteeringCharacter {
     pub sucking: bool,
 }
 
-/// USA NotObstacleDirection0x3ABED0: landscape pass followed by character pass.
-/// `forward` is the model's transformed forward axis, prepared by its owner.
+/// USA CBtlCharaPluginMove::NotObstacleDirection 0x3ABED0: the landscape
+/// pass (NotObstacleDirection_Landscape 3AB650) on flags & 2, then the
+/// character pass (the inlined Character body 3AAAF0) on flags & 1, then
+/// 3AC430..3AC4E4: VU0 `vsub` next - position over four lanes (next's w is 0
+/// after a landscape detour, else 1; the model position's w is taken as 1),
+/// `div.s` 1 / `sqrt.s`(w*w + (z*z + (x*x + y*y))), VU0 `vmulx`, then VU0
+/// `vmulx` by the magnitude (+0x5C). `forward` is the model's rotated axis
+/// (3AC0A0..3AC304), prepared by its owner.
 pub fn obstacle_direction(
     query: SteeringQuery,
     forward: [f32; 3],
@@ -741,28 +870,11 @@ pub fn obstacle_direction(
     characters: &[SteeringCharacter],
     lines: &[LandscapeLine],
 ) -> io::Result<Steering> {
-    if !finite3(query.position)
-        || !finite3(query.destination)
-        || !finite3(forward)
-        || !radius.is_finite()
-        || !query.look_ahead.is_finite()
-        || !query.magnitude.is_finite()
-        || characters.len() > ACTOR_SLOTS
-    {
+    if characters.len() > ACTOR_SLOTS {
         return Err(invalid("invalid battle obstacle geometry"));
     }
     validate_lines(lines)?;
-    for character in characters {
-        if !finite3(character.position)
-            || !character.radius.is_finite()
-            || usize::from(character.actor.index) >= ACTOR_SLOTS
-        {
-            return Err(invalid("invalid battle steering character"));
-        }
-    }
-    let p = [query.position[0], query.position[2]];
-    let destination = [query.destination[0], query.destination[2]];
-    let mut next = destination;
+    let mut next = [query.destination[0], query.destination[2]];
     let mut point_w = 1.0;
     let mut detours = 0;
     if query.flags & 2 != 0 {
@@ -781,7 +893,7 @@ pub fn obstacle_direction(
     }
     if query.flags & 1 != 0 {
         let (point, changed, w) = character_detour(
-            query, p, next, point_w, forward, radius, team, characters, lines,
+            query, next, point_w, forward, radius, team, characters, lines,
         )?;
         next = point;
         point_w = w;
@@ -790,32 +902,72 @@ pub fn obstacle_direction(
         }
     }
     let delta = [
-        next[0] - p[0],
-        query.destination[1] - query.position[1],
-        next[1] - p[1],
+        vu0::sub(next[0], query.position[0]),
+        vu0::sub(query.destination[1], query.position[1]),
+        vu0::sub(next[1], query.position[2]),
+        vu0::sub(point_w, 1.0),
     ];
-    // Landscape3ABE6C can publish W=0; character detours restore W=1.
-    // Dispatcher3AC480..3AC4A0 retains that lane in its four-lane norm.
-    let w = point_w - 1.0;
-    let square = (delta[0] * delta[0] + delta[1] * delta[1]) + delta[2] * delta[2] + w * w;
-    finite(square)?;
-    if square == 0.0 {
-        return Ok(Steering {
-            direction: [0.0; 3],
-            detour_count: detours,
-        });
-    }
-    let factor = query.magnitude / square.sqrt();
-    let direction = delta.map(|v| v * factor);
-    if !finite3(direction) {
-        return Err(invalid("invalid battle obstacle direction"));
-    }
+    let square = ee::add(
+        ee::mul(delta[3], delta[3]),
+        ee::add(
+            ee::mul(delta[2], delta[2]),
+            ee::add(ee::mul(delta[0], delta[0]), ee::mul(delta[1], delta[1])),
+        ),
+    );
+    let inverse = ee::div(1.0, ee::sqrt(square));
+    let direction = [0, 1, 2].map(|lane| vu0::mul(vu0::mul(delta[lane], inverse), query.magnitude));
     Ok(Steering {
         direction,
         detour_count: detours,
     })
 }
 
+/// VU0 `vmulx` of every lane.
+fn scale_vu0(v: [f32; 3], scale: f32) -> [f32; 3] {
+    v.map(|lane| vu0::mul(lane, scale))
+}
+/// VU0 `vadd.xyzw`, `a + b`.
+fn add_vu0(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        vu0::add(a[0], b[0]),
+        vu0::add(a[1], b[1]),
+        vu0::add(a[2], b[2]),
+    ]
+}
+/// The `mul.s`, `mula`/`adda.s` x + y, `madd.s` + z dot: ((x*x') + (y*y')) +
+/// (z*z').
+fn madd_dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ee::add(
+        ee::add(ee::mul(a[0], b[0]), ee::mul(a[1], b[1])),
+        ee::mul(a[2], b[2]),
+    )
+}
+/// `div.s` 1 / `sqrt.s`(x*x + y*y) of the first two lanes, VU0 `vmulx` of all.
+fn line_unit(v: [f32; 3]) -> [f32; 3] {
+    let inverse = ee::div(
+        1.0,
+        ee::sqrt(ee::add(ee::mul(v[0], v[0]), ee::mul(v[1], v[1]))),
+    );
+    scale_vu0(v, inverse)
+}
+/// `c.lt.s` 0 -> 0, not `c.le.s` 1 -> 1.
+fn clamp_unit(value: f32) -> f32 {
+    let value = if ee::lt(value, 0.0) { 0.0 } else { value };
+    if ee::le(value, 1.0) { value } else { 1.0 }
+}
+
+/// NotObstacleDirection_Landscape 3AB650 on the (x, z, 1) points P (own) and
+/// Q (destination). Under two crossings (3AB6E0) the destination stays. Else:
+/// the forward axis (x, z, 0) unit by `adda.s`/`madd.s` and `sqrt.s`; D = Q - P
+/// and its `sqrt.s` length L; the crossed line's S x E normal (lane 3
+/// cleared) unit; the line delta E - S projected on the forward unit
+/// (COP1 dot, `vmulx`) and unit, times L; candidate = (normal * (0.5 *
+/// look-ahead) + that) + cross point (VU0 `vadd`); weight `add.s` 2 +
+/// `mul.s` -2 * (`div.s` |cross - P| / look-ahead), clamped to [0, 1];
+/// blended = candidate * w + Q * (1 - w); next = unit(blended - P) * L + P.
+/// Weight below 0x3F666666 keeps next (w lane 0); else the 100-unit probe
+/// along unit(next - P) through FindCrossLine2D: any crossing keeps the
+/// destination.
 fn landscape_detour(
     from: [f32; 3],
     to: [f32; 3],
@@ -823,50 +975,82 @@ fn landscape_detour(
     look_ahead: f32,
     lines: &[LandscapeLine],
 ) -> io::Result<([f32; 2], bool, f32)> {
-    let p = [from[0], from[2]];
-    let q = [to[0], to[2]];
-    let Some(cross) = find_cross_line_2d(from, to, lines)? else {
-        return Ok((q, false, 1.0));
+    let q2 = [to[0], to[2]];
+    let (count, cross) = cross_line_2d(from, to, lines)?;
+    if count < 2 {
+        return Ok((q2, false, 1.0));
+    }
+    // Retail reads its cross outputs even when no crossing was kept (every
+    // divisor zero); that stack is not initialised there. Not reached with a
+    // kept crossing missing here: the destination stays.
+    let Some(cross) = cross else {
+        return Ok((q2, false, 1.0));
     };
-    if cross.count < 2 {
-        return Ok((q, false, 1.0));
-    }
-    let delta = sub2(q, p);
-    let length = dot2(delta, delta).sqrt();
-    let forward = unit2([forward[0], forward[2]])?;
-    let normal = unit2([
-        cross.line.start[1] - cross.line.end[1],
-        cross.line.end[0] - cross.line.start[0],
-    ])?;
-    let tangent = sub2(cross.line.end, cross.line.start);
-    // 3AB998 projects the model forward axis onto the line delta at sp+380;
-    // 3ABA80 applies half the look-ahead to the normal at sp+360.
-    let along_line = unit2(scale2(tangent, dot2(tangent, forward)))?;
-    let candidate = add2(
-        [cross.point[0], cross.point[2]],
-        add2(scale2(along_line, length), scale2(normal, 0.5 * look_ahead)),
+    // 3AB6EC..3AB74C.
+    let flat = [forward[0], forward[2], 0.0];
+    let forward_unit = scale_vu0(flat, ee::div(1.0, ee::sqrt(madd_dot(flat, flat))));
+    // 3AB750..3AB814.
+    let p = [from[0], from[2], 1.0];
+    let q = [to[0], to[2], 1.0];
+    let d = homogeneous_delta(q, p);
+    let length = ee::sqrt(planar_square(d));
+    // 3AB818..3AB930.
+    let start = [cross.line.start[0], cross.line.start[1], 1.0];
+    let end = [cross.line.end[0], cross.line.end[1], 1.0];
+    let line_delta = homogeneous_delta(end, start);
+    let normal = outer(start, end);
+    let normal = planar_unit([normal[0], normal[1], 0.0]);
+    let c = [cross.point[0], cross.point[2], 1.0];
+    // 3AB96C..3ABAD4.
+    let projected = scale_vu0(line_delta, side_cop1(line_delta, forward_unit));
+    let along = scale_vu0(planar_unit(projected), length);
+    let offset = scale_vu0(normal, ee::mul(0.5, look_ahead));
+    let candidate = add_vu0(add_vu0(offset, along), c);
+    // 3ABAE8..3ABB90.
+    let reach = ee::sqrt(planar_square(homogeneous_delta(c, p)));
+    let weight = clamp_unit(ee::add(2.0, ee::mul(-2.0, ee::div(reach, look_ahead))));
+    // 3ABB90..3ABCC4.
+    let blended = add_vu0(
+        scale_vu0(candidate, weight),
+        scale_vu0(q, ee::sub(1.0, weight)),
     );
-    let weight = (2.0 - 2.0 * distance2(p, [cross.point[0], cross.point[2]]).sqrt() / look_ahead)
-        .clamp(0.0, 1.0);
-    finite(weight)?;
-    let blended = add2(scale2(q, 1.0 - weight), scale2(candidate, weight));
-    let changed_direction = unit2(sub2(blended, p))?;
-    let next = add2(p, scale2(changed_direction, length));
-    if weight >= f32::from_bits(0x3f66_6666) && short_line_crosses(from, changed_direction, lines)?
-    {
-        return Ok((q, true, 1.0));
+    let direction = planar_unit(homogeneous_delta(blended, p));
+    let next = add_vu0(scale_vu0(direction, length), p);
+    if ee::lt(weight, f32::from_bits(0x3f66_6666)) {
+        return Ok(([next[0], next[1]], true, 0.0));
     }
-    Ok((next, true, 0.0))
+    // 3ABCE8..3ABE0C.
+    let probe = planar_unit(homogeneous_delta(next, p));
+    let probe = add_vu0(scale_vu0(probe, 100.0), p);
+    let (crossings, _) = cross_line_2d(from, [probe[0], to[1], probe[1]], lines)?;
+    if crossings != 0 {
+        return Ok((q2, true, 1.0));
+    }
+    Ok(([next[0], next[1]], true, 0.0))
 }
 
+/// The inlined NotObstacleDirection_Character (3AAAF0..3AB64C) on the (x, z,
+/// 1) points P (own) and Q (the landscape result). D = Q - P, L = `sqrt.s`
+/// |D|, D unit; the path line P x Q unit over x, y; the ahead plane (D unit,
+/// -(D unit . P)). The searcher (other team on flags & 8, no effect, not the
+/// owner, not the excluded target, no sucker, VU0 distance below min(L,
+/// look-ahead) by `c.lt.s`) is walked in slot order: each member's unit
+/// offset is summed, members behind the ahead plane skip, members whose
+/// path-line side squared is within (other + own radius)^2 count and keep the
+/// strictly least offset . unit. The side vector (path unit, lane 3 = 1)
+/// times -(that . sum) is unit and times L; weight `add.s` 2 + (`div.s` -2 /
+/// look-ahead) * least, clamped; changed = side * w + D * (1 - w), unit, times
+/// L plus P. A crossing of the 100-unit probe keeps Q; weight below
+/// 0x3F666666 or under two counted members takes changed; else
+/// NotObstacleDirection_CharacterSub1 3AA930 on the searcher cut to 100 picks
+/// the forward axis instead.
 #[expect(
     clippy::too_many_arguments,
     reason = "Preserves native detour geometry and source crowd/landscape inputs"
 )]
 fn character_detour(
     query: SteeringQuery,
-    p: [f32; 2],
-    q: [f32; 2],
+    next: [f32; 2],
     point_w: f32,
     forward: [f32; 3],
     radius: f32,
@@ -874,14 +1058,19 @@ fn character_detour(
     characters: &[SteeringCharacter],
     lines: &[LandscapeLine],
 ) -> io::Result<([f32; 2], bool, f32)> {
-    let delta = sub2(q, p);
-    let length = dot2(delta, delta).sqrt();
-    if length == 0.0 {
-        return Ok((q, false, point_w));
-    }
-    let direction = unit2(delta)?;
-    let perpendicular = [-direction[1], direction[0]];
-    let search_distance = length.min(query.look_ahead);
+    // 3AAB78..3AAD1C.
+    let p = [query.position[0], query.position[2], 1.0];
+    let q = [next[0], next[1], 1.0];
+    let d = homogeneous_delta(q, p);
+    let length = ee::sqrt(planar_square(d));
+    let d_unit = scale_vu0(d, ee::div(1.0, length));
+    let path = line_unit(outer(p, q));
+    let ahead = [d_unit[0], d_unit[1], ee::neg(side_cop1(d_unit, p))];
+    let search = if ee::lt(length, query.look_ahead) {
+        length
+    } else {
+        query.look_ahead
+    };
     let eligible = |character: &SteeringCharacter| {
         character.actor != query.owner
             && Some(character.actor) != query.exclude_target
@@ -889,122 +1078,93 @@ fn character_detour(
             && !character.sucking
             && (query.flags & 8 == 0 || team == 15 || character.team != team)
     };
+    // SieveByDistance(d, false) 3B65F0/3B7170: VU0 squared length with Y
+    // cleared against `mul.s` d * d, `c.lt.s`.
     let in_distance = |character: &SteeringCharacter, distance: f32| {
-        // SieveByDistance(...,false) clears both Y lanes and uses a strict
-        // squared comparison (USA3B7224..7298).
-        let dx = character.position[0] - query.position[0];
-        let dz = character.position[2] - query.position[2];
-        dx * dx + dz * dz < distance * distance
+        let dx = vu0::sub(character.position[0], query.position[0]);
+        let dz = vu0::sub(character.position[2], query.position[2]);
+        ee::lt(vu0::length2([dx, 0.0, dz]), ee::mul(distance, distance))
     };
-    let mut sum = [0.0; 2];
-    let mut minimum = f32::MAX;
-    let mut count = 0u32;
+    // 3AAD8C..3AAFE4.
+    let mut best = f32::MAX;
+    let mut counted = 0u32;
+    let mut hit = false;
+    let mut sum = [0.0; 3];
     for character in characters
         .iter()
-        .filter(|c| eligible(c) && in_distance(c, search_distance))
+        .filter(|c| eligible(c) && in_distance(c, search))
     {
-        let offset = sub2([character.position[0], character.position[2]], p);
-        let unit = unit2(offset)?;
-        sum = add2(sum, unit);
-        if dot2(direction, offset) < 0.0 {
+        let member = [character.position[0], character.position[2], 1.0];
+        let offset = homogeneous_delta(member, p);
+        let unit = planar_unit(offset);
+        sum = add_vu0(sum, unit);
+        if ee::lt(side_cop1(ahead, member), 0.0) {
             continue;
         }
-        let distance = dot2(perpendicular, offset);
-        let combined = character.radius + radius;
-        if distance * distance <= combined * combined {
-            count += 1;
-            minimum = minimum.min(dot2(unit, offset));
+        let side = madd_dot(path, member);
+        let combined = ee::add(character.radius, radius);
+        if !ee::le(ee::mul(side, side), ee::mul(combined, combined)) {
+            continue;
+        }
+        hit = true;
+        let distance = madd_dot(offset, unit);
+        counted += 1;
+        if ee::lt(distance, best) {
+            best = distance;
         }
     }
-    if count == 0 {
-        return Ok((q, false, point_w));
+    if !hit {
+        return Ok((next, false, point_w));
     }
-    // 3AB01C writes the plane's third lane to1 before scaling it; the
-    // Normalize3 at3AB078..B0BC includes that lane, even though the final
-    // output later takes only X/Z. Collapsing this to unit2 changes turns
-    // and the length of the short landscape probe.
-    let side_scale = -dot2(perpendicular, sum);
-    let side = unit3([
-        perpendicular[0] * side_scale,
-        perpendicular[1] * side_scale,
-        side_scale,
-    ])?
-    .map(|value| value * length);
-    let weight = (2.0 - 2.0 * minimum / query.look_ahead).clamp(0.0, 1.0);
-    finite(weight)?;
-    let changed = unit3([
-        delta[0] * (1.0 - weight) + side[0] * weight,
-        delta[1] * (1.0 - weight) + side[1] * weight,
-        side[2] * weight,
-    ])?;
-    let changed_direction = [changed[0], changed[1]];
-    if short_line_crosses(query.position, changed_direction, lines)? {
-        return Ok((q, true, point_w));
+    // 3AAFF4..3AB25C.
+    let lateral = [path[0], path[1], 1.0];
+    let lateral = scale_vu0(lateral, ee::neg(side_cop1(lateral, sum)));
+    let lateral = scale_vu0(planar_unit(lateral), length);
+    let weight = clamp_unit(ee::add(2.0, ee::mul(ee::div(-2.0, query.look_ahead), best)));
+    let changed = add_vu0(
+        scale_vu0(lateral, weight),
+        scale_vu0(d, ee::sub(1.0, weight)),
+    );
+    let changed = planar_unit(changed);
+    let moved = add_vu0(scale_vu0(changed, length), p);
+    // 3AB26C..3AB308.
+    let probe = add_vu0(scale_vu0(changed, 100.0), p);
+    let (crossings, _) = cross_line_2d(
+        query.position,
+        [probe[0], query.destination[1], probe[1]],
+        lines,
+    )?;
+    if crossings != 0 {
+        return Ok((next, true, point_w));
     }
-    if weight >= f32::from_bits(0x3f66_6666) && count >= 2 {
-        // 3AB364..3AB42C forms both half-planes from the retained homogeneous
-        // direction and probe. The third lane is not a world-space height.
-        let ahead = [
-            changed[0],
-            changed[1],
-            -(dot2(changed_direction, p) + changed[2]),
-        ];
-        let probe = [
-            p[0] + 100.0 * changed[0],
-            p[1] + 100.0 * changed[1],
-            1.0 + 100.0 * changed[2],
-        ];
-        let across = [
-            p[1] * probe[2] - probe[1],
-            probe[0] - p[0] * probe[2],
-            p[0] * probe[1] - p[1] * probe[0],
-        ];
-        let norm = (across[0] * across[0] + across[1] * across[1]).sqrt();
-        finite(norm)?;
-        let across = if norm == 0.0 {
-            [0.0; 3]
-        } else {
-            across.map(|value| value / norm)
-        };
-        let crowded = characters
-            .iter()
-            // SieveByDistance3AB448 further filters the SAME searcher;
-            // 3B71B0..72DC cannot reintroduce a row from outside the first
-            // min(goal distance, look-ahead) query.
-            .filter(|c| eligible(c) && in_distance(c, search_distance) && in_distance(c, 100.0))
-            .any(|character| {
-                let at = [character.position[0], character.position[2]];
-                let side = dot_plane(across, at);
-                let combined = radius + character.radius;
-                dot_plane(ahead, at) >= 0.0 && side * side <= combined * combined
-            });
-        if crowded {
-            return Ok((
-                add2(p, scale2(unit2([forward[0], forward[2]])?, length)),
-                true,
-                1.0,
-            ));
-        }
+    if ee::lt(weight, f32::from_bits(0x3f66_6666)) || counted < 2 {
+        return Ok(([moved[0], moved[1]], true, 1.0));
     }
-    Ok((add2(p, scale2(changed_direction, length)), true, 1.0))
+    // 3AB364..3AB464.
+    let ahead = [changed[0], changed[1], ee::neg(side_cop1(changed, p))];
+    let across = line_unit(outer(p, probe));
+    let crowded = characters
+        .iter()
+        .filter(|c| eligible(c) && in_distance(c, search) && in_distance(c, 100.0))
+        .any(|character| {
+            // NotObstacleDirection_CharacterSub1 3AA9F8..3AAA8C.
+            let member = [character.position[0], character.position[2], 1.0];
+            if ee::lt(madd_dot(ahead, member), 0.0) {
+                return false;
+            }
+            let side = madd_dot(across, member);
+            let combined = ee::add(character.radius, radius);
+            ee::le(ee::mul(side, side), ee::mul(combined, combined))
+        });
+    if crowded {
+        // 3AB470..3AB530.
+        let along = planar_unit([forward[0], forward[2], 0.0]);
+        let point = add_vu0(scale_vu0(along, length), p);
+        return Ok(([point[0], point[1]], true, 1.0));
+    }
+    Ok(([moved[0], moved[1]], true, 1.0))
 }
 
-fn short_line_crosses(
-    from: [f32; 3],
-    direction: [f32; 2],
-    lines: &[LandscapeLine],
-) -> io::Result<bool> {
-    Ok(find_cross_line_2d(
-        from,
-        [
-            from[0] + 100.0 * direction[0],
-            from[1],
-            from[2] + 100.0 * direction[1],
-        ],
-        lines,
-    )?
-    .is_some())
-}
 fn validate_lines(lines: &[LandscapeLine]) -> io::Result<()> {
     if lines.len() > MAX_BATTLE_LINES
         || lines
@@ -1019,69 +1179,16 @@ fn excluded_line(line: &LandscapeLine) -> bool {
     line.attribute
         .is_some_and(|a| a[1] & 0x80 != 0 || a[0] & 7 != 0)
 }
-fn plane(a: [f32; 2], b: [f32; 2]) -> [f32; 3] {
-    [a[1] - b[1], b[0] - a[0], a[0] * b[1] - a[1] * b[0]]
-}
-fn dot_plane(plane: [f32; 3], p: [f32; 2]) -> f32 {
-    plane[0] * p[0] + plane[1] * p[1] + plane[2]
-}
-fn dot2(a: [f32; 2], b: [f32; 2]) -> f32 {
-    a[0] * b[0] + a[1] * b[1]
-}
-fn distance2(a: [f32; 2], b: [f32; 2]) -> f32 {
-    let delta = sub2(a, b);
-    dot2(delta, delta)
-}
-fn add2(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
-    [a[0] + b[0], a[1] + b[1]]
-}
-fn sub2(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
-    [a[0] - b[0], a[1] - b[1]]
-}
-fn scale2(a: [f32; 2], value: f32) -> [f32; 2] {
-    a.map(|v| v * value)
-}
-#[track_caller]
-fn unit2(a: [f32; 2]) -> io::Result<[f32; 2]> {
-    let length = dot2(a, a).sqrt();
-    if !length.is_finite() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "invalid battle steering direction: unit2 input={a:?} length={length:?} caller={}",
-                std::panic::Location::caller(),
-            ),
-        ));
-    }
-    // Retail divides1 by the length then scales the vector with VU. The EE
-    // divide overflow saturates: a zero vector remains zero, and must not be
-    // replaced with an invented side when an obstacle is directly ahead.
-    if length == 0.0 {
-        return Ok(a);
-    }
-    Ok(a.map(|v| v / length))
-}
 
-#[track_caller]
-fn unit3(a: [f32; 3]) -> io::Result<[f32; 3]> {
-    let length = (dot2([a[0], a[1]], [a[0], a[1]]) + a[2] * a[2]).sqrt();
-    if !length.is_finite() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "invalid battle steering direction: unit3 input={a:?} length={length:?} caller={}",
-                std::panic::Location::caller(),
-            ),
-        ));
-    }
-    if length == 0.0 {
-        return Ok(a);
-    }
-    Ok(a.map(|value| value / length))
-}
-
-/// USA IsCanWalk2D (0x3CD580): prepared GetHeight status and authored landscape
-/// lines, with the native line attribute exclusions and strict endpoint test.
+/// USA CbtlLandscape::IsCanWalk2D 0x3CD580: prepared GetHeight status, then
+/// per authored line (attribute exclusions as FindCrossLine2D) the line
+/// S x E (VU0 outer product of the (x, z, 1) points) scaled by `div.s`
+/// 1 / `sqrt.s`(x*x + y*y) (VU0 `vmulx`, all lanes), its distance to the
+/// (x, z, 1) position squared against (`add.s` 2 + radius)^2 (`c.le.s`),
+/// then blocked when the perpendicular through the position (normal with
+/// lane 3 cleared, x position) splits S and E (`c.le.s` product 0) or either
+/// endpoint square is below the radius square (`c.lt.s`). A zero-length
+/// line has a zero normal: distance 0, both sides 0, so it blocks.
 pub fn can_walk_2d(
     position: [f32; 3],
     collision: Option<WalkCollision>,
@@ -1100,44 +1207,44 @@ pub fn can_walk_2d(
     if floor.flags & 0x80 != 0 {
         return Ok(false);
     }
-    if collision.radius <= 0.0 {
+    // 3CD6A0..3CD6F8.
+    if ee::le(collision.radius, 0.0) {
         return Ok(true);
     }
-    if !finite3(position) || !collision.radius.is_finite() {
-        return Err(invalid("invalid battle walkability query"));
-    }
-    let radius = collision.radius + 2.0;
-    let radius_square = radius * radius;
-    finite(radius_square)?;
-    let p = [position[0], position[2]];
+    let radius = ee::add(2.0, collision.radius);
+    let radius_square = ee::mul(radius, radius);
+    let p = [position[0], position[2], 1.0];
     for line in lines {
-        if line
-            .attribute
-            .is_some_and(|a| a[1] & 0x80 != 0 || a[0] & 7 != 0)
-        {
+        if excluded_line(line) {
             continue;
         }
-        if !line.start.into_iter().chain(line.end).all(f32::is_finite) {
-            return Err(invalid("non-finite battle landscape line"));
-        }
-        let ab = [line.end[0] - line.start[0], line.end[1] - line.start[1]];
-        let ap = [p[0] - line.start[0], p[1] - line.start[1]];
-        let square = ab[0] * ab[0] + ab[1] * ab[1];
-        finite(square)?;
-        if square == 0.0 {
+        let start = [line.start[0], line.start[1], 1.0];
+        let end = [line.end[0], line.end[1], 1.0];
+        // 3CD7C0..3CD880.
+        let boundary = outer(start, end);
+        let inverse = ee::div(
+            1.0,
+            ee::sqrt(ee::add(
+                ee::mul(boundary[0], boundary[0]),
+                ee::mul(boundary[1], boundary[1]),
+            )),
+        );
+        let normal = boundary.map(|lane| vu0::mul(lane, inverse));
+        let distance = side_cop1(normal, p);
+        if !ee::le(ee::mul(distance, distance), radius_square) {
             continue;
-        } // Native's zero normal yields no successful distance comparison.
-        let perpendicular = (ap[0] * ab[1] - ap[1] * ab[0]) / square.sqrt();
-        if perpendicular * perpendicular > radius_square {
-            continue;
         }
-        let projection = ap[0] * ab[0] + ap[1] * ab[1];
-        let endpoint_a = ap[0] * ap[0] + ap[1] * ap[1];
-        let bp = [p[0] - line.end[0], p[1] - line.end[1]];
-        let endpoint_b = bp[0] * bp[0] + bp[1] * bp[1];
-        if (projection >= 0.0 && projection <= square)
-            || endpoint_a < radius_square
-            || endpoint_b < radius_square
+        // 3CD888..3CD958.
+        let across = outer([normal[0], normal[1], 0.0], p);
+        if ee::le(
+            ee::mul(side_cop1(across, start), side_cop1(across, end)),
+            0.0,
+        ) {
+            return Ok(false);
+        }
+        // 3CD960..3CDA3C.
+        if ee::lt(planar_square(homogeneous_delta(p, start)), radius_square)
+            || ee::lt(planar_square(homogeneous_delta(p, end)), radius_square)
         {
             return Ok(false);
         }
@@ -1145,10 +1252,58 @@ pub fn can_walk_2d(
     Ok(true)
 }
 
-fn horizontal_square(a: [f32; 3], b: [f32; 3]) -> f32 {
-    let x = a[0] - b[0];
-    let z = a[2] - b[2];
-    x * x + z * z
+/// VU0 `vopmula.xyz ACC, a, b` then `vopmsub.xyz d, b, a`: a x b.
+fn outer(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        vu0::msub(vu0::mul(a[1], b[2]), b[1], a[2]),
+        vu0::msub(vu0::mul(a[2], b[0]), b[2], a[0]),
+        vu0::msub(vu0::mul(a[0], b[1]), b[0], a[1]),
+    ]
+}
+/// A COP1 plane dot as the landscape code forms it: (z*z') + ((x*x') +
+/// (y*y')) (`mul.s` each, `add.s` x + y, then z + that).
+fn side_cop1(plane: [f32; 3], point: [f32; 3]) -> f32 {
+    ee::add(
+        ee::mul(plane[2], point[2]),
+        ee::add(ee::mul(plane[0], point[0]), ee::mul(plane[1], point[1])),
+    )
+}
+/// FindCrossLine2D's VU0 matrix product lane (3CDE10..3CDE28): rows P/Q
+/// x, y, 1 and a zeroed fourth row: `vmulax`, `vmadday`, `vmaddaz`, `vmaddw`.
+fn side_vu0(plane: [f32; 3], point: [f32; 3]) -> f32 {
+    let acc = vu0::madd(vu0::mul(point[0], plane[0]), point[1], plane[1]);
+    vu0::madd(vu0::madd(acc, point[2], plane[2]), 0.0, 0.0)
+}
+/// VU0 `vsub.xyzw` of two (x, z, 1) points.
+fn homogeneous_delta(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        vu0::sub(a[0], b[0]),
+        vu0::sub(a[1], b[1]),
+        vu0::sub(a[2], b[2]),
+    ]
+}
+/// `div.s` 1 / `sqrt.s`([`planar_square`]), then VU0 `vmulx` of every lane.
+fn planar_unit(v: [f32; 3]) -> [f32; 3] {
+    let inverse = ee::div(1.0, ee::sqrt(planar_square(v)));
+    v.map(|lane| vu0::mul(lane, inverse))
+}
+
+/// The Move states' (x, z, 1) points (x and z loaded with `lwc1`, the third
+/// lane 1.0 from 0x3F2160..), subtracted with VU0 `vsub.xyzw`: `a - b`.
+fn planar_delta(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        vu0::sub(a[0], b[0]),
+        vu0::sub(a[2], b[2]),
+        vu0::sub(1.0, 1.0),
+    ]
+}
+/// Their COP1 square: `mul.s` y*y, x*x, z*z, `add.s` x*x + y*y, then
+/// `add.s` z*z + that (3A9954..3A9964).
+fn planar_square(delta: [f32; 3]) -> f32 {
+    ee::add(
+        ee::mul(delta[2], delta[2]),
+        ee::add(ee::mul(delta[0], delta[0]), ee::mul(delta[1], delta[1])),
+    )
 }
 fn finite(value: f32) -> io::Result<()> {
     if value.is_finite() {

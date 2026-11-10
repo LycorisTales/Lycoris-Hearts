@@ -60,6 +60,7 @@ fn closed(style: PageStyle) -> lycoris_engine::message::MessageSnapshot {
         file_slot: -1,
         packet: 0,
         text_slot: -1,
+        text_pool_words: Vec::new(),
         page: None,
         revealed: 0,
         total: 0,
@@ -266,6 +267,55 @@ fn an_open_window_draws_its_page_under_the_plate_and_over_the_fade() -> io::Resu
         page.drawn + 6,
         "the six-glyph live name is drawn"
     );
+    Ok(())
+}
+
+/// USA _CbEnd 2F3110 releases the page (2F3198..2F31DC) and sets +0x28
+/// (2F31FC); CTalk::Process keeps the talk open until its bars are down
+/// (2EB460..2EB4A8). That open, ended, pageless talk is normal; an open talk
+/// that has not ended and has no page is not.
+#[test]
+fn an_ended_talk_waiting_for_its_bars_is_not_a_missing_page() -> io::Result<()> {
+    let Some(font) = usa_font()? else {
+        return Ok(());
+    };
+    let style = PageStyle {
+        colour: 0x8080_8080,
+        shadow: 0,
+        dimensions: Dimensions::DIALOGUE_2005,
+        speed: 0,
+        font_page: 1,
+    };
+    let overlay = assets(font);
+    let absent = |out: &PresentedOverlay| {
+        out.diagnostics
+            .iter()
+            .any(|line| line.contains("[overlay.published-page-absent]"))
+    };
+    let mut snapshot = closed(style);
+    snapshot.file_slot = 2;
+    snapshot.text_slot = 2;
+    snapshot.ended = true;
+    let out = compose_presented(
+        &overlay,
+        &snapshot,
+        None,
+        None,
+        &[None, None, None],
+        lycoris_render::view::DisplayMode::FourThree,
+    )?;
+    assert!(out.window_open);
+    assert!(!absent(&out), "{:?}", out.diagnostics);
+    snapshot.ended = false;
+    let out = compose_presented(
+        &overlay,
+        &snapshot,
+        None,
+        None,
+        &[None, None, None],
+        lycoris_render::view::DisplayMode::FourThree,
+    )?;
+    assert!(absent(&out), "{:?}", out.diagnostics);
     Ok(())
 }
 

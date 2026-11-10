@@ -254,14 +254,16 @@ impl TacticsHistory {
                                     let target = targets.get(*cursor).copied().ok_or_else(|| invalid("native GoToFar dereferences an empty other-team search"))?;
                                     let point = host.closest_point(target, owner.position)?;
                                     *cursor += 1;
+                                    // GoToFar::BreachCheck 3D4560..3D45A0: VU0
+                                    // `vsub` owner - point, VSQRT, `c.le.s` 300.
+                                    use crate::fall_control::ee;
                                     let delta = std::array::from_fn::<_, 3, _>(|i| {
-                                        point[i] - owner.position[i]
+                                        ee::sub(owner.position[i], point[i])
                                     });
-                                    (delta[0] * delta[0]
-                                        + delta[1] * delta[1]
-                                        + delta[2] * delta[2])
-                                        .sqrt()
-                                        <= 300.0
+                                    ee::le(
+                                        crate::vu0::length([delta[0], delta[1], delta[2]]),
+                                        300.0,
+                                    )
                                 }
                             }
                         };

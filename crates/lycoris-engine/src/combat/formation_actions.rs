@@ -364,11 +364,21 @@ fn vector(value: [f32; 3]) -> io::Result<[f32; 3]> {
 // so multiplying their finite result by a zero lane leaves that lane zero.
 // This uses the same finite f32 representation as battle_geometry::ee_div;
 // PCSX2 FPU.cpp checkDivideByZero/RSQRT_S qualify the exponent-zero case.
+/// `div.s` 1 / length (3C464C): an EE quotient; a zero or denormal length
+/// gives the host's finite maximum standing in for the EE's +/-Fmax word.
 fn ee_normalization_reciprocal(length: f32) -> f32 {
     if length.to_bits() & 0x7f80_0000 == 0 {
         f32::MAX.copysign(length)
     } else {
-        1.0 / length
+        crate::fall_control::ee::div(1.0, length)
+    }
+}
+/// `min.s`.
+fn ee_min(a: f32, b: f32) -> f32 {
+    if crate::fall_control::ee::lt(b, a) {
+        b
+    } else {
+        a
     }
 }
 fn emit(host: &mut impl FormationActionHost, command: FormationActionCommand) -> io::Result<()> {
@@ -450,29 +460,20 @@ fn effect(host: &impl FormationActionHost, id: ActorId) -> Option<FormationEffec
         .find(|effect| effect.actor == id)
         .copied()
 }
+/// The managers' bearings (Square 3C10A8, Arrow 3C1B30/3C1D58, Wave
+/// 3C4518/3C4898): atan2f 121678 of the `sub.s` deltas to - from.
 fn direction(to: [f32; 3], from: [f32; 3]) -> f32 {
-    (to[0] - from[0]).atan2(to[2] - from[2])
+    use crate::fall_control::ee;
+    crate::world::fall_ground::atan2f(ee::sub(to[0], from[0]), ee::sub(to[2], from[2]))
 }
-fn wrapped_delta(target: f32, current: f32) -> f32 {
-    let full = f32::from_bits(0x40c9_0fdb);
-    let normalize = |value: f32| {
-        let value = value % full;
-        if value < 0.0 { value + full } else { value }
-    };
-    let target = normalize(target);
-    let current = normalize(current);
-    let mut delta = target - current;
-    if delta.abs() > PI {
-        delta = if delta < 0.0 {
-            delta + full
-        } else {
-            delta - full
-        };
-    }
-    delta
-}
+/// Wave 3C4960..3C4A6C / Wide 3C2704..3C27E8: fmodf both yaws by 2pi
+/// (`add.s` 2pi below zero), the folded `sub.s` difference, `abs.s`, and
+/// `c.lt.s` against 5 degrees.
 fn close_yaw(target: f32, current: f32) -> bool {
-    wrapped_delta(target, current).abs() < f32::from_bits(0x3db2_b8c2)
+    crate::fall_control::ee::lt(
+        super::control::folded_difference(target, current),
+        f32::from_bits(0x3db2_b8c2),
+    )
 }
 fn previous(manager: &FormationManager, slot: usize) -> Option<usize> {
     (1..4)
@@ -588,27 +589,50 @@ impl FormationActionState {
                                 let target = host.actor(target_id)?.actor.position;
                                 let yaw = direction(target, origin);
                                 let [cos, sin] = fast_sincos(yaw);
-                                let gap = 20.0 + (prev_facts.actor.radius + facts.actor.radius);
-                                let mut point =
-                                    [origin[0] - gap * sin, origin[1], origin[2] - gap * cos];
+                                // Wave Process 3C4530..3C4594: (0, -gap) turned
+                                // by fast_sincosf (`mula.s`/`madd.s`), `add.s`
+                                // the origin.
+                                use crate::fall_control::ee;
+                                let gap = ee::add(
+                                    20.0,
+                                    ee::add(prev_facts.actor.radius, facts.actor.radius),
+                                );
+                                let mut point = [
+                                    ee::add(
+                                        ee::add(ee::mul(0.0, cos), ee::mul(ee::neg(gap), sin)),
+                                        origin[0],
+                                    ),
+                                    origin[1],
+                                    ee::add(
+                                        ee::add(
+                                            ee::mul(0.0, ee::neg(sin)),
+                                            ee::mul(ee::neg(gap), cos),
+                                        ),
+                                        origin[2],
+                                    ),
+                                ];
                                 if slot == 0 {
+                                    // 3C45D8..3C46BC: `sub.s` point - own, Y
+                                    // zeroed, VU0 length (VSQRT), `div.s` 1 by
+                                    // it, `min.s` 550 then `max.s` 400.
                                     let delta = [
-                                        point[0] - facts.actor.position[0],
+                                        ee::sub(point[0], facts.actor.position[0]),
                                         0.0,
-                                        point[2] - facts.actor.position[2],
+                                        ee::sub(point[2], facts.actor.position[2]),
                                     ];
-                                    let distance =
-                                        (delta[0] * delta[0] + delta[2] * delta[2]).sqrt();
-                                    #[expect(
-                                        clippy::manual_clamp,
-                                        reason = "Keep native min/max order; clamp changes NaN handling"
-                                    )]
-                                    let length = distance.min(550.0).max(400.0);
+                                    let distance = crate::vu0::length([delta[0], 0.0, delta[2]]);
+                                    let length = ee::max(ee_min(distance, 550.0), 400.0);
                                     let scale = ee_normalization_reciprocal(distance);
                                     point = [
-                                        facts.actor.position[0] + (delta[0] * scale) * length,
+                                        ee::add(
+                                            ee::mul(ee::mul(delta[0], scale), length),
+                                            facts.actor.position[0],
+                                        ),
                                         facts.actor.position[1],
-                                        facts.actor.position[2] + (delta[2] * scale) * length,
+                                        ee::add(
+                                            ee::mul(ee::mul(delta[2], scale), length),
+                                            facts.actor.position[2],
+                                        ),
                                     ];
                                 }
                                 self.delete_wave_summon(slot, id, host)?;
@@ -1124,22 +1148,24 @@ impl FormationActionState {
                         force: false,
                     },
                 )?;
+                // Square Process 3C0F80..3C0F88: `add.s` sum + position.
                 let point = vector(host.actor(member.actor)?.actor.position)?;
                 for axis in 0..3 {
-                    sum[axis] += point[axis];
+                    sum[axis] = crate::fall_control::ee::add(sum[axis], point[axis]);
                 }
             }
         }
-        if count == 0 {
-            return Err(invalid("Square spin has no participating members"));
-        }
-        let inverse = 1.0 / count as f32;
-        self.square.center = vector(sum.map(|value| value * inverse))?;
+        // 3C0FBC..3C1048: `div.s` 1 / cvt(count) (a zero count divides too),
+        // `mul.s` the sum, then the radius `sqrt.s` of the `sub.s` XZ deltas
+        // centre - leader (z*z then x*x, `add.s` x*x + z*z).
+        use crate::fall_control::ee;
+        let inverse = ee::div(1.0, ee::cvt_s_w(count as i32));
+        self.square.center = vector(sum.map(|value| ee::mul(value, inverse)))?;
         let leader = manager.leader.actor;
         let lead_position = host.actor(leader)?.actor.position;
-        let dx = self.square.center[0] - lead_position[0];
-        let dz = self.square.center[2] - lead_position[2];
-        self.square.radius = (dx * dx + dz * dz).sqrt();
+        let dx = ee::sub(self.square.center[0], lead_position[0]);
+        let dz = ee::sub(self.square.center[2], lead_position[2]);
+        self.square.radius = ee::sqrt(ee::add(ee::mul(dx, dx), ee::mul(dz, dz)));
         for slot in 0..4 {
             if let Some(member) = manager.members[slot]
                 && self.square.active[slot]
@@ -1499,25 +1525,40 @@ impl WaveSummonState {
                         to: target,
                     },
                 )? {
-                    let delta = [start[0] - cross[0], start[2] - cross[2]];
-                    let length = (delta[0] * delta[0] + delta[1] * delta[1]).sqrt();
-                    let scale = ee_normalization_reciprocal(length);
-                    target[0] = cross[0] + (delta[0] * scale) * facts.actor.radius;
-                    target[2] = cross[2] + (delta[1] * scale) * facts.actor.radius;
+                    // FormationSummon::Process 3C0428..3C047C: `sub.s`
+                    // start - cross with Y zeroed, Normalize3 1EB6A0 (rsqrt.s
+                    // of (x*x + y*y) + z*z), `mul.s` by the radius, `add.s`
+                    // the cross point.
+                    use crate::fall_control::ee;
+                    let delta = [ee::sub(start[0], cross[0]), ee::sub(start[2], cross[2])];
+                    let scale = ee::rsqrt(1.0, ee::length2([delta[0], 0.0, delta[1], 0.0]));
+                    target[0] = ee::add(
+                        cross[0],
+                        ee::mul(ee::mul(delta[0], scale), facts.actor.radius),
+                    );
+                    target[2] = ee::add(
+                        cross[2],
+                        ee::mul(ee::mul(delta[1], scale), facts.actor.radius),
+                    );
                 }
-                let dx = start[0] - target[0];
-                let dz = start[2] - target[2];
-                let distance = (dx * dx + dz * dz).sqrt();
-                self.remaining = f32::from_bits(0x3d23_d70a) * distance;
-                #[expect(
-                    clippy::manual_clamp,
-                    reason = "Keep native min/max order; clamp changes NaN handling"
-                )]
+                // 3C0480..3C0558: `sqrt.s` of the start - target XZ deltas,
+                // remaining = 0.04 * d, middle = (start + target) * 0.5 with
+                // Y lowered by 0.7 * max(min(d, 1000), 100).
+                use crate::fall_control::ee;
+                let dx = ee::sub(start[0], target[0]);
+                let dz = ee::sub(start[2], target[2]);
+                let distance = ee::sqrt(ee::add(ee::mul(dx, dx), ee::mul(dz, dz)));
+                self.remaining = ee::mul(f32::from_bits(0x3d23_d70a), distance);
                 let middle = [
-                    (start[0] + target[0]) * 0.5,
-                    (start[1] + target[1]) * 0.5
-                        - f32::from_bits(0x3f33_3333) * distance.min(1000.0).max(100.0),
-                    (start[2] + target[2]) * 0.5,
+                    ee::mul(ee::add(start[0], target[0]), 0.5),
+                    ee::sub(
+                        ee::mul(ee::add(start[1], target[1]), 0.5),
+                        ee::mul(
+                            f32::from_bits(0x3f33_3333),
+                            ee::max(ee_min(distance, 1000.0), 100.0),
+                        ),
+                    ),
+                    ee::mul(ee::add(start[2], target[2]), 0.5),
                 ];
                 emit(
                     host,

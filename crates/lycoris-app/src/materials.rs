@@ -295,9 +295,28 @@ impl AddressMode {
 /// (USA 20C364..20C3C0), REPEAT otherwise. `+0x797` bit 5 comes from the
 /// attached SSF node's `+0x1C` bit 9 ([`ssf::Node::clamps_texture`]); the
 /// header bit is `fps::transparency_header`'s `flags_54`. `+0x796` is written
-/// only by SpecialTextureProcess (20E6F8/20E704), which these meshes do not
-/// run, and the constructor clears it (20F400).
+/// only by SpecialTextureProcess (20E6F8/20E704) for a mesh a projector
+/// lights, and the constructor clears it (20F400); see
+/// [`address_mode_with_projector`].
 pub fn address_mode(segment: &Segment<'_>, node: Option<&ssf::Node<'_>>) -> AddressMode {
+    address_mode_with_projector(segment, node, 0)
+}
+
+/// [`address_mode`] with the object's `+0x796`: MakeTag (USA 20C368..20C3A0)
+/// writes REPEAT (`..FFF0`) when it is 2 and CLAMP (`..FFF5`) for any other
+/// non-zero value, before the `+0x797` bit 5 and header bit 0 tests. It is
+/// the whole object's CLAMP_1, so a projector's `+0x2C6` reaches the mesh's
+/// own records too.
+pub fn address_mode_with_projector(
+    segment: &Segment<'_>,
+    node: Option<&ssf::Node<'_>>,
+    special_796: u8,
+) -> AddressMode {
+    match special_796 {
+        0 => {}
+        2 => return AddressMode::Repeat,
+        _ => return AddressMode::Clamp,
+    }
     if node.is_some_and(ssf::Node::clamps_texture) {
         return AddressMode::Clamp;
     }
@@ -615,6 +634,10 @@ pub struct MaterialLibrary {
     morph: BTreeMap<(PackageId, usize), Vec<palette_morph::Record>>,
 
     particle_cache: BTreeMap<(String, usize, u8, TextureFiltering), usize>,
+    /// Projector pictures (CProjector `+0x260`, a TPFC `+0x10` or a FISA
+    /// frame) by owning package, pointer, CSA and addressing. Empty unless a
+    /// projector lights a mesh.
+    projector_cache: BTreeMap<(PackageId, usize, u8, AddressMode, TextureFiltering), usize>,
 
     multipass_targets: BTreeMap<(u32, AddressMode), usize>,
     /// USA SearchTexture 0x269E40 resolves the name FilterTexture to
@@ -740,6 +763,7 @@ impl MaterialLibrary {
             last_uploaded_texture: None,
             morph: BTreeMap::new(),
             particle_cache: BTreeMap::new(),
+            projector_cache: BTreeMap::new(),
             multipass_targets: BTreeMap::new(),
             filter_texture: None,
             filter_texture_registered: false,
@@ -911,6 +935,69 @@ impl MaterialLibrary {
         Ok(())
     }
 
+    /// The bind of a registered multipass target with this addressing, for a
+    /// projector whose `+0x2C2` names it (MakeProjectorTag 209A78 skips the
+    /// texture upload then: the picture is the target itself).
+    pub(crate) fn multipass_bind(
+        &self,
+        one_based_index: u32,
+        address: AddressMode,
+    ) -> Option<usize> {
+        self.multipass_targets
+            .get(&(one_based_index, address))
+            .copied()
+    }
+
+    /// A projector's picture: CProjector `+0x260` (AttachTexture 217D24 sets
+    /// it to the TPFC `+0x10`; SetTexture 26A4D0 to a FISA frame), which is
+    /// what an SPFTEXTURE `+0x28` holds, so the FIS chain starts 16 bytes
+    /// before it. `csa` is `+0x2C1` (InitProjectorTexture 20A040..20A06C).
+    /// Decoded once per (package, pointer, CSA, addressing).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn resolve_projector(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        package: &[u8],
+        owner: PackageId,
+        pointer: usize,
+        csa: u8,
+        address: AddressMode,
+    ) -> io::Result<usize> {
+        let key = (owner, pointer, csa, address, self.filtering);
+        if let Some(&index) = self.projector_cache.get(&key) {
+            return Ok(index);
+        }
+        let entry = texture::Entry {
+            package_offset: 0,
+            id: 0,
+            kind: 4,
+            raw: &[],
+            image: texture::ImageReference::ClutHeader {
+                package_offset: pointer,
+            },
+        };
+        let image = entry.decode_with_options(
+            package,
+            u32::from(csa),
+            texture::DecodeOptions {
+                max_image_bytes: MAX_IMAGE_BYTES,
+                max_pixels: self.remaining_pixels,
+                max_vram_bytes: MAX_VRAM_BYTES,
+                texa: Some(lycoris_formats::gs::Texa::initial_camera_profile()),
+            },
+        )?;
+        let remaining = self
+            .remaining_pixels
+            .checked_sub(image.pixels.len())
+            .ok_or_else(|| io::Error::other("decoded projector texture pixel budget exceeded"))?;
+        let index = self.upload(device, queue, &image, address)?;
+        self.remaining_pixels = remaining;
+        self.decoded += 1;
+        self.projector_cache.insert(key, index);
+        Ok(index)
+    }
+
     /// Forget a multipass context the next layout no longer declares. Its
     /// slots stop being live, so the following [`Self::retain_packages`]
     /// frees them, and an `MlPs` reference to it resolves as unresolved, as
@@ -938,6 +1025,13 @@ impl MaterialLibrary {
         self.record_alpha_upload(index, None);
         self.filter_texture = Some(index);
         Ok(index)
+    }
+
+    /// The FilterTexture slot, reserved now if no record has named it yet:
+    /// renderer-5 particles bind CFilterTexture's capture without a record
+    /// (CParticleEngine::InitFilterTexturePage USA 1FFAA0).
+    pub(crate) fn filter_texture_material(&mut self) -> io::Result<usize> {
+        self.filter_texture_slot()
     }
 
     /// The FilterTexture slot, once any resolved record names it.
@@ -1063,6 +1157,8 @@ impl MaterialLibrary {
         self.cache.retain(|(id, ..), _| owners.contains(id));
         self.animated.retain(|(id, ..), _| owners.contains(id));
         self.morph.retain(|(id, _), _| owners.contains(id));
+        self.projector_cache
+            .retain(|(id, ..), _| owners.contains(id));
         self.unresolved
             .retain(|entry| owners.contains(&entry.package.id));
         let live: std::collections::BTreeSet<usize> = self
@@ -1070,6 +1166,7 @@ impl MaterialLibrary {
             .values()
             .copied()
             .chain(self.particle_cache.values().copied())
+            .chain(self.projector_cache.values().copied())
             .chain(self.multipass_targets.values().copied())
             .chain(self.filter_texture)
             .chain(self.animated.values().map(|(_, index)| *index))
@@ -1128,6 +1225,7 @@ impl MaterialLibrary {
             .values()
             .copied()
             .chain(self.particle_cache.values().copied())
+            .chain(self.projector_cache.values().copied())
             .chain(self.multipass_targets.values().copied())
             .chain(self.filter_texture)
             .chain(self.animated.values().map(|(_, index)| *index))
@@ -2333,6 +2431,11 @@ pub struct SceneLensFlare {
     pub definition: std::sync::Arc<lycoris_formats::lens_flare::LensFlare>,
     /// MakeFlare's streak layouts, from the engine's CreateTree state.
     pub streaks: Option<std::sync::Arc<[Option<lycoris_engine::lens_flare::FlareLayout>]>>,
+    /// The investigator state a loaded state restored for this flare
+    /// (`LensFlarePresentation::coverage`); only a restored boundary has one.
+    pub coverage: Option<lycoris_engine::lens_flare::FlareCoverage>,
+    /// The character slot whose model this tree is, `None` for the map.
+    pub actor_slot: Option<u16>,
 }
 
 /// What one frame's lens flare pass draws for one flare.
@@ -2341,6 +2444,10 @@ pub struct LensFlareSource {
     pub key: (String, usize, usize),
     pub light: lycoris_render::lens_flare::FlareLight,
     pub flare: lycoris_engine::lens_flare::LensFlarePresentation,
+    /// [`SceneLensFlare::actor_slot`].
+    pub actor_slot: Option<u16>,
+    /// [`LightBindings::lens_flare_picture`].
+    pub picture: Option<std::sync::Arc<LensFlarePicture>>,
 }
 
 /// Every lens flare node of one tree, its parent resolved against the
@@ -2392,6 +2499,8 @@ fn tree_lens_flares(
             parent,
             definition: std::sync::Arc::new(definition),
             streaks: None,
+            coverage: None,
+            actor_slot: None,
         });
     }
     Ok(flares)
@@ -2507,6 +2616,21 @@ pub struct LightBindings {
     pub live: Option<lycoris_render::lighting::LiveLightRates>,
     /// The trees' CLensFlare nodes, in tree and node order.
     pub lens_flares: Vec<SceneLensFlare>,
+    /// The picture these bindings were prepared for, set by the picture
+    /// worker; the lens flare pass seeds and reports coverage through it.
+    pub lens_flare_picture: Option<std::sync::Arc<LensFlarePicture>>,
+}
+
+/// The picture a lens flare pass is preparing: its host epoch and tick, the
+/// map tree's owner name, and where the pass reports its
+/// CFlareCoverageInvestigator rows for a `.lycostate` capture.
+#[derive(Debug, Clone)]
+pub struct LensFlarePicture {
+    pub epoch: u64,
+    pub tick: u64,
+    /// [`LightBindings::source`] of the map, the owner of its tree's flares.
+    pub map_owner: String,
+    pub report: Option<crate::simulation_worker::LensFlareCoverageSender>,
 }
 
 /// What one object's shading resolved to.
@@ -2649,6 +2773,7 @@ impl LightBindings {
             camera_colour_rate: [1.0; 3],
             live: None,
             lens_flares: Vec::new(),
+            lens_flare_picture: None,
         }
     }
 
@@ -2884,11 +3009,13 @@ impl LightBindings {
             camera_colour_rate: [1.0; 3],
             live: None,
             lens_flares: Vec::new(),
+            lens_flare_picture: None,
         })
     }
 
     /// Hand each of `owner`'s lens flares the streak layouts the engine's
-    /// CreateTree state drew for the same tree node.
+    /// CreateTree state drew for the same tree node, and any investigator
+    /// state a loaded state restored for it.
     pub fn attach_lens_flare_streaks(
         &mut self,
         owner: &str,
@@ -2899,12 +3026,29 @@ impl LightBindings {
             .iter_mut()
             .filter(|flare| flare.owner == owner)
         {
-            flare.streaks = rows
-                .iter()
-                .find(|row| {
-                    row.id.tree_offset == flare.tree_offset && row.id.node == flare.node_index
-                })
-                .map(|row| std::sync::Arc::clone(&row.streaks));
+            let row = rows.iter().find(|row| {
+                row.id.tree_offset == flare.tree_offset && row.id.node == flare.node_index
+            });
+            flare.streaks = row.map(|row| std::sync::Arc::clone(&row.streaks));
+            flare.coverage = row.and_then(|row| row.coverage);
+        }
+    }
+
+    /// [`Self::attach_lens_flare_streaks`] for a character's model tree,
+    /// which also names the slot its coverage rows are keyed by.
+    pub fn attach_actor_lens_flares(
+        &mut self,
+        owner: &str,
+        slot: u16,
+        rows: &[lycoris_engine::lens_flare::LensFlarePresentation],
+    ) {
+        self.attach_lens_flare_streaks(owner, rows);
+        for flare in self
+            .lens_flares
+            .iter_mut()
+            .filter(|flare| flare.owner == owner)
+        {
+            flare.actor_slot = Some(slot);
         }
     }
 
@@ -2947,7 +3091,10 @@ impl LightBindings {
                         },
                         definition: std::sync::Arc::clone(&flare.definition),
                         streaks,
+                        coverage: flare.coverage,
                     },
+                    actor_slot: flare.actor_slot,
+                    picture: self.lens_flare_picture.clone(),
                 })
             })
             .collect()

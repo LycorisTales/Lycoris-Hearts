@@ -813,3 +813,26 @@ fn prs_model_detach_preserves_root_links_and_retires_all_bone_task_state() -> io
     );
     Ok(())
 }
+
+#[test]
+fn hitmark_roll_is_one_random_float_times_two_pi_with_ee_mul() {
+    // 39E430 RandomFloat, 39E44C `mul.s` 2pi * value.
+    let mut random = crate::rng::EngineRandom::from_seed(11);
+    let mut expected = random.clone();
+    let value = expected.draw_float();
+    assert_eq!(
+        hitmark_roll(&mut random).to_bits(),
+        crate::fall_control::ee::mul(f32::from_bits(0x40c9_0fdb), value).to_bits()
+    );
+    assert_eq!(random, expected);
+}
+
+#[test]
+fn formation_line_length_rounds_like_sqrt_s() {
+    // 38FA44 `sqrt.s` of 1 + 4 rounds to nearest, 0x400F1BBD
+    // (ee-division-rounding.md case C); a truncated root is 0x400F1BBC.
+    assert_eq!(
+        formation_line_length(1.0, 2.0, [0.0; 3]).to_bits(),
+        0x400f_1bbd
+    );
+}

@@ -2568,8 +2568,13 @@ impl EffectManager {
         let source = table
             .get(usize::from(row - 1))
             .ok_or_else(|| invalid("innate skill row is absent"))?;
-        let value = *source
-            .get(usize::from(level))
+        // ExecuteSkillSpecialEffect 2DF8CC..2DF908: the value word is the row
+        // base + level * 4 with no bound, so the flags' 3-bit levels 6 and 7
+        // read on into the next 24-byte row.
+        let word = usize::from(row - 1) * 6 + usize::from(level);
+        let value = table
+            .get(word / 6)
+            .map(|next| next[word % 6])
             .ok_or_else(|| invalid("innate skill level exceeds native table"))?;
         self.execute(
             EffectRequest {

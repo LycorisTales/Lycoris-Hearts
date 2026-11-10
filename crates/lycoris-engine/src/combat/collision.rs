@@ -608,12 +608,7 @@ fn resolve_hit_inner(
     characters[victim].last_intersected_point = request.point;
     let immune = characters[victim].revisions.futile_attack >= 0
         && characters[victim].revisions.futile_attack != i16::from(attack.damage.attack_class);
-    let direction = if volty {
-        characters[victim].yaw + native_pi()
-    } else {
-        (characters[victim].position[0] - characters[attacker].position[0])
-            .atan2(characters[victim].position[2] - characters[attacker].position[2])
-    };
+    let direction = hit_direction(&characters[victim], &characters[attacker], volty);
     let no_hit_back = roll_below(random, characters[victim].revisions.disable_hit_back);
     let pierce = owner.is_some_and(|index| characters[index].has_effect(0x80));
     let old_status = characters[victim].action.public_status();
@@ -710,7 +705,13 @@ fn resolve_hit_inner(
                     ailment,
                     rate: 3.0,
                 });
-                let _ = effects.execute(
+                // USA 39BDDC..39BDF4 calls the owner's SetQueerState(ailment,
+                // 3.0) (param vtable +0x54, 3AF880) and drops its answer: a
+                // state the SE manager does not take (3AFA08..3AFA1C) or no
+                // manager at all (3AFA20, -1) carries on with the hit. Only
+                // the result flags are dropped here; an Err is a port-owned
+                // invariant of the effect host and is returned.
+                let _flags = effects.execute(
                     HitEffectRequest {
                         effect: ApcAddEffect {
                             id: u32::from(ailment),
@@ -746,15 +747,27 @@ fn resolve_hit_inner(
             if attack.damage.damage_type != 0
                 && action::ailment_cure_by_damage(characters[victim].ailment)
             {
-                let cure = reaction == Reaction::Damage
-                    || !volty
-                        && characters[victim].ailment_elapsed >= 180.0
-                        && random.draw_modulo(100) < 25;
+                // USA 39BF94..39BFFC: the flag starts as reaction==Damage, then
+                // a non-Volty hit on an ailment at least 180 old draws
+                // Random(100) (`sltiu 0x19`) even when the flag is already set.
+                let rolled = !volty
+                    && characters[victim].ailment_elapsed >= 180.0
+                    && random.draw_modulo(100) < 25;
+                let cure = reaction == Reaction::Damage || rolled;
                 if cure {
                     outcome.events.push(HitEvent::ClearAilment {
                         victim: request.victim,
                     });
-                    let _ = effects.execute(
+                    // USA 39C010..39C02C: SetQueerState(0, -1.0) on the victim
+                    // (3AF880's state-0 arm runs SE 0x13, then
+                    // DeleteQueerControl 3AF520), answer dropped as above; an
+                    // Err is a port-owned invariant. Its no-manager arm
+                    // (3AFA20) needs gpCharaManager+0x60 null, which only a
+                    // failed allocation in CCharacterManager::Initialize
+                    // (284308..2843B8) leaves; this host's manager is never
+                    // absent, so the clear below always follows, as on the
+                    // console.
+                    let _flags = effects.execute(
                         HitEffectRequest {
                             effect: ApcAddEffect { id: 0x13, value: 0 },
                             attacker: request.victim,
@@ -889,8 +902,10 @@ fn resolve_hit_inner(
                             id: 0xd4,
                         });
                     }
+                    // USA 39C5B8..39C5D4: unsigned HPMax/20 (`multu`
+                    // 0xCCCCCCCD, `srl 4`) compared with `sltu`.
                     if characters[victim].hp_percent() >= 0.5
-                        && damage < (characters[victim].hp_max / 20) as i32
+                        && (damage as u32) < characters[victim].hp_max / 20
                         && random.draw_modulo(100) < 10
                     {
                         outcome.events.push(HitEvent::Conversation {
@@ -1390,6 +1405,19 @@ fn native_integer(value: f32) -> io::Result<i32> {
 }
 fn native_pi() -> f32 {
     f32::from_bits(0x4049_0fdb)
+}
+/// USA _DoDamage 39B7F0..39B82C: atan2f(victim.x - attacker.x,
+/// victim.z - attacker.z) on `sub.s` operands, or `add.s` pi + yaw for Volty.
+fn hit_direction(victim: &BattleCharacter, attacker: &BattleCharacter, volty: bool) -> f32 {
+    use crate::fall_control::ee;
+    if volty {
+        ee::add(native_pi(), victim.yaw)
+    } else {
+        crate::world::fall_ground::atan2f(
+            ee::sub(victim.position[0], attacker.position[0]),
+            ee::sub(victim.position[2], attacker.position[2]),
+        )
+    }
 }
 fn shortest_angle(value: f32) -> f32 {
     let tau = f32::from_bits(0x40c9_0fdb);

@@ -1792,6 +1792,11 @@ pub struct MapPresentation {
     /// The map tree's CLensFlare elements, with their MakeFlare streaks.
     #[serde_as(as = "crate::snapshot::Shared")]
     pub lens_flares: Arc<[crate::lens_flare::LensFlarePresentation]>,
+    /// CProjectorManager's projectors and this Run's targets, for the
+    /// renderer's projection pass.
+    #[serde(default)]
+    #[serde_as(as = "crate::snapshot::Shared")]
+    pub projectors: Arc<crate::projector::ProjectorPresentation>,
     pub object_animation: crate::world::map_object_animation::State,
 
     pub environment_colour: Option<u32>,
@@ -2559,6 +2564,10 @@ impl TickSnapshot {
         word(i32::from(self.message.file_slot) as u32);
         word(u32::from(self.message.packet));
         word(self.message.text_slot as u32);
+        word(self.message.text_pool_words.len() as u32);
+        for value in &self.message.text_pool_words {
+            word(*value);
+        }
         word(self.message.page.map_or(u32::MAX, |page| page as u32));
         word(self.message.revealed as u32);
         word(self.message.total as u32);
@@ -4282,6 +4291,13 @@ impl PlaybackSession {
         self.world.native_title_reset()
     }
     /// Install ordinary game playtime before the first Run; retained in replay.
+    /// The lens flare coverage values the renderer last held (retail keeps
+    /// them in EE state, CFlareCoverageInvestigator +0x42C), handed over just
+    /// before a snapshot so the restored picture starts from them.
+    pub fn set_lens_flare_coverage(&mut self, rows: Vec<crate::lens_flare::FlareCoverage>) {
+        self.world.set_lens_flare_coverage(rows);
+    }
+
     pub fn set_initial_playtime(&mut self, seconds: u32) -> io::Result<()> {
         self.resolve_deferred_digest();
         if self.interpreter.tick() != 0 {
@@ -6707,6 +6723,7 @@ impl PlaybackSession {
                 palette_morphs: self.world.map.object_display.palette_rows(),
                 waves: self.world.map.object_display.wave_rows(),
                 lens_flares: self.world.map.object_display.lens_flare_rows(),
+                projectors: self.world.map.object_display.projector_presentation(),
                 object_animation: self.world.map.object_animation.clone(),
                 environment_colour: self.world.map.environment_colour,
                 ambient: self.world.map.environment.manager_colour(),

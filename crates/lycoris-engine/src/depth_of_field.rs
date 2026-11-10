@@ -110,7 +110,9 @@ impl FocusDepthState {
         Self {
             behind: lens.manager_3e0,
             front: lens.manager_3e1,
-            focus_distance: lens.distance_244,
+            // CCameraManager::Run reads +0x244 (1B5E4C) before CAutoFocus::Run
+            // rewrites it in the same frame (1B3838).
+            focus_distance: lens.dof_focus_244.unwrap_or(lens.distance_244),
             f_value: lens.field_250,
             scale_x,
             window_width: lens.viewport_2a0[0] - lens.viewport_290[0],

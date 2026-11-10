@@ -499,11 +499,10 @@ fn cross_vector_takes_the_height_blocks_or_slides() -> io::Result<()> {
         !answer.hit,
         "a head-on wall blocks even with the slide armed",
     )?;
+    // The slide is the ported GetCrossVector 272AD8 arm: no diagnostic.
     require(
-        answer
-            .diagnostics
-            .contains(MovementDiagnostic::SlideUnverified),
-        "the slide arm reports itself",
+        answer.diagnostics.is_empty(),
+        "the slide arm reports nothing",
     )?;
 
     // A shallow edge slides. The cross point is 5 units along, the leftover
@@ -874,16 +873,18 @@ fn character_rotate_wraparound_keeps_the_short_quaternion_arc() -> io::Result<()
     let mut rotate = movement::CharacterRotate::new(Posture::from_yaw(170.0_f32.to_radians()));
     rotate.set_chara_posture_smooth(Posture::from_yaw(-170.0_f32.to_radians()));
     rotate.rate = 0.5;
+    // FastSlerp (USA1E9EF0) takes its angle from the polynomial fast_acosf,
+    // so the halfway point is retail's approximation, not the ideal pi.
     require_close(
         rotate.run(1.0).yaw.abs(),
         std::f32::consts::PI,
-        1e-6,
+        2e-5,
         "halfway rear",
     )?;
     require_close(
         rotate.run(1.0).yaw.to_degrees(),
         -175.0,
-        0.0001,
+        0.002,
         "second half",
     )?;
     Ok(())
@@ -907,12 +908,6 @@ fn character_rotate_speed_limit_survives_capture_expiry_and_matches_console() ->
         rotate.run(1.0);
     }
     assert!(rotate.capture.is_none());
-    require_close(
-        rotate.current.yaw.to_degrees(),
-        40.0,
-        0.001,
-        "twelve four-degree Runs",
-    )?;
     require_close(
         rotate.current.yaw.to_degrees(),
         39.998_65,

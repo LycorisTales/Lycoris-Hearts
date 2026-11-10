@@ -1,3 +1,6 @@
+/// The field camp-style windows' text-pool bookkeeping (step1_01).
+#[path = "field_text.rs"]
+pub mod field_text;
 #[path = "save_load_runtime.rs"]
 mod save_load_runtime;
 pub use save_load_runtime::{SaveLoadHostRequest, SaveLoadHostRequestKind, SaveLoadRuntime};
@@ -111,6 +114,10 @@ pub struct WindowRuntime {
     /// `(window, opened tick, saved byte)`: the manager's copy, once its save
     /// has been applied.
     stick_dpad_saved: Vec<(u32, u64, u8)>,
+    /// `gpCTMessage` releases the windows made (`CMessageBoxWindow::Delete`)
+    /// and the world has not applied to the shared text pool yet, oldest
+    /// first.
+    text_ops: Vec<super::text_pool::TextPoolOp>,
     /// Native overlay numbers 0..=5. Resident (0) is always available.
     /// The application task owner changes the other bits at load/release.
     running_overlays: u8,
@@ -187,6 +194,14 @@ pub struct WindowRuntime {
     /// commands reach window 6 through this manager.
     #[serde(default)]
     pub talk_name_routed: bool,
+    /// A warp window (18) with a manager was deleted and the world has not
+    /// yet applied its winEnd's Radi+0x176 store (USA3A40B0).
+    #[serde(default)]
+    warp_manager_ended: bool,
+    /// Each field window manager's `CCampMsgIDManager` and its windows'
+    /// message ids and slots (`field_text`).
+    #[serde(default)]
+    pub field_text: field_text::FieldText,
 }
 
 impl WindowRuntime {
@@ -217,6 +232,7 @@ impl WindowRuntime {
                     .is_some_and(|row| row.paf_id == window_camp::CAMP_PAF_ID)
                     && window.active_paf_duration().is_none()
             }
+            WindowProcessState::ItemSelect(window) => !window.paf_checked,
             _ => false,
         })
     }
@@ -236,6 +252,9 @@ impl WindowRuntime {
                 {
                     window.install_paf_archive(archive, self.session_widescreen)?;
                 }
+            }
+            if let WindowProcessState::ItemSelect(window) = &mut process.state {
+                window.install_paf_archive(archive, self.session_widescreen)?;
             }
         }
         Ok(())
@@ -438,7 +457,7 @@ impl WindowRuntime {
                 .iter()
                 .flat_map(|process| match &process.state {
                     WindowProcessState::CampStyle(window) => window.camp_cards(),
-                    _ => [None, None, None, None],
+                    _ => [None; 6],
                 })
                 .flatten()
                 .collect(),
@@ -504,7 +523,76 @@ impl WindowRuntime {
                     _ => None,
                 }),
             name_disp_routed: self.talk_name_routed,
+            field_text: self.field_text.snapshot(),
+            party_sort_type: self
+                .processes
+                .iter()
+                .find_map(|process| match &process.state {
+                    WindowProcessState::CampStyle(window) => window.party_sort_type(),
+                    _ => None,
+                }),
         }
+    }
+
+    /// The field windows' wanted text this Run, per live process in list
+    /// order.
+    fn field_text_desired(&self) -> Vec<(u32, u64, Vec<field_text::FieldWindowDesired>)> {
+        self.processes
+            .iter()
+            .map(|process| {
+                let held = self.field_text.managers.iter().find(|manager| {
+                    manager.window == process.id && manager.opened_tick == process.opened_tick
+                });
+                (
+                    process.id,
+                    process.opened_tick,
+                    field_text::desired(
+                        process,
+                        &self.session_personal_names,
+                        held,
+                        &self.field_text.sources,
+                        &self.field_text.digits,
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    /// The message files and item names the live field windows read that
+    /// are not loaded yet (and were not refused before).
+    #[must_use]
+    pub fn field_text_wanted(
+        &self,
+    ) -> (
+        std::collections::BTreeSet<super::text_pool::CampTextSource>,
+        std::collections::BTreeSet<u16>,
+    ) {
+        let mut sources = std::collections::BTreeSet::new();
+        let mut items = std::collections::BTreeSet::new();
+        for (_, _, windows) in self.field_text_desired() {
+            field_text::wanted(&windows, &mut sources, &mut items);
+        }
+        sources.retain(|source| {
+            !self.field_text.sources.files.contains_key(source)
+                && !self.field_text.missing.contains(source)
+                && *source != super::text_pool::CampTextSource::TrainingEvent
+        });
+        items.retain(|item| {
+            !self.field_text.sources.item_names.contains_key(item)
+                && !self.field_text.missing_items.contains(item)
+        });
+        (sources, items)
+    }
+
+    /// The field windows' text step, after the window list ran and before
+    /// the frame's `RefreshCache`: released managers and windows give their
+    /// ids and slots back, and new or changed windows run their Update.
+    pub fn apply_field_text(&mut self, pool: &mut super::text_pool::TextPool) {
+        let packets = std::mem::take(&mut self.session_training_packets);
+        self.field_text.set_training_packets(&packets);
+        self.session_training_packets = packets;
+        let desired = self.field_text_desired();
+        self.field_text.apply(&desired, pool);
     }
 
     /// Set live display option bit 1 for windows whose layout reads it.
@@ -776,6 +864,19 @@ impl WindowRuntime {
         }
     }
 
+    /// The town/castle display base built from the region data; a live
+    /// window 18 adopts it at its frame-in.
+    pub fn set_warp_base_seed(&mut self, base: Option<crate::world::game_mode::MapCamp>) {
+        self.session_warp_base = base;
+        for process in &mut self.processes {
+            if process.id == 18
+                && let WindowProcessState::CampStyle(window) = &mut process.state
+            {
+                window.warp_base_seed = base;
+            }
+        }
+    }
+
     pub fn set_warp_cursor_ids(&mut self, ids: Vec<u16>) {
         self.session_warp_cursor_ids = ids;
         for process in &mut self.processes {
@@ -887,6 +988,120 @@ impl WindowRuntime {
         {
             process.local_tiles = tiles;
         }
+    }
+
+    /// Whether the live message box has yet to make its two messages
+    /// (`Run` stage 1 does, USA2FE694 / 2FEC9C), and if so whether it is the
+    /// choice box whose options make the second (`+0x7A == 2`, 2FEB64).
+    #[must_use]
+    pub fn message_box_text_due(&self) -> Option<bool> {
+        self.processes
+            .iter()
+            .find_map(|process| match &process.state {
+                WindowProcessState::MessageBox(window)
+                    if !window.text_owned
+                        && !window.text_refused
+                        && window.stage <= super::window::box_stage::BUILD =>
+                {
+                    Some(window.kind == super::window::box_kind::CHOICE)
+                }
+                _ => None,
+            })
+    }
+
+    /// The message box's `RmfStartSimple` found no text slot: its next stage-1
+    /// Run answers 1 (USA2FE69C..2FE6B0, 2FECA4..2FECB8).
+    pub fn refuse_message_box_text(&mut self) -> bool {
+        let Some(process) = self
+            .processes
+            .iter_mut()
+            .find(|process| matches!(&process.state, WindowProcessState::MessageBox(_)))
+        else {
+            return false;
+        };
+        if let WindowProcessState::MessageBox(window) = &mut process.state {
+            window.text_refused = true;
+        }
+        process.text.clear();
+        true
+    }
+
+    /// The text-pool releases the windows made since the last call, oldest
+    /// first, for the world to apply to the shared pool.
+    pub fn take_text_ops(&mut self) -> Vec<super::text_pool::TextPoolOp> {
+        std::mem::take(&mut self.text_ops)
+    }
+
+    /// Window 6's text work for the pool, in record order: each plate's
+    /// pending `CNameWindowPrimitive::Clear` releases (2F6608..2F6644), then
+    /// the plates whose Disp asked for their text `(record, parameter, id)`.
+    pub fn take_name_plate_text(
+        &mut self,
+    ) -> (
+        Vec<super::text_pool::TextPoolOp>,
+        Vec<(usize, super::window::NameDispParam, u8)>,
+    ) {
+        use super::text_pool::TextPoolOp;
+        let mut releases = Vec::new();
+        let mut requests = Vec::new();
+        for process in &mut self.processes {
+            let WindowProcessState::NameDisp(window) = &mut process.state else {
+                continue;
+            };
+            for (record, plate) in window.plates.iter_mut().enumerate() {
+                if let Some((slot, id)) = plate.text_release.take() {
+                    if slot > 0 {
+                        releases.push(TextPoolOp::Clear(slot));
+                    }
+                    if id != 0 {
+                        releases.push(TextPoolOp::ClearById(i32::from(id)));
+                        releases.push(TextPoolOp::ClearTextCache(i32::from(id)));
+                    }
+                }
+                if std::mem::take(&mut plate.text_wanted) {
+                    requests.push((record, plate.text, plate.text_id));
+                }
+            }
+        }
+        (releases, requests)
+    }
+
+    /// The pool's answer for one window-6 plate: its slot and the glyphs
+    /// with no cell; `cleared` when SetText* ended in `Clear` (2F5D90,
+    /// 2F6008), which hides the plate and releases what it took.
+    /// Answers the releases that `Clear` makes at once.
+    pub fn set_name_plate_text(
+        &mut self,
+        record: usize,
+        slot: i32,
+        dropped: u32,
+        cleared: bool,
+    ) -> Vec<super::text_pool::TextPoolOp> {
+        use super::text_pool::TextPoolOp;
+        let mut releases = Vec::new();
+        for process in &mut self.processes {
+            let WindowProcessState::NameDisp(window) = &mut process.state else {
+                continue;
+            };
+            let Some(plate) = window.plates.get_mut(record) else {
+                continue;
+            };
+            plate.text_slot = slot.max(0);
+            plate.dropped_glyphs = dropped;
+            if cleared {
+                plate.clear_text();
+                if let Some((slot, id)) = plate.text_release.take() {
+                    if slot > 0 {
+                        releases.push(TextPoolOp::Clear(slot));
+                    }
+                    if id != 0 {
+                        releases.push(TextPoolOp::ClearById(i32::from(id)));
+                        releases.push(TextPoolOp::ClearTextCache(i32::from(id)));
+                    }
+                }
+            }
+        }
+        releases
     }
 
     pub fn attach_message_box_text(
@@ -1133,6 +1348,12 @@ impl WindowRuntime {
         !self.stick_dpad_writes.is_empty()
     }
 
+    /// Whether a warp window's winEnd ran since the last call (USA
+    /// CWarpWindowManager::winEnd 3A40B0, which sets Radi+0x176 bit 5).
+    pub fn take_warp_manager_ended(&mut self) -> bool {
+        std::mem::take(&mut self.warp_manager_ended)
+    }
+
     pub fn fold_pad_digest(&self, mut word: impl FnMut(u32)) {
         for value in [
             self.save_load_pad.0,
@@ -1288,9 +1509,21 @@ impl WindowRuntime {
                 _ => false,
             };
             match layout.stop(&process.state, self.session_widescreen) {
-                Ok(stop) => self.card_cursors[index]
-                    .cursor
-                    .run_scrolling(stop, sync, scrolling),
+                Ok(stop) => {
+                    let owner = &mut self.card_cursors[index];
+                    owner.cursor.run_scrolling(stop, sync, scrolling);
+                    // USA31ED0C: with no current point (+0x458) the cursor
+                    // reads no words at all; with one, its position decides
+                    // the next Run's Cross (31EF7C..31F010). The position
+                    // only changes while the cursor moves, and a moving
+                    // cursor reads no words (31EDE8), so the value left here
+                    // is the one the next Run's read sees.
+                    owner.offscreen = stop.is_some()
+                        && super::list_navigation::camp_cursor_offscreen(
+                            owner.cursor.position(),
+                            self.session_widescreen,
+                        );
+                }
                 Err(error) => failures.push((process.id, error)),
             }
         }
@@ -1481,28 +1714,10 @@ impl WindowRuntime {
             message::START => false,
 
             message::STOP => {
-                // The memory card's destructor calls Clear (USA3AED1C ->
-                // 3AD934..3AD944), which writes the saved Radi+0x580 back.
-                // The other managers restore only in winFrameOut, which the
-                // window destructor (317BB8..317BEC: winEnd, then delete)
-                // does not call, so their store is simply never made.
-                let key = (id, self.processes[index].opened_tick);
-                if let Some(at) = self
-                    .stick_dpad_holders
-                    .iter()
-                    .position(|holder| *holder == key)
-                {
-                    self.stick_dpad_holders.remove(at);
-                    if matches!(self.processes[index].state, WindowProcessState::SaveLoad(_)) {
-                        self.stick_dpad_writes.push(StickDpadWrite::Restore {
-                            window: key.0,
-                            opened_tick: key.1,
-                        });
-                    }
-                }
-                self.processes.remove(index);
-                self.card_cursors.retain(|owner| owner.window != id);
-                self.closed = self.closed.saturating_add(1);
+                // USA CRadiWindowManager::SendMessage 301298..3012DC: the
+                // window's own SendMessage(2), then Delete and the deleting
+                // destructor.
+                self.delete_process(index);
                 true
             }
             _ if matches!(self.processes[index].state, WindowProcessState::Clock(_)) => {
@@ -1559,13 +1774,61 @@ impl WindowRuntime {
         }
     }
 
-    /// USA `CTalk::_CbNameWindow` 2F27C0 for window 6 (`cmd[4]` bit 3
-    /// clear). A command with source 0, or whose speaker `GetCharaNo` does
-    /// not find, sends CLOSE (2F29F0). Otherwise START, SET_PARAMETER and
-    /// OPEN follow (2F29A0..2F29E4), except under the two Voice Only display
-    /// modes with no bust-up for the speaker: nothing is sent then and the
-    /// answer is `false` (2F2920). `bustup_slot` is `SearchBustup`'s
-    /// `(bustup+0x10 >> 6) & 3`; `file_slot` is `CTalk+0xB5`.
+    /// The window list's removal of one process (USA
+    /// `CRadiWindowManager::SendMessage` 301298..3012DC for STOP, and
+    /// `CRadiSceneAfter::Run` 2C4D18..2C4D44 for a Run that answered
+    /// non-zero): `Delete` unlinks it and the deleting destructor frees it.
+    /// The memory card's destructor calls Clear (USA3AED1C ->
+    /// 3AD934..3AD944), which writes the saved Radi+0x580 back. The other
+    /// managers restore only in winFrameOut, which the window destructor
+    /// (317BB8..317BEC: winEnd, then delete) does not call, so their store
+    /// is simply never made.
+    fn delete_process(&mut self, index: usize) {
+        let id = self.processes[index].id;
+        let key = (id, self.processes[index].opened_tick);
+        if let Some(at) = self
+            .stick_dpad_holders
+            .iter()
+            .position(|holder| *holder == key)
+        {
+            self.stick_dpad_holders.remove(at);
+            if matches!(self.processes[index].state, WindowProcessState::SaveLoad(_)) {
+                self.stick_dpad_writes.push(StickDpadWrite::Restore {
+                    window: key.0,
+                    opened_tick: key.1,
+                });
+            }
+        }
+        // The destructor's winEnd (317BB8..317BEC) runs only for a window
+        // whose SettingManager built a manager; the warp's sets Radi+0x176
+        // bit 5 (CWarpWindowManager::winEnd USA3A40D8..3A40F4).
+        if let WindowProcessState::CampStyle(window) = &self.processes[index].state
+            && window.has_manager
+            && window.program.is_some_and(|row| row.window == 18)
+        {
+            self.warp_manager_ended = true;
+        }
+        // CMessageBoxWindow's destructor calls Delete (USA300610), which
+        // clears id 0x16's messages and cells when `+0x0C` is not 0
+        // (2FDA0C..2FDA34).
+        if let WindowProcessState::MessageBox(window) = &self.processes[index].state
+            && window.stage != super::window::box_stage::IDLE
+        {
+            self.text_ops.extend(message_box_text_release());
+        }
+        self.processes.remove(index);
+        self.card_cursors.retain(|owner| owner.window != id);
+        self.closed = self.closed.saturating_add(1);
+    }
+
+    /// USA `CTalk::_CbNameWindow` 2F27C0. `cmd[4]` bit 3 picks window 5,
+    /// else window 6 (2F280C..2F2820). A command with source 0, or whose
+    /// speaker `GetCharaNo` does not find, sends that window CLOSE (2F29F0).
+    /// Otherwise START, SET_PARAMETER and OPEN follow (2F29A0..2F29E4),
+    /// except under the two Voice Only display modes with no bust-up for the
+    /// speaker: nothing is sent then and the answer is `false` (2F2920).
+    /// `bustup_slot` is `SearchBustup`'s `(bustup+0x10 >> 6) & 3`;
+    /// `file_slot` is `CTalk+0xB5`.
     pub fn talk_name_command(
         &mut self,
         tick: u64,
@@ -1575,12 +1838,40 @@ impl WindowRuntime {
         file_slot: i8,
     ) -> bool {
         const NAME_DISP: u32 = 6;
+        const MAP_NAME: u32 = 5;
         let wanted = entry.filter(|_| name.mode & 3 != 0);
         if wanted.is_some() && name.flipped && bustup_slot.is_none() {
             return false;
         }
-        if u32::from(name.window) != NAME_DISP {
-            // Window 5 (`cmd[4]` bit 3) is not routed here.
+        if u32::from(name.window) == MAP_NAME {
+            // The same CLOSE (2F29F0) or START / parameter / OPEN
+            // (2F29A0..2F29E4) to window 5. Its parameter's y is -0x8000,
+            // `Show`'s default, unless the Voice Only arm set 0xB8
+            // (2F2940..2F295C); frames are 0 (2F286C), so the plate holds
+            // until a later source-0 command with bit 3 hides it: `_CbEnd`
+            // hides window 6 only (2F31E4).
+            let Some(entry) = wanted else {
+                self.send(tick, MAP_NAME, message::CLOSE, None);
+                return true;
+            };
+            let param = window::NameDispParam::from_talk(name, entry, bustup_slot, file_slot);
+            self.send(tick, MAP_NAME, message::START, None);
+            let mut delivered = false;
+            for process in &mut self.processes {
+                if process.id == MAP_NAME
+                    && let WindowProcessState::MapName(window) = &mut process.state
+                {
+                    window.set_talk_name_parameter(name, param);
+                    delivered = true;
+                }
+            }
+            if delivered {
+                self.send(tick, MAP_NAME, message::OPEN, None);
+            } else {
+                // Messages 7 and 0x0B to a window that could not start (USA
+                // 301348).
+                self.result = WINDOW_RESULT_ABSENT;
+            }
             return true;
         }
         self.talk_name_routed = true;
@@ -1784,13 +2075,34 @@ impl WindowRuntime {
         let mut se = Vec::new();
         let mut sounds = Vec::new();
         let mut transitions = Vec::new();
-        for process in &mut self.processes {
+        // USA CRadiSceneAfter::Run 2C4CF8..2C4D44: every window whose Run
+        // answers non-zero is deleted on the spot, in the same pass.
+        let mut answered = Vec::new();
+        for (index, process) in self.processes.iter_mut().enumerate() {
+            let mut run_answer = false;
             let before = stage_of(process);
             let cursor_moving = self.card_cursors.iter().any(|owner| {
                 owner.window == process.id
                     && owner.opened_tick == process.opened_tick
                     && owner.cursor.moving()
             });
+            // The words a CCampCursor hands its stop window's OnPush: without
+            // a new Cross while the cursor stands off the screen
+            // (USA31EF7C..31F010). Words a window reads from Radi itself
+            // (cards, the mission detail, the shop's money) stay whole.
+            let cursor_pad = if self.card_cursors.iter().any(|owner| {
+                owner.window == process.id
+                    && owner.opened_tick == process.opened_tick
+                    && owner.offscreen
+            }) {
+                super::list_navigation::drop_offscreen_cross(save_load_pad.0, save_load_pad.1)
+            } else {
+                save_load_pad
+            };
+            // A physical Run whose only button the cursor dropped: the
+            // window reads empty words, and the session's copy of that same
+            // press must not stand in for them.
+            let words_emptied = save_load_pad != (0, 0) && cursor_pad == (0, 0);
             match &mut process.state {
                 WindowProcessState::SaveLoad(window) => {
                     window.run(save_load_pad.0, save_load_pad.1);
@@ -1809,15 +2121,19 @@ impl WindowRuntime {
                             },
                         });
                     }
-                    if save_load_pad.0 != 0 || save_load_pad.1 != 0 {
-                        input = None;
-                    }
+                    // Field_McWindow::CMemoryCardWindowManager::winRun
+                    // USA3AEA60..3AEAD4 copies Radi+0x528/+0x54C/+0x54E and
+                    // clears none of them, so the Run's input stays for the
+                    // windows after it.
                 }
                 WindowProcessState::Mission(window) => {
-                    let delivered = input.filter(|_| !cursor_moving && window.accepting_input());
-                    // L2/R2 page from the cursor's raw (new-press, repeat) words.
+                    let delivered = input
+                        .filter(|_| !cursor_moving && !words_emptied && window.accepting_input());
+                    // CCampCursor::Run USA31EF3C/31EF4C and CMissionManager::
+                    // winRun 38F658 read Radi+0x54C/+0x54E themselves and
+                    // clear nothing; L2/R2 page from the same words.
                     let pad = if !cursor_moving && window.accepting_input() {
-                        save_load_pad
+                        cursor_pad
                     } else {
                         (0, 0)
                     };
@@ -1834,15 +2150,32 @@ impl WindowRuntime {
                             },
                         });
                     }
-                    if delivered.is_some() {
+                    // Live words decided the Run and the input was left alone;
+                    // only a queued or policy press is taken.
+                    if delivered.is_some() && pad == (0, 0) {
                         input = None;
                     }
                 }
                 WindowProcessState::FieldItemGet(window) => {
+                    // CItemGetCard::Work reads held Cross (Radi+0x528) itself
+                    // (§172). A Run with live words has its press there, so
+                    // the Run's input is then the same press (or a queued one
+                    // for a later window) and is neither used nor taken here;
+                    // only a queued or policy Confirm in a wordless Run is.
+                    let live_words = save_load_pad != (0, 0);
                     let delivered = input.filter(|button| {
-                        window.accepting_input() && *button == WindowInput::Confirm
+                        !live_words && window.accepting_input() && *button == WindowInput::Confirm
                     });
                     window.run(sync, delivered, held_pad & crate::pad::CROSS != 0);
+                    // CCampStyleWindowBase::Run 3175F0 answers what
+                    // basestate_Run 3177C0 does: 1 once winRun does.
+                    // CItemGetWindowManager::winRun answers 1 in the Run its
+                    // exit animation ends with no failure talk
+                    // (392FE0..393054), or in the Run after the failure talk
+                    // ended (state 4, 392F64..393100); a suspended window
+                    // (+0x34 bit 1, 317690) answers 0.
+                    run_answer = window.phase == field_item_get::ItemGetPhase::Finished
+                        && window.window_status() & 2 == 0;
                     for id in window.take_sounds() {
                         se.push(WindowSe {
                             bank: 0,
@@ -1860,15 +2193,25 @@ impl WindowRuntime {
                     }
                 }
                 WindowProcessState::ItemSelect(window) => {
-                    let (pressed, repeated) = if !cursor_moving && window.accepting_input() {
-                        save_load_pad
+                    // The shop and present lists are CCampCursor windows: Run
+                    // reads Radi+0x54C/+0x54E itself (USA31EF3C/31EF4C) and
+                    // clears nothing, and the shop's money window reads the
+                    // new-press Cross itself (CMoneyWindowBase::Work 38CEAC).
+                    // With live words the push comes from them, so every open
+                    // window sees the press; the Run's input is then the same
+                    // press (or a queued one for a later window) and is neither
+                    // used nor taken. A wordless Run takes the queued or
+                    // policy input as before.
+                    let live = !cursor_moving && window.accepting_input();
+                    let live_words = save_load_pad != (0, 0);
+                    let (pressed, repeated) = if live { cursor_pad } else { (0, 0) };
+                    let delivered = if !live {
+                        None
+                    } else if live_words {
+                        super::list_navigation::camp_cursor_input(pressed, repeated)
                     } else {
-                        (0, 0)
-                    };
-                    let delivered = input.filter(|button| {
-                        !cursor_moving
-                            && window.accepting_input()
-                            && matches!(
+                        input.filter(|button| {
+                            matches!(
                                 button,
                                 WindowInput::Up
                                     | WindowInput::Down
@@ -1877,8 +2220,11 @@ impl WindowRuntime {
                                     | WindowInput::Confirm
                                     | WindowInput::Cancel
                             )
-                    });
-                    let detail_consumed = window.run_with_pads(sync, delivered, pressed, repeated);
+                        })
+                    };
+                    let money_cross = save_load_pad.0 & crate::pad::CROSS != 0;
+                    let detail_consumed =
+                        window.run_with_pad_words(sync, delivered, pressed, repeated, money_cross);
                     for sound in window.take_sounds() {
                         let (id, reason) = match sound {
                             item_select_window::ItemSelectSound::Cursor => {
@@ -1911,7 +2257,7 @@ impl WindowRuntime {
                             reason,
                         });
                     }
-                    if delivered.is_some() || detail_consumed {
+                    if !live_words && (delivered.is_some() || detail_consumed) {
                         input = None;
                     }
                 }
@@ -1930,12 +2276,17 @@ impl WindowRuntime {
                                 self.lottery_effects.push(effects);
                             }
                         }
-                        let delivered = input.filter(|button| {
-                            window.accepting_input() && *button == WindowInput::Confirm
-                        });
                         // CLotteryCard::Work USA391C64 reads Radi+0x54E &
                         // 0x4000 itself, so no earlier window can take the
-                        // press from it.
+                        // press from it. With live words the Run's input is
+                        // that press (or a queued one for a later window):
+                        // neither used nor taken here.
+                        let live_words = save_load_pad != (0, 0);
+                        let delivered = input.filter(|button| {
+                            !live_words
+                                && window.accepting_input()
+                                && *button == WindowInput::Confirm
+                        });
                         let cross_pressed =
                             window.accepting_input() && save_load_pad.0 & crate::pad::CROSS != 0;
                         let effects = window.run_with_cross(sync, delivered, cross_pressed, random);
@@ -1971,6 +2322,7 @@ impl WindowRuntime {
                 WindowProcessState::Training(window) => {
                     let delivered = input.filter(|button| {
                         !cursor_moving
+                            && !words_emptied
                             && window.accepting_input()
                             && matches!(
                                 button,
@@ -1982,9 +2334,11 @@ impl WindowRuntime {
                                     | WindowInput::Cancel
                             )
                     });
-                    // L2/R2 page from the cursor's raw (new-press, repeat) words.
+                    // CCampCursor::Run USA31EF3C/31EF4C reads Radi+0x54C/+0x54E
+                    // itself and clears nothing; L2/R2 page from the same
+                    // words.
                     let pad = if !cursor_moving && window.accepting_input() {
-                        save_load_pad
+                        cursor_pad
                     } else {
                         (0, 0)
                     };
@@ -2012,7 +2366,9 @@ impl WindowRuntime {
                             reason,
                         });
                     }
-                    if delivered.is_some() {
+                    // Live words decided the Run and the input was left alone;
+                    // only a queued or policy press is taken.
+                    if delivered.is_some() && pad == (0, 0) {
                         input = None;
                     }
                 }
@@ -2043,7 +2399,10 @@ impl WindowRuntime {
                                     | WindowInput::Cancel
                             )
                     });
-                    // L2/R2 page from the raw words; the tab input is L1/R1.
+                    // CCampCursor::Run USA31EF3C/31EF4C, CDictionaryDetailWindow::
+                    // Work 3AA0DC and CCompleteWindow::state_Run 3A8E0C read
+                    // Radi+0x54C/+0x54E themselves and clear nothing; L2/R2
+                    // page from the same words, the tab input is L1/R1.
                     let pad = if window.accepting_input() {
                         save_load_pad
                     } else {
@@ -2074,19 +2433,30 @@ impl WindowRuntime {
                             reason,
                         });
                     }
-                    if delivered.is_some() {
+                    // Live words decided the Run and the input was left alone;
+                    // only a queued or policy press is taken.
+                    if delivered.is_some() && pad == (0, 0) {
                         input = None;
                     }
                 }
+                WindowProcessState::MessageBox(window) if window.refuses_build() => {
+                    // USA2FE69C..2FE6B0 / 2FECA4..2FECB8: no text slot, Run
+                    // answers 1 and the box is deleted (Delete's releases
+                    // come from `delete_process`).
+                    run_answer = true;
+                }
                 WindowProcessState::MessageBox(window) => {
-                    // Only the window that reads the pad consumes the input.
-                    let delivered = if window.accepting_input() {
+                    // CMessageBoxWindow::Run reads Radi+0x54C and +0x54E
+                    // itself (USA2FFD4C, 2FFFEC..2FFFFC) and clears neither.
+                    // With live words the Run's input is that press (or a
+                    // queued one for a later window): neither used nor taken
+                    // here. A wordless Run's queued or policy input is.
+                    let live_words = save_load_pad != (0, 0);
+                    let delivered = if window.accepting_input() && !live_words {
                         input
                     } else {
                         None
                     };
-                    // CMessageBoxWindow::Run reads Radi+0x54C and +0x54E
-                    // itself (USA2FFD4C, 2FFFEC..2FFFFC).
                     let pad = if window.accepting_input() {
                         save_load_pad
                     } else {
@@ -2095,7 +2465,14 @@ impl WindowRuntime {
                     // Its Radi+0x580 stores (USA2FFF88, 3001E8) are plain
                     // writes with no saved copy.
                     let mut stick_dpad = Vec::new();
+                    let deleting = window.stage == super::window::box_stage::DELETING;
                     window.run_with_stick_dpad(sync, delivered, pad, &mut se, &mut stick_dpad);
+                    if deleting && window.stage == super::window::box_stage::FINISHED {
+                        // USA300220: stage 5 calls Delete, which clears the
+                        // box's text (ClearByID 2FDA20, ClearTextCache
+                        // 2FDA30, both id 0x16).
+                        self.text_ops.extend(message_box_text_release());
+                    }
                     self.stick_dpad_writes
                         .extend(stick_dpad.into_iter().map(StickDpadWrite::Store));
                     if delivered.is_some() {
@@ -2103,36 +2480,54 @@ impl WindowRuntime {
                     }
                 }
                 // USA CCharaNameDispWindow::Run 2F43C0: both plates run
-                // CNameWindowPrimitive::Process 2F4A70 every Run.
+                // CNameWindowPrimitive::Process 2F4A70 every Run, and the
+                // window answers 1 once the live one is at state 0
+                // (2F441C..2F4444).
                 WindowProcessState::NameDisp(window) => {
-                    window.run(sync);
+                    run_answer = window.run(sync);
                 }
                 WindowProcessState::CampStyle(window) => {
-                    let delivered = input.filter(|button| {
-                        !cursor_moving && window.accepting_input() && window.accepts_input(*button)
-                    });
-                    // The party friends list pages L2/R2 from the raw words.
-                    let list_pad = if !cursor_moving && window.accepting_input() {
-                        save_load_pad
+                    // Every class reads the Run's words from Radi itself and
+                    // clears nothing: the cursors in CCampCursor::Run
+                    // (USA31EF3C/31EF4C), the warp in CCampFreeCursor::Run
+                    // (31C674/31C67C), window 20's notices in winRun
+                    // (3A0BC0), party select's sort in winRun (3A1F28), the
+                    // cards in their Work (394B14, 3913D4, 38CEAC). With live
+                    // words the push comes from them, so every open window
+                    // sees the press; the Run's input is then the same press
+                    // (or a queued one for a later window) and is neither
+                    // used nor taken. A wordless Run takes the queued or
+                    // policy input as before.
+                    let live = !cursor_moving && window.accepting_input();
+                    let live_words = save_load_pad != (0, 0);
+                    let delivered = if !live {
+                        None
+                    } else if live_words {
+                        window.pad_input(cursor_pad.0, cursor_pad.1)
                     } else {
-                        (0, 0)
+                        input.filter(|button| window.accepts_input(*button))
                     };
-                    // Windows 24, 23 and 2 read the held and new-press words
-                    // from Radi themselves and clear nothing (USA394B14,
-                    // 3913D4, 38CEAC), so the Run's input stays for the
-                    // windows after them.
+                    // The lists page L2/R2 and the castle steps floors from
+                    // the live words.
+                    let list_pad = if live { cursor_pad } else { (0, 0) };
                     let reads_pad_words = window.card_reads_pad_words();
                     window.run_input_with_card_pad(
                         sync,
                         delivered,
                         &mut se,
-                        save_load_pad.0,
+                        list_pad.0,
                         list_pad,
                         window_camp::CardPad {
                             held: held_pad,
                             pressed: save_load_pad.0,
                         },
                     );
+                    // CCampStyleWindowBase::Run 3175F0's answer: basestate_Init
+                    // -1 without a manager (3178E8), or winRun's through
+                    // basestate_Run (3177E4): money 3937D0, event chr in/out
+                    // 3A0BB0, event item get 397720; the other field classes'
+                    // winRun always answer 0.
+                    run_answer = window.run_answer;
                     if process.id == 18 {
                         if let Some(base) = &mut window.warp_base {
                             if window.frame == window_camp::camp_state::ON
@@ -2167,14 +2562,30 @@ impl WindowRuntime {
                         }
                     }
                     if delivered.is_some() {
-                        if !reads_pad_words {
+                        if !reads_pad_words && !live_words {
                             input = None;
                         }
-                        window.closed_by_policy = from_policy;
+                        window.closed_by_policy = from_policy && !live_words;
                     }
                 }
                 WindowProcessState::MapName(window) => {
-                    window.run_sync(sync);
+                    // USA CFieldMapNameDispWindow::Run 3905C0: a plate that is
+                    // not suspended (3905CC) and not at state 0 (3905E8)
+                    // answers 1 without Process once the displayed map
+                    // (gpBackGround+4) differs from the one Show stored at
+                    // +0x1EC (3906D0), 3905F4..390600. A session with no
+                    // displayed map publishes 0 for it, which names no map,
+                    // so it is not compared.
+                    run_answer = if !window.suspended
+                        && window.phase != window_camp::NamePlatePhase::Dead
+                        && window.live_map != 0
+                        && window.map != window.live_map
+                    {
+                        true
+                    } else {
+                        // 390608..390618: Process, then 1 once state 0.
+                        window.run_sync(sync) != 0
+                    };
                 }
                 WindowProcessState::Opaque(window) => {
                     window.runs = window.runs.saturating_add(1);
@@ -2192,12 +2603,21 @@ impl WindowRuntime {
             for request in se.drain(..) {
                 sounds.push((process.id, request));
             }
+            if run_answer {
+                answered.push(index);
+            }
         }
         for (id, request) in sounds {
             self.note_sound(tick, id, request);
         }
         for (id, from, to) in transitions {
             self.note_transition(tick, id, from, to);
+        }
+        // 2C4D18..2C4D44: Delete, then the deleting destructor. No window's
+        // Run here reads the list, so deleting after the pass removes the
+        // same processes in the same Run.
+        for index in answered.into_iter().rev() {
+            self.delete_process(index);
         }
     }
 
@@ -2453,6 +2873,16 @@ fn note_stick_dpad(
     }
 }
 
+/// `CMessageBoxWindow::Delete`'s text releases: `ClearByID(0x16)` (USA2FDA20)
+/// and `ClearTextCache(0x16)` (2FDA30).
+fn message_box_text_release() -> [super::text_pool::TextPoolOp; 2] {
+    use super::text_pool::{MESSAGE_BOX_TEXT_ID, TextPoolOp};
+    [
+        TextPoolOp::ClearById(i32::from(MESSAGE_BOX_TEXT_ID)),
+        TextPoolOp::ClearTextCache(i32::from(MESSAGE_BOX_TEXT_ID)),
+    ]
+}
+
 fn stage_of(process: &WindowProcess) -> u32 {
     match &process.state {
         WindowProcessState::SaveLoad(window) => window.stage(),
@@ -2521,3 +2951,7 @@ mod message_box_display_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/message/window_manager/stick_dpad_tests.rs"]
 mod stick_dpad_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/message/window_manager/message_box_text_pool_tests.rs"]
+mod message_box_text_pool_tests;

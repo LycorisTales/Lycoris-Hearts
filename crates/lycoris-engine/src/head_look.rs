@@ -615,15 +615,10 @@ fn euler_quaternion(euler: [f32; 3]) -> io::Result<[f32; 4]> {
     quaternion_normalize(quaternion_multiply(quaternion_multiply(x, y), z))
 }
 
+/// CVector::LookAt 1EAEE0 from `target` to `look_origin` (sub.s, mul.s,
+/// `c.eq.s 0`, sqrt.s, atan2f 121678), the same routine movement ports.
 pub fn look_at(target: [f32; 3], look_origin: [f32; 3]) -> (f32, f32) {
-    let dx = look_origin[0] - target[0];
-    let dy = look_origin[1] - target[1];
-    let dz = look_origin[2] - target[2];
-    if dx * dx == 0. && dz * dz == 0. {
-        return (if dy < 0. { HALF_PI } else { -HALF_PI }, 0.);
-    }
-    let horizontal = (dx * dx + dz * dz).sqrt();
-    ((-dy).atan2(horizontal), dx.atan2(dz))
+    crate::movement::look_at(target, look_origin)
 }
 
 // ---------------------------------------------------------------------------

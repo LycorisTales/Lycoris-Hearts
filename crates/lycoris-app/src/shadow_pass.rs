@@ -1603,6 +1603,7 @@ impl<'a, 'data> MapTerrain<'a, 'data> {
         ];
         let mut scene = lycoris_assets::terrain_scene::StaticTerrainScene::from_tree(
             &tree,
+            segments,
             lycoris_assets::terrain_scene::RuntimeRoot {
                 visibility: lycoris_assets::visibility::VisibilityNode::plain_hierarchy(),
                 local_position: [0.; 3],

@@ -53,6 +53,10 @@ pub struct Spawned {
     pub rotation_speed: [f32; 4],
     /// Sprite sub-block `+0x04`.
     pub record: i32,
+    /// Emit wrote no quad lane w (emitter `+0x490 = 0`, USA 1FD990..1FD9AC
+    /// branches past both stores): the slot keeps the lane its previous
+    /// element left. See [`filter_sprite_size`].
+    pub keeps_lane_w: bool,
 }
 
 pub fn volume_draws(volume: Volume, extent: Vector) -> (u32, u32) {
@@ -139,6 +143,7 @@ pub fn spawn_fast_draws(parameters: &EmitterParameters) -> u32 {
         + colour_draws(parameters.colour_speed_mode)
         + scalar_draws(parameters.rotation_mode)
         + scale_draws(parameters.scale_mode)
+        + u32::from(parameters.renderer == 5 && parameters.filter.size_mode == 1)
         + scalar_draws(parameters.rotation_speed_mode)
         + scale_draws(parameters.scale_speed_mode)
 }
@@ -471,6 +476,24 @@ fn scalar_pair(
     }
 }
 
+/// The element quad's lane w for a filter sprite (renderer 5).
+///
+/// `CreateParticles` (USA 235B58..235B9C) installs emitter `+0x490` from
+/// `SSFPARTICLE+0x1D6`: 0 → mode 1 (1FE6E0), 1 → mode 2 (1FE6C0), anything
+/// else leaves the constructor's 0. `Emit` (1FD990..1FDA60) then stores
+/// `+0x43C` for mode 1, one fast draw `+0x43C + +0x440 * r - 0.5 * +0x440`
+/// for mode 2, and nothing for mode 0 (`None`).
+pub fn filter_sprite_size(
+    filter: super::parameters::FilterSprite,
+    random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
+) -> Option<f32> {
+    match filter.size_mode {
+        0 => Some(filter.size[0]),
+        1 => Some(random.ranged(filter.size[0], filter.size[1])),
+        _ => None,
+    }
+}
+
 fn attenuate_colour(parameters: &EmitterParameters, local: Vector, colour: &mut Vector) {
     let attenuation = parameters.colour_attenuation;
     if !attenuation.enabled() {
@@ -502,7 +525,10 @@ fn attenuate_colour(parameters: &EmitterParameters, local: Vector, colour: &mut 
                 add(mul(local[0], local[0]), mul(local[1], local[1])),
                 mul(local[2], local[2]),
             );
-            mul(local[1], div(1.0, scalar_squared.sqrt())).max(0.0)
+            // 1FB31C: CVector::Normalize3 1EB6A0, whose `rsqrt.s` 1EB6C8
+            // truncates its root and its divide.
+            let inverse = crate::fall_control::ee::rsqrt(1.0, scalar_squared);
+            mul(local[1], inverse).max(0.0)
         };
         let cone = mul(
             sub(mul(direction_y, direction_y), attenuation.outer_cos_squared),
@@ -814,15 +840,18 @@ pub fn finish_with_normal(
     // 11..16: the texture parameter pairs, in the engine's order.
     let theta = scalar_pair(parameters.rotation_mode, parameters.rotation, random);
     let scale = scale_pair(parameters.scale_mode, parameters.scale, random);
+    // Emit USA 1FD990..1FDA60, between the scale and the angle speed.
+    let filter_size = if parameters.renderer == 5 {
+        filter_sprite_size(parameters.filter, random)
+    } else {
+        None
+    };
     let theta_speed = scalar_pair(
         parameters.rotation_speed_mode,
         parameters.rotation_speed,
         random,
     );
     let scale_speed = scale_pair(parameters.scale_speed_mode, parameters.scale_speed, random);
-    if parameters.renderer == 5 {
-        diagnostics.push(Diagnostic::FilterRendererUnported);
-    }
     let basis = math::IDENTITY;
     let _ = basis;
     let emission = frame.emission(parameters);
@@ -840,8 +869,11 @@ pub fn finish_with_normal(
         ),
         colour_speed,
         colour_accel,
-        rotation: [theta, scale[0], scale[1], 0.0],
+        // Lane w is the filter sprite's half size. When no setter was
+        // installed the slot keeps its previous lane (`keeps_lane_w`).
+        rotation: [theta, scale[0], scale[1], filter_size.unwrap_or(0.0)],
         rotation_speed: [theta_speed, scale_speed[0], scale_speed[1], 0.0],
         record,
+        keeps_lane_w: filter_size.is_none(),
     }
 }

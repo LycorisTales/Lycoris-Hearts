@@ -22,6 +22,8 @@ pub struct AssetGround<'a> {
     background_query: Option<BackgroundQueryState>,
     qualified_absence: bool,
     absence_source: Option<GroundSourceIdentity>,
+    /// The provider's refusal to qualify slot0's ground, kept for the caller.
+    admission_fault: Option<String>,
     #[cfg(feature = "step2-debug")]
     debug_walk_freely: bool,
     /// Lookups the provider did not answer.
@@ -40,6 +42,7 @@ impl<'a> AssetGround<'a> {
             background_query: None,
             qualified_absence: false,
             absence_source: None,
+            admission_fault: None,
             #[cfg(feature = "step2-debug")]
             debug_walk_freely: false,
             height_misses: 0,
@@ -54,15 +57,34 @@ impl<'a> AssetGround<'a> {
         binding: GroundBinding,
         state: BackgroundQueryState,
     ) -> Self {
+        // GetHeight 2730AC/2730C4 reads slot0's RLF pointer as it lies; the
+        // console has no admission step that can fail. A provider that
+        // cannot qualify the slot (unprepared metadata, a digest mismatch, an
+        // archive read error) is the port's own path: the query keeps the
+        // provider's plain landscape answer, and the reason is kept for the
+        // caller to state instead of being dropped.
+        let mut admission_fault = None;
         let admission = if !binding.enabled() {
             Some(GroundAdmission::Disabled)
         } else if binding.resource.map(|resource| resource.map) == map {
-            assets.prepared_ground_admission(binding).ok()
+            match assets.prepared_ground_admission(binding) {
+                Ok(admission) => Some(admission),
+                Err(error) => {
+                    admission_fault = Some(format!("ground admission: {error}"));
+                    None
+                }
+            }
         } else {
             None
         };
         let absence_source = if admission == Some(GroundAdmission::Absent) {
-            assets.prepared_ground_identity(binding).ok().flatten()
+            match assets.prepared_ground_identity(binding) {
+                Ok(identity) => identity,
+                Err(error) => {
+                    admission_fault = Some(format!("ground source identity: {error}"));
+                    None
+                }
+            }
         } else {
             None
         };
@@ -73,7 +95,16 @@ impl<'a> AssetGround<'a> {
         }
         query.background_query = Some(state);
         query.absence_source = absence_source;
+        query.admission_fault = admission_fault;
         query
+    }
+
+    /// Why the provider could not qualify slot0's ground for this query, if
+    /// it could not. The query then answers from the provider's landscape
+    /// alone ([`Self::landscape`]); the caller states the reason.
+    #[must_use]
+    pub fn admission_fault(&self) -> Option<&str> {
+        self.admission_fault.as_deref()
     }
 
     pub fn background_query(&self) -> Option<&BackgroundQueryState> {

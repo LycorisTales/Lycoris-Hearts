@@ -100,3 +100,96 @@ fn cursor_moves_on_the_repeat_word() {
     link.run_input(DOWN, 0, 4, &mut flags).unwrap();
     assert_eq!(link.list_cursor, 0);
 }
+
+// CCampLinkNaviWindow::OnPush USA3F98D0..3F9928: Square opens a DInfo only
+// while fewer than two detail windows (GetSingleID 1, 412D70) are in the
+// list; a closed DInfo stays there while its exit PAF 8 plays (31B7E0).
+#[test]
+fn link_square_waits_for_two_closing_details() {
+    let mut flags = flags();
+    // Slot 0 holds Link 3 (flags 1715.., eight bits).
+    flags.set(1715, true);
+    flags.set(1716, true);
+    let mut link = LinkState::from_flags(&flags);
+    for _ in 0..2 {
+        let (_, sound) = link
+            .run_input_with_sound(crate::pad::SQUARE, 0, 4, &mut flags)
+            .unwrap();
+        assert_eq!((link.detail_id, sound), (Some(3), vec![CampSound::Ok]));
+        // Any press deletes the DInfo; it keeps exiting in the list.
+        link.run_input_with_sound(crate::pad::CIRCLE, 0, 4, &mut flags)
+            .unwrap();
+        assert_eq!(link.detail_id, None);
+    }
+    assert_eq!(link.detail_windows(), 2);
+    let (_, sound) = link
+        .run_input_with_sound(crate::pad::SQUARE, 0, 4, &mut flags)
+        .unwrap();
+    assert_eq!((link.detail_id, sound), (None, vec![]));
+    // Nine frames later both exits are done and Square opens again.
+    link.tick_animation(9.0);
+    assert_eq!(link.detail_windows(), 0);
+    let (_, sound) = link
+        .run_input_with_sound(crate::pad::SQUARE, 0, 4, &mut flags)
+        .unwrap();
+    assert_eq!((link.detail_id, sound), (Some(3), vec![CampSound::Ok]));
+}
+
+// CCampLinkListWindow::OnPush USA3F8D08..3F8DA8: Square on a row passes its
+// id to DispLinkDInfoWindow 3F9260, which has no range test (an id above 10
+// opens a DInfo) and for id 0 warns (3F9284..3F9298) before OnPush's OK
+// (3F8D88). The Return point (userdata 11) only warns (3F8DA0).
+#[test]
+fn link_list_square_on_zero_and_high_ids_follows_retail() {
+    let mut flags = flags();
+    let mut link = LinkState::from_flags(&flags);
+    link.stage = LinkStage::List;
+    link.list_rows = vec![0, 12];
+    link.list_cursor = 0;
+    let (_, sounds) = link
+        .run_input_with_sound(crate::pad::SQUARE, 0, 4, &mut flags)
+        .unwrap();
+    assert_eq!(link.detail_id, None);
+    assert_eq!(sounds, vec![CampSound::Warning, CampSound::Ok]);
+    link.list_cursor = 1;
+    let (_, sounds) = link
+        .run_input_with_sound(crate::pad::SQUARE, 0, 4, &mut flags)
+        .unwrap();
+    assert_eq!((link.detail_id, sounds), (Some(12), vec![CampSound::Ok]));
+    link.run_input_with_sound(crate::pad::CIRCLE, 0, 4, &mut flags)
+        .unwrap();
+    link.list_cursor = 2;
+    let (_, sounds) = link
+        .run_input_with_sound(crate::pad::SQUARE, 0, 4, &mut flags)
+        .unwrap();
+    assert_eq!((link.detail_id, sounds), (None, vec![CampSound::Warning]));
+}
+
+// CCampLinkListWindow::OnPush USA3F8C88 returns any row id; Navi Work 3F94D0
+// opens the Rank window. RefreshData 3F8100 reads id 11's row past the ten
+// Link rows (flags from 0xEF40, which GetConfigEventFlag 276FC0 reads as 0),
+// and SetLinkRankData 3F7F10 writes nothing there (SetConfigEventFlag 277000).
+#[test]
+fn link_list_cross_on_a_high_id_opens_the_rank_window() {
+    let mut flags = flags();
+    write_bits(&mut flags, LIST_FIRST_FLAG, 4, 11);
+    flags.set(UNLOCK_FIRST_FLAG + 11, true);
+    let mut link = LinkState::new();
+    press(&mut link, &mut flags, CROSS); // list
+    assert_eq!(link.list_rows[0], 11);
+    press(&mut link, &mut flags, CROSS); // row 0, id 11
+    assert_eq!((link.stage, link.list_result), (LinkStage::ListResult, 11));
+    assert!(link.advance_parent(&mut flags));
+    assert_eq!(link.stage, LinkStage::Rank);
+    assert_eq!(link.ranks, [0; 4]);
+    assert_eq!(link.rank_cursor, 4);
+    let before = flags.clone();
+    press(&mut link, &mut flags, CROSS); // confirm
+    assert!(link.advance_parent(&mut flags));
+    assert_eq!(link.stage, LinkStage::Navi);
+    assert_eq!(LinkState::slot_id(&flags, 0), Some(11));
+    write_bits(&mut flags, SLOT_FIRST_FLAG, 8, 0);
+    assert!(flags == before, "only the slot id was written");
+    assert_eq!(read_ranks(&flags, 14), [0; 4]);
+    assert_eq!(read_ranks(&flags, 0), [-1; 4]);
+}

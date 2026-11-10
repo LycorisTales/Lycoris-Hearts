@@ -7,6 +7,7 @@ use crate::{
         character::{BattleCharacter, LastHit},
         movement::MovementRequest,
     },
+    fall_control::ee,
     interpreter::Interpreter,
     rng::EngineRandom,
 };
@@ -136,6 +137,16 @@ fn checked_int(value: f32) -> io::Result<i32> {
     } else {
         Ok(value as i32)
     }
+}
+/// GetStatusParam EscapeDirection 3DBD74..3DBDDC: atan2f(x, z), fmodf by
+/// 2pi with `add.s` 2pi below zero, `mul.s` 180, `div.s` pi, `cvt.w.s`.
+fn escape_direction_degrees(sum: [f32; 3]) -> i32 {
+    let tau = f32::from_bits(0x40c9_0fdb);
+    let mut angle = super::fall_ground::fmodf(super::fall_ground::atan2f(sum[0], sum[2]), tau);
+    if ee::lt(angle, 0.0) {
+        angle = ee::add(angle, tau);
+    }
+    ee::cvt_w_s(ee::div(ee::mul(180.0, angle), f32::from_bits(0x4049_0fdb)))
 }
 fn revenge_rate(aux: &BattleAiAux, param: AiStatusParam, chains: u32) -> io::Result<i32> {
     let index = chains.wrapping_sub(1) as i32;
@@ -457,8 +468,15 @@ impl World {
             return Ok(());
         }
         if plugin.ai.is_none() || plugin.ai_aux.paused {
+            // Process3A16E0..3A1784: no engine (+0x20 null) or a paused one
+            // (+0x25 set) with action status 10 calls DoGetUp (action vtable
+            // +0x1A4, USA 39AE50) and drops its answer. DoGetUp's own refusals (not live,
+            // not down, the motion cannot interrupt) are WouldBlock here and
+            // leave the character down exactly as on the console. Any other
+            // error is a port-owned invariant (actor/plugin/catalog absent)
+            // and is returned like every other dispatch in this file.
             if character.action.public_status() == 10 {
-                let _ = native_refusal(self.dispatch_battle_action(
+                native_refusal(self.dispatch_battle_action(
                     assets,
                     id,
                     &mut interpreter.random,
@@ -529,38 +547,53 @@ impl World {
         })?;
         Ok(taken)
     }
-    pub(super) fn battle_ai_character_deleted_with_random(
+    /// The control-group part of CharacterDeleted 38A320 on one other slot:
+    /// ComThink 3A1530 -> CComThinkEngine::CharacterDeleted 3D8410 (may draw
+    /// Random), and its Sefaid navigator 3E0130. DeleteBtlCharacter 390DE8
+    /// never calls this for the deleted slot itself.
+    pub(super) fn battle_ai_character_deleted_for(
         &mut self,
         assets: &mut dyn EventAssets,
+        recipient: ActorId,
         deleted: ActorId,
-        random: &mut EngineRandom,
+        random: Option<&mut EngineRandom>,
     ) -> io::Result<()> {
-        let identity = handle(
-            self.battle
-                .character(deleted)
-                .ok_or_else(|| invalid("AI deletion notification follows shell retirement"))?,
-        );
-        let actors = self
+        if recipient == deleted {
+            return Ok(());
+        }
+        let has_ai = self
             .battle
             .plugins
-            .iter()
-            .filter(|(_, plugin)| plugin.ai.is_some())
-            .map(|(actor, _)| *actor)
-            .collect::<Vec<_>>();
-        for actor in actors {
+            .get(&recipient)
+            .is_some_and(|plugin| plugin.ai.is_some());
+        if has_ai {
+            let random = random.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "battle deletion callbacks need the shared RNG",
+                )
+            })?;
+            let identity = handle(
+                self.battle
+                    .character(deleted)
+                    .ok_or_else(|| invalid("AI deletion notification follows shell retirement"))?,
+            );
             let mut host =
                 BattleAiHost::with_runtime(self, assets, BattleAiRuntime::Deletion(random))?;
-            let mut engine = host.world.battle_ai_take(actor)?;
+            let mut engine = host.world.battle_ai_take(recipient)?;
             let result = engine
                 .character_deleted(identity, &mut host)
                 .map_err(|error| invalid(error.to_string()));
-            host.world.battle_ai_restore(actor, engine, false);
+            host.world.battle_ai_restore(recipient, engine, false);
             result?;
         }
-        for plugin in self.battle.plugins.values_mut() {
-            if let Some(navigator) = plugin.ai_aux.navigator.as_mut() {
-                navigator.character_deleted(deleted);
-            }
+        if let Some(navigator) = self
+            .battle
+            .plugins
+            .get_mut(&recipient)
+            .and_then(|plugin| plugin.ai_aux.navigator.as_mut())
+        {
+            navigator.character_deleted(deleted);
         }
         Ok(())
     }
@@ -1003,28 +1036,24 @@ impl<'a> BattleAiHost<'a> {
                 for member in members {
                     let slot = self.snapshot(self.character(member)?).formation_position;
                     if let Some(point) = self.world.battle_formation_cannot_move_point(id, slot)? {
-                        let difference = std::array::from_fn::<_, 3, _>(|lane| {
-                            character.position[lane] - point[lane]
-                        });
-                        let length = (difference[0] * difference[0]
-                            + difference[1] * difference[1]
-                            + difference[2] * difference[2])
-                            .sqrt();
-                        if length != 0.0 {
-                            for lane in 0..3 {
-                                sum[lane] += difference[lane] / length;
-                            }
+                        // GetStatusParam 3DBCE8..3DBD48: `sub.s` own - point,
+                        // Normalize3 1EB6A0 (rsqrt.s of (x*x + y*y) + z*z; a
+                        // zero vector stays zero), `add.s` into the sum.
+                        let difference = [
+                            ee::sub(character.position[0], point[0]),
+                            ee::sub(character.position[1], point[1]),
+                            ee::sub(character.position[2], point[2]),
+                            0.0,
+                        ];
+                        let inverse = ee::rsqrt(1.0, ee::length2(difference));
+                        for lane in 0..3 {
+                            sum[lane] = ee::add(sum[lane], ee::mul(difference[lane], inverse));
                         }
                         found = true;
                     }
                 }
                 if found {
-                    let tau = f32::from_bits(0x40c9_0fdb);
-                    let mut angle = sum[0].atan2(sum[2]) % tau;
-                    if angle < 0.0 {
-                        angle += tau;
-                    }
-                    checked_int(180.0 * angle / f32::from_bits(0x4049_0fdb))?
+                    escape_direction_degrees(sum)
                 } else {
                     -1
                 }

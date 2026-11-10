@@ -32,6 +32,12 @@ pub const GS_DEPTH_AT_NEAR: f32 = 15_728_639.0;
 /// Common 24-bit GS Z domain for cameras sharing one scene depth buffer.
 pub const GS_DEPTH_MAX: f32 = 16_777_215.0;
 
+/// gp2DCamera +0x3CC as InitBgCamera stores it (USA27ABE4/27ABF0, 0xFC0000).
+pub const SUB_CAMERA_DEPTH_AT_FAR: f32 = 16_515_072.0;
+
+/// gp2DCamera +0x3D0 as InitBgCamera stores it (USA27ABDC..27ABF8, 0xFF7FFF).
+pub const SUB_CAMERA_DEPTH_AT_NEAR: f32 = 16_744_447.0;
+
 fn unsupported(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, message)
 }
@@ -668,7 +674,9 @@ impl GameCamera {
         let screen = self.screen_matrix()?;
         // GS uses larger-is-nearer Z. Preserve each camera's actual 3CC/3D0
         // range in the shared depth attachment; a per-camera near0/far1
-        // remap loses the ordinary SubCamera's FFFF9B..FFFFFF overlay range.
+        // remap loses the ordinary SubCamera's FC0000..FF7FFF overlay range
+        // (above the main camera's 0..EFFFFF and the bust-up cameras'
+        // F01000..FBFFFF, as on the GS).
         let matrix = [
             window[0],
             window[1].map(|v| -v),
@@ -721,6 +729,15 @@ impl GameCamera {
 /// gp2DCamera startup, owned by gpSubCameraManager (USA1CFE54..1CFFBC).
 /// Its window uses InitializeDB's AA draw rectangle, independently of the
 /// gameplay lens, progressive display rectangle and SC2D portrait cameras.
+///
+/// Its GS depth range is the one CRadiCameraSystem::InitBgCamera stores
+/// (USA27ABE0..27ABF8: +0x3CC = 0xFC0000, +0x3D0 = 0xFF7FFF), which every
+/// dump that resolves gp2DCamera holds (ee-division-rounding.md "Screen
+/// matrix check"). InitTpgcLib's own 0xFFFF9B/0xFFFFFF (1CFF00..1CFF50, the
+/// depth base 0xFFFFFF CRadiApp::Startup passes at 2B603C) is overwritten
+/// before the first frame: Startup constructs CBackGround (2B64C4), whose
+/// Initialize (2765E4) runs InitBgCamera; CRadiApp::ResetParameter and
+/// CRadiSceneSaveEnv::PushCameraSystem rerun it with the same words.
 /// It is screen-locked: under Fit to window the renderer draws it through
 /// [`GameCamera::with_canvas`] at the picture's canvas, so this window stays
 /// the composed 16:9 frame rather than stretching over the canvas.
@@ -740,8 +757,8 @@ pub fn ordinary_sub_camera(dimensions: [u16; 2]) -> io::Result<GameCamera> {
     state.field_274 = 1.0;
     state.flag_3dd = 0;
     let placement = ScreenPlacement {
-        depth_3cc: GS_DEPTH_MAX - 100.0,
-        depth_3d0: GS_DEPTH_MAX,
+        depth_3cc: SUB_CAMERA_DEPTH_AT_FAR,
+        depth_3d0: SUB_CAMERA_DEPTH_AT_NEAR,
         ..Default::default()
     };
     let world = [

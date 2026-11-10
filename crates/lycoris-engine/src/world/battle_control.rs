@@ -8,7 +8,7 @@ use crate::{
         action::{ActionEffect, ApproachStatus, AttackRequest, ailment_can_item},
         control::{
             CameraEffect, CameraFacts, PadAction, PadFacts, RotationEffect, TargetCandidate,
-            TargetFacts, confusion_target, normalize,
+            TargetFacts, confusion_target,
         },
         movement::{
             ApproachGeometry, AttackApproach, LandscapeLine, MovementFacts, MovementKind,
@@ -595,18 +595,11 @@ impl World {
             } else {
                 0.0
             };
-            let dx = target_position.x - own_position.x;
-            let dz = target_position.z - own_position.z;
-            // Native fmods each angle before taking the absolute difference,
-            // then folds values greater than pi around the full turn.
-            let bearing = normalize(dx.atan2(dz));
-            let yaw = normalize(yaw);
-            let difference = (yaw - bearing).abs();
-            if difference > std::f32::consts::PI {
-                std::f32::consts::TAU - difference
-            } else {
-                difference
-            }
+            direction_difference(
+                [own_position.x, own_position.z],
+                [target_position.x, target_position.z],
+                yaw,
+            )
         } else {
             0.0
         };
@@ -646,10 +639,12 @@ impl World {
         if character.action.can_rotate()
             && let Some(actor) = self.actors.get_mut(id)
         {
-            actor.rotate.set_chara_posture_smooth(Posture {
-                yaw: direction[0].atan2(direction[2]),
-                ..Posture::default()
-            });
+            // DoMove 39AC68..39AC94: CQuaternion::LookAt of (x, 0, z).
+            actor.rotate.set_chara_posture_smooth(look_at_posture([
+                direction[0],
+                0.0,
+                direction[2],
+            ]));
             // DoMove39ACC8..39ACE4 immediately restores the character's
             // authored turn speed after SetCharaPostureSmooth. That setter
             // clears the speed limit, so omitting this call changes every
@@ -751,9 +746,13 @@ impl World {
             .actors
             .get(id)
             .map(|actor| {
-                // The model's transformed forward axis: handler +0x90.
-                let matrix = actor.world_matrix();
-                [matrix[0][2], matrix[1][2], matrix[2][2]]
+                // NotObstacleDirection 3AC0A0..3AC304: conj(q) (0, 0, w, 0) q
+                // with the handler quaternion +0x30 and the model position's
+                // (+0x20) w lane, 1.0 for a placed handler.
+                crate::combat::movement::model_forward(
+                    super::fall_control::handler_quaternion(actor),
+                    1.0,
+                )
             })
             .ok_or_else(|| invalid("movement actor absent"))?;
         let mut query = BattleMovementQuery {
@@ -1033,10 +1032,13 @@ impl World {
                 .get(id)
                 .and_then(|actor| actor.default_rotation_speed);
             if let Some(actor) = self.actors.get_mut(id) {
-                actor.rotate.set_chara_posture_smooth(Posture {
-                    yaw: direction[0].atan2(direction[2]),
-                    ..Posture::default()
-                });
+                // ControlPad::Process 3A3C70: CQuaternion::LookAt of the
+                // camera-relative stick, whose Y is zero (3A3560).
+                actor.rotate.set_chara_posture_smooth(look_at_posture([
+                    direction[0],
+                    0.0,
+                    direction[2],
+                ]));
                 actor.rotate.set_speed_limit(-1.0, 0.0, speed);
             }
         }
@@ -1168,7 +1170,7 @@ impl World {
                 .and_then(|target| self.battle.character(target))
                 .is_some_and(|target| target.live()),
             position: character.position,
-            facing_yaw: character.yaw,
+            facing_yaw: search_target_facing(self.actors.get(id)),
             public_status: character.action.public_status(),
         };
         let candidates = self.battle_target_candidates(id, false)?;
@@ -1479,19 +1481,126 @@ impl World {
     }
 }
 
+/// CQuaternion::LookAt 1E9790 with roll 0 (DoMove 39AC90, ControlPad
+/// 3A3C70): CVector::LookAt 1EAEE0 from the origin, then Euler. A direction
+/// with x*x and z*z both zero pitches by -/+pi/2 (by the sign of y, `c.lt.s`)
+/// with yaw 0; otherwise pitch atan2f(-y, sqrt.s(x*x + z*z)) and yaw
+/// atan2f(x, z).
+fn look_at_posture(direction: [f32; 3]) -> Posture {
+    use crate::fall_control::ee;
+    let x = ee::sub(direction[0], 0.0);
+    let y = ee::sub(direction[1], 0.0);
+    let z = ee::sub(direction[2], 0.0);
+    let xx = ee::mul(x, x);
+    let zz = ee::mul(z, z);
+    let (pitch, yaw) = if ee::eq(0.0, xx) && ee::eq(0.0, zz) {
+        let half = f32::from_bits(0x3fc9_0fdb);
+        (if ee::lt(y, 0.0) { half } else { ee::neg(half) }, 0.0)
+    } else {
+        (
+            super::fall_ground::atan2f(ee::neg(y), ee::sqrt(ee::add(xx, zz))),
+            super::fall_ground::atan2f(x, z),
+        )
+    };
+    Posture {
+        pitch,
+        yaw,
+        roll: 0.0,
+    }
+}
+
+/// SearchTarget 3A2764..3A27D0: the model's GetLookAtVector 1E9720, or
+/// (0, 0, 1) for a null model (3A2770..3A2780), then atan2f(x, z), with y in
+/// place of z when z is zero.
+fn search_target_facing(actor: Option<&crate::actors::Actor>) -> f32 {
+    use crate::fall_control::ee;
+    let look = match actor {
+        Some(actor) if actor.data_attached => {
+            let posture = actor.local_posture();
+            let quaternion = if actor.rotate.current == posture {
+                actor.rotate.current_quaternion()
+            } else {
+                crate::dynamics::root_quaternion([posture.pitch, posture.yaw, posture.roll])
+            };
+            let [x, y, z, w] = quaternion;
+            // Same GetLookAtVector form as GetPlayerAngle above.
+            [
+                2.0 * (x * z - w * y),
+                2.0 * (y * z + w * x),
+                1.0 - 2.0 * (x * x + y * y),
+            ]
+        }
+        _ => [0.0, 0.0, 1.0],
+    };
+    let denominator = if ee::eq(look[2], 0.0) {
+        look[1]
+    } else {
+        look[2]
+    };
+    super::fall_ground::atan2f(look[0], denominator)
+}
+
+/// GetDirectionDif 398180..398334: atan2f of the `sub.s` deltas, fmodf of
+/// both angles by 2pi with `add.s` 2pi below zero, the `sub.s` difference,
+/// `sub.s` 2pi - d above pi, and the absolute value.
+fn direction_difference(own: [f32; 2], target: [f32; 2], yaw: f32) -> f32 {
+    use super::fall_ground::{atan2f, fmodf};
+    use crate::fall_control::ee;
+    let tau = f32::from_bits(0x40c9_0fdb);
+    let wrap = |angle: f32| {
+        let value = fmodf(angle, tau);
+        if ee::lt(value, 0.0) {
+            ee::add(value, tau)
+        } else {
+            value
+        }
+    };
+    let bearing = wrap(atan2f(
+        ee::sub(target[0], own[0]),
+        ee::sub(target[1], own[1]),
+    ));
+    let yaw = wrap(yaw);
+    let mut difference = ee::sub(yaw, bearing);
+    if ee::lt(difference, 0.0) {
+        difference = ee::sub(bearing, yaw);
+    }
+    if ee::lt(f32::from_bits(0x4049_0fdb), difference) {
+        difference = ee::sub(tau, difference);
+    }
+    f32::from_bits(difference.to_bits() & 0x7fff_ffff)
+}
+
 /// GetPlayerAngle3893C0..389410 uses the object's quaternion forward axis.
-/// The orbit eye lies on +sin/+cos, so both native follow policies add pi.
+/// The orbit eye lies on +sin/+cos, so both native follow policies add pi:
+/// atan2f 121678 (LIBM 11F0B8), then `add.s` pi + angle.
 fn battle_camera_player_yaw(look: [f32; 3]) -> f32 {
-    let denominator = if look[2] == 0.0 { look[1] } else { look[2] };
-    f32::from_bits(0x4049_0fdb) + look[0].atan2(denominator)
+    use crate::fall_control::ee;
+    let denominator = if ee::eq(look[2], 0.0) {
+        look[1]
+    } else {
+        look[2]
+    };
+    ee::add(
+        f32::from_bits(0x4049_0fdb),
+        super::fall_ground::atan2f(look[0], denominator),
+    )
 }
 
 /// GetTargetAngle3894C8..3895A0 measures from the camera target's WORLD
 /// translation, not from the player's local position. Distances below1 fail.
+/// `sub.s` deltas, Y zeroed (389538), VU0 (x*x + 0) + z*z and VSQRT, `c.lt.s`
+/// against 1, then atan2f and `add.s` pi.
 fn battle_camera_target_yaw(look_at: [f32; 3], target: [f32; 3]) -> Option<f32> {
-    let dx = target[0] - look_at[0];
-    let dz = target[2] - look_at[2];
-    ((dx * dx + dz * dz).sqrt() >= 1.0).then(|| f32::from_bits(0x4049_0fdb) + dx.atan2(dz))
+    use crate::fall_control::ee;
+    let dx = ee::sub(target[0], look_at[0]);
+    let dz = ee::sub(target[2], look_at[2]);
+    let length = crate::vu0::length([dx, 0.0, dz]);
+    (!ee::lt(length, 1.0)).then(|| {
+        ee::add(
+            f32::from_bits(0x4049_0fdb),
+            super::fall_ground::atan2f(dx, dz),
+        )
+    })
 }
 
 fn collision_has_special_stop(world: &World, id: ActorId) -> bool {

@@ -46,6 +46,14 @@ impl World {
         if let Some(transition) = self.field_transition {
             return self.advance_field_transition(assets, player, transition);
         }
+        // Everything below is CGame::ChangeMap 3872F0. Its only callers are
+        // CharacterControlByJoyPad's kick branch (3881C8) and its tail
+        // (388C10, skipped when CheckAround started a talk); this Run's
+        // `run_field_control` records whether it reached one. Taken first so
+        // a Run without field control never sees a stale request.
+        if !std::mem::take(&mut self.application.field_game.change_map) {
+            return Ok(());
+        }
 
         if self
             .session_seed
@@ -189,7 +197,10 @@ impl World {
 
     /// USA296490: five party slots, up to two equipped kind1 weapons each.
     /// Native sorts the two modeling entities before submitting selector1 loads.
-    fn preload_field_party_weapons(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+    pub(super) fn preload_field_party_weapons(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<()> {
         let Some(seed) = self.session_seed.as_ref() else {
             return Ok(());
         };

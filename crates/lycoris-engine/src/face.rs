@@ -800,16 +800,15 @@ impl FaceControl {
         self.speak_timer = if self.flap_range == 0 {
             f32::from(self.flap_base)
         } else {
-            let draw = i64::from(random.next_bits() as i32).rem_euclid(i64::from(self.flap_range));
-            f32::from(self.flap_base) + draw as f32
+            // 2AF874..2AF900: divu (unsigned) by +0x1EC, addu +0x1EB.
+            let draw = divu_hi(random.next_bits(), u32::from(self.flap_range));
+            unsigned_to_float(u32::from(self.flap_base).wrapping_add(draw))
         };
         self.flags &= !FLAG_LIP_ACTIVE;
-        let span = i64::from(self.speak_count) * 16;
-        let mut skip = if span == 0 {
-            0
-        } else {
-            (i64::from(random.next_bits() as i32).rem_euclid(span)) >> 4
-        };
+        // 2AF934..2AF98C: divu (unsigned) by +0x1EA << 4; the early return
+        // above keeps the count nonzero.
+        let span = u32::from(self.speak_count) << 4;
+        let mut skip = divu_hi(random.next_bits(), span) >> 4;
         let mut chosen: Option<usize> = None;
         for index in 0..FACE_CHANNELS {
             let Ok(shift) = u32::try_from(index) else {
@@ -834,12 +833,11 @@ impl FaceControl {
         {
             return;
         }
-        let amplitude = FLAP_AMPLITUDE_BASE
-            + i32::try_from(
-                i64::from(random.next_bits() as i32).rem_euclid(i64::from(FLAG_AMPLITUDE_MODULUS)),
-            )
-            .unwrap_or(0);
-        let amplitude = amplitude as f32;
+        // 2AFA58..2AFA98: divu (unsigned), +40, unsigned word to float.
+        let amplitude = unsigned_to_float(
+            (FLAP_AMPLITUDE_BASE as u32)
+                .wrapping_add(divu_hi(random.next_bits(), FLAG_AMPLITUDE_MODULUS as u32)),
+        );
         let speed = if self.speak_timer == 0.0 {
             f32::MAX
         } else {
@@ -876,13 +874,32 @@ impl FaceControl {
 
 const FLAG_AMPLITUDE_MODULUS: i32 = FLAP_AMPLITUDE_RANGE;
 
+/// The blink interval: one gdwFastRandomSeed draw reduced by `divu` (an
+/// unsigned remainder) by +0x1DE, plus +0x1DC (`addu`), then the unsigned
+/// word converted to float (BlinkControll USA2AF2CC..2AF340, 2AF398,
+/// 2AF4C4; BlinkCount 2AFC44..2AFC9C; Init 2B01B4..2B0208). The draw has no
+/// range test, so a zero range still advances the word.
 fn next_interval(base: u16, range: u16, random: &mut FastRandom) -> f32 {
-    if range == 0 {
-        return f32::from(base);
+    let remainder = divu_hi(random.next_bits(), u32::from(range));
+    unsigned_to_float(u32::from(base).wrapping_add(remainder))
+}
+
+/// R5900 `divu` then `mfhi`: the unsigned remainder. A zero divisor leaves
+/// the dividend in HI.
+fn divu_hi(word: u32, divisor: u32) -> u32 {
+    if divisor == 0 { word } else { word % divisor }
+}
+
+/// The compiler's unsigned word to float sequence: `cvt.s.w` when the sign
+/// bit is clear, else `(v >> 1) | (v & 1)` converted and doubled (`add.s`).
+fn unsigned_to_float(value: u32) -> f32 {
+    use crate::camera_runtime::r5900;
+    if value <= i32::MAX as u32 {
+        r5900::cvt_s_w(value as i32)
+    } else {
+        let half = r5900::cvt_s_w(((value >> 1) | (value & 1)) as i32);
+        r5900::add(half, half)
     }
-    let word = random.next_bits() as i32;
-    let remainder = i64::from(word).rem_euclid(i64::from(range));
-    f32::from(base) + remainder as f32
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]

@@ -110,7 +110,7 @@ pub(super) fn door_name(number: u8) -> [u8; 16] {
 
 /// 2A1374..2A13A0 and 2A17C0..2A17F0: VU0 (x*x + y*y) + z*z, then VSQRT.
 pub(super) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
-    ee::sqrt(ee::length2([
+    ee::vsqrt(ee::length2([
         ee::sub(a[0], b[0]),
         ee::sub(a[1], b[1]),
         ee::sub(a[2], b[2]),

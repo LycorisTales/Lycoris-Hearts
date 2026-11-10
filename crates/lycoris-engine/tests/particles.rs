@@ -768,6 +768,109 @@ fn three_point_stream_vertices_keep_native_history_and_restore_it() -> io::Resul
     Ok(())
 }
 
+/// Renderer 1 builds the dot renderer's class (CreateParticleObject USA table
+/// 371D60), so its stream is the head and its `connection - 1` tails, head
+/// first, which `vu1_lineparticle_renderer` strings into one LINESTRIP.
+#[test]
+fn a_line_strip_engine_publishes_its_head_then_its_tails() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::RENDERER, 1)
+        .byte(off::CONNECTION, 3)
+        .word(off::POOL_SIZE, 1)
+        .float(off::LIFE_PARAM, 100.0)
+        .vector(off::LAUNCH_BASE, [60.0, 0.0, 0.0, 0.0])
+        .decode()?;
+    let mut world = ParticleWorld::new(11, 12);
+    world.add_emitter(parameters, Vec::new(), LoopMode::Restart)?;
+    world.engines[0].matrix[3][0] = 10.0;
+    world.tick(DT);
+    world.tick(DT);
+    let mut stream = Vec::new();
+    world.world_sprite_elements(20, &mut stream);
+    assert_eq!(
+        stream
+            .iter()
+            .map(|p| (p.slot, p.position[0]))
+            .collect::<Vec<_>>(),
+        [(0, 12.0), (0, 11.0), (0, 10.0)]
+    );
+    Ok(())
+}
+
+/// Emit USA 1FD990..1FDA60: a renderer-5 element's quad lane w is one fast
+/// draw `+0x43C + +0x440 * r - 0.5 * +0x440` (SSFPARTICLE `+0x1D6` = 1),
+/// taken after the two scale draws and before the angle speed's.
+#[test]
+fn a_filter_sprite_birth_draws_its_size_between_scale_and_angle_speed() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::RENDERER, 5)
+        .byte(off::SCALE_MODE, 1)
+        .float(off::SCALE, 1.0)
+        .float(off::SCALE_RANGE, 0.5)
+        .byte(off::ROTATION_SPEED_MODE, 1)
+        .float(off::ROTATION_SPEED_RANGE, 1.0)
+        .byte(off::FILTER_SIZE_MODE, 1)
+        .float(off::FILTER_SIZE, 6.0)
+        .float(off::FILTER_SIZE_RANGE, 2.0)
+        .float(off::FILTER_UV_SCALE, 0.75)
+        .decode()?;
+    assert_eq!(parameters.filter.uv_scale, 0.75);
+    let mut random = ParticleRandom::new(41, 17);
+    let mut diagnostics = Vec::new();
+    let spawned = spawn::finish(
+        &parameters,
+        &spawn::BirthFrame::default(),
+        [0.0; 4],
+        [0.0; 4],
+        &mut random,
+        &mut diagnostics,
+    );
+    let mut reference = ReferenceLcg(41);
+    let scale_x = reference.ranged(1.0, 0.5);
+    let scale_y = reference.ranged(1.0, 0.5);
+    let size = reference.ranged(6.0, 2.0);
+    let theta_speed = reference.ranged(0.0, 1.0);
+    assert_eq!(
+        spawned.rotation.map(f32::to_bits),
+        [0.0, scale_x, scale_y, size].map(f32::to_bits)
+    );
+    assert_eq!(spawned.rotation_speed[0].to_bits(), theta_speed.to_bits());
+    assert_eq!(random.take_counts(), DrawCounts { fast: 4, knuth: 0 });
+    assert_eq!(spawn::spawn_fast_draws(&parameters), 4);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+/// A size mode that installs no setter (emitter `+0x490 = 0`) leaves Emit's
+/// lane w store out (USA 1FD990..1FD9AC), so a slot keeps the lane its
+/// previous element had; mode 0 overwrites it with `+0x43C`.
+#[test]
+fn a_filter_sprite_without_a_size_setter_keeps_its_slots_lane_w() -> io::Result<()> {
+    let lane_after_birth = |mode: u8| -> io::Result<f32> {
+        let parameters = point_emitter()
+            .byte(off::RENDERER, 5)
+            .word(off::POOL_SIZE, 1)
+            .float(off::LIFE_PARAM, 100.0)
+            .byte(off::FILTER_SIZE_MODE, mode)
+            .float(off::FILTER_SIZE, 6.0)
+            .decode()?;
+        let mut world = ParticleWorld::new(11, 12);
+        world.add_emitter(parameters, one_record_sequence(600.0), LoopMode::Restart)?;
+        world.engines[0].pool.rotation[0][3] = 7.5;
+        for _ in 0..4 {
+            if world.engines[0].pool.live() == 1 {
+                break;
+            }
+            world.tick(DT);
+        }
+        assert_eq!(world.engines[0].pool.live(), 1);
+        Ok(world.engines[0].pool.rotation[0][3])
+    };
+    assert_eq!(lane_after_birth(2)?, 7.5);
+    assert_eq!(lane_after_birth(0)?, 6.0);
+    Ok(())
+}
+
 /// Authored life 5 asks `IExtendLife::m_pExtendLife`, which no USA code stores:
 /// the procedure's arm returns at its null test (USA 261D7C..261D84), so the
 /// element outlives any life parameter and the world has nothing to report.
@@ -792,5 +895,31 @@ fn a_callback_life_element_never_dies_of_its_life_and_reports_nothing() -> io::R
         assert_eq!(died, 0, "{events:?}");
     }
     assert_eq!(world.engines[0].pool.live(), 4);
+    Ok(())
+}
+
+/// CParticleEmitter::Run (USA 1FEEE0..1FEFE8) advances the age, then returns
+/// (or deletes the emitter) once it reaches the life `+0x404`, before the
+/// rate clock's Random(10000) at 1FF220. The Run that crosses the life draws
+/// nothing and emits nothing.
+#[test]
+fn an_expiring_emitter_neither_draws_nor_emits_on_its_last_run() -> io::Result<()> {
+    let parameters = point_emitter()
+        .float(off::RATE, 120.0)
+        .float(off::RATE_PERCENT, 50.0)
+        .byte(off::EMITTER_LIFE_ENABLE, 1)
+        .float(off::EMITTER_LIFE, DT)
+        .float(off::EMITTER_LIFE + 4, DT)
+        .decode()?;
+    let mut world = ParticleWorld::new(0xDEAD_BEEF, 5);
+    world.add_emitter(parameters, one_record_sequence(600.0), LoopMode::Restart)?;
+    let report = world.tick(DT);
+    assert_eq!(report.draws, DrawCounts::default());
+    assert!(
+        !report
+            .events
+            .iter()
+            .any(|event| matches!(event, ParticleEvent::Born { .. }))
+    );
     Ok(())
 }

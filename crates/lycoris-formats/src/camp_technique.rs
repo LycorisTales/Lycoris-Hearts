@@ -6,6 +6,23 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+/// The error [`TechniqueArchive::select`] and [`TechniqueData::parse`] give
+/// for an empty slot (see [`TechniqueArchive::select_slot`]).
+fn empty_slot() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        "no technique record matches character/style/weapon: the slot stays empty",
+    )
+}
+
+/// Whether `error` is an empty technique slot rather than a broken source:
+/// retail's `CCampOtherData::SetupTecData` (USA31BC90) carries on with the
+/// slot's data left null in that case.
+#[must_use]
+pub fn is_empty_slot(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TechniqueData {
     /// Matched record byte+4; may be zero wildcard rather than requested class.
@@ -35,6 +52,22 @@ impl TechniqueArchive {
         })
     }
     pub fn select(&self, character: u16, style: u8, weapon_class: u8) -> io::Result<TechniqueData> {
+        self.select_slot(character, style, weapon_class)?
+            .ok_or_else(empty_slot)
+    }
+
+    /// `CCampOtherData::SetupTecData` USA31BC90: `CCampTecOtherData::GetData`
+    /// 31B9B0 answers 0 when the character's alias is absent (31B9D8) or the
+    /// file is not loaded (31BA00, 31BA18), and SetupTecData then returns
+    /// with the slot empty (31BD30); a file with no matching record leaves
+    /// the slot empty too (the loop 31BDC8..31BEAC falls out). `None` is that
+    /// empty slot.
+    pub fn select_slot(
+        &self,
+        character: u16,
+        style: u8,
+        weapon_class: u8,
+    ) -> io::Result<Option<TechniqueData>> {
         let root = Kods::parse(&self.index, 0)?;
         let at = root
             .internal_address(25)?
@@ -48,15 +81,17 @@ impl TechniqueArchive {
                 break;
             }
         }
-        let slot = selected.ok_or_else(|| invalid("missing character technique alias"))?;
-        let span = directory
-            .external_span(slot, self.data.len() as u64)?
-            .ok_or_else(|| invalid("empty character technique source"))?;
+        let Some(slot) = selected else {
+            return Ok(None);
+        };
+        let Some(span) = directory.external_span(slot, self.data.len() as u64)? else {
+            return Ok(None);
+        };
         let data = self
             .data
             .get(span.start as usize..span.end as usize)
             .ok_or_else(|| invalid("technique source range invalid"))?;
-        TechniqueData::parse(data, character, style, weapon_class)
+        TechniqueData::parse_slot(data, character, style, weapon_class)
     }
 }
 impl TechniqueData {
@@ -70,6 +105,18 @@ impl TechniqueData {
     }
 
     pub fn parse(data: &[u8], character: u16, style: u8, weapon_class: u8) -> io::Result<Self> {
+        Self::parse_slot(data, character, style, weapon_class)?.ok_or_else(empty_slot)
+    }
+
+    /// SetupTecData's record walk (USA31BDB4..31BEAC): the first record with
+    /// `+0` the character, `+2` zero (a3 is 0 at every caller), `+3` zero or
+    /// the style and `+4` zero or the weapon class; `None` when none matches.
+    pub fn parse_slot(
+        data: &[u8],
+        character: u16,
+        style: u8,
+        weapon_class: u8,
+    ) -> io::Result<Option<Self>> {
         if data.get(..4) != Some(b"0FDC") || data.len() < 16 {
             return Err(invalid("missing camp technique header"));
         }
@@ -107,18 +154,16 @@ impl TechniqueData {
                 if !rmf.starts_with(b"RMF1") {
                     return Err(invalid("technique names are not RMF1"));
                 }
-                return Ok(Self {
+                return Ok(Some(Self {
                     weapon_selector: row[4],
                     defaults: std::array::from_fn(|index| row[5 + index]),
                     costs: std::array::from_fn(|index| row[10 + index]),
                     rmf,
-                });
+                }));
             }
             at = end;
         }
-        Err(invalid(
-            "no technique record matches character/style/weapon",
-        ))
+        Ok(None)
     }
 }
 

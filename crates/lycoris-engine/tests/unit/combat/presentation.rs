@@ -273,3 +273,52 @@ fn cloning_preserves_release_capture_geometry_rng_order_and_digest() {
     assert_eq!(digest_a, digest_b);
     assert_eq!(random, rng_clone);
 }
+
+#[test]
+fn battle_in_fan_follows_calc_fan_ee_order_and_rounds_every_vertex() {
+    use crate::fall_control::ee;
+    let frame = BattleInFrame {
+        id: 0,
+        sequence: 0,
+        capture_pending: false,
+        state: 0,
+        capture_size: [640, 448],
+        display_size: [640, 448],
+        center: [10.25, -3.75],
+        uv_center: [0.5, 0.5],
+        rotation: 0.3,
+        zoom: 1.0,
+        fan_scale: 1.5,
+        capture_scale: 1.0,
+        center_alpha: 128,
+        edge_alpha: 0,
+        clut_low: 0,
+        clut_high: 128,
+        previous_color: 0,
+        plane_color: 0,
+        restore_scene: false,
+    };
+    let vertices = frame.fan_vertices();
+    // MakeTag 27E630..27E648: the centre is cvt.w.s(0.5 + (cvt(0x800 - 320)
+    // + 10.25)) too: 1738 - 1728 = 10, and 1820 - 1824 = -4.
+    assert_eq!(vertices[0].position, [10.0, -4.0]);
+    // Vertex 1, angle 0: adda.s/madd.s with precious_cosf(0), sqrt.s of the
+    // integer 640*640 + 448*448 times 1.5.
+    let radius = ee::mul(ee::sqrt(ee::cvt_s_w(640 * 640 + 448 * 448)), 1.5);
+    let [cosine, sine] = crate::head_look::precious_sincos(0.0).unwrap();
+    let x = ee::cvt_w_s(ee::add(
+        0.5,
+        ee::add(ee::add(1728.0, 10.25), ee::mul(cosine, radius)),
+    ));
+    let y = ee::cvt_w_s(ee::add(
+        0.5,
+        ee::add(ee::add(1824.0, -3.75), ee::mul(sine, radius)),
+    ));
+    assert_eq!(vertices[1].position, [(x - 1728) as f32, (y - 1824) as f32]);
+    let uv_radius = ee::div(ee::div(radius, 448.0), 1.5);
+    let [uv_cosine, _] = crate::head_look::precious_sincos(0.3).unwrap();
+    assert_eq!(
+        vertices[1].uv[0].to_bits(),
+        ee::add(0.5, ee::mul(uv_cosine, uv_radius)).to_bits()
+    );
+}

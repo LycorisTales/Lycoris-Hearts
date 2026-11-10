@@ -2734,6 +2734,23 @@ fn compose_name_plates(
             }
             marks
         };
+        // The engine's text pool (TextPool::name_plate_text): a plate with no
+        // message draws no text, and a glyph that found no cell draws no
+        // sprite (PutText 2B9408 -> 2B9850).
+        if record.dropped_glyphs == u32::MAX {
+            laid = None;
+        } else if record.dropped_glyphs != 0
+            && let Some(page) = laid.as_mut()
+        {
+            for line in &mut page.lines {
+                for glyph in &mut line.glyphs {
+                    if glyph.draw_index < 32 && record.dropped_glyphs & (1 << glyph.draw_index) != 0
+                    {
+                        glyph.dropped = true;
+                    }
+                }
+            }
+        }
         let mut run_origin = origin;
         if let Some(page) = laid.as_mut()
             && let Some((first, own_span)) = name_glyph_span(page)
@@ -2903,25 +2920,9 @@ pub fn compose_published(
     }
 
     // ---- the name plate ----------------------------------------------------
-    if let Some(window) = snapshot.name_window.filter(|window| window.window == 5) {
-        out.state.push(format!(
-            "Published field-map name window: raw mode {}, authored y {}, resolved y {}",
-            window.mode,
-            window.y,
-            window.resolved_y()
-        ));
-        out.diagnostics.push(LiveMessageDiagnostic {
-            code: "overlay.field-name-window-layout-unresolved".to_owned(),
-            summary: format!(
-                "name mode {:#04X} targets window 5 with signed y {} (resolved {}); the field map name disp window primitive is carried but not drawn with window 6's unrelated character-name plate geometry",
-                window.mode,
-                window.y,
-                window.resolved_y()
-            ),
-            evidence: "name window selects window 5 from bit 3; show owns its sentinel y"
-                .to_owned(),
-        });
-    }
+    // A name command with `cmd[4]` bit 3 goes to window 5 (USA
+    // _CbNameWindow 2F2814), whose plate `compose_presented_with_name_asset`
+    // draws from `WindowsSnapshot::map_name`.
     if snapshot.windows.name_disp_routed {
         // The talk's name commands reach window 6 (USA _CbNameWindow
         // 2F29A0..2F29E4), so its records are the whole picture: the wipe,
@@ -5052,7 +5053,11 @@ pub fn compose_presented_with_name_asset(
             out.diagnostics
                 .push(format!("[{}] {}", diagnostic.code, diagnostic.summary));
         }
-        if page.is_none() && (snapshot.window_open() || box_text_live) {
+        // An ended talk (USA _CbEnd 2F3110: +0x28 set, its page released at
+        // 2F3198..2F31DC) stays open with no page while it waits for its
+        // bars (CTalk::Process 2EB460..2EB4A8), so only a talk that has not
+        // ended is missing its page.
+        if page.is_none() && ((snapshot.window_open() && !snapshot.ended) || box_text_live) {
             out.diagnostics.push(
                 "[overlay.published-page-absent] the tick's window is open and no laid page was \
                  published for it, so the dialogue line contributes no quad; the name plate and \
@@ -5126,12 +5131,13 @@ pub fn compose_presented_with_name_asset(
         card.visible && (card.window != 24 || snapshot.windows.event_item_replacement.is_none())
     }) {
         match assets.item_card.as_ref() {
-            Some(page) => match crate::item_window_draw::lay_camp_card_for_display(
+            Some(page) => match crate::item_window_draw::lay_camp_card_for_display_pooled(
                 page,
                 &assets.font,
                 card,
                 mode == lycoris_render::view::DisplayMode::SixteenNine,
                 &snapshot.windows.personal_names,
+                Some(&snapshot.windows.field_text),
             ) {
                 Ok(layout) => {
                     let mut notes = Vec::new();
@@ -5164,11 +5170,28 @@ pub fn compose_presented_with_name_asset(
         }
     }
     if let (Some(state), Some(page)) = (
+        snapshot.windows.party_sort_type.as_ref(),
+        assets.item_card.as_ref(),
+    ) {
+        let before = out.items.len();
+        crate::item_window_draw::draw_party_sort_type(
+            &mut out.items,
+            &mut out.images,
+            page,
+            &assets.font,
+            assets.glyph_raster().as_ref(),
+            state,
+            mode == lycoris_render::view::DisplayMode::SixteenNine,
+            Some(&snapshot.windows.field_text),
+        )?;
+        out.item_card_quads += out.items.len() - before;
+    }
+    if let (Some(state), Some(page)) = (
         snapshot.windows.event_item_replacement.as_ref(),
         assets.item_card.as_ref(),
     ) {
         let before = out.items.len();
-        crate::item_window_draw::draw_event_item_replacement(
+        crate::item_window_draw::draw_event_item_replacement_pooled(
             &mut out.items,
             &mut out.images,
             page,
@@ -5182,13 +5205,14 @@ pub fn compose_presented_with_name_asset(
                 .card_cursors
                 .iter()
                 .find(|owner| owner.window == 24),
+            Some(&snapshot.windows.field_text),
         )?;
         out.item_card_quads += out.items.len() - before;
     }
     if let Some(window) = snapshot.windows.item_select.as_ref() {
         if let Some(page) = assets.item_card.as_ref() {
             let before = out.items.len();
-            crate::item_window_draw::draw_item_select(
+            crate::item_window_draw::draw_item_select_pooled(
                 &mut out.items,
                 &mut out.images,
                 page,
@@ -5202,6 +5226,7 @@ pub fn compose_presented_with_name_asset(
                     .card_cursors
                     .iter()
                     .find(|owner| owner.window == 7),
+                Some(&snapshot.windows.field_text),
             )?;
             out.item_card_quads += out.items.len() - before;
         } else {
@@ -5239,20 +5264,27 @@ pub fn compose_presented_with_name_asset(
                 if let Some(packets) = &assets.map_name_packets
                     && let Some(raw) = packets.packet(field, 0)?
                 {
-                    crate::warp_window_draw::draw_map_camp_name(
+                    // The warp window's base display DrawMapName (USA3A7480)
+                    // object 2, as the text pool left it.
+                    crate::warp_window_draw::draw_map_camp_name_message(
                         &mut out.items,
                         &mut out.images,
                         page,
                         warp.region,
                         &raw.packet,
                         raw.local_tiles.as_deref(),
+                        snapshot.windows.field_text.message(
+                            18,
+                            lycoris_engine::message::window_manager::field_text::FieldWindowKey::WarpMapName,
+                            2,
+                        ),
                         &assets.font,
                         assets.glyph_raster().as_ref(),
                         &mut out.diagnostics,
                     )?;
                 }
             }
-            crate::warp_window_draw::draw_warp_name(
+            crate::warp_window_draw::draw_warp_name_pooled(
                 &mut out.items,
                 &mut out.images,
                 page,
@@ -5260,6 +5292,17 @@ pub fn compose_presented_with_name_asset(
                 &assets.font,
                 assets.glyph_raster().as_ref(),
                 &mut out.diagnostics,
+                // The town/castle base display's point name is its own
+                // DrawMapName's (3A7480), the world display's 3A6150's.
+                snapshot.windows.field_text.message(
+                    18,
+                    if warp.base.is_some() {
+                        lycoris_engine::message::window_manager::field_text::FieldWindowKey::WarpMapName
+                    } else {
+                        lycoris_engine::message::window_manager::field_text::FieldWindowKey::WarpPointName
+                    },
+                    2,
+                ),
             )?;
             out.item_card_quads += out.items.len() - before;
         } else {
@@ -5287,7 +5330,7 @@ pub fn compose_presented_with_name_asset(
         assets.item_card.as_ref(),
     ) {
         let before = out.items.len();
-        crate::training_window_draw::draw_training(
+        crate::training_window_draw::draw_training_pooled(
             &mut out.items,
             &mut out.images,
             page,
@@ -5304,6 +5347,7 @@ pub fn compose_presented_with_name_asset(
             },
             &mut out.diagnostics,
             snapshot.windows.card_cursor(17),
+            Some(&snapshot.windows.field_text),
         )?;
         out.item_card_quads += out.items.len() - before;
     }
@@ -5311,7 +5355,7 @@ pub fn compose_presented_with_name_asset(
         snapshot.windows.friend_dictionary.as_ref(),
         assets.friend_dictionary.as_ref(),
     ) {
-        out.item_card_quads += crate::friend_dictionary_draw::draw_friend_dictionary(
+        out.item_card_quads += crate::friend_dictionary_draw::draw_friend_dictionary_pooled(
             &mut out.items,
             &mut out.images,
             page,
@@ -5321,12 +5365,13 @@ pub fn compose_presented_with_name_asset(
             &snapshot.windows.personal_names,
             mode == lycoris_render::view::DisplayMode::SixteenNine,
             &mut out.diagnostics,
+            Some(&snapshot.windows.field_text),
         )?;
     }
     if let Some(page) = assets.item_card.as_ref() {
         let before = out.items.len();
         if let Some(window) = snapshot.windows.mission.as_ref() {
-            crate::mission_window_draw::draw_mission(
+            crate::mission_window_draw::draw_mission_pooled(
                 &mut out.items,
                 &mut out.images,
                 page,
@@ -5336,10 +5381,11 @@ pub fn compose_presented_with_name_asset(
                 mode == lycoris_render::view::DisplayMode::SixteenNine,
                 &mut out.diagnostics,
                 snapshot.windows.card_cursor(1),
+                Some(&snapshot.windows.field_text),
             )?;
         }
         if let Some(window) = snapshot.windows.field_item_get.as_ref() {
-            crate::field_item_get_draw::draw_field_item_get(
+            crate::field_item_get_draw::draw_field_item_get_pooled(
                 &mut out.items,
                 &mut out.images,
                 page,
@@ -5348,6 +5394,7 @@ pub fn compose_presented_with_name_asset(
                 window,
                 mode == lycoris_render::view::DisplayMode::SixteenNine,
                 &mut out.diagnostics,
+                Some(&snapshot.windows.field_text),
             )?;
         }
         out.item_card_quads += out.items.len() - before;
@@ -5356,23 +5403,70 @@ pub fn compose_presented_with_name_asset(
     if let Some(plate) = snapshot.windows.map_name.as_ref() {
         match assets.item_card.as_ref() {
             Some(page) => {
+                use crate::item_window_draw::{MapNameRun, map_name_words};
+                use lycoris_engine::message::window_camp::MapNameSource;
                 let mut notes = Vec::new();
-                let name = assets.map_name_packets.as_ref().map(|packets| packets.packet(plate.map, plate.packet)).transpose();
-                let raw = match name {
-                    Ok(raw) => raw.flatten(),
-                    Err(error) => {
-                        notes.push(format!("[overlay.map-name-text-unreadable] {error}"));
-                        None
+                // USA CNameWindowPrimitive::Disp 2F6554..2F65A0: SetTextSimple
+                // for a packet, SetTextCharaName for a talk's speaker. Only a
+                // script's plate names a packet of the map's own messages.
+                let talk = plate.text.source == MapNameSource::Talk;
+                let raw = if talk {
+                    None
+                } else {
+                    let name = assets.map_name_packets.as_ref().map(|packets| packets.packet(plate.map, plate.packet)).transpose();
+                    match name {
+                        Ok(raw) => raw.flatten(),
+                        Err(error) => {
+                            notes.push(format!("[overlay.map-name-text-unreadable] {error}"));
+                            None
+                        }
                     }
                 };
-                let full_width = raw.as_ref().map(|raw| crate::item_window_draw::map_name_full_width(&assets.font, &raw.packet, plate.packet)).transpose()?.unwrap_or(256);
+                // A talk's packet name is the live request's packet, published
+                // only while the talk's name command naming it is current.
+                let talk_packet = name_asset.simple_packet.filter(|_| {
+                    snapshot.name_window.is_some_and(|window| {
+                        window.window == 5 && window.message == plate.text.packet
+                    })
+                });
+                // A roster name with no personal record falls back to the
+                // disc roster, as window 6's plate does.
+                let roster_name = plate
+                    .text
+                    .name
+                    .as_ref()
+                    .map(map_name_words)
+                    .or_else(|| {
+                        assets
+                            .roster
+                            .as_ref()
+                            .map(|roster| roster.name(u32::from(plate.text.character)))
+                    });
+                // A talk packet name whose request is gone is left out; the
+                // plate itself still draws.
+                let run = if !talk {
+                    raw.as_ref().map(|raw| MapNameRun::Packet(&raw.packet[..]))
+                } else if plate.text.simple {
+                    talk_packet.map(MapNameRun::Packet)
+                } else {
+                    roster_name.map(MapNameRun::Words)
+                };
+                let local_tiles = if talk {
+                    name_asset.local_tiles
+                } else {
+                    raw.as_ref().and_then(|raw| raw.local_tiles.as_deref())
+                };
+                let full_width = run
+                    .map(|run| crate::item_window_draw::map_name_run_full_width(&assets.font, run, plate.packet))
+                    .transpose()?
+                    .unwrap_or(256);
                 let drawn = crate::item_window_draw::draw_map_name_plate(
                     &mut out.items, &mut out.images, page, plate, full_width, &mut notes,
                 )?;
                 out.item_card_quads += drawn;
-                if let Some(raw) = raw.as_ref() {
-                    out.item_card_quads += crate::item_window_draw::draw_map_name_text(
-                        &mut out.items, &mut out.images, &assets.font, &raw.packet, raw.local_tiles.as_deref(), plate,
+                if let Some(run) = run {
+                    out.item_card_quads += crate::item_window_draw::draw_map_name_run(
+                        &mut out.items, &mut out.images, &assets.font, run, local_tiles, plate,
                         assets.glyph_raster().as_ref(),
                     )?;
                 }
@@ -5389,12 +5483,15 @@ pub fn compose_presented_with_name_asset(
     // The shared CCampDtlCmtWinBase applies its own source bit27 squeeze and
     // Kods aliases, just as the same card does in Camp equipment.
     // CEvItemGet_MyItemList's Square detail is the same CPresentDtlCmtWindow.
-    if let Some(detail) = snapshot
+    // Every detail window still in the manager draws: the open one and up
+    // to two closing ones (the lists' Square guard, USA395330 / 396340).
+    let event_details = snapshot
         .windows
         .event_item_replacement
         .as_ref()
-        .and_then(|replacement| replacement.detail())
-    {
+        .map(|replacement| replacement.details())
+        .unwrap_or_default();
+    for detail in event_details.into_iter().rev() {
         if let (Some(source), Some(textures)) =
             (assets.camp_items.as_ref(), assets.camp_menu.as_ref())
         {
@@ -5420,27 +5517,65 @@ pub fn compose_presented_with_name_asset(
                 .push("[overlay.event-item-detail-not-drawn] detail source unavailable".to_owned());
         }
     }
-    if let Some(window) = snapshot.windows.item_select.as_ref() {
-        let detail = window
-            .detail
-            .map(|detail| (detail.item, detail.clock(), None))
-            .or_else(|| {
+    // Every live detail element draws: the open one and up to two playing
+    // their exit (CShopItemList::OnPush 2F8B48..2F8BA0 counts them).
+    let item_select_details: Vec<_> = snapshot
+        .windows
+        .item_select
+        .iter()
+        .flat_map(|window| {
+            [
+                window
+                    .detail_exit_older
+                    .map(|detail| ((detail.item, f32::MAX, Some(detail.clock())), detail.serial)),
                 window
                     .detail_exit
-                    .map(|detail| (detail.item, f32::MAX, Some(detail.clock())))
-            });
+                    .map(|detail| ((detail.item, f32::MAX, Some(detail.clock())), detail.serial)),
+                window
+                    .detail
+                    .map(|detail| ((detail.item, detail.clock(), None), detail.serial)),
+            ]
+            .into_iter()
+            .flatten()
+            .map(move |detail| (window, detail))
+        })
+        .collect();
+    let mut detail_sequence = 0x1c000;
+    for (window, (detail, serial)) in item_select_details {
+        // CPresentDtlCmtWindow::Update 399360 / CShopDtlCmtWindow::Update
+        // 2F76A0's objects 3 and 5 as the engine's text pool left them.
+        let pooled = {
+            use lycoris_engine::message::window_manager::field_text::FieldWindowKey;
+            let key = FieldWindowKey::ItemDetail(serial);
+            let name = snapshot.windows.field_text.find(key, 3).cloned();
+            let details = snapshot.windows.field_text.find(key, 5).cloned();
+            // Both objects resolved by the engine, or the drawing reads its
+            // own (an object left unresolved would otherwise read as empty).
+            name.zip(details).map(|(name, details)| {
+                let mut text = lycoris_engine::message::text_pool::CampWindowText::new(6);
+                text.messages[3] = name;
+                text.messages[5] = details;
+                lycoris_engine::world::game_mode::CampWindowState {
+                    key: lycoris_engine::world::game_mode::CampWindowKey::CtrlInfo,
+                    subject: u32::from(detail.0),
+                    ops: Vec::new(),
+                    window: text,
+                }
+            })
+        };
+        let detail = Some(detail);
         if detail.is_some() {
             if let (Some(source), Some(textures)) =
                 (assets.camp_items.as_ref(), assets.camp_menu.as_ref())
             {
                 let before = out.items.len();
-                let mut detail_sequence = 0x1c000;
-                crate::camp_items_draw::draw_item_detail(
+                crate::camp_items_draw::draw_item_detail_pooled(
                     &mut out.items,
                     &mut out.images,
                     source,
                     textures,
                     detail,
+                    pooled.as_ref(),
                     mode,
                     &assets.font,
                     assets.glyph_raster().as_ref(),

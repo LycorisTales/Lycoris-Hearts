@@ -12,7 +12,73 @@
 //! case the cursor first calls the window's OnPush with both words, so a
 //! Cross or Circle pressed in the same frame acts first.
 use super::window::WindowInput;
-use crate::pad::{L2, R2};
+use crate::pad::{CIRCLE, CROSS, DOWN, L2, R2, UP};
+
+/// CCampCursor::Run USA31EF60..31EF78: when any button in 0xFF0F is newly
+/// pressed (Radi+0x54E), the new-press and the repeat word (Radi+0x54C) both
+/// lose their directions for the Run; the buttons, L1/R1 and L2/R2 included,
+/// stay.
+#[must_use]
+pub(crate) fn camp_cursor_words(pressed: u16, repeated: u16) -> (u16, u16) {
+    let buttons = pressed & 0xff0f;
+    if buttons == 0 {
+        (pressed, repeated)
+    } else {
+        (buttons, repeated & 0xff0f)
+    }
+}
+
+/// CCampCursor::Run USA31EF7C..31F000: the cursor's position (+0x468,
+/// +0x46C), each `cvt.w.s` and taken as its low signed halfword, is off the
+/// screen when x is outside +-0x140 (+-0x1AB with the 16:9 config bit,
+/// `[Radi+0x164]` bit 1) or y outside +-0xF0.
+#[must_use]
+pub(crate) fn camp_cursor_offscreen(position: Option<[f32; 2]>, widescreen: bool) -> bool {
+    let Some([x, y]) = position.and_then(crate::cursor_orbit::native_cursor_position) else {
+        return false;
+    };
+    let limit: i16 = if widescreen { 0x1AB } else { 0x140 };
+    x < -limit || x > limit || !(-0xF0..=0xF0).contains(&y)
+}
+
+/// CCampCursor::Run USA31EF60..31F010 for a cursor that is off the screen:
+/// after the direction mask ([`camp_cursor_words`]), a new Cross is dropped
+/// from both the new-press and the repeat word (31F008..31F010), so OnPush
+/// never sees it. Other buttons pass.
+#[must_use]
+pub(crate) fn drop_offscreen_cross(pressed: u16, repeated: u16) -> (u16, u16) {
+    if pressed & 0xff0f & CROSS == 0 {
+        return (pressed, repeated);
+    }
+    let (pressed, repeated) = camp_cursor_words(pressed, repeated);
+    (pressed & !CROSS, repeated & !CROSS)
+}
+
+/// The push a CCampCursor makes of the Run's real words, named as the port's
+/// windows name it. CCampCursor::Run reads Radi+0x54C (USA31EF3C) and
+/// Radi+0x54E (31EF4C) itself every Run and consumes nothing, so every open
+/// window sees the same words. After the mask above it hands both words to
+/// the stop window's OnPush (31F334..31F354), whose else-if chains test the
+/// new-press Cross before Circle (CShopItemList::OnPush 2F86A0,
+/// CPresentItemList::OnPush 39A490, CPartySelectList::OnPush 39F520/39F610,
+/// CEvItemGet_MyItemList::OnPush 3961CC/396290); only a push that left the
+/// cursor point alone then moves it, from the repeat word, Up (31F368) before
+/// Down (31F3E8).
+#[must_use]
+pub(crate) fn camp_cursor_input(pressed: u16, repeated: u16) -> Option<WindowInput> {
+    let (pressed, repeated) = camp_cursor_words(pressed, repeated);
+    if pressed & CROSS != 0 {
+        Some(WindowInput::Confirm)
+    } else if pressed & CIRCLE != 0 {
+        Some(WindowInput::Cancel)
+    } else if repeated & UP != 0 {
+        Some(WindowInput::Up)
+    } else if repeated & DOWN != 0 {
+        Some(WindowInput::Down)
+    } else {
+        None
+    }
+}
 
 /// Which shoulder pages a list this Run, as `(next, fresh)`. `bound` is the
 /// window's own SetScrollParam test (most lists bind once they are longer

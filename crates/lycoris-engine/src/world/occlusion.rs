@@ -311,7 +311,7 @@ fn plane_shape(package: &[u8], node: &ssf::Node<'_>) -> Option<(f32, f32, bool)>
 
 /// MakeMatrix (CHierarchicalObject 1CEAF0) down the node's parent chain from
 /// its tree's Root, with every node's authored channels.
-fn node_world(
+pub(super) fn node_world(
     tree: &ssf::Tree<'_>,
     parents: &[Option<usize>],
     index: usize,

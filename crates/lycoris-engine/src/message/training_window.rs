@@ -146,14 +146,34 @@ impl TrainingWindow {
         self.run_with_pad(sync, input, (0, 0)).first().copied()
     }
 
-    /// `pad` is the cursor's (new-press, repeat) pair; L2/R2 page from it.
-    /// A warning Cross and a page in the same Run give two sounds.
+    /// What this Run's real pad words do. The list goes through
+    /// CCampCursor::Run (USA31EF3C/31EF4C: repeat and new-press;
+    /// 31EF60..31EF78: a new button in 0xFF0F drops the directions);
+    /// CTraningMenuList::OnPush tests new-press Cross (3A2F60) before Circle
+    /// (3A3060), and the cursor then moves on repeat Up, else Down
+    /// (31F368/31F3E8). L2/R2 stay with `pad` itself.
+    #[must_use]
+    pub fn pad_input((pressed, repeated): (u16, u16)) -> Option<WindowInput> {
+        crate::world::pad::window_input_from_words(pressed, repeated, None)
+    }
+
+    /// `pad` is the Run's (new-press, repeat) pair, Radi+0x54E and +0x54C,
+    /// which the window reads itself and never consumes; L2/R2 page from it.
+    /// When the words are not both zero they alone decide, so the semantic
+    /// input the session derived from the same press cannot act a second
+    /// time; `input` is the queued or policy press, used only when the words
+    /// are idle. A warning Cross and a page in the same Run give two sounds.
     pub fn run_with_pad(
         &mut self,
         sync: f32,
         input: Option<WindowInput>,
         pad: (u16, u16),
     ) -> Vec<TrainingSound> {
+        let input = if pad == (0, 0) {
+            input
+        } else {
+            Self::pad_input(pad)
+        };
         let (input, (pressed, repeated)) = super::list_navigation::tab_as_page(input, pad);
         let open_sound = std::mem::take(&mut self.pending_open_sound);
         let open = || {

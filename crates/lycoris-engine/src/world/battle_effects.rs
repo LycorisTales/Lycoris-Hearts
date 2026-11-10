@@ -4686,7 +4686,9 @@ impl World {
             .ok_or_else(|| error("emotion person record absent"))?;
         let old = i16::from_le_bytes([person.prefix()[0x7a], person.prefix()[0x7b]]);
         // PMF entry9 (USA2895F0) writes the persistent signed field,
-        // independently of a copied battle StatusParameter's life data.
+        // independently of a copied battle StatusParameter's life data:
+        // `lh` +7A plus the delta (`addu` 3AFDD4), ValueInLimit 28A3B0
+        // to -1000..1000, then `sh`.
         let value = (i32::from(old) + i32::from(delta)).clamp(-1000, 1000) as i16;
         person.prefix_mut()[0x7a..0x7c].copy_from_slice(&value.to_le_bytes());
         let owners = self
@@ -5490,7 +5492,8 @@ impl World {
         random: &mut EngineRandom,
     ) -> io::Result<()> {
         self.battle_refresh_participants()?;
-        self.battle_formation_character_deleted(assets, actor, random)?;
+        // Formation managers were told in each leader's slot turn
+        // (DeleteBtlCharacter 390DE8, battle_formation_character_deleted_for).
         for user in self.battle.progression.tactics_users.values_mut() {
             user.character_deleted(actor);
         }

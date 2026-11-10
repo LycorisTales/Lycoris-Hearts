@@ -1,6 +1,6 @@
 //! Person commands from debug r_scrcmd_person.cpp / r_fieldnpc.cpp.
 use super::{EventAssets, World};
-use crate::{commands::DecodedCommand, interpreter::ScriptValueAccess, person::Selection};
+use crate::{commands::DecodedCommand, interpreter::ScriptValueAccess};
 use std::io;
 impl World {
     pub(crate) fn initialize_person_records(&mut self) {
@@ -326,15 +326,10 @@ impl World {
                     return Ok(());
                 }
                 let previous_owner = old.list_owner;
-                if transition
-                    && previous_owner != 0
-                    && previous_owner != number
-                    && self.persons.selection.len() < 512
-                {
-                    self.persons.selection.push(Selection {
-                        person: previous_owner,
-                        slot: None,
-                    });
+                // SetScheduleListNumber 389138..389184: the previous owner
+                // takes the first free DataCenter+0x50 entry of 0x200.
+                if transition && previous_owner != 0 && previous_owner != number {
+                    self.persons.push_selection(previous_owner);
                 }
                 if self.persons.assets.is_none() {
                     self.persons.assets = assets.person_schedule_assets()?;

@@ -975,7 +975,12 @@ fn a_rewritten_package_is_spliced_over_the_range_it_already_occupies() -> io::Re
     let bytes = [0u8; 8];
     let packages = [package(0, &bytes), package(1, &bytes), package(2, &bytes)];
     let builds = vec![build(0, 6, 2, 1), build(1, 4, 1, 0), build(2, 8, 2, 2)];
-    let assembled = assemble(&builds, &packages, &ParticleBuild::default())?;
+    let assembled = assemble(
+        &builds,
+        &packages,
+        &ParticleBuild::default(),
+        &ProjectorBuild::default(),
+    )?;
     assert_eq!(
         assembled
             .offsets
@@ -1044,7 +1049,12 @@ fn a_splice_refuses_a_package_whose_shape_moved() -> io::Result<()> {
     let bytes = [0u8; 8];
     let packages = [package(0, &bytes), package(1, &bytes)];
     let builds = vec![build(0, 4, 1, 0), build(1, 4, 1, 0)];
-    let assembled = assemble(&builds, &packages, &ParticleBuild::default())?;
+    let assembled = assemble(
+        &builds,
+        &packages,
+        &ParticleBuild::default(),
+        &ProjectorBuild::default(),
+    )?;
     let mut positions = assembled.positions.clone();
     let mut items = assembled.items.clone();
     let mut list = PaintList {
@@ -1363,4 +1373,142 @@ fn geometry_free_filter_packages_still_require_a_scene_draw() -> io::Result<()> 
         "filter package retired its draws"
     );
     Ok(())
+}
+
+fn destination_alpha_node(category: u8, node_type: u8, attributes: u32) -> [u8; 0x90] {
+    let mut data = [0; 0x90];
+    data[14] = category;
+    data[15] = node_type;
+    data[0x1c..0x20].copy_from_slice(&attributes.to_le_bytes());
+    data
+}
+
+#[test]
+fn node_flag_0x400_reaches_only_mesh_draws() {
+    // CSsfHandler::CreateTree tests node +0x1C bit 0x400 in its type 1 and
+    // type 8 lanes only (USA 23B2AC, 23B724). Map 512's `shadow04` is the
+    // one shipped mesh node; seven type-10 particle nodes carry 0x404.
+    let cases = [
+        ((0, 1, 0x400), true),
+        ((2, 1, 0x400), true),
+        ((0, 8, 0x400), true),
+        ((0, 1, 0x4400), true),
+        ((0, 1, 0), false),
+        ((0, 1, 0x200), false),
+        ((0, 10, 0x404), false),
+        ((3, 1, 0x400), false),
+    ];
+    for ((category, node_type, attributes), wanted) in cases {
+        let data = destination_alpha_node(category, node_type, attributes);
+        let node = lycoris_formats::ssf::Node {
+            offset: 0,
+            data: &data,
+            name: None,
+        };
+        assert_eq!(
+            node_destination_alpha_test(Some(&node)),
+            wanted,
+            "category {category} type {node_type} attributes {attributes:#x}"
+        );
+    }
+    assert!(
+        !node_destination_alpha_test(None),
+        "a standalone FPS has no node"
+    );
+}
+
+#[test]
+fn destination_alpha_keys_select_a_snapshot_reading_entry_and_keep_their_blend() {
+    for blend in BlendMode::ALL {
+        let mut source = item();
+        source.blend = blend;
+        let plain = PipelineKey::from_item(&source, BackfacePolicy::default());
+        assert!(!plain.destination_alpha, "paint items never carry DATE");
+        let tested = PipelineKey {
+            destination_alpha: true,
+            ..plain
+        };
+        assert_ne!(plain, tested, "{blend:?}: DATE is its own pipeline");
+        assert_eq!(
+            tested.fragment_entry(),
+            if blend == BlendMode::Alpha {
+                "fs_feedback"
+            } else {
+                "fs_destination_alpha"
+            },
+            "{blend:?}"
+        );
+        assert_eq!(
+            plain.fragment_entry() == "fs_feedback",
+            blend == BlendMode::Alpha
+        );
+        assert_eq!(
+            format!("{:?}", tested.blend_state()),
+            format!("{:?}", plain.blend_state()),
+            "{blend:?}: RGB blending is unchanged"
+        );
+        let flags = tested.shader_flags(AlphaTestPolicy::DominantGreaterZero);
+        assert_eq!(
+            flags & !FLAG_DESTINATION_ALPHA_TEST,
+            plain.shader_flags(AlphaTestPolicy::DominantGreaterZero),
+            "{blend:?}"
+        );
+        assert_ne!(flags & FLAG_DESTINATION_ALPHA_TEST, 0, "{blend:?}");
+        assert_eq!(
+            plain.shader_flags(AlphaTestPolicy::DominantGreaterZero) & FLAG_DESTINATION_ALPHA_TEST,
+            0,
+            "{blend:?}: no other draw tests the destination alpha"
+        );
+    }
+    assert!(
+        pipeline_keys().all(|key| !key.destination_alpha),
+        "the prewarmed set is unchanged"
+    );
+}
+
+#[test]
+fn scene_shader_validates_with_the_destination_alpha_entry_at_every_sample_count() {
+    use egui_wgpu::wgpu::naga;
+    for samples in [1, 2, 4, 8] {
+        let source = scene_shader_source(samples);
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|error| panic!("{samples}x: {error:?}"));
+        let per_sample = |name: &str| {
+            let entry = module
+                .entry_points
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap_or_else(|| panic!("{samples}x: no {name}"));
+            assert_eq!(entry.stage, naga::ShaderStage::Fragment, "{name}");
+            entry.function.arguments.iter().any(|argument| {
+                matches!(
+                    argument.binding,
+                    Some(naga::Binding::BuiltIn(naga::BuiltIn::SampleIndex))
+                )
+            })
+        };
+        // The DATE entry reads its own sample of the snapshot, as fs_feedback
+        // does; fs_main stays a pixel-rate entry at every sample count.
+        assert_eq!(
+            per_sample("fs_destination_alpha"),
+            samples > 1,
+            "{samples}x"
+        );
+        assert_eq!(per_sample("fs_feedback"), samples > 1, "{samples}x");
+        assert!(!per_sample("fs_main"), "{samples}x");
+    }
+    // The derived shaders still find their anchors in the scene source.
+    let scene = include_str!("../../../src/scene_pass.wgsl");
+    for samples in [1, 4] {
+        ordered_alpha::gpu::collector_source(scene, samples)
+            .unwrap_or_else(|error| panic!("{samples}x collector: {error}"));
+        projected::projected_source(&scene_shader_source(samples), "projected_shadow.rows")
+            .unwrap_or_else(|error| panic!("{samples}x projected: {error}"));
+    }
 }

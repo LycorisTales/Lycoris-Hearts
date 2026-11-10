@@ -143,8 +143,12 @@ fn talk_routed_map_name_plate_draws_the_speakers_words() -> io::Result<()> {
     )?;
     assert_eq!(drawn, 2);
     assert_eq!(items.len(), 4, "a shadow before each glyph");
-    assert_eq!(items[0].corners[0] >> 24, 50, "0.4 * 127, truncated");
-    assert_eq!(items[1].corners[0] >> 24, 127, "(128 / 24) * 24 on the EE");
+    assert_eq!(items[0].corners[0] >> 24, 51, "0.4 * 128, truncated");
+    assert_eq!(
+        items[1].corners[0] >> 24,
+        128,
+        "(128 / 24) * 24 on the EE, div.s to nearest"
+    );
     assert_eq!(items[1].rect[0], -280.0, "anchor -300 + 20");
     assert_eq!(items[0].rect[0], items[1].rect[0] + 2.0);
     assert_eq!(items[0].rect[1], items[1].rect[1] + 2.0);
@@ -195,6 +199,7 @@ fn shop_r1_param_panel_draws_its_artwork_labels_and_numbers() -> io::Result<()> 
         owned: 0,
         owned_marker: false,
         enabled: true,
+        purchasable: true,
     };
     window.set_session(&[row], 1000);
     window.send(11);
@@ -240,4 +245,14 @@ fn shop_r1_param_panel_draws_its_artwork_labels_and_numbers() -> io::Result<()> 
         "param {with_param} vs info {info_only}: {diagnostics:?}"
     );
     Ok(())
+}
+
+/// CCampNumberObject::ReflectSpriteState USA3223F8..32241C: the stored
+/// colour replaces the template's RGB unless it is 0 or -1; alpha stays.
+#[test]
+fn number_colour_replaces_rgb_and_keeps_alpha() {
+    assert_eq!(number_colour(0x8080_8080, 0x8000_0000), 0x8000_0000);
+    assert_eq!(number_colour(0x4080_8080, 0x8028_2828), 0x4028_2828);
+    assert_eq!(number_colour(0x8080_8080, 0), 0x8080_8080);
+    assert_eq!(number_colour(0x8080_8080, u32::MAX), 0x8080_8080);
 }

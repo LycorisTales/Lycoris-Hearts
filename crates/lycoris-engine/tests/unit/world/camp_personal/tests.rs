@@ -31,12 +31,20 @@ fn tec_edit_follows_native_add_sub_decide() {
     assert_eq!(edit.working[2], 0, "restored original");
     assert!(edit.pending[2]);
     assert_eq!(edit.decide(&costs), Some([2, 9, 15, 15, 15]));
-    assert_eq!((edit.committed, edit.total), (2, 8));
+    // DecideTec 3FD2D0 charges each decided slot with slot 2 (original 0,
+    // cost 1), not with its own technique.
+    assert_eq!((edit.committed, edit.total), (2, 2));
     assert_eq!(edit.pending, [false; 5]);
-    // Circle with nothing picked re-decides the originals.
+    // Circle with nothing picked re-decides the originals: slot 4 holds 15,
+    // whose cost reads 0xFF (no table byte past 11).
     let mut cancel = TecEdit::open([0, 3, 0, 3, 15], 9);
     assert_eq!(cancel.sub(&costs), (false, Some([0, 3, 0, 3, 15])));
-    assert_eq!(cancel.total, 6);
+    assert_eq!(cancel.total, 4 * 0xff);
+    // Five picks read +0xF6, the cleared pending byte: technique 0.
+    let mut full = TecEdit::open([0, 1, 0, 1, 0], 20);
+    full.count = 5;
+    assert_eq!(full.decide(&costs), Some([0, 1, 0, 1, 0]));
+    assert_eq!(full.total, 5);
     let mut empty = TecEdit::open([15; 5], 9);
     assert_eq!(empty.decide(&costs), None, "DecideTec refuses zero picks");
     assert_eq!(empty.sub(&costs), (false, None));
@@ -436,4 +444,68 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
     world.refresh_camp_presentations(None)?;
     assert!(world.game_mode.menu.personal_facts.is_none());
     Ok(())
+}
+
+/// CCampEquipSelectWindow::RefreshData 3FFB38..3FFDF0: with no armour the
+/// accessories sit in rows 1 and 2, and the slot-1-first swap exchanges the
+/// fixed rows 2 and 3; flag 0x212 greys the slots of the current member.
+#[test]
+fn equip_select_refresh_swaps_fixed_rows_and_greys_on_flag_530() -> io::Result<()> {
+    let mut seed = SessionSeed::blank(
+        GameBuild::Usa,
+        "equip-select-refresh".into(),
+        Arc::from(vec![0u8; ITEM_PARAMETER_BYTES]),
+    )?;
+    let ready = seed
+        .ready_mut()
+        .ok_or_else(|| io::Error::other("missing ready seed"))?;
+    ready.state.config.set_party([1, 2, 0, 0, 0]);
+    ready.state.config.set_current_character(2);
+    let mut item_table = vec![0u8; ITEM_PARAMETER_BYTES];
+    for (item, kind) in [(1usize, 1u8), (4, 3), (5, 3)] {
+        item_table[item * 28 + 0x14] = kind << 4;
+    }
+    ready.resources.item_parameters = Arc::from(item_table);
+    let person = ready
+        .state
+        .people
+        .get_mut(2)
+        .ok_or_else(|| io::Error::other("person 2"))?;
+    person.inventory.second[0] = crate::inventory::ItemInfo([1, 0, 1, 1]);
+    person.inventory.second[1] = crate::inventory::ItemInfo([4, 0, 1, 0x81]);
+    person.inventory.second[2] = crate::inventory::ItemInfo([5, 0, 1, 1]);
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    world.install_session_seed(ready.clone());
+    let facts = world.prepare_camp_personal_presentation(1, 2, 0, 0)?;
+    assert_eq!(facts.equipment, [Some(1), Some(4), None, Some(5)]);
+    assert!(!facts.equipment_greyed);
+    world
+        .session_seed
+        .as_mut()
+        .unwrap()
+        .state
+        .flags
+        .set(0x212, true);
+    assert!(
+        world
+            .prepare_camp_personal_presentation(1, 2, 0, 0)?
+            .equipment_greyed
+    );
+    Ok(())
+}
+
+/// CCampTecListWindow::Update USA3FC590..3FC5E8: the fits test uses
+/// (capacity - total) & 0xFF, so a total past the capacity wraps; five
+/// picks grey every row (3FC41C).
+#[test]
+fn tec_list_rows_grey_on_the_wrapped_remaining_byte() {
+    let mut edit = TecEdit::open([15; 5], 9);
+    edit.total = 4 * 0xff;
+    // (9 - 1020) & 0xFF = 0x0D: a cost of 13 fits, 14 does not.
+    assert!(!edit.row_dimmed(13, true));
+    assert!(edit.row_dimmed(14, true));
+    assert!(edit.row_dimmed(0, false));
+    edit.total = 0;
+    edit.count = 5;
+    assert!(edit.row_dimmed(0, true));
 }

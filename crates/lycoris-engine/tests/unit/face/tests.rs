@@ -230,3 +230,23 @@ fn routed_blink_keeps_the_script_speed() {
     world.route_blink(id, 1, 0.0);
     assert_eq!(world.controls[0].1.blink_speed, BLINK_SPEED_WHEN_ZERO);
 }
+
+/// BlinkControll (USA2AF2CC..2AF328) reduces the gdwFastRandomSeed word with
+/// `divu`, an unsigned remainder, and draws even for a zero range. A word
+/// with the sign bit set must not be reduced as a negative number.
+#[test]
+fn blink_interval_takes_the_unsigned_remainder_and_always_draws() {
+    let (seed, word) = (0u32..)
+        .map(|seed| {
+            let mut probe = FastRandom::from_seed(seed);
+            (seed, probe.next_bits())
+        })
+        .find(|&(_, word)| word >= 0x8000_0000 && word % 7 != (word as i32).rem_euclid(7) as u32)
+        .unwrap();
+    let mut random = FastRandom::from_seed(seed);
+    assert_eq!(next_interval(10, 7, &mut random), (10 + word % 7) as f32);
+
+    let mut random = FastRandom::from_seed(seed);
+    next_interval(10, 0, &mut random);
+    assert_eq!(random.seed(), word);
+}

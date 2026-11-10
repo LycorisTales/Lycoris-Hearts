@@ -1,0 +1,252 @@
+use super::*;
+use lycoris_engine::dynamics::IDENTITY;
+use lycoris_engine::projector::{
+    Projector, ProjectorManager, ProjectorPresentation, ProjectorTarget,
+};
+
+fn word(
+    point: [f32; 3],
+    uv: [f32; 2],
+    colour: [u8; 4],
+    flags: u32,
+    normal: [f32; 3],
+) -> [u8; VERTEX_STRIDE_BYTES] {
+    let mut out = [0u8; VERTEX_STRIDE_BYTES];
+    for (slot, value) in out[..20]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(point.iter().chain(&uv))
+    {
+        *slot = value.to_le_bytes();
+    }
+    out[COLOUR_LANE_OFFSET..COLOUR_LANE_OFFSET + 4].copy_from_slice(&colour);
+    out[24..28].copy_from_slice(&flags.to_le_bytes());
+    for (slot, value) in out[28..40].as_chunks_mut::<4>().0.iter_mut().zip(normal) {
+        *slot = value.to_le_bytes();
+    }
+    out
+}
+
+/// The flag is a free bit: no existing vertex flag, so no existing shader
+/// test, reads it; and an empty projector block appends nothing, which is
+/// assemble's case on every map without a projector.
+#[test]
+fn the_projector_flag_is_free_and_an_empty_block_appends_nothing() {
+    let others = FLAG_TEXTURED
+        | FLAG_PREMULTIPLY
+        | FLAG_ALPHA_TEST
+        | FLAG_FOGGED
+        | FLAG_SPHERE_MAP
+        | FLAG_GS_ADD_TRUNCATE
+        | FLAG_GS_SUBTRACT_CEIL
+        | FLAG_PARTICLE_POINT
+        | FLAG_FRAMEBUFFER_ALPHA
+        | FLAG_SCREEN_CAPTURE
+        | FLAG_DESTINATION_ALPHA_TEST
+        | FLAG_PARTICLE_LINE
+        | FLAG_PARTICLE_FILTER;
+    assert_eq!(FLAG_PROJECTOR & others, 0);
+    assert_eq!(FLAG_PROJECTOR.count_ones(), 1);
+    let mut positions = vec![[1.0; 3]];
+    let mut bytes = vec![7u8; VERTEX_STRIDE_BYTES];
+    let mut items = Vec::new();
+    let mut list = PaintList::default();
+    let mut stats = SceneStats::default();
+    append_projector_passes(
+        &ProjectorBuild::default(),
+        &mut positions,
+        &mut bytes,
+        &mut items,
+        &mut list,
+        &mut stats,
+    )
+    .unwrap();
+    assert_eq!(
+        (positions.len(), bytes.len(), items.len(), list.items.len()),
+        (1, VERTEX_STRIDE_BYTES, 0, 0)
+    );
+    assert_eq!(stats, SceneStats::default());
+}
+
+/// SpecialTextureProcess USA 20E430 through `_$Vu1ProjectionShader` and
+/// `_$Vu1MultiTextureMain`: one receiving record with a projector 10 units
+/// behind it gets a second submission over the same triangles, sampling the
+/// projector material with the pass blend (InitProjectorTexture entry 0x44),
+/// its lit RGB with the pass alpha, its own position and UV lanes, and the
+/// shader's (s, t, q) in the normal lanes.
+#[test]
+fn a_receiving_record_gets_a_projector_submission_over_its_triangles() {
+    let mut world = IDENTITY;
+    world[2][3] = -10.0;
+    let mut projector = Projector {
+        node: 4,
+        mask_22c: 1,
+        target_230: Some(9),
+        distance_218: 256.0,
+        intensity_21c: 96.0,
+        blend_2be: 2,
+        active_50: true,
+        ..Projector::default()
+    };
+    projector.attach_texture([7, 7]);
+    assert!(projector.make_projection_matrix(None, world, None));
+    let mut presentation = ProjectorPresentation {
+        manager: ProjectorManager {
+            projectors: vec![projector],
+            delete_countdown_8c: 0,
+        },
+        targets: vec![(
+            9,
+            ProjectorTarget {
+                inverse_190: IDENTITY,
+                extents_210: [10.0; 3],
+            },
+        )],
+        multipass_sizes_log2: Vec::new(),
+    };
+    let flags = FLAG_TEXTURED | FLAG_ALPHA_TEST | FLAG_FOGGED;
+    let words = [
+        word(
+            [1.0, 0.0, 0.0],
+            [0.25, 0.75],
+            [100, 110, 120, 128],
+            flags,
+            [0.0, 0.0, -1.0],
+        ),
+        word(
+            [0.0, 0.0, -20.0],
+            [0.5, 0.5],
+            [10, 20, 30, 128],
+            flags,
+            [0.0, 0.0, -1.0],
+        ),
+    ];
+    let receiver = ProjectorReceiverRecord {
+        words: &words,
+        mask: 1,
+        sphere: [0.0, 0.0, 0.0, 2.0],
+        header_tag_upper: 0x000C << 15,
+    };
+    let points: Vec<[f32; 3]> = words
+        .iter()
+        .map(|word| std::array::from_fn(|axis| lane_f32(word, axis * 4)))
+        .collect();
+    let normals: Vec<[f32; 3]> = words
+        .iter()
+        .map(|word| std::array::from_fn(|axis| lane_f32(word, 28 + axis * 4)))
+        .collect();
+    let colours: Vec<[u8; 4]> = words
+        .iter()
+        .map(|word| std::array::from_fn(|lane| word[COLOUR_LANE_OFFSET + lane]))
+        .collect();
+    let mut memory = crate::projector_pass::ReceiverMemory::default();
+    let pass = crate::projector_pass::build_pass(
+        &mut presentation,
+        &mut memory,
+        (0, 3),
+        receiver.mask,
+        receiver.sphere,
+        receiver.header_tag_upper,
+        &points,
+        &normals,
+        &colours,
+    )
+    .unwrap()
+    .unwrap();
+
+    let draw = DrawItem {
+        name: Some("Mesh#0".to_owned()),
+        model_index: 0,
+        node_index: 3,
+        record_index: 0,
+        render_pass: 0,
+        clone_passes: 0,
+        bucket: 4,
+        blend: BlendMode::Opaque,
+        texture: None,
+        triangles: 1,
+        inherits_state: false,
+        textured: true,
+        two_sided: false,
+        zmsk: Some(false),
+        lit: true,
+        second_pass: false,
+        sphere_map: false,
+        shadow: false,
+        screen_locked: false,
+        colour_sum: 0.0,
+        sphere: None,
+        forced_sort_depth: None,
+    };
+    let item = SceneItem {
+        node: Some((0, 3)),
+        key: PipelineKey {
+            blend: BlendMode::Opaque,
+            depth_write: true,
+            cull: Cull::Back,
+            textured: true,
+            destination_alpha: false,
+        },
+        material: 1,
+        tex1_1: Ok(None),
+        sphere_map: false,
+        multipass_target: None,
+        shadow: false,
+        vertex_base: 5,
+        vertex_count: 2,
+        triangles: vec![[5, 6, 5]],
+        bustup: None,
+    };
+    let placed = lycoris_render::paint::BoundingSphere {
+        center: [0.0; 3],
+        radius: 2.0,
+    };
+    let (submission, paint, bytes) =
+        projector_pass_submission(&draw, &item, Some(placed), &receiver, &pass, 7, None, 10)
+            .unwrap();
+    assert_eq!(submission.vertex_base, 10);
+    assert_eq!(submission.triangles, vec![[10, 11, 10]]);
+    assert_eq!(submission.material, 7);
+    assert_eq!(submission.key.blend, BlendMode::Alpha);
+    assert!(submission.key.depth_write);
+    assert_eq!(submission.key.cull, Cull::Back);
+    assert!(paint.second_pass);
+    assert_eq!(paint.blend, BlendMode::Alpha);
+    assert_eq!(paint.bucket, 4);
+    assert_eq!(paint.sphere, Some(placed));
+    assert_eq!(paint.name.as_deref(), Some("Mesh#0p"));
+
+    let out = bytes.as_chunks::<VERTEX_STRIDE_BYTES>().0;
+    assert_eq!(out.len(), 2);
+    // Position and UV lanes are the record's own.
+    assert_eq!(out[0][..20], words[0][..20]);
+    assert_eq!(
+        out[0][COLOUR_LANE_OFFSET..COLOUR_LANE_OFFSET + 4],
+        [100, 110, 120, 96]
+    );
+    // Behind the projector: alpha 0.
+    assert_eq!(out[1][COLOUR_LANE_OFFSET + 3], 0);
+    let pass_flags = u32::from_le_bytes([out[0][24], out[0][25], out[0][26], out[0][27]]);
+    assert_eq!(
+        pass_flags,
+        FLAG_TEXTURED | FLAG_ALPHA_TEST | FLAG_FOGGED | FLAG_PROJECTOR
+    );
+    assert_eq!(
+        [
+            lane_f32(&out[0], 28),
+            lane_f32(&out[0], 32),
+            lane_f32(&out[0], 36)
+        ],
+        [6.0, 5.0, 10.0]
+    );
+
+    // A triangle that indexes past the record's vertices leaves the pass out.
+    let stray = SceneItem {
+        triangles: vec![[5, 7, 5]],
+        ..item
+    };
+    assert!(
+        projector_pass_submission(&draw, &stray, None, &receiver, &pass, 7, None, 10).is_none()
+    );
+}

@@ -466,3 +466,33 @@ fn digest_covers_future_source_names_thresholds_decisions_and_text() {
     assert_ne!(before, digest(&manager));
     assert!(manager.retained_bytes() >= 400 * 2);
 }
+
+/// CBtlEndChrStatusWindowCtrl::InitChrData USA3F9F08..3F9F50 and
+/// UpdateChrData 3F97B0: without a record the remaining starts from the
+/// personal total now; with the growth rows used up each pass adds the
+/// next span at the same level until the remaining is positive.
+#[test]
+fn result_cards_follow_init_and_update_chr_data() {
+    let mut plain = character();
+    plain.reflection = None;
+    let card = Card::new(plain, 250);
+    assert_eq!((card.level, card.remaining), (3, 500 - 300));
+
+    let mut short = character();
+    if let Some(record) = short.reflection.as_mut() {
+        record.levels.truncate(1);
+    }
+    let mut card = Card::new(short, 250);
+    assert_eq!((card.level, card.remaining), (2, 250 - 50));
+    let mut short = character();
+    if let Some(record) = short.reflection.as_mut() {
+        record.levels.truncate(1);
+        record.initial_stats = [100, 10, 20, 30, 40];
+    }
+    card = Card::new(short, 250);
+    card.level = 1;
+    card.remaining = 50;
+    assert!(card.add_experience(250));
+    // -200 + 150 (level 1 -> 2 with the one row), then + 250 at level 2.
+    assert_eq!((card.level, card.remaining, card.growth), (2, 200, 1));
+}

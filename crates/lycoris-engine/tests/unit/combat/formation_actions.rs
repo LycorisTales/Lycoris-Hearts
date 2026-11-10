@@ -336,9 +336,16 @@ fn square_keeps_native_rotation_camera_restoration_and_cooldown() {
     assert_eq!(manager.carry, -5.0);
     assert_eq!(state.square.stage, SquareStage::Spinning);
     assert!(!manager.can_finish());
+    // Square Process 3C0FBC..3C0FD8: `div.s` 1 / cvt(3), then `mul.s` each
+    // summed lane. `div.s` rounds to nearest (ee-division-rounding.md), so
+    // 1/3 is 0x3EAAAAAB; the `mul.s` products truncate to 0x40D55555 and
+    // 0x42055555 (the same words as the host's 20/3 and 100/3).
+    let third = crate::fall_control::ee::div(1.0, 3.0);
+    assert_eq!(third.to_bits(), 0x3eaa_aaab);
+    let center = state.square.center;
     assert_eq!(
-        state.square.center,
-        [20.0 * (1.0 / 3.0), 0.0, 100.0 * (1.0 / 3.0)]
+        (center[0].to_bits(), center[1], center[2].to_bits()),
+        (0x40d5_5555, 0.0, 0x4205_5555)
     );
     assert_eq!(state.square.camera_coefficient, Some(0.75));
     state
@@ -484,8 +491,19 @@ fn wave_leader_at_predecessor_gap_keeps_zero_vector_and_replays_its_native_summo
     let mut host = Host::new();
     host.actor_mut(2).actor.position = [64.0, 12.0, 300.0];
     host.actor_mut(1).actor.position = [64.0, 12.0, 450.0];
+    // Wave Process 3C4530..3C4594: (0, -gap) turned by fast_sincosf with
+    // `mula.s`/`madd.s`, then `add.s` the predecessor. Stepped with the EE
+    // helpers so the leader stands exactly on the summon point.
+    use crate::fall_control::ee;
     let [cos, sin] = fast_sincos(0.0);
-    let origin = [64.0 - 40.0 * sin, 12.0, 300.0 - 40.0 * cos];
+    let origin = [
+        ee::add(ee::add(ee::mul(0.0, cos), ee::mul(-40.0, sin)), 64.0),
+        12.0,
+        ee::add(
+            ee::add(ee::mul(0.0, ee::neg(sin)), ee::mul(-40.0, cos)),
+            300.0,
+        ),
+    ];
     host.actor_mut(0).actor.position = origin;
     host.actor_mut(0).target = Some(id(1));
     let mut world = boundary_world(&host);
@@ -509,8 +527,40 @@ fn wave_leader_at_predecessor_gap_keeps_zero_vector_and_replays_its_native_summo
             .contains(&FormationActionCommand::ConfigureHermite {
                 controller: 1,
                 times: [0.0; 3],
-                points: [origin, [origin[0], -58.0, origin[2]], origin],
+                // 3C04A8..3C0558: Y = (12 + 12) * 0.5 - 0x3F333333 * 100,
+                // each an EE operation (truncating: -57.999992, not -58).
+                points: [
+                    origin,
+                    [
+                        origin[0],
+                        ee::sub(
+                            ee::mul(ee::add(12.0, 12.0), 0.5),
+                            ee::mul(f32::from_bits(0x3f33_3333), 100.0),
+                        ),
+                        origin[2],
+                    ],
+                    origin,
+                ],
             })
     );
     assert_zero_duration_summon_cleanup(&mut world, &mut host, 0)
+}
+
+#[test]
+fn manager_bearings_use_libm_atan2f_on_ee_differences() {
+    // Square 3C10A8..3C10AC: atan2f(member - centre) on `sub.s` lanes.
+    assert_eq!(
+        direction([4.0, 9.0, 6.0], [1.0, 0.0, 2.0]).to_bits(),
+        crate::world::fall_ground::atan2f(3.0, 4.0).to_bits()
+    );
+}
+
+#[test]
+fn close_yaw_folds_across_the_full_turn_and_summon_reciprocal_is_ee() {
+    // Wave 3C4960..3C4A6C: 6.25 and 0.0 differ by about 0.033 after the fold.
+    assert!(close_yaw(6.25, 0.0));
+    assert!(!close_yaw(0.2, 0.0));
+    // 3C464C `div.s` 1 / 0 gives +Fmax rather than infinity.
+    assert_eq!(ee_normalization_reciprocal(0.0), f32::MAX);
+    assert_eq!(ee_min(550.0, 1.0e9), 550.0);
 }

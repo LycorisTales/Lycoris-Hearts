@@ -58,6 +58,7 @@ fn shop_raw_square_is_consumed_once_and_restores_the_same_list_row() {
             owned: 0,
             owned_marker: false,
             enabled: true,
+            purchasable: true,
         }],
         1000,
     );
@@ -511,4 +512,207 @@ fn lottery_card_is_not_starved_by_an_earlier_window() {
         panic!("window 12 is the lottery");
     };
     assert_eq!(lottery.revealed, 1, "the same press reveals the first card");
+}
+
+/// USA CRadiSceneAfter::Run 2C4D10..2C4D44 deletes a window whose Run
+/// answers non-zero. CItemGetWindowManager::winRun answers 1 in the Run its
+/// exit animation ends with no failure talk (392FE0..393054), and in the Run
+/// after the failure talk ended (state 4, 392F64..393100).
+#[test]
+fn a_finished_item_get_card_leaves_the_list_in_the_run_retail_deletes_it() {
+    use crate::message::field_item_get::TRANSITION_FRAMES;
+    for granted in [true, false] {
+        let mut manager = field_manager();
+        assert!(manager.send(0, 10, message::START, None));
+        let param = WindowParam::ItemGet {
+            abstraction: 0,
+            item: 42,
+        };
+        assert!(manager.send(0, 10, message::SET_PARAMETER, Some(&param)));
+        assert!(manager.take_item_get_grant().is_some());
+        manager.resolve_item_get_grant(granted);
+        assert!(manager.send(0, 10, message::OPEN, None));
+        manager.run(1, TRANSITION_FRAMES, None, None);
+        assert!(manager.send(1, 10, message::CLOSE, None));
+        manager.run(2, TRANSITION_FRAMES - 1.0, None, None);
+        assert!(manager.get(10).is_some(), "the exit is still playing");
+        manager.run(3, 1.0, None, None);
+        if granted {
+            assert!(
+                manager.get(10).is_none(),
+                "deleted in the Run its exit ended"
+            );
+        } else {
+            assert!(manager.take_item_get_failure_talk());
+            manager.run(4, 1.0, None, None);
+            assert!(manager.get(10).is_some(), "the failure talk is up");
+            manager.finish_item_get_failure_talk();
+            assert!(manager.get(10).is_some());
+            manager.run(5, 1.0, None, None);
+            assert!(manager.get(10).is_none(), "state 4's Run answers 1");
+        }
+        assert_eq!(manager.closed, 1);
+        assert!(manager.open_ids().is_empty());
+        // The script's later poll and STOP find no window (USA 301348).
+        manager.send(6, 10, message::PUBLISH_RESULT, None);
+        assert_eq!(manager.result, WINDOW_RESULT_ABSENT);
+        assert!(!manager.send(6, 10, message::STOP, None));
+    }
+}
+
+/// USA CTalk::_CbNameWindow 2F27C0: `cmd[4]` bit 3 sends window 5 START,
+/// the parameter (y -0x8000, frames 0) and OPEN; a later source-0 command
+/// with bit 3 sends it CLOSE. CFieldMapNameDispWindow::Hide 390650 starts
+/// Disappear (4 calls, then the 60-unit exit ramp), and Run 3905C0 answers 1
+/// once state 0 is back, so the list deletes it on the 64th Run.
+#[test]
+fn talk_name_command_routes_bit_3_to_window_5_until_its_close_deletes_it() {
+    use crate::message::window_camp::MapNameSource;
+    use crate::message::{NameWindow, SpeakerEntry};
+    let mut manager = field_manager();
+    manager.set_session(&[], 0, 12);
+    let entry = SpeakerEntry {
+        character: 3,
+        variant: 0,
+    };
+    let name = NameWindow {
+        mode: 9,
+        window: 5,
+        y: 96,
+        message: 0,
+        speaker: Some(0),
+        name: Some([0x006C; 16]),
+        flipped: false,
+    };
+    assert!(manager.talk_name_command(1, &name, Some(entry), Some(1), 2));
+    assert!(manager.get(6).is_none(), "window 6 is not sent anything");
+    manager.run(2, 1.0, None, None);
+    let plate = manager.publish().map_name.expect("window 5's plate");
+    assert_eq!((plate.x, plate.y), (-300, -208));
+    assert_eq!(plate.text.source, MapNameSource::Talk);
+    assert!(!plate.text.simple);
+    assert_eq!(plate.text.character, 3);
+    assert_eq!(plate.text.name, Some([0x006C; 16]));
+    // Frames 0 hold until hidden (2F52BC).
+    for tick in 3..400 {
+        manager.run(tick, 1.0, None, None);
+    }
+    assert!(manager.publish().map_name.is_some());
+
+    let hide = NameWindow { mode: 8, ..name };
+    assert!(manager.talk_name_command(400, &hide, Some(entry), Some(1), 2));
+    let mut runs = 0;
+    while manager.get(5).is_some() {
+        runs += 1;
+        assert!(runs < 100, "the plate never left");
+        manager.run(400 + runs, 1.0, None, None);
+    }
+    assert_eq!(runs, 64);
+    assert!(manager.publish().map_name.is_none());
+    assert!(!manager.publish().name_disp_routed);
+}
+
+/// USA CFieldMapNameDispWindow::Run 3905F4..390600: a plate shown on one map
+/// answers 1 without Process once another map is displayed.
+#[test]
+fn a_map_name_plate_is_deleted_when_the_displayed_map_changes() {
+    let mut manager = field_manager();
+    manager.set_session(&[], 0, 12);
+    assert!(manager.send(0, 5, message::START, None));
+    assert!(manager.send(0, 5, message::OPEN, None));
+    manager.run(1, 1.0, None, None);
+    assert!(manager.publish().map_name.is_some());
+    manager.set_session(&[], 0, 13);
+    manager.run(2, 1.0, None, None);
+    assert!(manager.get(5).is_none());
+}
+
+/// CEventChrInOutWindowManager::winFrameIn 3A0010..3A0048: a joiner already
+/// in the party takes the abort arm (+0x11E3 = 1, state_end). That Run's
+/// winRun runs state_end (result 1, member null, 3A0610) and answers 0; the
+/// next one answers +0x11E3 (3A0BF0..3A0BFC) and the list deletes it.
+#[test]
+fn the_event_party_abort_arm_is_deleted_one_run_after_its_answer() {
+    let mut manager = field_manager();
+    manager.set_session(&[7, 0, 0, 0, 0], 0, 1);
+    assert!(manager.send(0, 20, message::START, None));
+    let param = WindowParam::EventChrInOut {
+        character: 7,
+        flags: [false; 3],
+    };
+    assert!(manager.send(0, 20, message::SET_PARAMETER, Some(&param)));
+    assert!(manager.send(0, 20, message::OPEN, None));
+    // Init, Loading, then the pending frame-in and state_end.
+    for tick in 1..=3 {
+        manager.run(tick, 1.0, None, None);
+    }
+    manager.send(3, 20, message::PUBLISH_RESULT, None);
+    assert_eq!(manager.result, 1);
+    manager.run(4, 1.0, None, None);
+    assert!(manager.get(20).is_none());
+}
+
+/// CEvItemGetWindowManager::winFrameIn 3976D0..397700: an empty list takes
+/// state 4 with +0x60C = 2; winRun counts it down and answers 1 once it is
+/// negative (397A78..397A90), on its third call.
+#[test]
+fn an_empty_event_item_window_is_deleted_on_its_third_win_run() {
+    let mut manager = field_manager();
+    assert!(manager.send(0, 24, message::START, None));
+    assert!(manager.send(0, 24, message::OPEN, None));
+    // Runs 1 and 2: Init and Loading. Run 3: frame-in and the first winRun.
+    for tick in 1..=4 {
+        manager.run(tick, 1.0, None, None);
+        assert!(manager.get(24).is_some(), "Run {tick}");
+    }
+    manager.run(5, 1.0, None, None);
+    assert!(manager.get(24).is_none());
+}
+
+/// CMoneyWindowManager::winFrameOut 3936D0 latches +0x2AC and starts the
+/// card's exit; winRun 3937E0..3937F8 answers 1 once the element count is
+/// back at 0.
+#[test]
+fn a_framed_out_money_window_is_deleted_when_its_card_has_left() {
+    let mut manager = field_manager();
+    assert!(manager.send(0, 2, message::START, None));
+    let WindowProcessState::CampStyle(window) = &mut manager.processes[0].state else {
+        panic!("the money card uses the camp-style manager");
+    };
+    window.paf_durations[0] =
+        Some(super::super::window_camp::CampPafDuration { entry: 2, exit: 2 });
+    assert!(manager.send(0, 2, message::OPEN, None));
+    for tick in 1..=6 {
+        manager.run(tick, 1.0, None, None);
+    }
+    assert!(manager.send(6, 2, message::CLOSE, None));
+    manager.run(7, 1.0, None, None);
+    assert!(manager.get(2).is_some(), "the card's exit is still playing");
+    manager.run(8, 1.0, None, None);
+    assert!(manager.get(2).is_none());
+}
+
+/// CCampStyleWindowBase::basestate_Init 3178CC..3178EC: a failed
+/// SettingManager answers -1.
+#[test]
+fn a_camp_window_without_a_manager_answers_its_first_run() {
+    use super::super::window_camp::{CampStyleWindow, program};
+    let mut window = CampStyleWindow::new(program(2), false);
+    window.run_input(1.0, None, &mut Vec::new());
+    assert!(window.run_answer);
+    let mut built = CampStyleWindow::for_window(2);
+    built.run_input(1.0, None, &mut Vec::new());
+    assert!(!built.run_answer);
+}
+
+/// CWarpWindowManager::winEnd 3A40B0, run by the window's destructor, sets
+/// Radi+0x176 bit 5; the world applies it once.
+#[test]
+fn deleting_the_warp_window_reports_its_win_end() {
+    let mut manager = field_manager();
+    assert!(manager.send(0, 18, message::START, None));
+    assert!(!manager.take_warp_manager_ended());
+    assert!(manager.send(1, 18, message::STOP, None));
+    assert!(manager.take_warp_manager_ended());
+    assert!(!manager.take_warp_manager_ended());
 }

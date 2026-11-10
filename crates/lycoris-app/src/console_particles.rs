@@ -379,11 +379,44 @@ pub fn engine_draws(
             .map_err(other)?;
         let mut minimum = [f32::INFINITY; 3];
         let mut maximum = [f32::NEG_INFINITY; 3];
+        // A filter sprite (renderer 5) samples the FilterTexture capture and
+        // has no FISP sequence to index.
+        let records = entry.textured && entry.image.is_some();
         for element in &engine.elements {
+            if entry.shape == particle_draw::ElementShape::LineStrip {
+                // Renderer 1: the head and the first stored tail are the
+                // strip's first segment. This reader keeps one tail per slot,
+                // so longer strips show only that segment.
+                let centre = engine.world_position(element);
+                for axis in 0..3 {
+                    minimum[axis] = minimum[axis].min(centre[axis]);
+                    maximum[axis] = maximum[axis].max(centre[axis]);
+                }
+                if let Some(previous) = element.tail {
+                    let tail = engine.world_position(&ConsoleElement {
+                        position: previous,
+                        ..*element
+                    });
+                    let tail_colour = element.tail_colour.unwrap_or(element.colour);
+                    elements.push(particle_draw::DrawElement {
+                        centre,
+                        tail: Some(tail),
+                        rotation: [0.0; 3],
+                        colour: element.colour,
+                        tail_colour: Some(tail_colour),
+                        element_colour: element.colour,
+                        tail_element_colour: Some(tail_colour),
+                        record_rgba: [1.0; 4],
+                        corners: [[0.0; 2]; 4],
+                        uvs: [[0.0; 2]; 4],
+                    });
+                }
+                continue;
+            }
             let record = usize::try_from(element.record)
                 .ok()
                 .and_then(|slot| sequence.get(slot));
-            if entry.textured && record.is_none() {
+            if records && record.is_none() {
                 return Err(other(format!(
                     "{} node {}: console element {} holds sprite record {}, outside its \
                          {}-record sequence",
@@ -394,10 +427,20 @@ pub fn engine_draws(
                     sequence.len()
                 )));
             }
-            let record_rgba = if entry.textured {
+            let record_rgba = if records {
                 record.map_or([1.0; 4], |record| record.rgba)
             } else {
                 [1.0; 4]
+            };
+            let (corners, uvs) = match entry.shape {
+                particle_draw::ElementShape::FilterSprite { .. } => (
+                    particle_draw::filter_corners(element.quad[3]),
+                    [[0.0; 2]; 4],
+                ),
+                _ => (
+                    record.map(SpriteRecord::corners).unwrap_or_default(),
+                    record.map(SpriteRecord::uvs).unwrap_or_default(),
+                ),
             };
             let centre = engine.world_position(element);
             for axis in 0..3 {
@@ -453,8 +496,8 @@ pub fn engine_draws(
                 element_colour: element.colour,
                 tail_element_colour,
                 record_rgba,
-                corners: record.map(SpriteRecord::corners).unwrap_or_default(),
-                uvs: record.map(SpriteRecord::uvs).unwrap_or_default(),
+                corners,
+                uvs,
             });
         }
         let bounds = BoundsInputs {
@@ -475,10 +518,13 @@ pub fn engine_draws(
             screen_locked: false,
             bucket: entry.bucket,
             blend: entry.blend,
+            // Packet +0x104 | state +0x2C, as the package fixes them
+            // (particle renderer first chunk, depth_write_masked).
+            zmsk: entry.zmsk,
             textured: entry.textured,
             shape: entry.shape,
             image: entry.image,
-            sphere: particle_draw::engine_sphere(minimum, maximum, elements.len(), bounds),
+            sphere: particle_draw::engine_sphere(minimum, maximum, engine.elements.len(), bounds),
             sphere_complete: true,
             elements,
             // The savestate's pool holds the element colours **before**

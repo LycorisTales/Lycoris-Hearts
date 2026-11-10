@@ -852,3 +852,26 @@ fn usa_character12_g7_s2_waits_through_attack_approach_before_backstep() {
         1
     );
 }
+
+#[test]
+fn ai_planar_distance_and_bearing_use_ee_operations() {
+    // GetNearLandscapeDistance 3DF894 `sqrt.s` rounds sqrt(5) to nearest
+    // (ee-division-rounding.md case C).
+    assert_eq!(
+        commands::xz_distance([0.0; 3], [1.0, 5.0, 2.0]).to_bits(),
+        0x400f_1bbd
+    );
+    assert_eq!(
+        commands::direction_to([1.0, 0.0, 2.0], [4.0, 0.0, 6.0]).to_bits(),
+        crate::world::fall_ground::atan2f(3.0, 4.0).to_bits()
+    );
+}
+
+#[test]
+fn ai_search_distance_is_the_searchers_vu_length() {
+    // QuickSort 3BAAF0 VSQRT truncates: |(1, 0, 2)| is 0x400F1BBC.
+    assert_eq!(
+        selection::xyz_distance([1.0, 0.0, 2.0], [0.0; 3]).to_bits(),
+        0x400f_1bbc
+    );
+}

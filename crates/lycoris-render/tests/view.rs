@@ -520,22 +520,28 @@ fn ordinary_subcamera_uses_qualified_startup_draw_window_and_shared_gs_depth() -
     assert_eq!(state.viewport_2a0, [2336.0, 2256.0, 1800.0, 1.0]);
     assert_eq!(state.field_274, 1.0);
     assert_eq!(state.flag_3dd, 0);
-    assert_eq!(sub.placement().depth_3cc, 16_777_115.0);
-    assert_eq!(sub.placement().depth_3d0, GS_DEPTH_MAX);
+    // InitBgCamera 27ABE0..27ABF8: +0x3CC 0xFC0000, +0x3D0 0xFF7FFF, the
+    // words every dump that resolves gp2DCamera holds.
+    assert_eq!(sub.placement().depth_3cc, 16_515_072.0);
+    assert_eq!(sub.placement().depth_3d0, 16_744_447.0);
     assert_eq!(
         sub.project_to_window([0.0; 3])?,
         Some([2048.0, 2048.0, 320.0])
     );
-    // Literal USA1EBE70 MULA / 1EBE7C MSUB, rounded as separate RTZ steps.
+    // USA1EBE70 MULA / 1EBE7C MSUB as separate chopped steps, `div.s`
+    // 1EBE80/1EBE88 rounded to nearest: the dumps' stored gp2DCamera words
+    // (ee-division-rounding.md "Screen matrix check").
     let screen = sub.screen_matrix()?;
-    assert_eq!(screen[2][2].to_bits(), 0x4b7f_ff94);
-    assert_eq!(screen[2][3].to_bits(), 0x4625_70f0);
+    assert_eq!(screen[2][2].to_bits(), 0x4b7b_cb4b);
+    assert_eq!(screen[2][3].to_bits(), 0x4bb9_4b16);
+    // Host maths of the port's own depth attachment from those lanes.
     let wgpu = sub.wgpu_projection()?;
-    assert_eq!(wgpu[2][2].to_bits(), 0x36d6_0001);
-    assert_eq!(wgpu[2][3].to_bits(), 0xba25_70f1);
+    assert_eq!(wgpu[2][2].to_bits(), 0x3c86_9681);
+    assert_eq!(wgpu[2][3].to_bits(), 0xbfb9_4b17);
     let depth = |z: f32| (wgpu[2][2] * z + wgpu[2][3]) / z;
-    assert!(depth(100.0) >= 0.0);
-    assert!(depth(1800.0) < 0.000_007);
+    let attachment = |gs_z: f32| (GS_DEPTH_MAX - gs_z) / GS_DEPTH_MAX;
+    assert!((depth(100.0) - attachment(16_744_447.0)).abs() < 1e-6);
+    assert!((depth(1800.0) - attachment(16_515_072.0)).abs() < 1e-6);
     let main = GameCamera::new(
         &recorded_state(0),
         ScreenPlacement::default(),
@@ -550,9 +556,11 @@ fn ordinary_subcamera_uses_qualified_startup_draw_window_and_shared_gs_depth() -
         sub.world(),
     )?;
     let ordinary_screen = ordinary.screen_matrix()?;
-    assert_eq!(ordinary_screen[2][2].to_bits(), 0xc961_e1e0);
+    // +0x3CC 0 / +0x3D0 15728639: `div.s` 1EBE80 nearest (the truncated
+    // quotient is 0xC961E1E0).
+    assert_eq!(ordinary_screen[2][2].to_bits(), 0xc961_e1e1);
     assert_eq!(ordinary_screen[2][3].to_bits(), 0x4ec6_8786);
-    assert_eq!(ordinary.wgpu_projection()?[2][2].to_bits(), 0x3f87_0f0f);
+    assert_eq!(ordinary.wgpu_projection()?[2][2].to_bits(), 0x3f87_0f10);
     assert_eq!(ordinary.wgpu_projection()?[2][3].to_bits(), 0xc2c6_8787);
     assert!(ordinary_sub_camera([0, 416]).is_err());
     assert!(ordinary_sub_camera([u16::MAX, 416]).is_err());

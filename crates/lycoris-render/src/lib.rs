@@ -22,6 +22,7 @@ pub mod particle_draw;
 pub mod particle_sprite3d;
 pub mod persistence;
 pub mod pose;
+pub mod projector_draw;
 pub mod published;
 pub mod reflect;
 pub mod scene;

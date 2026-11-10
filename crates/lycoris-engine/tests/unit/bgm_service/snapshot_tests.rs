@@ -379,3 +379,57 @@ fn a_forgotten_journal_refuses_earlier_cuts_and_keeps_later_ones() {
         digest_of(&origin)
     );
 }
+
+/// A state saved while held credits' batches are still in the physical
+/// outbox. Those batches are PCM at or before the cut; the restored service
+/// re-derives everything after it, so its first batch is the uninterrupted
+/// session's next batch, PCM and sound lane included.
+#[test]
+fn undelivered_held_batches_lose_nothing_after_the_cut() {
+    let service = sound_service();
+    run_idle(&service);
+    hold(&service, 2);
+    let status = service.status().unwrap();
+    assert_eq!(status.queued_batches, 2);
+    let saved = service.freeze(BgmBarrierKind::Save).unwrap();
+    assert!(status.last_queued_service_serial.unwrap() <= saved.cut.accepted_credit);
+
+    let bytes = crate::snapshot::encode(&saved).unwrap();
+    let loaded: BgmFrozenCut = crate::snapshot::decode_session(&bytes, Some(cold(0x3fff))).unwrap();
+    let fresh = sound_service();
+    fresh.restore_snapshot(loaded, 1).unwrap();
+    let restored = fresh.status().unwrap();
+    // The consumer is re-primed exactly at the saved cut.
+    assert_eq!(restored.cut, saved.cut);
+    assert_eq!(
+        restored.last_output_span_serial,
+        saved.last_output_span_serial()
+    );
+    assert_eq!(restored.queued_batches, 0);
+
+    // The uninterrupted session delivers its outbox, then both play on.
+    while let Some(batch) = service.peek_batch().unwrap() {
+        service
+            .ack_batch(BgmBatchAck {
+                session_generation: batch.session_generation,
+                service_serial: batch.service_serial,
+                disposition: BgmBatchDisposition::Accepted,
+            })
+            .unwrap();
+    }
+    service.resume(saved.cut).unwrap();
+    fresh.resume(saved.cut).unwrap();
+    hold(&service, 1);
+    hold(&fresh, 1);
+    let expected = service.peek_batch().unwrap().unwrap();
+    let next = fresh.peek_batch().unwrap().unwrap();
+    assert_eq!(next.service_serial, saved.cut.accepted_credit + 1);
+    assert!(next.sound_output.is_some());
+    assert_eq!(
+        BgmCommittedBatch {
+            session_generation: expected.session_generation,
+            ..next
+        },
+        expected
+    );
+}

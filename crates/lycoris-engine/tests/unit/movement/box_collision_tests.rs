@@ -72,8 +72,14 @@ fn cylinder_clears_box_corner_diagonally() {
         position[0] + result.differ[0] - 10.0,
         position[2] + result.differ[2] - 5.0,
     ];
+    // CollisionCheckOfChara2 2A3CB0..2A3DA8: the corner probe runs at 45
+    // degrees, so IsCrossLineAndCircle's IsCrossLines check (2A560C) gets a
+    // zero first side product and misses; with no push length retail adds
+    // the unit SQUARE_RADIANT[9] heading (2A40C0..2A40F4): differ x/z
+    // 0xBFA57D86, 1 + 1/sqrt(2) from the corner on each axis.
     close(from_corner[0], from_corner[1]);
-    close(from_corner[0].hypot(from_corner[1]), 2.04);
+    close(from_corner[0], 1.707_106_8);
+    close(from_corner[0].hypot(from_corner[1]), 2.414_213_6);
 }
 
 #[test]

@@ -155,6 +155,7 @@ fn wall() -> LandscapeLine {
     LandscapeLine {
         start: [0.0, -10.0],
         end: [0.0, 10.0],
+        w: [1.0, 1.0],
         attribute: Some([0; 2]),
     }
 }

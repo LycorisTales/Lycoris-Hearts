@@ -39,6 +39,9 @@ fn fixture() -> State {
         palette: Default::default(),
         palette_tree_offset: 0,
         waves: Default::default(),
+        projectors: Vec::new(),
+        project_boxes: Vec::new(),
+        multipass_sizes_log2: Vec::new(),
     };
     let mut state = State::default();
     state.attach(Arc::new(pack));
@@ -96,6 +99,9 @@ fn where_is_hero_reads_the_first_channel_40_area_name() {
         palette: Default::default(),
         palette_tree_offset: 0,
         waves: Default::default(),
+        projectors: Vec::new(),
+        project_boxes: Vec::new(),
+        multipass_sizes_log2: Vec::new(),
     };
     let mut far = identity();
     far[0][3] = 500.;
@@ -189,6 +195,9 @@ fn background_palette_morph_reads_and_writes_every_record_with_the_id() {
         palette,
         palette_tree_offset: 0,
         waves: Default::default(),
+        projectors: Vec::new(),
+        project_boxes: Vec::new(),
+        multipass_sizes_log2: Vec::new(),
     };
     let mut state = State::default();
     state.attach(Arc::new(pack));
@@ -202,4 +211,61 @@ fn background_palette_morph_reads_and_writes_every_record_with_the_id() {
     let rows = state.palette_rows();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|row| row.id == 3 && row.value == 1.0));
+}
+
+/// CFlareCoverageInvestigator +0x420/+0x424/+0x42C (Run 1D93F0) in a saved
+/// state: the rows survive encode/decode, ride on the restored boundary's
+/// presentation, and the next Run's CreateTree pass drops them.
+#[test]
+fn saved_lens_flare_coverage_rides_the_restored_boundary_only() {
+    let id = crate::animation_colour::ColourObjectId {
+        tree_offset: 0x40,
+        node: 3,
+    };
+    let flare = crate::lens_flare::LensFlarePresentation {
+        id,
+        definition: Arc::new(lycoris_formats::lens_flare::LensFlare {
+            colour: 0x00FF_FFFF,
+            intensity: 1.0,
+            flag_23c: false,
+            screen_wash: false,
+            elements: Vec::new(),
+        }),
+        streaks: Arc::from([]),
+        coverage: None,
+    };
+    let mut state = State {
+        lens_flares: Some(Arc::from([flare])),
+        ..State::default()
+    };
+    let row = crate::lens_flare::FlareCoverage {
+        id,
+        window: [0, 92],
+        // 64 of the 256 stored words were nearer: 64 * 0x3B800000.
+        coverage: 0.25,
+        tick: 7,
+        actor_slot: None,
+    };
+    let other = crate::lens_flare::FlareCoverage {
+        id: crate::animation_colour::ColourObjectId {
+            tree_offset: 0x40,
+            node: 4,
+        },
+        ..row
+    };
+    // A character's row with the same node belongs to its model, not the map.
+    let character = crate::lens_flare::FlareCoverage {
+        actor_slot: Some(2),
+        ..row
+    };
+    state.set_lens_flare_coverage(vec![row, other, character]);
+    assert_eq!(state.lens_flare_coverage, vec![row]);
+
+    let bytes = crate::snapshot::encode(&state).unwrap();
+    let mut loaded: State = crate::snapshot::decode(&bytes, None).unwrap();
+    assert_eq!(loaded.lens_flare_rows()[0].coverage, Some(row));
+
+    loaded.create_lens_flares(&mut crate::rng::EngineRandom::from_seed(1));
+    assert!(loaded.lens_flare_coverage.is_empty());
+    assert_eq!(loaded.lens_flare_rows()[0].coverage, None);
 }

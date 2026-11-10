@@ -10,6 +10,7 @@ use lycoris_engine::{
     combat::{
         results_presentation::{
             RESULTS_NATIVE_BASE, ResultDraw, ResultDrawValue, ResultsMenuFrame, ResultsPanel,
+            TECHNIQUE_TEXT_BASE,
         },
         window_frame::BattleWindowFrame,
     },
@@ -95,59 +96,64 @@ impl Draw<'_, '_> {
     ) -> io::Result<Option<TextRun>> {
         let style = item_window_draw::camp_text_style(p.scale.unwrap_or([1.0; 2]));
         let metrics = SpacingTable::new(self.font);
-        let (mut laid, local, description) =
-            match &draw.value {
-                ResultDrawValue::Packet { source, packet, .. } => {
-                    let bytes = menu.text.get(source).ok_or_else(|| {
-                        invalid(format!("Results text source {source:#x} absent"))
-                    })?;
-                    let message = lycoris_session_assets::message_asset_from_rmf(
-                        bytes,
-                        *packet,
-                        self.source.build,
-                    )?
-                    .ok_or_else(|| {
-                        invalid(format!("Results text {source:#x} packet {packet} absent"))
-                    })?;
-                    let parsed = MessagePacket::parse(0, &message.packet, style, MAX_TOKENS)?;
-                    (
-                        parsed.simple_page_with_style([0; 2], style, &metrics),
-                        message.local_tiles,
-                        false,
-                    )
-                }
-                ResultDrawValue::Words(words) => {
-                    let words: Vec<_> = words.iter().copied().take_while(|w| *w != 0).collect();
-                    (
-                        item_window_draw::lay_words(&words, style, &metrics)?,
-                        None,
-                        false,
-                    )
-                }
-                ResultDrawValue::Item { number } => {
-                    let words = self.source.item_names.words(*number);
-                    if words.is_empty() {
-                        return Err(invalid(format!("Results item {number} name absent")));
+        let (mut laid, local, description) = match &draw.value {
+            ResultDrawValue::Packet { source, packet, .. } => {
+                let Some(bytes) = menu.text.get(source) else {
+                    // CBtlEndOtherData::GetTecMsg USA3F0440 attaches a null
+                    // message for an empty technique slot and carries on.
+                    if (TECHNIQUE_TEXT_BASE..TECHNIQUE_TEXT_BASE + 16).contains(source) {
+                        return Ok(None);
                     }
-                    (
-                        item_window_draw::lay_words(&words, style, &metrics)?,
-                        None,
-                        false,
-                    )
+                    return Err(invalid(format!("Results text source {source:#x} absent")));
+                };
+                let message = lycoris_session_assets::message_asset_from_rmf(
+                    bytes,
+                    *packet,
+                    self.source.build,
+                )?
+                .ok_or_else(|| {
+                    invalid(format!("Results text {source:#x} packet {packet} absent"))
+                })?;
+                let parsed = MessagePacket::parse(0, &message.packet, style, MAX_TOKENS)?;
+                (
+                    parsed.simple_page_with_style([0; 2], style, &metrics),
+                    message.local_tiles,
+                    false,
+                )
+            }
+            ResultDrawValue::Words(words) => {
+                let words: Vec<_> = words.iter().copied().take_while(|w| *w != 0).collect();
+                (
+                    item_window_draw::lay_words(&words, style, &metrics)?,
+                    None,
+                    false,
+                )
+            }
+            ResultDrawValue::Item { number } => {
+                let words = self.source.item_names.words(*number);
+                if words.is_empty() {
+                    return Err(invalid(format!("Results item {number} name absent")));
                 }
-                ResultDrawValue::Description { number } => {
-                    let bytes = self.source.descriptions.packet(*number).ok_or_else(|| {
+                (
+                    item_window_draw::lay_words(&words, style, &metrics)?,
+                    None,
+                    false,
+                )
+            }
+            ResultDrawValue::Description { number } => {
+                let bytes =
+                    self.source.descriptions.packet(*number).ok_or_else(|| {
                         invalid(format!("Results item {number} description absent"))
                     })?;
-                    let parsed = MessagePacket::parse(0, bytes, style, MAX_TOKENS)?;
-                    (
-                        parsed.simple_page_with_style([0; 2], style, &metrics),
-                        self.source.descriptions.local_tiles_arc(),
-                        true,
-                    )
-                }
-                _ => return Ok(None),
-            };
+                let parsed = MessagePacket::parse(0, bytes, style, MAX_TOKENS)?;
+                (
+                    parsed.simple_page_with_style([0; 2], style, &metrics),
+                    self.source.descriptions.local_tiles_arc(),
+                    true,
+                )
+            }
+            _ => return Ok(None),
+        };
         if description {
             lycoris_engine::message::camp_windows::change_lines_pitch(&mut laid, 28);
         }

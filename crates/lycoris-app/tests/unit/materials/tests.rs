@@ -326,6 +326,8 @@ fn a_lens_flare_takes_its_parent_lights_colour_and_needs_its_streaks() {
             elements,
         }),
         streaks: None,
+        coverage: None,
+        actor_slot: None,
     };
     let mut bindings = LightBindings::empty("lens flare".to_owned());
     bindings.lens_flares = vec![

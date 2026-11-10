@@ -3452,12 +3452,14 @@ impl World {
                 };
 
                 let posture = entry.local_posture();
-                let matrix = crate::dynamics::root_matrix(
-                    [posture.pitch, posture.yaw, posture.roll],
-                    [0.0; 3],
-                );
-                let heading =
-                    movement::throw_heading([matrix[0][2], matrix[1][2], matrix[2][2], 1.0]);
+                // Command_2a USA2D2918..2D29BC: CQuaternion::GetLookAtVector
+                // 1E9720 of the model object's posture.
+                let look = movement::quaternion_look_at_vector(crate::dynamics::root_quaternion([
+                    posture.pitch,
+                    posture.yaw,
+                    posture.roll,
+                ]));
+                let heading = movement::throw_heading(look);
                 let params =
                     movement::throw_set_param(0, heading, lanes[0], lanes[1], lanes[2], lanes[3]);
                 Ok(entry.movement.throw_position(params))
@@ -3575,6 +3577,13 @@ impl World {
                 }
                 // USA2D053C: the script blink speed reaches BlinkControll.
                 self.faces.route_blink(id, mode, duration);
+                // CExpressionControl::BlinkControll stores gdwFastRandomSeed
+                // (0x37EDE0) in place (USA2AF31C, 2AF3E8, 2AF514); publish the word to the particle
+                // mirror now so no later consumer of this Run starts from the
+                // word before this draw.
+                self.particles
+                    .random_mut()
+                    .set_fast_state(self.faces.fast_random_state());
                 Ok(true)
             }
             Call::MouthControl {
@@ -3946,10 +3955,17 @@ fn move_position_timing(
     authored: u16,
     speed_is_distance_rate: bool,
 ) -> (f32, f32) {
+    // CRadiScript::Command_30 2D13E4..2D1474: `sub.s` current - target, the
+    // VU0 length (`vaddq.x` 0 + Q), `div.s` by cvt.s.w(authored).
     let authored = f32::from(authored);
     let frames = if speed_is_distance_rate {
-        let delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
-        movement::length3(delta) / authored
+        use crate::fall_control::ee;
+        let delta = [
+            ee::sub(from[0], to[0]),
+            ee::sub(from[1], to[1]),
+            ee::sub(from[2], to[2]),
+        ];
+        ee::div(crate::vu0::add(0.0, movement::length3(delta)), authored)
     } else {
         authored
     };
@@ -4922,3 +4938,7 @@ mod detach_parent_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/world/semantics/command_a0_battle_tests.rs"]
 mod command_a0_battle_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/semantics/fast_random_blink_tests.rs"]
+mod fast_random_blink_tests;

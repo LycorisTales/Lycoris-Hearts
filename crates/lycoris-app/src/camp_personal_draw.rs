@@ -501,15 +501,28 @@ fn draw_technique_text(
     raster: Option<&GlyphRaster<'_>>,
     plate: &paf::Paf,
     index: usize,
-    rmf: &[u8],
+    rmf: Option<&[u8]>,
     packet_id: u16,
     build: GameBuild,
     blank: bool,
     pitch: Option<i32>,
+    pool: Option<&lycoris_engine::message::text_pool::CampMsgText>,
     mode: DisplayMode,
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
+    // `None`: an empty technique slot (SetupTecData USA31BC90). The console
+    // still calls SetTecMsg with whatever message GetTecMsg (USA4144D0)
+    // holds; which text that shows was not pinned down, so it is left out.
+    let Some(rmf) = rmf else {
+        return Ok(());
+    };
+    // The engine's text pool gave the message no slot: no sprites (SetMsg
+    // USA2EAB08).
+    if pool.is_some_and(|text| !text.shown()) {
+        return Ok(());
+    }
+    let dropped = pool.map(|text| text.dropped_set());
     let primitive = primitives(plate).get(index).copied().ok_or_else(|| {
         io::Error::other(format!("camp technique text object {} absent", index + 1))
     })?;
@@ -518,7 +531,10 @@ fn draw_technique_text(
     let style = camp_text_style(primitive.scale);
     let metrics = SpacingTable::new(font);
     let packet = MessagePacket::parse(usize::from(packet_id), &asset.packet, style, MAX_TOKENS)?;
-    let mut laid = packet.simple_page_with_style([0, 0], style, &metrics);
+    let mut laid = match (&dropped, blank) {
+        (Some(dropped), false) => packet.simple_page_dropping([0, 0], style, &metrics, dropped),
+        _ => packet.simple_page_with_style([0, 0], style, &metrics),
+    };
     if blank {
         let Some(question) = font.glyph_for_shift_jis(0x4881) else {
             return Err(io::Error::other("font has no 0x8148 question glyph"));
@@ -539,7 +555,12 @@ fn draw_technique_text(
         }
         masked.extend_from_slice(&[0, 0]);
         let packet = MessagePacket::parse(usize::from(packet_id), &masked, style, MAX_TOKENS)?;
-        laid = packet.simple_page_with_style([0, 0], style, &metrics);
+        // ChangeQuestions' SJIS message (SetSJISMsg USA324DA0) as the pool
+        // left it: its question marks with no cell are left out.
+        laid = match &dropped {
+            Some(dropped) => packet.simple_page_dropping([0, 0], style, &metrics, dropped),
+            None => packet.simple_page_with_style([0, 0], style, &metrics),
+        };
     }
     if let Some(pitch) = pitch {
         lycoris_engine::message::camp_windows::change_lines_pitch(&mut laid, pitch);
@@ -574,10 +595,19 @@ fn draw_equipment_list(
     font: &Font,
     raster: Option<&GlyphRaster<'_>>,
     list: &lycoris_engine::world::camp_equipment::PersonalEquipment,
+    text: &lycoris_engine::world::game_mode::CampText,
     mode: DisplayMode,
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
+    // CCampEquipListWindow::Update USA3FF380 / DrawScrlItem 3FF350 as the
+    // engine's text pool left them (object = index + 1).
+    let pool = |object| {
+        text.message(
+            lycoris_engine::world::game_mode::CampWindowKey::EquipList,
+            object,
+        )
+    };
     let start = items.len();
     let mut plate = page.equip_list.clone();
     replay_paf_animation(&mut plate, &page.equip_entry, list.clock());
@@ -619,7 +649,7 @@ fn draw_equipment_list(
         sequence,
         diagnostics,
     )?;
-    draw_label(
+    draw_label_pooled(
         items,
         images,
         page,
@@ -631,10 +661,11 @@ fn draw_equipment_list(
         diagnostics,
         2,
         14,
+        pool(3).as_ref(),
     )?;
     for (row, item) in rows.into_iter().enumerate() {
         let text_start = items.len();
-        camp_dynamic_draw::draw_words(
+        camp_dynamic_draw::draw_pool_words(
             items,
             images,
             font,
@@ -643,6 +674,7 @@ fn draw_equipment_list(
             4 + row,
             [0, 0],
             &page.item_names.words(item.item),
+            pool(5 + row).as_ref(),
             FIRST_KEY + 0x0C00_0000 + (u64::from(item.item) << 4),
             sequence,
             diagnostics,
@@ -759,6 +791,19 @@ fn draw_list_hand(
     Ok(())
 }
 
+/// The Tec record's cost byte `+0xA + id` as the Camp windows read it
+/// (CCampTecListWindow::Update USA3FC5B4..3FC5D8, CCampTecWindow::Update
+/// 3FDD78..3FDD98 and 3FE434..3FE458): 0xFF for a null record (an empty
+/// slot, SetupTecData 31BC90) or an id from 12 on.
+fn technique_cost(
+    technique: Option<&lycoris_formats::camp_technique::TechniqueData>,
+    id: u8,
+) -> u8 {
+    technique
+        .and_then(|technique| technique.costs.get(usize::from(id)).copied())
+        .unwrap_or(0xff)
+}
+
 fn draw_tec_list(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -767,11 +812,17 @@ fn draw_tec_list(
     raster: Option<&GlyphRaster<'_>>,
     facts: &CampPersonalPresentation,
     tec: &lycoris_engine::world::game_mode::PersonalTec,
-    technique: &lycoris_formats::camp_technique::TechniqueData,
+    technique: Option<&lycoris_formats::camp_technique::TechniqueData>,
+    text: &lycoris_engine::world::game_mode::CampText,
     mode: DisplayMode,
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
+    use lycoris_engine::world::game_mode::CampWindowKey;
+    // CCampTecListWindow::Update USA3FC3B0 / CCampTecSimpleInfoWindow::
+    // Update 3FCA40 as the engine's text pool left them.
+    let list_text = |object| text.message(CampWindowKey::TecList, object);
+    let rmf = technique.map(|technique| technique.rmf.as_slice());
     let Some(requirements) = facts.technique_requirements else {
         diagnostics.push("[overlay.tec-list-unowned] hero skill table not supplied".to_owned());
         return Ok(());
@@ -795,7 +846,7 @@ fn draw_tec_list(
         sequence,
         diagnostics,
     )?;
-    draw_label(
+    draw_label_pooled(
         items,
         images,
         page,
@@ -807,17 +858,16 @@ fn draw_tec_list(
         diagnostics,
         2,
         16,
+        list_text(3).as_ref(),
     )?;
-    let full = tec.edit.count == 5;
-    let remaining = tec.edit.remaining();
     for id in 0..10u8 {
         let unlocked = lycoris_engine::world::camp_personal::TecEdit::available(
             &requirements,
             facts.weapon_level,
             id,
         );
-        let cost = i32::from(technique.costs[usize::from(id)]);
-        let dim = full || remaining < cost || !unlocked;
+        let cost = i32::from(technique_cost(technique, id));
+        let dim = tec.edit.row_dimmed(cost, unlocked);
         let text_start = items.len();
         draw_technique_text(
             items,
@@ -826,11 +876,12 @@ fn draw_tec_list(
             raster,
             &list,
             4 + usize::from(id),
-            &technique.rmf,
+            rmf,
             u16::from(id) * 2,
             page.build,
             !unlocked,
             None,
+            list_text(5 + usize::from(id)).as_ref(),
             mode,
             sequence,
             diagnostics,
@@ -854,7 +905,7 @@ fn draw_tec_list(
         }
     }
     let decide_start = items.len();
-    draw_label(
+    draw_label_pooled(
         items,
         images,
         page,
@@ -866,6 +917,7 @@ fn draw_tec_list(
         diagnostics,
         14,
         40,
+        list_text(0x0F).as_ref(),
     )?;
     if tec.edit.total & 0xff == 0 {
         recolour(&mut items[decide_start..], DIM);
@@ -887,13 +939,15 @@ fn draw_tec_list(
         sequence,
         diagnostics,
     )?;
-    if tec.row < 10
-        && lycoris_engine::world::camp_personal::TecEdit::available(
+    // The info's `+0xD0` as the engine keeps it (technique 0 until the
+    // cursor first moves, then SwitchMsg USA3FBFD0's row or -1).
+    if let Some(technique) = tec.info_technique(|row| {
+        lycoris_engine::world::camp_personal::TecEdit::available(
             &requirements,
             facts.weapon_level,
-            tec.row,
+            row,
         )
-    {
+    }) {
         draw_technique_text(
             items,
             images,
@@ -901,11 +955,12 @@ fn draw_tec_list(
             raster,
             &page.sinfo,
             2,
-            &technique.rmf,
-            1 + 2 * u16::from(tec.row),
+            rmf,
+            1 + 2 * u16::from(technique),
             page.build,
             false,
             Some(28),
+            text.message(CampWindowKey::TecInfo, 3).as_ref(),
             mode,
             sequence,
             diagnostics,
@@ -1061,6 +1116,43 @@ fn draw_label(
     index: usize,
     packet_id: u16,
 ) -> io::Result<()> {
+    draw_label_pooled(
+        items,
+        images,
+        page,
+        plate,
+        font,
+        raster,
+        mode,
+        sequence,
+        diagnostics,
+        index,
+        packet_id,
+        None,
+    )
+}
+
+/// [`draw_label`] for a `CCampMsgObject` message the engine ran through the
+/// text pool: no slot, no sprites (SetMsg USA2EAB08); a glyph with no cell
+/// is laid as PutText lays it (no sprite, one glyph box).
+#[allow(clippy::too_many_arguments)]
+fn draw_label_pooled(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampPersonalPage,
+    plate: &paf::Paf,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    mode: DisplayMode,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+    index: usize,
+    packet_id: u16,
+    pool: Option<&lycoris_engine::message::text_pool::CampMsgText>,
+) -> io::Result<()> {
+    if pool.is_some_and(|text| !text.shown()) {
+        return Ok(());
+    }
     let Some(primitive) = primitives(plate).get(index).copied() else {
         return Err(io::Error::other(format!(
             "camp label object {} absent",
@@ -1074,7 +1166,10 @@ fn draw_label(
     let style = camp_text_style(primitive.scale);
     let packet = MessagePacket::parse(usize::from(packet_id), raw, style, MAX_TOKENS)?;
     let metrics = SpacingTable::new(font);
-    let laid = packet.simple_page_with_style([0, 0], style, &metrics);
+    let laid = match pool {
+        Some(text) => packet.simple_page_dropping([0, 0], style, &metrics, &text.dropped_set()),
+        None => packet.simple_page_with_style([0, 0], style, &metrics),
+    };
     let start = items.len();
     camp_dynamic_draw::draw_laid_with_local(
         items,
@@ -1451,15 +1546,31 @@ pub fn draw(
         &mut sequence,
         diagnostics,
     )?;
-    if !facts.current_hero {
+    // CCampEquipSelectWindow::RefreshData 3FFDB0..3FFDF0: flag 0x212 or a
+    // member other than the current character.
+    if facts.equipment_greyed {
         recolour_corners(
             &mut items[start..],
             [0x6414_4B50, 0x0A14_4B50, 0x6414_4B50, 0x0A14_4B50],
         );
     }
 
+    // CCampPersonalStatus::Update USA401F90's messages as the engine's text
+    // pool left them (object n is index n - 1 here).
+    let pooled = |index: usize| {
+        menu.text
+            .window(lycoris_engine::world::game_mode::CampWindowKey::PersonalStatus)
+            .filter(|state| state.subject == u32::from(facts.character))
+            .map(|state| state.window.message(index + 1))
+    };
+    // The section windows' messages (CCampEquipSelectWindow::Update
+    // USA4006F0, CCampTecWindow::Update 3FDBF0, CCampOrderListWindow::Update
+    // 3FBCB0, CCampVoltyWindow::Update 4011A0) as the pool left them, by
+    // retail object number.
+    let section = |key, object: usize| menu.text.message(key, object);
+    use lycoris_engine::world::game_mode::CampWindowKey;
     for (index, packet) in [(10, 4), (14, 0), (15, 1), (16, 2), (17, 3), (24, 33)] {
-        draw_label(
+        draw_label_pooled(
             items,
             images,
             page,
@@ -1471,12 +1582,13 @@ pub fn draw(
             diagnostics,
             index,
             packet,
+            pooled(index).as_ref(),
         )?;
     }
     // Update40232C..402360 fills object5 with SetQueerName, independently
     // of the neighbouring object4 icon.
     if let Some(packet) = ailment_name_packet(facts.ailment) {
-        draw_label(
+        draw_label_pooled(
             items,
             images,
             page,
@@ -1488,6 +1600,7 @@ pub fn draw(
             diagnostics,
             4,
             packet,
+            pooled(4).as_ref(),
         )?;
     }
     let Some(page11) = page.page(11) else {
@@ -1497,7 +1610,7 @@ pub fn draw(
     // Native Update object2 uses the selected personal name, rather than a
     // static disc-18 roster label. The prefix holds exactly these glyphs.
     let start = items.len();
-    camp_dynamic_draw::draw_words(
+    camp_dynamic_draw::draw_pool_words(
         items,
         images,
         font,
@@ -1506,6 +1619,7 @@ pub fn draw(
         1,
         [0, 0],
         &facts.name_words,
+        pooled(1).as_ref(),
         FIRST_KEY + 0x0100_0000 + (u64::from(facts.character) << 4),
         &mut sequence,
         diagnostics,
@@ -1637,8 +1751,10 @@ pub fn draw(
             recolour(&mut items[stat_start..], preview_colour(difference));
         }
     }
+    let skill_text = pooled(25);
     if let Some(raw) = u8::try_from(facts.stats.skill)
         .ok()
+        .filter(|_| skill_text.as_ref().is_none_or(|text| text.shown()))
         .and_then(|skill| page.skills.packet(skill))
     {
         if let Some(primitive) = prims.get(25) {
@@ -1646,7 +1762,12 @@ pub fn draw(
             let packet =
                 MessagePacket::parse(usize::from(facts.stats.skill - 1), raw, style, MAX_TOKENS)?;
             let metrics = SpacingTable::new(font);
-            let laid = packet.simple_page_with_style([0, 0], style, &metrics);
+            let laid = match &skill_text {
+                Some(text) => {
+                    packet.simple_page_dropping([0, 0], style, &metrics, &text.dropped_set())
+                }
+                None => packet.simple_page_with_style([0, 0], style, &metrics),
+            };
             let start = items.len();
             camp_dynamic_draw::draw_laid_with_local(
                 items,
@@ -1726,7 +1847,7 @@ pub fn draw(
         diagnostics,
     )?;
 
-    draw_label(
+    draw_label_pooled(
         items,
         images,
         page,
@@ -1738,6 +1859,7 @@ pub fn draw(
         diagnostics,
         3,
         15,
+        section(CampWindowKey::EquipSelect, 4).as_ref(),
     )?;
     for (row, item) in facts.equipment.iter().enumerate() {
         let Some(item) = item else {
@@ -1751,7 +1873,7 @@ pub fn draw(
         }
         let index = 4 + row;
         let start = items.len();
-        camp_dynamic_draw::draw_words(
+        camp_dynamic_draw::draw_pool_words(
             items,
             images,
             font,
@@ -1760,6 +1882,7 @@ pub fn draw(
             index,
             [0, 0],
             &words,
+            section(CampWindowKey::EquipSelect, 5 + row).as_ref(),
             FIRST_KEY + 0x0300_0000 + (u64::from(*item) << 4),
             &mut sequence,
             diagnostics,
@@ -1810,7 +1933,7 @@ pub fn draw(
         diagnostics,
     )?;
 
-    draw_label(
+    draw_label_pooled(
         items,
         images,
         page,
@@ -1822,18 +1945,29 @@ pub fn draw(
         diagnostics,
         3,
         17,
+        section(CampWindowKey::TecWindow, 4).as_ref(),
     )?;
 
-    let technique = page.technique_archive.select(
+    // An empty technique slot (CCampOtherData::SetupTecData USA31BC90 leaves
+    // the record null) is no fault: the console carries on. CCampTecWindow::
+    // RefreshData 3FCCE0..3FCD00 returns before filling the rows, and Update
+    // reads every row's cost as 0xFF (3FDD78..3FDD98), which for a companion
+    // takes the empty-row path 3FDDB0 (number, name and icon cleared). The
+    // rows and the hero's total are left out.
+    let technique = page.technique_archive.select_slot(
         facts.character,
         facts.attacks.style,
         facts.attacks.weapon_class,
     )?;
-    let (mut attack_ids, mut total_cost) = admitted_attack_slots(
-        facts.attacks.configured,
-        &technique.costs,
-        facts.attacks.capacity,
-    )?;
+    let technique_rmf = technique.as_ref().map(|technique| technique.rmf.as_slice());
+    let (mut attack_ids, mut total_cost) = match &technique {
+        Some(technique) => admitted_attack_slots(
+            facts.attacks.configured,
+            &technique.costs,
+            facts.attacks.capacity,
+        )?,
+        None => ([15; 5], 0),
+    };
     let mut pending = [false; 5];
     if let Some(tec) = child.tec {
         attack_ids = tec.edit.working;
@@ -1842,6 +1976,9 @@ pub fn draw(
     }
     let attack_prims = primitives(&attacks);
     for (row, id) in attack_ids.iter().enumerate() {
+        let Some(technique) = technique.as_ref() else {
+            break;
+        };
         if *id == 15 {
             continue;
         }
@@ -1880,24 +2017,37 @@ pub fn draw(
         let style = camp_text_style(primitive.scale);
         let packet =
             MessagePacket::parse(usize::from(packet_id), &asset.packet, style, MAX_TOKENS)?;
-        let laid = packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font));
+        let name_text = section(CampWindowKey::TecWindow, 13 + row);
+        let laid = match &name_text {
+            Some(text) => packet.simple_page_dropping(
+                [0, 0],
+                style,
+                &SpacingTable::new(font),
+                &text.dropped_set(),
+            ),
+            None => packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font)),
+        };
         let start = items.len();
-        camp_dynamic_draw::draw_laid_with_local(
-            items,
-            images,
-            font,
-            asset.local_tiles.as_deref(),
-            raster,
-            &attacks,
-            index,
-            [0, 0],
-            laid,
-            FIRST_KEY + 0x0700_0000 + (u64::from(packet_id) << 4),
-            None,
-            crate::item_window_draw::camp_text_bank(),
-            &mut sequence,
-            diagnostics,
-        )?;
+        if name_text.as_ref().is_some_and(|text| !text.shown()) {
+            // No slot for the name (SetMsg USA2EAB08): nothing is laid.
+        } else {
+            camp_dynamic_draw::draw_laid_with_local(
+                items,
+                images,
+                font,
+                asset.local_tiles.as_deref(),
+                raster,
+                &attacks,
+                index,
+                [0, 0],
+                laid,
+                FIRST_KEY + 0x0700_0000 + (u64::from(packet_id) << 4),
+                None,
+                crate::item_window_draw::camp_text_bank(),
+                &mut sequence,
+                diagnostics,
+            )?;
+        }
         camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &attacks, index);
         // USA TecWindow::Update 0x003FDD44..5C clears object 18+i for
         // companions. Only the current hero sets its source cost at
@@ -1935,7 +2085,7 @@ pub fn draw(
         }
     }
 
-    if facts.current_hero {
+    if facts.current_hero && technique.is_some() {
         draw_personal_number(
             items,
             images,
@@ -1993,7 +2143,7 @@ pub fn draw(
         diagnostics,
     )?;
     // OrderList Update binds the generic camp heading packet 41 to object4.
-    draw_label(
+    draw_label_pooled(
         items,
         images,
         page,
@@ -2005,9 +2155,10 @@ pub fn draw(
         diagnostics,
         3,
         41,
+        section(CampWindowKey::OrderList, 4).as_ref(),
     )?;
 
-    draw_label(
+    draw_label_pooled(
         items,
         images,
         page,
@@ -2019,6 +2170,7 @@ pub fn draw(
         diagnostics,
         4,
         if facts.commands.page != 0 { 42 } else { 43 },
+        section(CampWindowKey::OrderList, 5).as_ref(),
     )?;
     let mut command_rows: Vec<_> = (usize::from(facts.commands.scroll)
         ..usize::from(facts.commands.count))
@@ -2052,7 +2204,21 @@ pub fn draw(
         })?;
         let style = camp_text_style(primitive.scale);
         let packet = MessagePacket::parse(usize::from(id), raw, style, MAX_TOKENS)?;
-        let laid = packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font));
+        // The row's message as the pool left it; the OrderList makes rows
+        // only while it works (Update 3FBD04..3FBD08).
+        let row_text = section(CampWindowKey::OrderList, index + 1);
+        if row_text.as_ref().is_some_and(|text| !text.shown()) {
+            continue;
+        }
+        let laid = match &row_text {
+            Some(text) => packet.simple_page_dropping(
+                [0, 0],
+                style,
+                &SpacingTable::new(font),
+                &text.dropped_set(),
+            ),
+            None => packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font)),
+        };
         let start = items.len();
         camp_dynamic_draw::draw_laid_with_local(
             items,
@@ -2137,7 +2303,7 @@ pub fn draw(
         }
     }
     // Volty Update binds the generic camp heading packet 18 to object3.
-    draw_label(
+    draw_label_pooled(
         items,
         images,
         page,
@@ -2149,6 +2315,7 @@ pub fn draw(
         diagnostics,
         2,
         18,
+        section(CampWindowKey::Volty, 3).as_ref(),
     )?;
 
     draw_technique_text(
@@ -2158,11 +2325,12 @@ pub fn draw(
         raster,
         &volty,
         4,
-        &technique.rmf,
+        technique_rmf,
         if hero { 22 } else { 20 },
         page.build,
         false,
         None,
+        section(CampWindowKey::Volty, 5).as_ref(),
         mode,
         &mut sequence,
         diagnostics,
@@ -2176,11 +2344,12 @@ pub fn draw(
                 raster,
                 &volty,
                 7,
-                &technique.rmf,
+                technique_rmf,
                 20,
                 page.build,
                 !shown,
                 None,
+                section(CampWindowKey::Volty, 8).as_ref(),
                 mode,
                 &mut sequence,
                 diagnostics,
@@ -2201,7 +2370,9 @@ pub fn draw(
         None => items.truncate(member_start),
     }
     shift_member(&mut items[member_start..], page.aliases[4], mode);
-    if technique.costs[10] == 0xff {
+    // A null record reads cost slot 10 as 0xFF like every other cost reader
+    // (see `technique_cost`): no Volty member.
+    if technique_cost(technique.as_ref(), 10) == 0xff {
         items.truncate(member_start);
     }
 
@@ -2232,11 +2403,12 @@ pub fn draw(
             raster,
             &page.sinfo,
             2,
-            &technique.rmf,
+            technique_rmf,
             1 + 2 * category,
             page.build,
             blank,
             Some(28),
+            section(CampWindowKey::VoltyInfo, 3).as_ref(),
             mode,
             &mut sequence,
             diagnostics,
@@ -2261,7 +2433,8 @@ pub fn draw(
             raster,
             facts,
             &tec,
-            &technique,
+            technique.as_ref(),
+            &menu.text,
             mode,
             &mut sequence,
             diagnostics,
@@ -2275,6 +2448,7 @@ pub fn draw(
             font,
             raster,
             &list,
+            &menu.text,
             mode,
             &mut sequence,
             diagnostics,
@@ -2288,6 +2462,7 @@ pub fn draw(
             font,
             raster,
             list,
+            &menu.text,
             mode,
             &mut sequence,
             diagnostics,
@@ -2309,7 +2484,14 @@ pub fn draw(
                 &mut sequence,
                 diagnostics,
             )?;
-            crate::camp_items_draw::draw_packet_coloured(
+            // CCampSkillSimpleInfoWindow::Update 3FB0B0's message as the
+            // engine's text pool left it.
+            let pool = menu
+                .text
+                .window(lycoris_engine::world::game_mode::CampWindowKey::SkillSimpleInfo)
+                .filter(|state| state.subject == u32::from(id))
+                .map(|state| state.window.message(3));
+            crate::camp_items_draw::draw_packet_pooled(
                 items,
                 images,
                 font,
@@ -2323,6 +2505,7 @@ pub fn draw(
                 mode,
                 Some(28),
                 None,
+                pool.as_ref(),
                 &mut sequence,
                 diagnostics,
             )?;
@@ -2331,56 +2514,87 @@ pub fn draw(
     }
     if let Some(list) = child.list.filter(|list| !list.skills)
         && let Some(id) = list.id()
-        && (list.detail_bits.is_some() || list.detail_exit_bits.is_some())
     {
-        let mut detail = page.command_detail[0].clone();
-        replay_paf_animation(
-            &mut detail,
-            &page.command_detail[1],
-            list.detail_bits.map(f32::from_bits).unwrap_or(9.0),
-        );
-        if let Some(clock) = list.detail_exit_bits {
-            replay_paf_animation(&mut detail, &page.command_detail[2], f32::from_bits(clock));
-        }
-        let start = items.len();
-        draw_shell(
-            items,
-            images,
-            page,
-            &detail,
-            mode,
-            &[2, 4, 5, 6],
-            &mut sequence,
-            diagnostics,
-        )?;
-        for (object, messages, pitch) in [
-            (3, &page.tactics_names, None),
-            (5, &page.tactics_descriptions, Some(32)),
-        ] {
-            crate::camp_items_draw::draw_packet_coloured(
+        // Every detail window in the list (guard USA3FB73C): exiting ones,
+        // older first, under the open one.
+        let states = [
+            list.detail_exit_older_bits
+                .map(|clock| (9.0, Some(f32::from_bits(clock)))),
+            list.detail_exit_bits
+                .map(|clock| (9.0, Some(f32::from_bits(clock)))),
+            list.detail_bits.map(|clock| (f32::from_bits(clock), None)),
+        ];
+        use lycoris_engine::world::game_mode::CampWindowKey;
+        let keys = [
+            CampWindowKey::OrderDetailExit(list.detail_serials[2]),
+            CampWindowKey::OrderDetailExit(list.detail_serials[1]),
+            CampWindowKey::OrderDetail(list.detail_serials[0]),
+        ];
+        for (state, key) in states.into_iter().zip(keys) {
+            let Some((entry, exit)) = state else {
+                continue;
+            };
+            let detail_text = menu
+                .text
+                .window(key)
+                .filter(|state| state.subject == u32::from(id));
+            let mut detail = page.command_detail[0].clone();
+            replay_paf_animation(&mut detail, &page.command_detail[1], entry);
+            if let Some(clock) = exit {
+                replay_paf_animation(&mut detail, &page.command_detail[2], clock);
+            }
+            let start = items.len();
+            draw_shell(
                 items,
                 images,
-                font,
-                raster,
+                page,
                 &detail,
-                object,
-                messages.packet(u16::from(id)),
-                messages.local_tiles(),
-                [0, 0],
-                FIRST_KEY + 0x1d00_0000 + (u64::from(id) << 8) + object as u64,
                 mode,
-                pitch,
-                None,
+                &[2, 4, 5, 6],
                 &mut sequence,
                 diagnostics,
             )?;
+            for (object, messages, pitch) in [
+                (3, &page.tactics_names, None),
+                (5, &page.tactics_descriptions, Some(32)),
+            ] {
+                // CCampOrderDtlCmtWin::Update 3FBF10's messages as the
+                // engine's text pool left them.
+                crate::camp_items_draw::draw_packet_pooled(
+                    items,
+                    images,
+                    font,
+                    raster,
+                    &detail,
+                    object,
+                    messages.packet(u16::from(id)),
+                    messages.local_tiles(),
+                    [0, 0],
+                    FIRST_KEY + 0x1d00_0000 + (u64::from(id) << 8) + object as u64,
+                    mode,
+                    pitch,
+                    None,
+                    detail_text
+                        .map(|state| state.window.message(object))
+                        .as_ref(),
+                    &mut sequence,
+                    diagnostics,
+                )?;
+            }
+            shift_member(&mut items[start..], page.command_detail_alias, mode);
         }
-        shift_member(&mut items[start..], page.command_detail_alias, mode);
     }
-    for info in [child.info.departing, child.info.active]
+    let keys = [
+        lycoris_engine::world::game_mode::CampWindowKey::ChrSInfoExit,
+        lycoris_engine::world::game_mode::CampWindowKey::ChrSInfo,
+    ];
+    for (info, key) in [child.info.departing, child.info.active]
         .into_iter()
-        .flatten()
+        .zip(keys)
     {
+        let Some(info) = info else {
+            continue;
+        };
         draw_personal_info(
             items,
             images,
@@ -2388,6 +2602,7 @@ pub fn draw(
             font,
             raster,
             info,
+            menu.text.message(key, 2).as_ref(),
             mode,
             &mut sequence,
             diagnostics,
@@ -2407,10 +2622,19 @@ fn draw_skill_list(
     font: &Font,
     raster: Option<&GlyphRaster<'_>>,
     list: lycoris_engine::world::camp_status_lists::PersonalList,
+    text: &lycoris_engine::world::game_mode::CampText,
     mode: DisplayMode,
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
+    // CCampSkillListWindow::Update USA3FADF0 / DrawListItem 3FAB20 as the
+    // engine's text pool left them.
+    let pool = |object| {
+        text.message(
+            lycoris_engine::world::game_mode::CampWindowKey::SkillList,
+            object,
+        )
+    };
     let start = items.len();
     let mut plate = page.skill_list[0].clone();
     replay_paf_animation(&mut plate, &page.skill_list[1], list.clock());
@@ -2447,7 +2671,7 @@ fn draw_skill_list(
         diagnostics,
     )?;
     for (index, packet) in [(3, 34), (67, 35)] {
-        draw_label(
+        draw_label_pooled(
             items,
             images,
             page,
@@ -2459,11 +2683,12 @@ fn draw_skill_list(
             diagnostics,
             index,
             packet,
+            pool(index + 1).as_ref(),
         )?;
     }
     for (row, index) in rows.into_iter().enumerate() {
         let id = list.ids[index];
-        crate::camp_items_draw::draw_packet_coloured(
+        crate::camp_items_draw::draw_packet_pooled(
             items,
             images,
             font,
@@ -2477,6 +2702,7 @@ fn draw_skill_list(
             mode,
             None,
             None,
+            pool(14 + row).as_ref(),
             sequence,
             diagnostics,
         )?;
@@ -2524,6 +2750,7 @@ fn draw_personal_info(
     font: &Font,
     raster: Option<&GlyphRaster<'_>>,
     info: lycoris_engine::world::camp_personal_info::PersonalInfoWindow,
+    pool: Option<&lycoris_engine::message::text_pool::CampMsgText>,
     mode: DisplayMode,
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
@@ -2566,20 +2793,31 @@ fn draw_personal_info(
             weapon,
             id,
         } => {
-            if id < 12 {
-                let technique = page.technique_archive.select(character, style, weapon)?;
-                owned_asset = lycoris_session_assets::message_asset_from_rmf(
-                    &technique.rmf,
-                    u16::from(id) * 2 + 1,
-                    page.build,
-                )?
-                .ok_or_else(|| io::Error::other("Personal Status technique description absent"))?;
-                (
-                    Some(owned_asset.packet.as_ref()),
-                    owned_asset.local_tiles.as_deref(),
-                )
+            // An empty technique slot (SetupTecData USA31BC90) has no
+            // record to describe: the description is left out, as for an
+            // id past the table.
+            let technique = if id < 12 {
+                page.technique_archive
+                    .select_slot(character, style, weapon)?
             } else {
-                (None, None)
+                None
+            };
+            match technique {
+                Some(technique) => {
+                    owned_asset = lycoris_session_assets::message_asset_from_rmf(
+                        &technique.rmf,
+                        u16::from(id) * 2 + 1,
+                        page.build,
+                    )?
+                    .ok_or_else(|| {
+                        io::Error::other("Personal Status technique description absent")
+                    })?;
+                    (
+                        Some(owned_asset.packet.as_ref()),
+                        owned_asset.local_tiles.as_deref(),
+                    )
+                }
+                None => (None, None),
             }
         }
     };
@@ -2610,7 +2848,9 @@ fn draw_personal_info(
         }],
         consumed: 24,
     });
-    crate::camp_items_draw::draw_packet_coloured(
+    // CCampChrSInfoWindow::Update 402EB0's message as the engine's text
+    // pool left it.
+    crate::camp_items_draw::draw_packet_pooled(
         items,
         images,
         font,
@@ -2624,6 +2864,7 @@ fn draw_personal_info(
         mode,
         Some(28),
         None,
+        pool,
         sequence,
         diagnostics,
     )?;

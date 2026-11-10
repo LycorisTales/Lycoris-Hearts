@@ -4,12 +4,23 @@ use std::{
     fs::File,
     io::Write,
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
+use crate::fault_log::FaultLog;
+
 static LOG: OnceLock<Option<Mutex<File>>> = OnceLock::new();
 static NOTICES: OnceLock<Mutex<Notices>> = OnceLock::new();
+/// Set once, at startup, by a `--playtest` launch: only then are the engine's
+/// `session.*` stand-in notes written to the log.
+static SESSION_NOTES: AtomicBool = AtomicBool::new(false);
+static SESSION_NOTE_COUNTS: Mutex<FaultLog> = Mutex::new(FaultLog::new());
+/// The code prefix of the engine's stand-in notes.
+const SESSION_NOTE_PREFIX: &str = "session.";
 const NOTICE_LIFETIME: Duration = Duration::from_secs(8);
 const NOTICE_LIMIT: usize = 3;
 
@@ -100,6 +111,63 @@ pub(crate) fn record(message: &str) {
         return;
     }
     eprintln!("simulation: {message}");
+    persist(message);
+}
+
+/// Called once at startup by a `--playtest` launch. Ordinary launches never
+/// call it, so they write no session notes.
+pub(crate) fn enable_session_notes() {
+    SESSION_NOTES.store(true, Ordering::Relaxed);
+}
+
+/// Whether this launch writes the engine's `session.*` notes to the log.
+pub(crate) fn session_notes_enabled() -> bool {
+    SESSION_NOTES.load(Ordering::Relaxed)
+}
+
+/// The log line for one engine diagnostic, if it is written: only on a
+/// `--playtest` launch, only for a `session.*` code, and only for the first
+/// occurrence of a note and then at counts 2, 4, 8, ... (a note is its code
+/// plus its message with the digits taken out, as [`FaultLog`] keys it).
+pub(crate) fn session_note_line(
+    enabled: bool,
+    counts: &mut FaultLog,
+    code: &str,
+    message: &str,
+) -> Option<String> {
+    if !enabled || !code.starts_with(SESSION_NOTE_PREFIX) {
+        return None;
+    }
+    match counts.count(code, message)? {
+        1 => Some(format!("session note: {code}: {message}")),
+        count => Some(format!("session note: {code}: {message} [x{count}]")),
+    }
+}
+
+/// Write one engine `session.*` note on a `--playtest` launch: stderr, and
+/// the playtest journal while one records, else the accuracy log file, as
+/// [`record`] routes. Never an on-screen notice. A no-op on other launches.
+pub(crate) fn record_session_note(code: &str, message: &str) {
+    let enabled = session_notes_enabled();
+    if !enabled || !code.starts_with(SESSION_NOTE_PREFIX) {
+        return;
+    }
+    let line = match SESSION_NOTE_COUNTS.lock() {
+        Ok(mut counts) => session_note_line(enabled, &mut counts, code, message),
+        Err(poisoned) => session_note_line(enabled, &mut poisoned.into_inner(), code, message),
+    };
+    let Some(line) = line else {
+        return;
+    };
+    eprintln!("{line}");
+    if crate::playtest_log::record(&line) {
+        return;
+    }
+    persist(&line);
+}
+
+/// Append one line to the accuracy log file, opened on first use.
+fn persist(message: &str) {
     let log = LOG.get_or_init(|| {
         let path = choose_log_path(
             std::env::var_os("LYCORIS_ACCURACY_LOG").map(PathBuf::from),

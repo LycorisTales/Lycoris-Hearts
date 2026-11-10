@@ -44,3 +44,12 @@ fn partial_stick_rate_waits_for_a_literal_walk_and_finished_complement() {
         "idle never receives the hero's movement multiplier"
     );
 }
+
+/// CharacterControlByJoyPad 38850C: the walk rate is an EE `div.s`, which
+/// rounds to nearest (ee-division-rounding.md): 33 / 50 is 0x3F28F5C3, where
+/// a truncating divide gives 0x3F28F5C2.
+#[test]
+fn walk_rate_is_a_nearest_divide() {
+    let intent = select_intent(0., 0., 33., true, 0, 1, 1);
+    assert_eq!((intent.group, intent.rate.to_bits()), (0, 0x3f28_f5c3));
+}

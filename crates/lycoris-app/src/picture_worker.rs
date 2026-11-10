@@ -1802,6 +1802,7 @@ impl PictureWorker {
         audio: crate::playback::SharedTimeline,
         simulation: Arc<Mutex<crate::simulation_worker::SimulationStatus>>,
         accuracy_faults: crate::simulation_worker::AccuracyFaultSender,
+        lens_flare_coverage: crate::simulation_worker::LensFlareCoverageSender,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(PictureStatus {
@@ -1831,6 +1832,7 @@ impl PictureWorker {
                         catchup_retry: false,
                         simulation,
                         accuracy_faults,
+                        lens_flare_coverage,
                         loading,
                         status,
                         stop,
@@ -1849,6 +1851,7 @@ impl PictureWorker {
                         particle_notes: Vec::new(),
                         tree_lights_absent: std::collections::BTreeSet::new(),
                         tree_light_notes: Vec::new(),
+                        projectors: None,
                     };
                     worker.run();
                 })
@@ -1971,6 +1974,8 @@ struct Picture {
     catchup_retry: bool,
     simulation: Arc<Mutex<crate::simulation_worker::SimulationStatus>>,
     accuracy_faults: crate::simulation_worker::AccuracyFaultSender,
+    /// Handed to each map picture's lights for the lens flare pass.
+    lens_flare_coverage: crate::simulation_worker::LensFlareCoverageSender,
     loading: Arc<LoadingService>,
     status: Arc<Mutex<PictureStatus>>,
     stop: Arc<AtomicBool>,
@@ -2007,6 +2012,9 @@ struct Picture {
     /// One entry per light row this tick's actor trees contributed, for the
     /// report. Stated when it changes, not once per picture.
     tree_light_notes: Vec<String>,
+    /// The map's published projectors for the picture being prepared
+    /// (`MapPresentation::projectors`); `None` when it has none.
+    projectors: Option<Arc<lycoris_engine::projector::ProjectorPresentation>>,
 }
 
 struct TreeLightRequest {
@@ -2018,6 +2026,8 @@ struct TreeLightRequest {
     pose: Option<usize>,
     /// The model's CLensFlare elements as the engine built them.
     lens_flares: std::sync::Arc<[lycoris_engine::lens_flare::LensFlarePresentation]>,
+    /// The character slot of that model, which keys its coverage rows.
+    actor_slot: u16,
 }
 
 fn push_tree_light_drive(
@@ -2389,6 +2399,18 @@ impl Picture {
             // as a black or frozen picture.
             for fault in self.prepare_scene(&mut packet) {
                 let _ = self.accuracy_faults.submit(epoch, fault);
+            }
+            // The lens flare pass seeds restored coverage only for this
+            // picture's tick and reports its rows under this epoch.
+            if let Some(lights) = packet.map.as_mut().and_then(|map| map.lights.as_mut())
+                && !lights.lens_flares.is_empty()
+            {
+                lights.lens_flare_picture = Some(Arc::new(crate::materials::LensFlarePicture {
+                    epoch,
+                    tick: packet.tick.0,
+                    map_owner: lights.source.clone(),
+                    report: Some(self.lens_flare_coverage.clone()),
+                }));
             }
             if let Some(filled) = filled {
                 eprintln!(
@@ -2776,6 +2798,7 @@ impl Picture {
             // next successful or failed preparation has stopped reading it.
             content.pins.clone_from(&packet.placements);
             content.map_pin.clone_from(&packet.map);
+            content.projectors.clone_from(&self.projectors);
             accuracy_faults.append(&mut content.unsupported);
             if let Err(error) = result {
                 packet
@@ -2839,6 +2862,10 @@ impl Picture {
     }
 
     fn fill_map(&mut self, snapshot: &TickSnapshot, packet: &mut crate::playback::FramePacket) {
+        // CProjectorManager's state after this tick's Run; empty on every
+        // map that has no projector, which leaves the scene untouched.
+        self.projectors =
+            Some(Arc::clone(&snapshot.map.projectors)).filter(|projectors| !projectors.is_empty());
         let Some(map) = snapshot.map.displayed else {
             return;
         };
@@ -3760,6 +3787,7 @@ impl Picture {
                             drives,
                             pose: None,
                             lens_flares: Arc::clone(&actor.lens_flares),
+                            actor_slot: actor.id.index,
                         });
                     }
 
@@ -4003,7 +4031,11 @@ impl Picture {
                     self.tree_lights_absent.insert(request.key);
                 }
                 Ok(rows) => {
-                    bindings.attach_lens_flare_streaks(&request.owner, &request.lens_flares);
+                    bindings.attach_actor_lens_flares(
+                        &request.owner,
+                        request.actor_slot,
+                        &request.lens_flares,
+                    );
                     for (identity, note) in rows {
                         identities.push(identity);
                         notes.push(format!("tick {}: {note}", packet.tick.0));

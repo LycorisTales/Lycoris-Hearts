@@ -282,11 +282,13 @@ impl CampCursorLayout {
                 }
             }
         }
-        for slot in &mut menu.party_card_windows {
+        for (index, slot) in menu.party_card_windows.iter_mut().enumerate() {
             if let Some(window) = slot {
                 window.run_window(sync);
                 if menu.party_cards_deleted && window.idle() {
                     *slot = None;
+                    // ~CCampWindow USA3219A0's text releases are due.
+                    menu.text.retire_card(index);
                 }
             }
         }

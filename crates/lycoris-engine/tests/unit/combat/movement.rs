@@ -187,6 +187,7 @@ fn native_walkability_early_exits_and_line_attributes() {
     let mut line = LandscapeLine {
         start: [-20.0, 0.0],
         end: [20.0, 0.0],
+        w: [1.0, 1.0],
         attribute: None,
     };
     assert!(
@@ -239,6 +240,7 @@ fn boundary(z: f32) -> LandscapeLine {
     LandscapeLine {
         start: [20.0, z],
         end: [-20.0, z],
+        w: [1.0, 1.0],
         attribute: None,
     }
 }
@@ -270,6 +272,7 @@ fn cross_query_counts_all_edges_selects_nearest_and_keeps_first_tie() {
     let second = LandscapeLine {
         start: [40.0, 10.0],
         end: [-40.0, 10.0],
+        w: [1.0, 1.0],
         attribute: None,
     };
     let cross = find_cross_line_2d(
@@ -487,4 +490,72 @@ fn attack_approach_rejects_dead_targets_before_geometry_but_character_move_does_
         assert_eq!(frame.result, MovementResult::Moving);
         assert_eq!(query.requests.borrow().len(), 1);
     }
+}
+
+#[test]
+fn move_to_direction_turns_with_libm_and_adds_on_vu0() {
+    // State_Run_MoveToDirection 3A89E4..3A8B44: sinf/cosf 1214D0/1212F8 of
+    // +0x50 turn (0, 0, 1, 0), `vmulx` by +0x78, `vadd` the own position.
+    let query = Query::default();
+    let mut state = MovementState::default();
+    state.set_avert_distance(50.0).unwrap();
+    state
+        .start(
+            id(0),
+            MovementRequest::Direction {
+                mode: -1,
+                magnitude: 1.0,
+                yaw: 1.0,
+                flags: 0,
+            },
+            0.0,
+        )
+        .unwrap();
+    let mut own = facts();
+    own.position = [3.0, 7.0, -2.0];
+    state.process(own, &query).unwrap();
+    let destination = query.requests.borrow()[0].destination;
+    let (sine, cosine) = (crate::libm_trig::sinf(1.0), crate::libm_trig::cosf(1.0));
+    assert_eq!(sine.to_bits(), 0x3F57_6AA5);
+    assert_eq!(
+        destination[0].to_bits(),
+        crate::vu0::add(crate::vu0::mul(sine, 50.0), 3.0).to_bits()
+    );
+    assert_eq!(destination[1], 7.0);
+    assert_eq!(
+        destination[2].to_bits(),
+        crate::vu0::add(crate::vu0::mul(cosine, 50.0), -2.0).to_bits()
+    );
+}
+
+/// SetMove 392E50..392E70: a non-zero bonus is div.s(cvt.s.w(bonus + 100),
+/// 100) then mul.s; the hero's zero bonus becomes 20 (392E40..392E48).
+#[test]
+fn movement_motion_scales_the_rate_like_set_move() {
+    let direction = [3.0, 0.0, 4.0];
+    let magnitude = ee::sqrt(ee::add(ee::mul(4.0, 4.0), ee::mul(3.0, 3.0)));
+    let hero = movement_motion(direction, 0, [3; 4], true, 0).unwrap();
+    assert_eq!(
+        hero.rate.to_bits(),
+        ee::mul(magnitude, ee::div(ee::cvt_s_w(120), 100.0)).to_bits()
+    );
+    let capped = movement_motion(direction, 0, [3; 4], false, 80).unwrap();
+    assert_eq!(
+        capped.rate.to_bits(),
+        ee::mul(magnitude, ee::div(ee::cvt_s_w(150), 100.0)).to_bits()
+    );
+    let plain = movement_motion(direction, 0, [3; 4], false, 0).unwrap();
+    assert_eq!(plain.rate.to_bits(), magnitude.to_bits());
+}
+
+/// NotObstacleDirection 3AC0A0..3AC304: conj(q) * (0, 0, w, 0) * q on VU0.
+#[test]
+fn model_forward_turns_the_position_w_axis_by_the_handler_quaternion() {
+    // The identity keeps (0, 0, w).
+    assert_eq!(model_forward([0.0, 0.0, 0.0, 1.0], 1.0), [0.0, 0.0, 1.0]);
+    assert_eq!(model_forward([0.0, 0.0, 0.0, 1.0], 2.0), [0.0, 0.0, 2.0]);
+    // A half turn about Y (q = (0, 1, 0, 0)) reverses it.
+    let turned = model_forward([0.0, 1.0, 0.0, 0.0], 1.0);
+    assert_eq!(turned[2], -1.0);
+    assert_eq!(turned[0], 0.0);
 }

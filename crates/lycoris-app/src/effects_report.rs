@@ -336,9 +336,9 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
     if scene.particle_engines != 0 {
         entries.push(effect(
             "particles.state-unread",
-            "particle depth writes follow the drawn blend, not the engine's two flags",
+            "particle depth writes follow the engine's two flags where it publishes them",
             format!(
-                "{} particle engine(s) are drawn two-sided, depth-tested and alpha-tested as the console draws them: the sprite program makes no facing test, and TEST_1 is the camera's (ZTST=GEQUAL, ATE=1 GREATER 0). ZBUF_1.ZMSK is the one remaining difference. The console masks depth when the FISP element's four +0x0C bytes or the authored blend index are non-zero (particle renderer first chunk, VU 0x0F.y | VU 0x61.w); this pass masks it for every blended equation. The two differ only for the engines a `particles.zmsk-source-split` note names.",
+                "{} particle engine(s) are drawn two-sided, depth-tested and alpha-tested as the console draws them: the sprite program makes no facing test, and TEST_1 is the camera's (ZTST=GEQUAL, ATE=1 GREATER 0). The console masks depth (ZBUF_1.ZMSK) when the FISP element's four +0x0C bytes or the authored blend index are non-zero (particle renderer first chunk, VU 0x0F.y | VU 0x61.w), and this pass follows the engine's reading of that. Only an engine a `particles.zmsk-unresolved` note names is masked by its blended equation instead.",
                 scene.particle_engines
             ),
         ));

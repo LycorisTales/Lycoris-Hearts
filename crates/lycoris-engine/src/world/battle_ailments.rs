@@ -619,25 +619,28 @@ impl World {
             .get(&actor)
             .is_some_and(|plugin| plugin.ids[0] == 0x102)
         {
-            let mut nearest: Option<(f32, ActorId)> = None;
-            for candidate in self
+            // Confusion DeleteThis 3B4A7C..3B4AC4: SieveBySameTeam(-2)
+            // inverted, CheckCanComThinkTargetSearcher(true), then the first
+            // of SortByDistanceNear 3B6F80 (QuickSort 3BAAF0 on VU0 lengths
+            // origin - candidate; ties resolve as that sort leaves them).
+            use crate::fall_control::ee;
+            let mut candidates: Vec<(ActorId, f32)> = self
                 .battle
                 .characters
                 .iter()
                 .filter(|candidate| candidate.team != team && ailment_targetable(candidate))
-            {
-                let delta = [
-                    candidate.position[0] - position[0],
-                    candidate.position[1] - position[1],
-                    candidate.position[2] - position[2],
-                ];
-                let distance =
-                    (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
-                if nearest.is_none_or(|(previous, _)| distance < previous) {
-                    nearest = Some((distance, candidate.actor));
-                }
-            }
-            nearest.map(|(_, actor)| actor)
+                .map(|candidate| {
+                    let delta: [f32; 3] = std::array::from_fn(|axis| {
+                        ee::sub(position[axis], candidate.position[axis])
+                    });
+                    (
+                        candidate.actor,
+                        crate::vu0::length([delta[0], delta[1], delta[2]]),
+                    )
+                })
+                .collect();
+            searcher_distance_sort(&mut candidates);
+            candidates.first().map(|(actor, _)| *actor)
         } else {
             None
         };
@@ -647,10 +650,66 @@ impl World {
     }
 }
 
+/// CheckCanComThinkTargetSearcher 3D58E0 with `true`: AttachStatus 4,
+/// Targetable, not KO (Queer 0x200), not sucking (SieveBySucker inverted:
+/// the holder's own grab), and ActionStatus not 10.
 fn ailment_targetable(character: &crate::combat::character::BattleCharacter) -> bool {
     character.attach_status >= 4
         && character.targetable()
         && character.ailment != 10
-        && character.held_by.is_none()
+        && character.action.grab.is_none()
         && character.action.public_status() != 10
+}
+
+/// CBtlCharacterSearcher QuickSort 3BAAF0 for SortByDistanceNear: first
+/// element pivot, two/three element networks, swaps only on a strict
+/// `c.lt.s`.
+fn searcher_distance_sort(values: &mut [(ActorId, f32)]) {
+    use crate::fall_control::ee;
+    let pair = |values: &mut [(ActorId, f32)], a: usize, b: usize| {
+        if ee::lt(values[b].1, values[a].1) {
+            values.swap(a, b);
+        }
+    };
+    match values.len() {
+        0 | 1 => (),
+        2 => pair(values, 0, 1),
+        3 => {
+            pair(values, 0, 1);
+            pair(values, 0, 2);
+            pair(values, 1, 2);
+        }
+        _ => {
+            let mut partition = 0;
+            for candidate in 1..values.len() {
+                if ee::lt(values[candidate].1, values[0].1) {
+                    partition += 1;
+                    values.swap(partition, candidate);
+                }
+            }
+            values.swap(0, partition);
+            let (before, after) = values.split_at_mut(partition);
+            searcher_distance_sort(before);
+            searcher_distance_sort(&mut after[1..]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod searcher_sort_tests {
+    use super::*;
+
+    #[test]
+    fn usa_quicksort_pivot_partition_reorders_equal_nearest_distances() {
+        // QuickSort 3BAAF0: pivot 5 moves B(1) then C(1) ahead, swaps the
+        // pivot with C, then the two-element network keeps [C, B]: the
+        // nearest pick is C, not the first-in-pool B.
+        let id = |index| ActorId {
+            index,
+            generation: 1,
+        };
+        let mut values = vec![(id(0), 5.0), (id(1), 1.0), (id(2), 1.0), (id(3), 9.0)];
+        searcher_distance_sort(&mut values);
+        assert_eq!(values[0].0, id(2));
+    }
 }

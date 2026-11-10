@@ -260,6 +260,11 @@ fn results_skill_names(source: &dyn AssetSource) -> io::Result<Arc<[u8]>> {
     Ok(Arc::from(names))
 }
 
+/// `Ok(None)`: the archive is not admitted yet (a host condition). An empty
+/// technique slot (`select_slot` answers `None`: CCampTecOtherData::GetData
+/// USA31B9B0 answers 0, or no record matches in SetupTecData 31BDC8..31BEAC)
+/// comes back as the error `camp_technique::is_empty_slot` recognises, so
+/// the results page can carry on without the name (GetTecMsg USA3F0440).
 pub(crate) fn cached_technique_names(
     archive: Option<&lycoris_formats::camp_technique::TechniqueArchive>,
     character: u16,

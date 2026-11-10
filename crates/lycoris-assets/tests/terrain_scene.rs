@@ -63,12 +63,22 @@ fn volume_loading_requires_explicit_class_and_keeps_caster_identity() -> std::io
             ],
         },
     };
-    assert!(
-        StaticTerrainScene::from_tree(&tree, root_state(), ScaleFlagMode::ForceInherit, 1, 4, &[2])
-            .is_err()
-    );
+    // Without the explicit volume class the shadow-flagged record still loads
+    // its visibility (CreateTree USA 23ADC0 joins every type-1 branch), but no
+    // volume is attached to it.
+    let plain = StaticTerrainScene::from_tree(
+        &tree,
+        &[],
+        root_state(),
+        ScaleFlagMode::ForceInherit,
+        1,
+        4,
+        &[2],
+    )?;
+    assert!(plain.volume(plain.object_id(2)?).is_err());
     let mut scene = StaticTerrainScene::from_tree_with_volumes(
         &tree,
+        &[],
         root_state(),
         ScaleFlagMode::ForceInherit,
         1,
@@ -748,6 +758,7 @@ fn volume_loading_requires_explicit_class_and_keeps_caster_identity() -> std::io
     let make = |generation, max| {
         StaticTerrainScene::from_tree_with_volumes(
             &tree,
+            &[],
             root_state(),
             ScaleFlagMode::ForceInherit,
             generation,
@@ -925,6 +936,7 @@ fn static_scene_applies_visibility_and_rejects_replaced_scene_ids() -> std::io::
     let make = |generation| {
         StaticTerrainScene::from_tree(
             &tree,
+            &[],
             lycoris_assets::terrain_scene::RuntimeRoot {
                 visibility: root_visibility,
                 local_position: [0., 7., 0.],
@@ -1098,5 +1110,79 @@ fn static_scene_applies_visibility_and_rejects_replaced_scene_ids() -> std::io::
     assert!(scene.flags(blank).is_err());
     assert_eq!(scene.world_position(replacement)?, [0.; 3]);
     scene.retire_dynamic_hierarchy(replacement)?;
+    Ok(())
+}
+
+/// CreateTree USA 23A800 (CLodGroup, category 1 type 7) and 23B3A8 (type-8
+/// member, light mask stored at 23B888) as on map 20, plus a type-10 emitter
+/// (23C0C8) whose payload byte +0x2c (23C210) sets object flag 4.
+#[test]
+fn lod_members_and_emitters_load_with_their_package() -> std::io::Result<()> {
+    use lycoris_formats::chain::Segment;
+    let mut root = [0u8; 0x90];
+    root[14] = 3;
+    let record = |category: u8, node_type: u8, parent: i32| {
+        let mut bytes = [0u8; 0x90];
+        bytes[4..8].copy_from_slice(&parent.to_le_bytes());
+        bytes[14] = category;
+        bytes[15] = node_type;
+        bytes[0x10..0x14].copy_from_slice(&0x41u32.to_le_bytes());
+        bytes[0x14..0x16].copy_from_slice(&0x3ffu16.to_le_bytes());
+        for offset in [0x20, 0x30, 0x44, 0x48, 0x4c, 0x60, 0x74, 0x78, 0x7c] {
+            bytes[offset..offset + 4].copy_from_slice(&1.0f32.to_le_bytes());
+        }
+        bytes
+    };
+    let group = record(1, 7, 0);
+    let member = record(2, 8, 1);
+    let mut emitter = record(0, 10, 0);
+    emitter[8..12].copy_from_slice(&0x40u32.to_le_bytes());
+    let mut package = [0u8; 0x80];
+    package[0x40 + 0x10 + 0x2c] = 1;
+    let segments = [Segment {
+        magic: *b"XXXX",
+        offset: 0x40,
+        previous_size: 0,
+        next_delta: 0,
+        data: &package[0x40..],
+    }];
+    let tree = Tree {
+        flags: 0,
+        commands: vec![],
+        nodes: [&root, &group, &member, &emitter]
+            .into_iter()
+            .map(|data| Node {
+                offset: 0,
+                data: &data[..],
+                name: None,
+            })
+            .collect(),
+    };
+    let identity = [
+        [1., 0., 0., 0.],
+        [0., 1., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 0., 0., 1.],
+    ];
+    let scene = StaticTerrainScene::from_tree(
+        &tree,
+        &segments,
+        lycoris_assets::terrain_scene::RuntimeRoot {
+            visibility: VisibilityNode::plain_hierarchy(),
+            local_position: [0.; 3],
+            matrices: NodeMatrices {
+                base: identity,
+                world: identity,
+            },
+        },
+        ScaleFlagMode::ForceInherit,
+        1,
+        4,
+        &[2, 3],
+    )?;
+    assert_eq!(scene.light_mask(scene.object_id(2)?)?, 0x41);
+    assert!(scene.light_mask(scene.object_id(1)?).is_err());
+    assert_eq!(scene.flags(scene.object_id(1)?)?, 0x10);
+    assert_eq!(scene.flags(scene.object_id(3)?)?, 0x10 | 4);
     Ok(())
 }

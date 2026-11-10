@@ -757,3 +757,72 @@ fn prayer_count_is_a_word_capped_at_i32_max_and_guard_latch_stops_at_zero() -> i
     }
     Ok(())
 }
+
+/// USA Process 0x39861C..39863C and 0x3990B8..399128: +2AC and +2A0..+2A8
+/// are lowered by `sub.s` while above 0 and stored without a clamp.
+#[test]
+fn guard_and_get_up_windows_go_below_zero_like_retail() -> io::Result<()> {
+    let mut a = idle(true);
+    a.post_get_up_window = 0.5;
+    a.advance_latches(ActionFrameFacts {
+        delta: 2.0,
+        ..ActionFrameFacts::default()
+    })?;
+    assert_eq!(a.post_get_up_window, -1.5);
+    let mut a = idle(true);
+    a.guard_counter_window = 1.0;
+    a.advance(
+        ActionFrameFacts {
+            delta: 3.0,
+            ..ActionFrameFacts::default()
+        },
+        params(),
+        &catalog(),
+        &mut EngineRandom::from_seed(7),
+    )?;
+    assert_eq!(a.guard_counter_window, -2.0);
+    Ok(())
+}
+
+/// USA 0x398A78..398ADC: without the conversation manager (battle task
+/// +0x1C) the magic charge draws no Random(100).
+#[test]
+fn magic_charge_draws_only_with_a_conversation_manager() -> io::Result<()> {
+    for manager in [true, false] {
+        let mut a = idle(true);
+        a.charge_state = 2;
+        let mut random = EngineRandom::from_seed(7);
+        a.advance_requests_before_colour(
+            ActionFrameFacts {
+                conversation_manager: manager,
+                ..ActionFrameFacts::default()
+            },
+            params(),
+            &catalog(),
+            &mut random,
+        )?;
+        assert_eq!(a.charge_state, 3);
+        assert_eq!(random == EngineRandom::from_seed(7), !manager);
+    }
+    Ok(())
+}
+
+#[test]
+fn prohibited_magic_charge_sets_link_refusal_only_from_zero() {
+    // DoMagicCharge 39A654..39A660: `bnez` +2CE skips the store of 1.
+    let source = catalog();
+    let mut a = idle(true);
+    a.prohibit_attack = true;
+    let mut random = EngineRandom::from_seed(7);
+    assert!(
+        a.do_magic_charge(3, None, params(), &source, &mut random)
+            .is_err()
+    );
+    assert_eq!(a.link_refusal, 1);
+    a.link_refusal = 2;
+    assert!(
+        a.do_magic_charge(3, None, params(), &source, &mut random)
+            .is_err()
+    );
+    assert_eq!(a.link_refusal, 2);
+}

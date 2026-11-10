@@ -56,3 +56,41 @@ fn disabled_and_null_rlf_preserve_old_query_instead_of_reading_cached_geometry()
     }
     Ok(())
 }
+
+/// A provider that holds slot0's landscape but cannot qualify it (an
+/// unprepared or mismatched archive). GetHeight 2730AC has no such step, so
+/// the query keeps the provider's landscape and the reason is kept for the
+/// caller instead of turning into "no terrain" silently.
+struct UnqualifiedGround;
+impl EventAssets for UnqualifiedGround {
+    fn has_landscape(&mut self, _: u32) -> bool {
+        true
+    }
+    fn prepared_ground_admission(&mut self, _: GroundBinding) -> io::Result<GroundAdmission> {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Fall native ground archive metadata is unprepared",
+        ))
+    }
+}
+
+#[test]
+fn unqualified_ground_keeps_the_provider_landscape_and_states_why() {
+    let mut assets = UnqualifiedGround;
+    let binding = GroundBinding {
+        resource: Some(super::super::MapResource {
+            map: 241,
+            serial: 9,
+            disk: None,
+        }),
+        status: 0x40,
+    };
+    let query = AssetGround::with_background_query(&mut assets, Some(241), binding, cache(false));
+    assert!(query.landscape());
+    let fault = query.admission_fault().unwrap_or_default();
+    assert!(fault.contains("metadata is unprepared"));
+    let mut qualified = NoQuery;
+    let query =
+        AssetGround::with_background_query(&mut qualified, Some(241), binding, cache(false));
+    assert_eq!(query.admission_fault(), None);
+}

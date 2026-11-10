@@ -40,6 +40,7 @@ fn presentation(
             elements,
         }),
         streaks: streaks.into(),
+        coverage: None,
     }
 }
 

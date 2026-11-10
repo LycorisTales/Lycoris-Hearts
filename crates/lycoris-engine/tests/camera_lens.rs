@@ -167,22 +167,21 @@ fn select_camera_publishes_the_archives_authored_angle() -> io::Result<()> {
     }
     // `tan(0.5829135775566101 / 2)` is 0.3, so
     // `sx = 288 / 0.3 * 0.8 * 0.8 = 614.4` and `near = sx / 16 = 38.4`
-    // (`+0x3DD` is set because `use_offsets` is 0). The port's `tanf` is one ULP
-    // below the console's, which `camera-runtime.md` §5 already bounds at 1e-6
-    // relative; assert against that bound rather than the exact word.
-    let relative = |value: f32, reference: f32| ((value - reference) / reference).abs();
-
-    if relative(frame.scale_x, f32::from_bits(0x4419_999a)) > 1e-6 {
+    // (`+0x3DD` is set because `use_offsets` is 0). MakeCameraMatrix's chopped
+    // tanf kernel gives 0x3E999999 and `div.s` 1B501C rounds to nearest, so
+    // the word is the `516_01_4-3` dump's 0x4419999A exactly
+    // (ee-division-rounding.md case A); truncation would give 0x44199999.
+    if frame.scale_x.to_bits() != 0x4419_999a {
         return Err(io::Error::other(format!(
-            "+0x278 is {}, not the console's 614.4000244140625",
-            frame.scale_x
+            "+0x278 is {:#010x}, not the console's 0x4419999a",
+            frame.scale_x.to_bits()
         )));
     }
 
-    if relative(frame.near_z, f32::from_bits(0x4219_999a)) > 1e-6 {
+    if frame.near_z.to_bits() != 0x4219_999a {
         return Err(io::Error::other(format!(
-            "+0x298 is {}, not the console's 38.400002",
-            frame.near_z
+            "+0x298 is {:#010x}, not the console's 0x4219999a",
+            frame.near_z.to_bits()
         )));
     }
     if frame.field_274 != 0.5 || frame.flag_3dd != 1 {

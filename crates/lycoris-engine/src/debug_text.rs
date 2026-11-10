@@ -161,6 +161,11 @@ pub struct DebugTextLine {
     /// Sub-mode 1's resolved value and column count.
     pub number: Option<(u32, u32, u8)>,
     pub ascii: String,
+    /// Draw indices of the glyphs `PutText` found no cell for (no sprite):
+    /// the shared text pool's answer for this print (see
+    /// `text_pool::TextPool::text_out_sjis`).
+    #[serde(default)]
+    pub dropped_glyphs: Vec<u16>,
 }
 
 /// Counters a report prints without holding every line.
@@ -190,6 +195,9 @@ pub struct DebugTextState {
     lines: Vec<DebugTextLine>,
     pub dropped: u64,
     pub stats: DebugTextStats,
+    /// Prints `TextOut` refused for want of a text slot (USA2B9A08..2B9A14):
+    /// the console made no message for them.
+    pub refused: u64,
 }
 
 impl DebugTextState {
@@ -212,7 +220,36 @@ impl DebugTextState {
         self.stats.layouts = self.stats.layouts.saturating_add(1);
     }
 
+    /// A print whose `TextOut` found no slot: the template id is still
+    /// written (Command_8f USA2D955C), and no line is made.
+    pub fn refuse(&mut self) {
+        self.id = Some(TEXT_ID);
+        self.refused = self.refused.saturating_add(1);
+    }
+
     pub fn output(&mut self, tick: u64, output: &Output, value: Option<u32>) {
+        self.output_pooled(tick, output, value, Vec::new());
+    }
+
+    /// The bytes sub-modes 0 and 1 hand `TextOutforSJIS` (Command_8f
+    /// USA2D95C8 / 2D960C): the literal, or `NumberToWideText`'s digits.
+    #[must_use]
+    pub fn print_bytes(output: &Output, value: Option<u32>) -> Option<Vec<u8>> {
+        match output {
+            Output::Literal { bytes } => Some(bytes.clone()),
+            Output::Number { digits, .. } => Some(number_to_wide_text(value.unwrap_or(0), *digits)),
+            _ => None,
+        }
+    }
+
+    /// [`Self::output`] with the glyphs the text pool dropped.
+    pub fn output_pooled(
+        &mut self,
+        tick: u64,
+        output: &Output,
+        value: Option<u32>,
+        dropped_glyphs: Vec<u16>,
+    ) {
         self.id = Some(TEXT_ID);
         match output {
             Output::Clear => {
@@ -260,6 +297,7 @@ impl DebugTextState {
             bytes,
             number,
             ascii: ascii_text,
+            dropped_glyphs,
         };
         // A menu redraws itself every Run, so an identical line at the same
         // place replaces the one already there rather than growing the log.
@@ -291,3 +329,7 @@ impl DebugTextState {
             .sum()
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/debug_text_tests.rs"]
+mod tests;

@@ -430,6 +430,22 @@ pub fn draw_warp_name(
     raster: Option<&crate::live_message::GlyphRaster<'_>>,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<usize> {
+    draw_warp_name_pooled(items, images, source, warp, font, raster, diagnostics, None)
+}
+
+/// [`draw_warp_name`] with `CRadiWarpMapDisp::DrawMapName` USA3A6150's
+/// object-2 message as the text pool left it (`field_text`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_warp_name_pooled(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &WarpWindowPage,
+    warp: &WarpSnapshot,
+    font: &lycoris_formats::font::Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    diagnostics: &mut Vec<String>,
+    pool: Option<&lycoris_engine::message::text_pool::CampMsgText>,
+) -> io::Result<usize> {
     let Some(map) = warp.name_map else {
         return Ok(0);
     };
@@ -444,13 +460,14 @@ pub fn draw_warp_name(
         ));
         return Ok(0);
     };
-    draw_map_camp_name(
+    draw_map_camp_name_message(
         items,
         images,
         source,
         warp.region,
         &asset.packet,
         asset.local_tiles.as_deref(),
+        pool,
         font,
         raster,
         diagnostics,
@@ -546,7 +563,71 @@ pub fn draw_map_camp_name(
     raster: Option<&crate::live_message::GlyphRaster<'_>>,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<usize> {
+    draw_map_camp_name_pooled(
+        items,
+        images,
+        source,
+        region,
+        packet,
+        local_tiles,
+        None,
+        font,
+        raster,
+        diagnostics,
+    )
+}
+
+/// [`draw_map_camp_name`] with the map camp's text (`menu.text`): DrawMapName
+/// 4163F0's object-2 message as the engine's text pool left it.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_map_camp_name_pooled(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &WarpWindowPage,
+    region: u8,
+    packet: &[u8],
+    local_tiles: Option<&lycoris_formats::font::TilePage>,
+    text: Option<&lycoris_engine::world::game_mode::CampText>,
+    font: &lycoris_formats::font::Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    let pool = text
+        .and_then(|text| text.message(lycoris_engine::world::game_mode::CampWindowKey::MapName, 2));
+    draw_map_camp_name_message(
+        items,
+        images,
+        source,
+        region,
+        packet,
+        local_tiles,
+        pool.as_ref(),
+        font,
+        raster,
+        diagnostics,
+    )
+}
+
+/// The map name of a `CRadiMapDispBase` (the Camp's 4163F0 or the field
+/// warp window's 3A7480) with its object-2 message as the text pool left it:
+/// no slot draws nothing, dropped glyphs have no sprite.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_map_camp_name_message(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &WarpWindowPage,
+    region: u8,
+    packet: &[u8],
+    local_tiles: Option<&lycoris_formats::font::TilePage>,
+    pool: Option<&lycoris_engine::message::text_pool::CampMsgText>,
+    font: &lycoris_formats::font::Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
     use lycoris_engine::message::{MessagePacket, layout::SpacingTable};
+    if pool.is_some_and(|text| !text.shown()) {
+        return Ok(0);
+    }
     let Some(map) = source.maps.get(usize::from(region)) else {
         return Ok(0);
     };
@@ -556,7 +637,11 @@ pub fn draw_map_camp_name(
     };
     let style = crate::item_window_draw::camp_text_style(object.scale);
     let parsed = MessagePacket::parse(0, packet, style, crate::live_message::MAX_TOKENS)?;
-    let laid = parsed.simple_page_with_style([0, 0], style, &SpacingTable::new(font));
+    let metrics = SpacingTable::new(font);
+    let laid = match pool {
+        Some(text) => parsed.simple_page_dropping([0, 0], style, &metrics, &text.dropped_set()),
+        None => parsed.simple_page_with_style([0, 0], style, &metrics),
+    };
     let Some([first, _]) = lycoris_engine::message::camp_windows::first_glyph_sprite(&laid) else {
         return Ok(0);
     };

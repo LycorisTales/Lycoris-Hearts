@@ -19,6 +19,9 @@ use lycoris_session_assets::item_window::{
 };
 use std::io;
 
+use lycoris_engine::message::text_pool::CampMsgText;
+use lycoris_engine::message::window_manager::field_text::{FieldTextSnapshot, FieldWindowKey};
+
 fn other(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
@@ -191,6 +194,13 @@ impl CampCardPage {
             413, 414, 415, 462, 463, 464, 465, 466, 467, 456, 457, 458, 459, 460, 461, 474, 475,
             476, 477, 478, 479, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442,
             443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455,
+            // CPresentWarningWindow (USA399E30/399E54/399D6C) and
+            // CEvItemGetCaution (394750/394740/394730), with their wide
+            // members.
+            350, 351, 352, 353, 354, 355, 468, 469, 470, 471, 472, 473,
+            // CShopSInfoSwitchWindow (USA2F6BE0 setup 0xA0, 2F6990 exit
+            // 0xA4) and its change icon (2FBC70 pair 0x18C/0x190).
+            160, 161, 164, 165, 397, 401,
         ] {
             if !members.iter().any(|(held, _)| *held == id)
                 && let Some(member) = archive.member(usize::from(id), &paf::Limits::default())?
@@ -491,6 +501,21 @@ pub fn lay_camp_card_for_display(
     widescreen: bool,
     names: &law::PersonalNames,
 ) -> io::Result<CampCardLayout> {
+    lay_camp_card_for_display_pooled(page, font, card, widescreen, names, None)
+}
+
+/// [`lay_camp_card_for_display`] with the field windows' text-pool answers:
+/// an object whose message got no slot is left out (`SetMsg` attaches no
+/// sprites, USA2EAB08), and a glyph with no cell has no sprite while the pen
+/// moves one glyph box (`PutText` 2B9408 -> 2B9850).
+pub fn lay_camp_card_for_display_pooled(
+    page: &CampCardPage,
+    font: &Font,
+    card: &lycoris_engine::message::camp_windows::CampCardState,
+    widescreen: bool,
+    names: &law::PersonalNames,
+    text: Option<&FieldTextSnapshot>,
+) -> io::Result<CampCardLayout> {
     let mut art = *law::card(card.window, card.variant)
         .ok_or_else(|| other(format!("no camp card for window {}", card.window)))?;
     if widescreen {
@@ -524,6 +549,17 @@ pub fn lay_camp_card_for_display(
         let Some(source) = run_source(page, card, names, object.content) else {
             continue;
         };
+        let pool = text.and_then(|text| {
+            text.message(
+                card.window,
+                FieldWindowKey::Card(card.variant),
+                object.object,
+            )
+        });
+        if pool.is_some_and(|pool| !pool.shown()) {
+            continue;
+        }
+        let dropped = pool.map(CampMsgText::dropped_set).unwrap_or_default();
         let Some(primitive) = prims.get(usize::from(object.object) - 1) else {
             notes.push(format!(
                 "[overlay.camp-window-object-missing] {} object {} has no primitive in camp PAF \
@@ -541,7 +577,7 @@ pub fn lay_camp_card_for_display(
             RunSource::Words(_) => None,
         };
         let mut laid = match source {
-            RunSource::Words(words) => lay_words(&words, style, &metrics)?,
+            RunSource::Words(words) => lay_words_dropping(&words, style, &metrics, &dropped)?,
             source @ (RunSource::Packet(_) | RunSource::SkillPacket(_)) => {
                 let (packet, bytes) = match source {
                     RunSource::Packet(packet) => (packet, page.packet(packet)),
@@ -561,7 +597,7 @@ pub fn lay_camp_card_for_display(
                     .ok()
                 });
                 match parsed {
-                    Some(parsed) => parsed.simple_page_with_style([0, 0], style, &metrics),
+                    Some(parsed) => parsed.simple_page_dropping([0, 0], style, &metrics, &dropped),
                     None => {
                         notes.push(format!(
                             "[overlay.camp-window-packet-unresolved] {} object {} wants camp                              message {} packet {}, which this session could not read",
@@ -714,6 +750,32 @@ fn place(runs: &mut [CardRun], object: u8, x: i32, prims: &[CardPrimitive]) {
     };
     let shift = law::reflect_sprite_shift(&run.page, [x, y], law::MSG_ALIGN_OFFSET_X);
     lycoris_engine::message::window::translate_page(&mut run.page, shift);
+}
+
+/// [`lay_words`] with the glyphs at `dropped` draw indices laid as `PutText`
+/// lays a glyph that found no cell.
+pub(crate) fn lay_words_dropping(
+    words: &[u16],
+    style: PageStyle,
+    metrics: &lycoris_engine::message::layout::SpacingTable,
+    dropped: &std::collections::BTreeSet<usize>,
+) -> io::Result<LaidPage> {
+    use lycoris_engine::message::tokens::walk_tokens;
+    let mut stream = Vec::new();
+    stream
+        .try_reserve_exact(words.len() * 2)
+        .map_err(io::Error::other)?;
+    for word in words {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    let tokens = walk_tokens(&stream, 0, MAX_TOKENS)?;
+    Ok(lycoris_engine::message::layout::layout_page_dropping(
+        &tokens,
+        style,
+        [0, 0],
+        metrics,
+        dropped,
+    ))
 }
 
 pub(crate) fn lay_words(
@@ -901,10 +963,26 @@ pub fn draw_camp_card(
         translate: layout.slide,
     };
     let mut resolved_slots = Vec::new();
-    for object in art.objects {
-        if object.content != law::CampContent::Plate {
-            continue;
-        }
+    // A card whose CAMPWINDAT holds only the terminator (CPartyArrow::Init
+    // USA39E5FC..39E648 for window 20's arrow) has no objects: every
+    // primitive of its setup is the PAF's own and draws as a plate.
+    let plate_objects: Vec<u8> = if art.objects.is_empty() {
+        (1..=prims.len())
+            .filter_map(|object| u8::try_from(object).ok())
+            .collect()
+    } else {
+        art.objects
+            .iter()
+            .filter(|object| object.content == law::CampContent::Plate)
+            .map(|object| object.object)
+            .collect()
+    };
+    for object_number in plate_objects {
+        let object = law::CampObject {
+            object: object_number,
+            kind: law::DEFAULT_OBJECT_KIND,
+            content: law::CampContent::Plate,
+        };
         let index = usize::from(object.object) - 1;
         let Some(primitive) = prims.get(index) else {
             continue;
@@ -1045,10 +1123,25 @@ pub fn draw_camp_card(
     if card.party_panel == Some(law::PartyPanel::Info)
         && let Some(info) = card.info
     {
-        if let (Some(primitive), Some(face)) = (
-            prims.get(4),
-            page.face_icons.icon(info.character, info.face_variant)?,
-        ) {
+        // A card drawing from the manager's CCharaFaceIcon sheet (windows 13
+        // and 20) shows the face its sprite's cell holds this Run, which may
+        // be none yet (DrawFaceIcon 3168B0 only starts the load on its first
+        // call; UpdateIcon 316320 copies the colours) or an earlier
+        // character's (SetFaceIcon 325984 keeps the sprite when the sheet has
+        // no entry).
+        let shown = if card.face_from_sheet {
+            card.face
+        } else {
+            Some((info.character, info.face_variant))
+        };
+        let face = match shown {
+            Some((character, variant)) => page
+                .face_icons
+                .icon(character, variant)?
+                .map(|face| (character, face)),
+            None => None,
+        };
+        if let (Some(primitive), Some((face_character, face))) = (prims.get(4), face) {
             let psm = face.image(MAX_PAGE_BYTES)?.psm as u8;
             let binding = paf::PageBinding {
                 psm,
@@ -1063,12 +1156,11 @@ pub fn draw_camp_card(
                 .rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)
                 .map_err(|error| {
                     other(format!(
-                        "party portrait {} psm {psm:#x}: {error}",
-                        info.character
+                        "party portrait {face_character} psm {psm:#x}: {error}"
                     ))
                 })?;
             let key = TextureKey {
-                id: PAGE_FIRST_KEY + 0x0030_0000 + u64::from(info.character),
+                id: PAGE_FIRST_KEY + 0x0030_0000 + u64::from(face_character),
                 revision: 1,
             };
             if !images.iter().any(|held| held.key == key) {
@@ -1752,8 +1844,41 @@ pub fn draw_item_select(
     diagnostics: &mut Vec<String>,
     cursor_owner: Option<&lycoris_engine::message::window::WindowCursor>,
 ) -> io::Result<()> {
+    draw_item_select_pooled(
+        items,
+        images,
+        page,
+        font,
+        raster,
+        state,
+        widescreen,
+        diagnostics,
+        cursor_owner,
+        None,
+    )
+}
+
+/// [`draw_item_select`] with the text pool's answers for window 7's
+/// messages (`field_text`): a message the pool refused is left out and its
+/// dropped glyphs have no sprite.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_item_select_pooled(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    font: &Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    state: &lycoris_engine::message::item_select_window::ItemSelectSnapshot,
+    widescreen: bool,
+    diagnostics: &mut Vec<String>,
+    cursor_owner: Option<&lycoris_engine::message::window::WindowCursor>,
+    text: Option<&FieldTextSnapshot>,
+) -> io::Result<()> {
     use lycoris_engine::message::item_select_window::{
         ItemSelectFocus, ItemSelectKind, ItemSelectPhase,
+    };
+    let pool = |key: FieldWindowKey, object: usize| {
+        text.and_then(|text| text.find(key, u8::try_from(object).ok()?))
     };
     let cursor = cursor_owner.map(|owner| &owner.cursor);
     if matches!(
@@ -1824,7 +1949,7 @@ pub fn draw_item_select(
         )]
     };
     for (object, packet) in headings {
-        select_asset_run(
+        select_asset_run_pooled(
             &mut runs,
             font,
             &prims,
@@ -1832,12 +1957,16 @@ pub fn draw_item_select(
             page.packet_asset(packet),
             shift,
             None,
+            pool(FieldWindowKey::ItemList, object),
         )?;
     }
     for (row, item) in state.rows.iter().skip(state.first).take(8).enumerate() {
         let object = 12 + row;
+        let name_pool = pool(FieldWindowKey::ItemList, object);
         if item.item == 0 {
-            select_asset_run(
+            // CPresentItemList::Update 39AFE8..39B03C: the label is the
+            // screen row's +0x438 word (0x19 for type 6's stop entry).
+            select_asset_run_pooled(
                 &mut runs,
                 font,
                 &prims,
@@ -1845,14 +1974,18 @@ pub fn draw_item_select(
                 page.packet_asset(25),
                 shift,
                 None,
+                name_pool,
             )?;
         } else {
-            if let Some(primitive) = prims.get(object - 1) {
+            if let Some(primitive) = prims.get(object - 1)
+                && name_pool.is_none_or(CampMsgText::shown)
+            {
                 let style = camp_text_style(primitive.scale);
-                let mut laid = lay_words(
+                let mut laid = lay_words_dropping(
                     &page.item_names.words(item.item),
                     style,
                     &lycoris_engine::message::layout::SpacingTable::new(font),
+                    &name_pool.map(CampMsgText::dropped_set).unwrap_or_default(),
                 )?;
                 let origin = [
                     i32::from(primitive.position[0]),
@@ -1884,6 +2017,21 @@ pub fn draw_item_select(
                 draw_select_icon(items, images, page, primitive, icon, shift, &mut seq)?;
             }
             if let Some(primitive) = prims.get(29 + row) {
+                // CPresentItemList::Update 39B068..39B100: the count's
+                // SetNumber takes 0x80000000, or 0x80282828 for a row
+                // IsCanReceive (vt+0x15C) refuses.
+                let mut primitive = *primitive;
+                if !shop {
+                    primitive.colour = number_colour(
+                        primitive.colour,
+                        if item.enabled {
+                            0x8000_0000
+                        } else {
+                            0x8028_2828
+                        },
+                    );
+                }
+                let primitive = &primitive;
                 draw_select_number(
                     items,
                     images,
@@ -2015,6 +2163,7 @@ pub fn draw_item_select(
             &mut seq,
             &mut runs,
             font,
+            text,
         )?;
     }
     for info in infos {
@@ -2030,7 +2179,16 @@ pub fn draw_item_select(
                 page.item_descriptions.packet(row.item)
             };
             let before = runs.len();
-            select_packet_run(&mut runs, font, &info_prims, 3, bytes, info_shift, Some(28))?;
+            select_packet_run_pooled(
+                &mut runs,
+                font,
+                &info_prims,
+                3,
+                bytes,
+                info_shift,
+                Some(28),
+                pool(FieldWindowKey::ItemSInfo, 3),
+            )?;
             if runs.len() != before {
                 runs[before].local_tiles = if row.item == 0 {
                     page.packet_asset(26)
@@ -2196,7 +2354,7 @@ pub fn draw_item_select(
                 draw_select_primitive(items, images, page, &subtotal, object, offset, &mut seq)?;
             }
             for (object, packet) in [(5, 21), (8, 22)] {
-                select_asset_run(
+                select_asset_run_pooled(
                     &mut runs,
                     font,
                     &subtotal_prims,
@@ -2204,6 +2362,7 @@ pub fn draw_item_select(
                     page.packet_asset(packet),
                     offset,
                     None,
+                    pool(FieldWindowKey::ShopSubTotal, object),
                 )?;
             }
             let total = i64::from(unit_price) * i64::from(quantity_value);
@@ -2266,8 +2425,13 @@ pub fn draw_item_select(
             } else {
                 [(3, 0), (5, 1), (6, 2)]
             };
+            let key = if leave {
+                FieldWindowKey::ItemLeaveAsk
+            } else {
+                FieldWindowKey::ItemAsk
+            };
             for (object, packet) in labels {
-                select_asset_run(
+                select_asset_run_pooled(
                     &mut runs,
                     font,
                     &confirm_prims,
@@ -2275,6 +2439,7 @@ pub fn draw_item_select(
                     page.packet_asset(packet),
                     offset,
                     Some(28),
+                    pool(key, object),
                 )?;
             }
             let object = if state.confirm_yes { 7 } else { 8 };
@@ -2312,7 +2477,7 @@ pub fn draw_item_select(
                 draw_select_primitive(items, images, page, &equip, object, offset, &mut seq)?;
             }
             for (object, packet) in [(4, 63), (5, 64), (6, 65)] {
-                select_asset_run(
+                select_asset_run_pooled(
                     &mut runs,
                     font,
                     &equip_prims,
@@ -2320,11 +2485,98 @@ pub fn draw_item_select(
                     page.packet_asset(packet),
                     offset,
                     Some(28),
+                    pool(FieldWindowKey::ShopEquipAsk, object),
                 )?;
             }
             let object = if state.confirm_yes { 7 } else { 8 };
             if !departing && let Some(target) = equip_prims.get(object - 1) {
                 draw_select_cursor(items, images, page, target, offset, &mut seq, cursor, true)?;
+            }
+        }
+    }
+    // CPresentWarningWindow (CPresentItemList +0x114, CShopItemList +0x11C):
+    // PAF 350/352/354 from the CAMPWINDAT at 3B5320 ((1,2), (2,2), (3,4));
+    // Update 399D80 sets its +0xD0 packet (42, or the shop's 43) on object
+    // 3 and centres it (ChangeCenter). Its exit draws until the member ends.
+    if let Some((packet, clock, exiting)) = state.warning() {
+        use lycoris_engine::message::item_select_window::PRESENT_WARNING_PAFS;
+        let [setup_id, entry_id, exit_id] = PRESENT_WARNING_PAFS;
+        let exit_done = exiting
+            && page
+                .member(revise(exit_id))
+                .is_some_and(|member| clock >= f32::from(member.duration));
+        if !exit_done && let Some(base) = page.member(revise(setup_id)) {
+            let setup = animated_setup(
+                page,
+                base,
+                revise(entry_id),
+                revise(exit_id),
+                clock,
+                exiting,
+            );
+            let prims = primitives(&setup);
+            let offset = page.setup_offset(revise(setup_id), widescreen);
+            for object in [1, 2] {
+                draw_select_primitive(items, images, page, &setup, object, offset, &mut seq)?;
+            }
+            let before = runs.len();
+            select_asset_run_pooled(
+                &mut runs,
+                font,
+                &prims,
+                3,
+                page.packet_asset(packet),
+                offset,
+                None,
+                pool(FieldWindowKey::ItemWarning, 3),
+            )?;
+            if let (Some(run), Some(primitive)) = (runs.get_mut(before), prims.get(2)) {
+                let shift = law::change_center_shift(
+                    &run.page,
+                    law::MSG_ALIGN_OFFSET_X,
+                    f32::from(primitive.size[0]) * primitive.scale[0],
+                );
+                lycoris_engine::message::window::translate_page(&mut run.page, [shift, 0]);
+            }
+        }
+    }
+    // CShopSInfoSwitchWindow (CShopWindowBase +0x308): Setup(null, 0xA0)
+    // with no entry (Init 2F6BE0); every object is a plate. DeleteThis
+    // 2F6990 plays exit 0xA4. From its first Run (2F6A40..2F6AB4) a
+    // CCampDispChangeIcon sits at object 1's sprite, built from 0x18C and
+    // looping 0x190 (Init 319790); it leaves at once with its window.
+    if let Some((switch_clock, switch_exiting)) = state.sinfo_switch() {
+        let exit_id = revise(item_select::SHOP_SINFO_SWITCH_EXIT_PAF);
+        let exit_done = switch_exiting
+            && page
+                .member(exit_id)
+                .is_some_and(|member| switch_clock >= f32::from(member.duration));
+        if !exit_done && let Some(base) = page.member(revise(item_select::SHOP_SINFO_SWITCH_PAF)) {
+            let mut switch = base.clone();
+            if switch_exiting && let Some(animation) = page.member(exit_id) {
+                replay_paf_animation(&mut switch, animation, switch_clock);
+            }
+            let offset = page.setup_offset(revise(item_select::SHOP_SINFO_SWITCH_PAF), widescreen);
+            for object in 1..=primitives(&switch).len() {
+                draw_select_primitive(items, images, page, &switch, object, offset, &mut seq)?;
+            }
+            let (icon_setup, icon_loop) = item_select::SHOP_SINFO_ICON_PAFS;
+            if !switch_exiting
+                && switch_clock > 0.0
+                && let Some(anchor) = primitives(base).first()
+                && let Some(setup) = page.member(revise(icon_setup))
+                && let Some(loop_anim) = page.member(revise(icon_loop))
+            {
+                let mut icon = setup.clone();
+                let period = f32::from(loop_anim.duration.max(1));
+                replay_paf_animation(&mut icon, loop_anim, switch_clock.rem_euclid(period));
+                let translate = [
+                    anchor.position[0].saturating_add(offset[0]),
+                    anchor.position[1].saturating_add(offset[1]),
+                ];
+                for object in 1..=primitives(&icon).len() {
+                    draw_select_primitive(items, images, page, &icon, object, translate, &mut seq)?;
+                }
             }
         }
     }
@@ -2353,7 +2605,39 @@ pub fn draw_event_item_replacement(
     diagnostics: &mut Vec<String>,
     owner: Option<&lycoris_engine::message::window::WindowCursor>,
 ) -> io::Result<()> {
+    draw_event_item_replacement_pooled(
+        items,
+        images,
+        page,
+        font,
+        raster,
+        state,
+        widescreen,
+        diagnostics,
+        owner,
+        None,
+    )
+}
+
+/// [`draw_event_item_replacement`] with the text pool's answers for the
+/// replacement windows' messages (`field_text`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_event_item_replacement_pooled(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    font: &Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    state: &lycoris_engine::message::event_item_replace::Replacement,
+    widescreen: bool,
+    diagnostics: &mut Vec<String>,
+    owner: Option<&lycoris_engine::message::window::WindowCursor>,
+    text: Option<&FieldTextSnapshot>,
+) -> io::Result<()> {
     use lycoris_engine::message::event_item_replace::Phase;
+    let pool = |key: FieldWindowKey, object: usize| {
+        text.and_then(|text| text.find(key, u8::try_from(object).ok()?))
+    };
     let cursor = owner.map(|owner| &owner.cursor);
     let mut seq = CARD_FIRST_SEQUENCE + 0x20000;
     let mut runs = Vec::<CardRun>::new();
@@ -2382,7 +2666,12 @@ pub fn draw_event_item_replacement(
         for object in [1, 2] {
             draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
         }
-        select_asset_run(
+        let list = if incoming {
+            FieldWindowKey::EvNewItemList
+        } else {
+            FieldWindowKey::EvMyItemList
+        };
+        select_asset_run_pooled(
             &mut runs,
             font,
             &prims,
@@ -2390,9 +2679,10 @@ pub fn draw_event_item_replacement(
             page.packet_asset(if incoming { 67 } else { 66 }),
             shift,
             None,
+            pool(list, if incoming { 3 } else { 49 }),
         )?;
         if incoming {
-            select_asset_run(
+            select_asset_run_pooled(
                 &mut runs,
                 font,
                 &prims,
@@ -2400,6 +2690,7 @@ pub fn draw_event_item_replacement(
                 page.packet_asset(57),
                 shift,
                 None,
+                pool(list, 10),
             )?;
             if !state.can_leave {
                 if let Some(run) = runs.last_mut() {
@@ -2453,11 +2744,15 @@ pub fn draw_event_item_replacement(
             } else {
                 12 + row
             };
-            if let Some(p) = prims.get(object - 1) {
-                let mut laid = lay_words(
+            let name_pool = pool(list, object);
+            if let Some(p) = prims.get(object - 1)
+                && name_pool.is_none_or(|name| name.shown())
+            {
+                let mut laid = lay_words_dropping(
                     &page.item_names.words(item),
                     camp_text_style(p.scale),
                     &lycoris_engine::message::layout::SpacingTable::new(font),
+                    &name_pool.map(CampMsgText::dropped_set).unwrap_or_default(),
                 )?;
                 let delta = law::reflect_sprite_shift(
                     &laid,
@@ -2557,7 +2852,7 @@ pub fn draw_event_item_replacement(
         };
         if let Some(item) = item {
             let before = runs.len();
-            select_packet_run(
+            select_packet_run_pooled(
                 &mut runs,
                 font,
                 &prims,
@@ -2565,6 +2860,7 @@ pub fn draw_event_item_replacement(
                 page.item_descriptions.packet(item),
                 shift,
                 Some(28),
+                pool(FieldWindowKey::EvSInfo, 3),
             )?;
             if runs.len() != before {
                 runs[before].local_tiles = page.item_descriptions.local_tiles_arc();
@@ -2603,8 +2899,13 @@ pub fn draw_event_item_replacement(
             for object in [1, 2] {
                 draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
             }
+            let key = if id == 474 {
+                FieldWindowKey::EvLastAsk
+            } else {
+                FieldWindowKey::EvComment
+            };
             for &(object, packet) in packets {
-                select_asset_run(
+                select_asset_run_pooled(
                     &mut runs,
                     font,
                     &prims,
@@ -2612,6 +2913,7 @@ pub fn draw_event_item_replacement(
                     page.packet_asset(packet),
                     shift,
                     Some(28),
+                    pool(key, object),
                 )?;
             }
             if id == 474 && state.phase == Phase::ConfirmLeave {
@@ -2619,6 +2921,43 @@ pub fn draw_event_item_replacement(
                     draw_select_cursor(items, images, page, target, shift, &mut seq, cursor, true)?;
                 }
             }
+        }
+    }
+    // CEvItemGetCaution (NewItemList +0xF0): PAF 468/470/472 from the
+    // CAMPWINDAT at 3515F0 ((1,2), (2,2), (3,0x84)); Update 394760 puts
+    // packet 0x45 on object 3 at pitch 0x1C. Its exit draws until the
+    // member ends.
+    if let Some((clock, exiting)) = state.caution() {
+        use lycoris_engine::message::event_item_replace::{CAUTION_PACKET, CAUTION_PAFS};
+        let [setup_id, entry_id, exit_id] = CAUTION_PAFS;
+        let exit_done = exiting
+            && page
+                .member(revise(exit_id))
+                .is_some_and(|member| clock >= f32::from(member.duration));
+        if !exit_done && let Some(base) = page.member(revise(setup_id)) {
+            let setup = animated_setup(
+                page,
+                base,
+                revise(entry_id),
+                revise(exit_id),
+                clock,
+                exiting,
+            );
+            let prims = primitives(&setup);
+            let shift = page.setup_offset(revise(setup_id), widescreen);
+            for object in [1, 2] {
+                draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
+            }
+            select_asset_run_pooled(
+                &mut runs,
+                font,
+                &prims,
+                3,
+                page.packet_asset(CAUTION_PACKET),
+                shift,
+                Some(28),
+                pool(FieldWindowKey::EvCaution, 3),
+            )?;
         }
     }
     draw_card_runs(
@@ -2634,6 +2973,210 @@ pub fn draw_event_item_replacement(
         "[overlay.event-item-replacement] {:?}",
         state.phase
     ));
+    Ok(())
+}
+
+/// Window 13's `CPartySelectSortTypeWindow` (USA39CE80..39D1B0): PAF 0x184
+/// (entry 0x186, exit 0x188) from the CAMPWINDAT at 3B5570 (object 1 is the
+/// message, every other primitive the PAF's own); Update 39D0B0 puts Camp
+/// packet 0x2F + sort mode on object 1 and centres it (ChangeCenter). Once
+/// its entry has ended, its Run puts two `CCampDispChangeIcon`s at objects
+/// 2 and 3 (setup 0x18A / 0x18C, looping 0x18E / 0x190); they go at once
+/// with the window or while the drop ask is live.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_party_sort_type(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    font: &Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    state: &law::PartySortTypeSnapshot,
+    widescreen: bool,
+    text: Option<&FieldTextSnapshot>,
+) -> io::Result<()> {
+    let revise = |id: u16| {
+        if widescreen && page.member(id + 1).is_some_and(|p| p.duration != u16::MAX) {
+            id + 1
+        } else {
+            id
+        }
+    };
+    let [setup_id, entry_id, exit_id] = law::PARTY_SORT_TYPE_PAFS;
+    let exit_done = state.exiting
+        && page
+            .member(revise(exit_id))
+            .is_some_and(|member| state.clock() >= f32::from(member.duration));
+    if exit_done {
+        return Ok(());
+    }
+    let Some(base) = page.member(revise(setup_id)) else {
+        return Ok(());
+    };
+    let setup = animated_setup(
+        page,
+        base,
+        revise(entry_id),
+        revise(exit_id),
+        state.clock(),
+        state.exiting,
+    );
+    let prims = primitives(&setup);
+    let offset = page.setup_offset(revise(setup_id), widescreen);
+    let mut seq = CARD_FIRST_SEQUENCE + 0x38000;
+    for object in 2..=prims.len() {
+        draw_select_primitive(items, images, page, &setup, object, offset, &mut seq)?;
+    }
+    let mut runs = Vec::<CardRun>::new();
+    select_asset_run_pooled(
+        &mut runs,
+        font,
+        &prims,
+        1,
+        page.packet_asset(state.packet()),
+        offset,
+        None,
+        text.and_then(|text| text.find(FieldWindowKey::PartySortType, 1)),
+    )?;
+    if let (Some(run), Some(primitive)) = (runs.first_mut(), prims.first()) {
+        let shift = law::change_center_shift(
+            &run.page,
+            law::MSG_ALIGN_OFFSET_X,
+            f32::from(primitive.size[0]) * primitive.scale[0],
+        );
+        lycoris_engine::message::window::translate_page(&mut run.page, [shift, 0]);
+    }
+    if let Some(icon_clock) = state.icon_clock() {
+        for (object, icon_setup, icon_loop) in law::PARTY_SORT_TYPE_ICONS {
+            let (Some(anchor), Some(icon_base), Some(loop_anim)) = (
+                prims.get(usize::from(object) - 1),
+                page.member(revise(icon_setup)),
+                page.member(revise(icon_loop)),
+            ) else {
+                continue;
+            };
+            let mut icon = icon_base.clone();
+            let period = f32::from(loop_anim.duration.max(1));
+            replay_paf_animation(&mut icon, loop_anim, icon_clock.rem_euclid(period));
+            let translate = [
+                anchor.position[0].saturating_add(offset[0]),
+                anchor.position[1].saturating_add(offset[1]),
+            ];
+            for icon_object in 1..=primitives(&icon).len() {
+                draw_select_primitive(
+                    items,
+                    images,
+                    page,
+                    &icon,
+                    icon_object,
+                    translate,
+                    &mut seq,
+                )?;
+            }
+        }
+    }
+    draw_card_runs(
+        items,
+        images,
+        font,
+        raster,
+        &runs,
+        PAGE_FIRST_KEY + 0x0043_0000,
+        &mut seq,
+    )?;
+    Ok(())
+}
+
+/// [`select_asset_run`] with the text pool's answer for the object's
+/// message: no slot -> no run; dropped glyphs have no sprite.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_asset_run_pooled(
+    runs: &mut Vec<CardRun>,
+    font: &Font,
+    prims: &[CardPrimitive],
+    object: usize,
+    asset: Option<&lycoris_engine::message::MessageAsset>,
+    shift: [i16; 2],
+    pitch: Option<i32>,
+    pool: Option<&CampMsgText>,
+) -> io::Result<()> {
+    let before = runs.len();
+    select_packet_run_pooled(
+        runs,
+        font,
+        prims,
+        object,
+        asset.map(|asset| asset.packet.as_ref()),
+        shift,
+        pitch,
+        pool,
+    )?;
+    if runs.len() != before {
+        runs[before].local_tiles = asset.and_then(|asset| asset.local_tiles.clone());
+    }
+    Ok(())
+}
+
+/// [`select_packet_run`] with the text pool's answer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_packet_run_pooled(
+    runs: &mut Vec<CardRun>,
+    font: &Font,
+    prims: &[CardPrimitive],
+    object: usize,
+    bytes: Option<&[u8]>,
+    shift: [i16; 2],
+    pitch: Option<i32>,
+    pool: Option<&CampMsgText>,
+) -> io::Result<()> {
+    let Some(pool) = pool else {
+        return select_packet_run(runs, font, prims, object, bytes, shift, pitch);
+    };
+    if !pool.shown() {
+        return Ok(());
+    }
+    let (Some(primitive), Some(bytes)) = (prims.get(object - 1), bytes) else {
+        return Ok(());
+    };
+    let style = camp_text_style(primitive.scale);
+    let parsed = lycoris_engine::message::MessagePacket::parse(0, bytes, style, MAX_TOKENS)?;
+    let laid = parsed.simple_page_dropping(
+        [0, 0],
+        style,
+        &lycoris_engine::message::layout::SpacingTable::new(font),
+        &pool.dropped_set(),
+    );
+    place_select_run(runs, primitive, object, laid, shift, pitch);
+    Ok(())
+}
+
+/// [`select_words_run`] with the text pool's answer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_words_run_pooled(
+    runs: &mut Vec<CardRun>,
+    font: &Font,
+    prims: &[CardPrimitive],
+    object: usize,
+    words: &[u16],
+    shift: [i16; 2],
+    pitch: Option<i32>,
+    pool: Option<&CampMsgText>,
+) -> io::Result<()> {
+    let Some(pool) = pool else {
+        return select_words_run(runs, font, prims, object, words, shift, pitch);
+    };
+    if !pool.shown() {
+        return Ok(());
+    }
+    let Some(primitive) = prims.get(object - 1) else {
+        return Ok(());
+    };
+    let laid = lay_words_dropping(
+        words,
+        camp_text_style(primitive.scale),
+        &lycoris_engine::message::layout::SpacingTable::new(font),
+        &pool.dropped_set(),
+    )?;
+    place_select_run(runs, primitive, object, laid, shift, pitch);
     Ok(())
 }
 
@@ -2840,6 +3383,7 @@ fn draw_shop_param(
     seq: &mut u32,
     runs: &mut Vec<CardRun>,
     font: &Font,
+    text: Option<&FieldTextSnapshot>,
 ) -> io::Result<()> {
     for object in [1, 2, 3] {
         draw_select_primitive(items, images, page, param, object, shift, seq)?;
@@ -2847,7 +3391,16 @@ fn draw_shop_param(
     let prims = primitives(param);
     for (object, packet) in [(5usize, 0x11u16), (6, 0x12), (7, 0x13), (8, 0x14)] {
         let before = runs.len();
-        select_packet_run(runs, font, &prims, object, page.packet(packet), shift, None)?;
+        select_packet_run_pooled(
+            runs,
+            font,
+            &prims,
+            object,
+            page.packet(packet),
+            shift,
+            None,
+            text.and_then(|text| text.find(FieldWindowKey::ShopChrParam, object as u8)),
+        )?;
         if runs.len() != before {
             runs[before].local_tiles = page
                 .packet_asset(packet)
@@ -3112,6 +3665,19 @@ pub(crate) fn draw_select_number(
     draw_select_number_with(
         items, images, page, primitive, value, digits, None, shift, seq,
     )
+}
+
+/// The digit colour CCampNumberObject::ReflectSpriteState gives each digit
+/// (USA3223F8..32241C): the template sprite's colour (GetColor(0)), with
+/// its RGB replaced by the low 24 bits of the colour SetNumber stored at
+/// `+0x24` (322C80, 323078) unless that word is 0 or -1. Alpha is kept.
+#[must_use]
+pub(crate) fn number_colour(template: u32, colour: u32) -> u32 {
+    if colour == 0 || colour == u32::MAX {
+        template
+    } else {
+        (template & 0xFF00_0000) | (colour & 0x00FF_FFFF)
+    }
 }
 
 /// SetNumber, or SetNumber2 with `fraction_max` (`value/maximum`).

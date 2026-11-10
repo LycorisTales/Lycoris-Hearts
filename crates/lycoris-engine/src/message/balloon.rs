@@ -318,9 +318,13 @@ impl BalloonRuntime {
         self.random = Some(random.clone());
     }
 
-    pub fn copy_random_state_to(&self, random: &mut crate::rng::EngineRandom) {
-        if let Some(state) = &self.random {
-            *random = state.clone();
+    /// Return the advanced stream and drop the copy. Retail's jitter draws
+    /// `Random()` itself (one global stream), so no private copy may outlive
+    /// the phase: a later phase without [`Self::set_random_state`] must not
+    /// resume from a stale word, and a state never stores one.
+    pub fn copy_random_state_to(&mut self, random: &mut crate::rng::EngineRandom) {
+        if let Some(state) = self.random.take() {
+            *random = state;
         }
     }
 

@@ -33,10 +33,12 @@ pub fn plane_death(
     (life_param <= world[1]).then_some(DeathCause::Plane)
 }
 
-/// The frame walk's own bound. The engine's loop is unbounded; a sequence of
-/// zero-length records would spin the console too, and hanging is not a
-/// faithful reproduction, so the walk is capped at the same `count * 4 + 4`
-/// the owned C++ reference used and a violation is reported by the caller.
+/// How many consecutive steps may leave the frame clock where it was before
+/// the walk gives up. The engine's loop (USA `0x002043B8..0x00204490`) runs
+/// while the clock is `<= 0` with no bound, so a large `gfDt` walks every
+/// frame it covers. Only a walk that stops adding time (zero-length records,
+/// or a clock too negative to change) would spin the console for ever;
+/// hanging is not a faithful reproduction, so that case alone stops here.
 pub fn frame_walk_budget(count: usize) -> usize {
     count * 4 + 4
 }
@@ -62,10 +64,10 @@ pub fn step_texture(
 
     pool.frame_time[slot] -= dt;
     let budget = frame_walk_budget(count);
-    for _ in 0..budget {
-        if pool.frame_time[slot] > 0.0 {
-            break;
-        }
+    let mut stalled = 0;
+    // 204488..204490: `c.le.s clock, 0` loops; NaN leaves the walk.
+    while pool.frame_time[slot] <= 0.0 {
+        let before = pool.frame_time[slot];
         let current = pool.frame[slot];
         let mut index = current + if pool.frame_reversed[slot] { -1 } else { 1 };
         if index >= count as i32 {
@@ -87,11 +89,19 @@ pub fn step_texture(
         let clamped = index.clamp(0, count as i32 - 1);
         pool.frame[slot] = clamped;
 
+        // 20446C..20447C: clock + 0x3C888889 * record+0x0C (mul.s, add.s).
         let seconds = sequence
             .get(clamped as usize)
-            .map(SpriteRecord::duration_seconds)
-            .unwrap_or(0.0);
-        pool.frame_time[slot] = (f64::from(pool.frame_time[slot]) + f64::from(seconds)) as f32;
+            .map_or(0.0, |record| FRAME_DT * record.duration_ticks());
+        pool.frame_time[slot] += seconds;
+        if pool.frame_time[slot] > before {
+            stalled = 0;
+        } else {
+            stalled += 1;
+            if stalled >= budget {
+                break;
+            }
+        }
     }
     life == Life::TextureLoop && pool.loop_count[slot] > life_param as i32
 }
@@ -153,3 +163,7 @@ pub fn step_motion(
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/particles/step/tests.rs"]
+mod tests;

@@ -25,6 +25,7 @@ fn draw(elements: Vec<DrawElement>) -> EngineDraw {
         screen_locked: false,
         bucket: 5,
         blend: BlendMode::Add,
+        zmsk: None,
         textured: true,
         shape: ElementShape::Sprite,
         image: Some(ParticleImage {
@@ -190,4 +191,75 @@ fn particle_depth_writes_follow_the_packet_flag_or_the_blend_index() {
     assert!(!depth_write_masked(None, false, 0));
     assert!(depth_write_masked(None, true, 0));
     assert!(depth_write_masked(None, false, 3));
+}
+
+/// The ZMSK reading selects the pipeline, so it is part of the content key.
+#[test]
+fn the_draw_digest_covers_the_depth_write_reading() {
+    let base = draw(vec![element([1.0, 2.0, 3.0, 4.0])]);
+    let digest = |draw: &EngineDraw| draw_digest([("pack", std::slice::from_ref(draw))]);
+    let mut written = base.clone();
+    written.zmsk = Some(false);
+    let mut masked = base.clone();
+    masked.zmsk = Some(true);
+    assert_ne!(digest(&base), digest(&written));
+    assert_ne!(digest(&written), digest(&masked));
+}
+
+/// `vu1_filterspriteparticle_renderer` `_$prnf_loop` (DEBUG 3867A0..386890):
+/// corners `(+-h, +-h)` from quad lane w in strip order, and the UV scale
+/// `uv_scale * (Sx, Sy)`.
+#[test]
+fn a_filter_sprite_is_a_square_of_its_lane_w_with_a_scaled_uv() {
+    assert_eq!(
+        filter_corners(3.0),
+        [[-3.0, -3.0], [3.0, -3.0], [-3.0, 3.0], [3.0, 3.0]]
+    );
+    assert_eq!(filter_uv_scale(0.5, [0.25, 2.0, -4.0]), [1.0, -2.0]);
+    // CFilterTexture::PrepareForRendering USA 1C3214..1C334C: mode 0 is 1024
+    // GS pixels per UV unit, any other mode the 576 x 416 screen.
+    assert_eq!(filter_uv_offset_pixels([0.5, 0.25], 0), [512.0, 256.0]);
+    assert_eq!(filter_uv_offset_pixels([0.5, 0.25], 2), [288.0, 104.0]);
+    let mut square = element([10.0, 20.0, 30.0, 40.0]);
+    square.rotation = [0.0, 1.0, 1.0];
+    square.corners = filter_corners(2.0);
+    let quad = square.quad_for(
+        ElementShape::FilterSprite {
+            uv_scale: 1.0,
+            uv_offset: [0.0; 2],
+        },
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    );
+    assert_eq!(quad.corners[0], [-1.0, 0.0, 3.0]);
+    assert_eq!(quad.corners[3], [3.0, 4.0, 3.0]);
+}
+
+/// `vu1_lineparticle_renderer`: one segment per pair of consecutive stream
+/// vertices, each end with its own colour, both corners of an end on the
+/// same point with opposite sides.
+#[test]
+fn a_line_strip_segment_keeps_both_ends_and_their_colours() {
+    let row = |x: f32, alpha: f32| SpriteElement {
+        engine: 0,
+        slot: 4,
+        layer: 1,
+        position: [x, 0.0, 0.0, 1.0],
+        previous: [x, 0.0, 0.0, 1.0],
+        previous_colour: [0.0; 4],
+        quad: [0.0; 4],
+        colour: [255.0, 0.0, 0.0, alpha],
+        element_colour: [255.0, 0.0, 0.0, alpha],
+        record: 0,
+        corners: [[0.0; 2]; 4],
+        uvs: [[0.0; 2]; 4],
+    };
+    let segment = line_segment(&row(2.0, 128.0), &row(5.0, 96.0));
+    let quad = segment.quad_for(ElementShape::LineStrip, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    assert_eq!(quad.corners[0], [2.0, 0.0, 0.0]);
+    assert_eq!(quad.corners[1], [2.0, 0.0, 0.0]);
+    assert_eq!(quad.corners[2], [5.0, 0.0, 0.0]);
+    assert_eq!(quad.uvs.map(|uv| uv[0]), [1.0, -1.0, -1.0, 1.0]);
+    assert_eq!(quad.colours[0][3], 128.0);
+    assert_eq!(quad.colours[3][3], 96.0);
 }

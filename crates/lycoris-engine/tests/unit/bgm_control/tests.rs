@@ -440,6 +440,102 @@ fn bgm_control_pause_push_precedes_fade_and_pop_retains_shared_positive_readines
 }
 
 #[test]
+fn bgm_control_pop_after_a_foreign_set_resumes_the_pushed_music() {
+    // CRadiSound::Run 2DDAF8 calls PopMusic for a paused bank without
+    // looking at +0x40; PopMusic 12E0B8..12E0F4 plays +0x33C (the pushed
+    // word), and 2DDC04 still records the bank's own music.
+    let mut controller = settled();
+    controller
+        .request(BgmRequest::Pause { bank: -1, fade: 0 }, origin(9, 0))
+        .unwrap();
+    for tick in 9..13 {
+        sound(&mut controller, tick);
+    }
+    assert_eq!(controller.playing(), -1);
+    controller
+        .request(
+            BgmRequest::Set(BgmInfo {
+                bank: 0,
+                music: 9,
+                volume: 25000,
+                ..BgmInfo::default()
+            }),
+            origin(13, 0),
+        )
+        .unwrap();
+    assert!(controller.bank(0).unwrap().paused);
+    controller
+        .request(BgmRequest::Play { bank: 0 }, origin(13, 1))
+        .unwrap();
+    sound(&mut controller, 13);
+    sound(&mut controller, 14);
+    let token = controller.state.pending_token.unwrap();
+    observe(
+        &mut controller,
+        token,
+        None,
+        BgmReceiptKind::Prepared { music: 9 },
+    );
+    sound(&mut controller, 15);
+    assert_eq!(controller.state.manager.task, 7);
+    assert_eq!(controller.state.manager.music, 6);
+    assert_eq!(controller.state.manager.slots[0].music, 6);
+    assert_eq!(controller.state.manager.slots[0].word, 6);
+    assert_eq!(controller.bank(0).unwrap().music, 9);
+    assert!(controller.state.manager.retained.is_none());
+    let step = sound(&mut controller, 16);
+    assert!(step.commands.iter().any(|entry| matches!(
+        entry.command,
+        BgmSourceCommand::Play {
+            music: 6,
+            resume: true,
+            ramp: 60,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn bgm_control_pause_before_the_play_reply_still_pushes() {
+    // CSoundManager::PushMusic 12E144..12E15C: PushSac(sound, 0, 0, 0) has no
+    // handle test; +0x33C = +0x40 follows.
+    let mut controller = controller();
+    let token = stage_start(&mut controller, 1, 0, 6);
+    assert_eq!(controller.state.manager.slots[0].handle, None);
+    let outcome = controller
+        .request(BgmRequest::Pause { bank: -1, fade: 0 }, origin(4, 0))
+        .unwrap();
+    assert_eq!(outcome, BgmCommandOutcome::Accepted);
+    let saved = controller.state.manager.retained.unwrap();
+    assert_eq!((saved.music, saved.source, saved.token), (6, 6, token));
+    assert!(controller.bank(0).unwrap().paused);
+    assert!(
+        controller
+            .state
+            .commands
+            .iter()
+            .any(|entry| entry.command == BgmSourceCommand::Push { token, handle: 0 })
+    );
+}
+
+#[test]
+fn bgm_control_reset_during_admission_keeps_the_queued_slot_and_resets() {
+    // CRadiSound::ResetSoundSystem 2DF1A4 ignores StopMusic; with +0x30 !=
+    // +0x34 StopMusic 12F180..12F198 runs Main(0) and stops nothing.
+    let mut controller = controller();
+    let token = stage_start(&mut controller, 1, 0, 6);
+    assert_ne!(
+        controller.state.manager.pending_count,
+        controller.state.manager.admitted_count
+    );
+    let reset = controller.reset(origin(4, 0)).unwrap();
+    assert_eq!(reset.snapshot.phase, BgmPhase::Idle);
+    assert_eq!(reset.snapshot.active_bank, -1);
+    assert_eq!(reset.snapshot.manager.slots.len(), 1);
+    assert_eq!(reset.snapshot.manager.slots[0].token, token);
+}
+
+#[test]
 fn bgm_control_reset_retires_old_tokens_without_accepting_their_prepared_receipt_as_new() {
     let mut controller = settled();
     let token = controller.state.manager.slots[0].token;
@@ -906,4 +1002,93 @@ fn bgm_control_pause_without_a_stream_still_pauses_and_stops_the_bank() {
         .iter()
         .any(|entry| matches!(entry.command, BgmSourceCommand::Push { .. }));
     assert!(!pushed);
+}
+
+fn stage_on_memory(controller: &mut BgmController, music: u32) {
+    let info = BgmInfo {
+        bank: 0,
+        music,
+        volume: 25000,
+        flags: 1,
+        ..BgmInfo::default()
+    };
+    controller
+        .request(BgmRequest::Set(info), origin(1, 0))
+        .unwrap();
+    controller
+        .request(BgmRequest::Play { bank: 0 }, origin(1, 1))
+        .unwrap();
+    sound(controller, 1);
+    assert_eq!(controller.phase(), BgmPhase::PreparePending);
+}
+
+#[test]
+fn on_memory_music_past_the_table_reads_the_cited_bytes() {
+    // CRadiSound::Run 2DD8F8: lhu 0x14673E + music*4. Music 135 reads the zero
+    // word 0x146958, 137 m_sReverbParameter 0x146962 (0x1FFF), 139 0x14696A
+    // (0x007E), 204 0x146A6E (0x0094).
+    assert_eq!(on_memory_music_file(134), Some(175));
+    assert_eq!(on_memory_music_file(135), Some(0));
+    assert_eq!(on_memory_music_file(137), Some(0x1fff));
+    assert_eq!(on_memory_music_file(139), Some(126));
+    assert_eq!(on_memory_music_file(204), Some(148));
+    assert_eq!(on_memory_music_file(209), None);
+    assert_eq!(
+        on_memory_file(139),
+        OnMemoryFile::Stream {
+            file: 126,
+            music: 85
+        }
+    );
+    assert_eq!(on_memory_file(135), OnMemoryFile::NotMusic { file: 0 });
+    assert_eq!(
+        on_memory_file(137),
+        OnMemoryFile::LoadFails { file: 0x1fff }
+    );
+}
+
+#[test]
+fn on_memory_music_past_the_table_runs_without_refusal() {
+    // 139 loads file 126, music 85's stream, and plays it from memory.
+    let mut stream = controller();
+    stage_on_memory(&mut stream, 139);
+    let step = sound(&mut stream, 2);
+    assert_eq!(stream.phase(), BgmPhase::AwaitFile);
+    let token = stream.state.pending_token.unwrap();
+    assert!(
+        step.commands
+            .iter()
+            .any(|entry| entry.command == BgmSourceCommand::EnsurePrepared { token, music: 85 })
+    );
+    observe(
+        &mut stream,
+        token,
+        None,
+        BgmReceiptKind::Prepared { music: 85 },
+    );
+    sound(&mut stream, 3);
+    sound(&mut stream, 4);
+    assert_eq!(stream.phase(), BgmPhase::AwaitPlayedPublication);
+    assert_eq!(stream.state.manager.slots[0].music, 85);
+    assert_eq!(stream.state.manager.task, 8);
+    assert_eq!(stream.bank(0).unwrap().music, 139);
+
+    // 135 loads the TOC (file 0): no producer, the music does not sound and
+    // the phases run back to idle.
+    let mut toc = controller();
+    stage_on_memory(&mut toc, 135);
+    for tick in 2..=5 {
+        sound(&mut toc, tick);
+    }
+    assert_eq!(toc.phase(), BgmPhase::Idle);
+    assert!(toc.state.manager.slots.is_empty());
+    assert!(toc.state.preparation_callbacks.is_empty());
+
+    // 137's file 0x1FFF cannot be allocated: LoadFile -1, music-0 path.
+    let mut fails = controller();
+    stage_on_memory(&mut fails, 137);
+    sound(&mut fails, 2);
+    assert_eq!(fails.phase(), BgmPhase::Idle);
+    assert!(fails.pending().is_none());
+    assert_eq!(fails.bank(0).unwrap().music, 0);
 }

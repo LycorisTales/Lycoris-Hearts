@@ -273,6 +273,7 @@ pub(super) fn published_snapshot(
         file_slot: 2,
         packet: 3,
         text_slot: 2,
+        text_pool_words: Vec::new(),
         page: Some(0),
         revealed: 3,
         total,
@@ -568,11 +569,14 @@ fn frame_out_and_field_window_requests_do_not_draw_a_character_plate() -> io::Re
         0,
         None,
     )?;
+    // Window 5's plate is the map-name window's (USA _CbNameWindow 2F2814),
+    // drawn from `WindowsSnapshot::map_name`, not by the talk's compositor.
     assert!(out.items.is_empty());
-    assert!(out.diagnostics.iter().any(|entry| {
-        entry.code == "overlay.field-name-window-layout-unresolved"
-            && entry.summary.contains("resolved -208")
-    }));
+    assert!(
+        !out.diagnostics
+            .iter()
+            .any(|entry| entry.code == "overlay.field-name-window-layout-unresolved")
+    );
     Ok(())
 }
 

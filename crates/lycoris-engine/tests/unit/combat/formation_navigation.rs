@@ -290,3 +290,43 @@ fn kamikaze_expired_explosions_release_all_slots_for_later_attacks() -> io::Resu
     assert!(host.effects.is_empty());
     nav.process_specialized(&mut host, 1.0)
 }
+
+#[test]
+fn navigator_lengths_and_attack_sides_use_retail_operand_order() {
+    // CannotMove 3CB0B0 / GetDistanceTo 3D3DE0 `sqrt.s` rounds sqrt(5) to
+    // nearest (ee-division-rounding.md case C).
+    assert_eq!(
+        horizontal_distance([0.0; 3], [1.0, 7.0, 2.0]).to_bits(),
+        0x400f_1bbd
+    );
+    // MoveToSide::Enter 3C6AA8 measures from the target to the leader: a
+    // leader due +Z of the target puts slot 3 (0, -1) on the target's far
+    // (-Z) side, at 20 + (10 + 5).
+    let side = attack_side_offset([0.0, 0.0, 100.0], [0.0; 3], 10.0, 5.0, 3);
+    assert_eq!(side[1], 0.0);
+    // fast_sincosf 1E8E60 is a degree-9 polynomial: its cos(0) is about
+    // 1 - 3.6e-6, so the far side is about -34.99987, not -35. Stepped:
+    // `mula.s`/`madd.s` (0, -1) by (cos, sin), then `mul.s` 35.
+    use crate::fall_control::ee;
+    let [cos, sin] =
+        crate::particles::math::fast_sincos(crate::world::fall_ground::atan2f(0.0, 100.0));
+    assert_eq!(
+        side[2].to_bits(),
+        ee::mul(
+            ee::add(ee::mul(0.0, ee::neg(sin)), ee::mul(-1.0, cos)),
+            35.0
+        )
+        .to_bits()
+    );
+    assert_eq!(
+        side[0].to_bits(),
+        ee::mul(ee::add(ee::mul(0.0, cos), ee::mul(-1.0, sin)), 35.0).to_bits()
+    );
+    assert!((side[2] + 35.0).abs() < 1e-3);
+}
+
+#[test]
+fn navigator_vu_length_truncates() {
+    // IsArrived 3CB9D8 / AdjustAnimationSpeed 3CB8E4 VSQRT: |(1, 0, 2)|.
+    assert_eq!(length([1.0, 0.0, 2.0]).to_bits(), 0x400f_1bbc);
+}

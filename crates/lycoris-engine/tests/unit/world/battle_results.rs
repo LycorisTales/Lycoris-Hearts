@@ -385,3 +385,36 @@ fn results_frame_out_releases_item_source_but_keeps_cached_child_pages_until_end
     assert!(world.battle_results_frames().is_empty());
     Ok(())
 }
+
+/// Weapon 1 has names; weapon 2's slot is empty (a technique file whose
+/// record walk finds nothing, SetupTecData USA31BDC8..31BEAC).
+struct TechniqueSlots;
+impl EventAssets for TechniqueSlots {
+    fn prepared_camp_technique_names(
+        &mut self,
+        _character: u16,
+        _style: u8,
+        weapon_class: u8,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        if weapon_class == 1 {
+            return Ok(Some(Arc::from(&b"RMF1"[..])));
+        }
+        let mut empty_file = vec![0u8; 16];
+        empty_file[..4].copy_from_slice(b"0FDC");
+        lycoris_formats::camp_technique::TechniqueData::parse(&empty_file, 1, 0, weapon_class)
+            .map(|data| Some(Arc::from(data.rmf)))
+    }
+}
+
+#[test]
+fn results_leave_an_empty_technique_slot_without_a_name() -> io::Result<()> {
+    // GetTecMsg USA3F0440 attaches no message for the empty slot and the
+    // results page carries on.
+    let mut text = BTreeMap::new();
+    results_technique_text(&mut TechniqueSlots, 1, 0, &[1, 2], &mut text)?;
+    assert!(text.contains_key(&(TECHNIQUE_TEXT_BASE + 1)));
+    assert!(!text.contains_key(&(TECHNIQUE_TEXT_BASE + 2)));
+    // An archive that is not admitted yet stays a host error.
+    assert!(results_technique_text(&mut NoSources, 1, 0, &[1], &mut BTreeMap::new()).is_err());
+    Ok(())
+}

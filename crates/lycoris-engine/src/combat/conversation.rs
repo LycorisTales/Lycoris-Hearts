@@ -552,9 +552,12 @@ impl ConversationManager {
                 self.long_battle_requested = true;
                 self.random_request(host, 0xd8)?;
             }
-            self.chatter_time += frame.sync;
-            if self.chatter_time > 600.0 {
-                self.chatter_time -= 600.0;
+            // USA Process 3BE458..3BE470: `add.s` sync, `c.lt.s` 600 < time,
+            // `sub.s` 600, then Random(300) < 10.
+            use crate::fall_control::ee;
+            self.chatter_time = ee::add(self.chatter_time, frame.sync);
+            if ee::lt(600.0, self.chatter_time) {
+                self.chatter_time = ee::sub(self.chatter_time, 600.0);
                 if host.random(300)? < 10 {
                     self.random_request(host, 0xd9)?;
                 }

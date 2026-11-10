@@ -146,4 +146,25 @@ fn rmf_start_text_defaults_are_set_default_text_param() {
     assert_eq!(style.shadow, 0);
     assert_eq!(style.speed, 0x0800);
     assert_eq!(style.font_page, 1);
+    // 2EB72C, 2EB784..2EB78C: 0x1000 x 0x1000.
+    assert_eq!(
+        (style.dimensions.width, style.dimensions.height),
+        (0x1000, 0x1000)
+    );
+}
+
+/// _CbBupReleaseCount USA2F2A40 past its ten counts: byte 10 reaches the
+/// camera-side bytes +0x1D0/+0x1D1, byte 15 the speaker mode +0x1DA, and
+/// byte 18 the callback result +0x1E0 that the dispatcher (2F32A4) answers.
+#[test]
+fn release_count_past_the_table_reaches_later_ctalk_fields() {
+    let mut talk = TalkRuntime::default();
+    talk.set_camera_side(vec![0; 10]);
+    assert_eq!(talk.release_count_overflow(11, 0xFF9C), 0);
+    assert_eq!(&talk.camera_side_table()[..2], &[-100, -1]);
+    assert_eq!(talk.release_count_overflow(16, 0x0203), 0);
+    assert_eq!(talk.speaker_mode, 3);
+    assert_eq!(talk.release_count_overflow(19, 0x0102), 0x0102);
+    assert_eq!(talk.release_count_overflow(20, 0x0102), 0x0102_0000);
+    assert_eq!(talk.release_count_overflow(1, 5), 0);
 }

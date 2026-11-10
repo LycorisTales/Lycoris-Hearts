@@ -403,6 +403,14 @@ impl Card {
         });
         let stats = reflection.map_or(source.stats, |r| r.initial_stats.map(i32::from));
         let experience = (source.experience as i32).wrapping_sub(total);
+        // InitChrData USA3F9F08..3F9F50: with a record (+0x1C4) the remaining
+        // is GetNextExp(level) - (+0x140, the total before the battle); with
+        // none it is GetNextExp(+0x25) - the personal total +0x50 now.
+        let base = if source.reflection.is_some() {
+            experience
+        } else {
+            source.experience as i32
+        };
         let remaining = if level == 99 {
             0
         } else {
@@ -411,7 +419,7 @@ impl Card {
                 .get(level as usize)
                 .copied()
                 .unwrap_or(0)
-                .wrapping_sub(experience)
+                .wrapping_sub(base)
         };
         Self {
             source,
@@ -431,35 +439,40 @@ impl Card {
         if self.remaining > 0 {
             return false;
         }
-        let previous = self.level;
+        // CountDownExp 3FA200 calls UpdateChrData 3F97B0. Without a record
+        // (+0x1C4) it goes on only while the remaining, unsigned, is below
+        // the personal total +0x50 (3F988C..3F98B0): only exactly 0.
+        if self.source.reflection.is_none() && self.remaining as u32 >= self.source.experience {
+            return false;
+        }
+        // 3F99C0..3F9B4C: each pass first adds GetNextExp(level + 1) -
+        // GetNextExp(level), then returns without a record (3F9A04), applies
+        // the next growth row when one is left (level + 1, stats, the HP cap
+        // +0xC and 999), or with the rows used up passes again at the same
+        // level until the remaining is positive.
         while self.remaining <= 0 {
-            let Some(row) = self
-                .source
-                .reflection
-                .as_ref()
-                .and_then(|r| r.levels.get(self.growth))
-            else {
-                break;
-            };
             let current = self.level as usize;
-            self.remaining = self.remaining.wrapping_add(
-                self.source
-                    .next_experience
-                    .get(current + 1)
-                    .copied()
-                    .unwrap_or(0)
-                    .wrapping_sub(
-                        self.source
-                            .next_experience
-                            .get(current)
-                            .copied()
-                            .unwrap_or(0),
-                    ),
-            );
+            let thresholds = &self.source.next_experience;
+            let span = thresholds
+                .get(current + 1)
+                .copied()
+                .unwrap_or(0)
+                .wrapping_sub(thresholds.get(current).copied().unwrap_or(0));
+            self.remaining = self.remaining.wrapping_add(span);
+            let Some(record) = self.source.reflection.as_ref() else {
+                return false;
+            };
+            let Some(growth) = record.levels.get(self.growth).map(|row| row.growth) else {
+                if span <= 0 {
+                    // Retail would loop here for ever; the port stops.
+                    break;
+                }
+                continue;
+            };
             self.level = self.level.wrapping_add(1);
             for lane in 0..5 {
                 self.stats[lane] = self.stats[lane]
-                    .wrapping_add(i32::from(row.growth[lane]))
+                    .wrapping_add(i32::from(growth[lane]))
                     .min(if lane == 0 { self.source.hp_cap } else { 999 })
             }
             self.growth += 1;
@@ -468,7 +481,9 @@ impl Card {
                 break;
             }
         }
-        self.level != previous
+        // A record opens the CLevelUpWindow (3F98C8..3F99B8) and the pass
+        // ends in SetLevelUpData (3F9B50..3F9B70), with or without a level.
+        true
     }
 }
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

@@ -2,7 +2,7 @@
 use super::*;
 
 impl World {
-    pub(super) fn battle_loader_resources_ready(&self, id: ActorId) -> bool {
+    pub(in crate::world) fn battle_loader_resources_ready(&self, id: ActorId) -> bool {
         let Some(actor) = self.actors.get(id) else {
             return false;
         };

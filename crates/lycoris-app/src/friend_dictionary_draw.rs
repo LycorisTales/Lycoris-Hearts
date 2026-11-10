@@ -1,6 +1,7 @@
 //! Native Friend Dictionary22 artwork, archive5 and texture slots36..38.
 use crate::item_window_draw::{
-    CardRun, camp_text_bank, camp_text_style, primitives, replay_paf_animation, select_packet_run,
+    CardRun, camp_text_bank, camp_text_style, primitives, replay_paf_animation,
+    select_packet_run_pooled,
 };
 use crate::live_message::{
     GlyphRaster, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_TOKENS, build_atlases, page_slots,
@@ -10,6 +11,8 @@ use lycoris_engine::message::camp_windows::PersonalNames;
 use lycoris_engine::message::friend_dictionary_window::{
     DictionaryPhase, FriendDictionarySnapshot,
 };
+use lycoris_engine::message::text_pool::CampMsgText;
+use lycoris_engine::message::window_manager::field_text::{FieldTextSnapshot, FieldWindowKey};
 use lycoris_formats::{font::Font, paf, source::AssetSource};
 use lycoris_render::{
     overlay::{self, OverlayImage, OverlayItem, TextureKey, TextureRef},
@@ -332,18 +335,24 @@ fn words_run(
     object: usize,
     words: &[u16],
     offset: [i16; 2],
+    pool: Option<&CampMsgText>,
 ) -> io::Result<()> {
+    // A message with no slot draws nothing; dropped glyphs have no sprite.
+    if pool.is_some_and(|pool| !pool.shown()) {
+        return Ok(());
+    }
     let p = primitives(setup);
     let Some(p) = p.get(object - 1) else {
         return Ok(());
     };
     let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     let tokens = lycoris_engine::message::tokens::walk_tokens(&bytes, 0, MAX_TOKENS)?;
-    let mut laid = lycoris_engine::message::layout::layout_page(
+    let mut laid = lycoris_engine::message::layout::layout_page_dropping(
         &tokens,
         camp_text_style(p.scale),
         [0, 0],
         &lycoris_engine::message::layout::SpacingTable::new(font),
+        &pool.map(CampMsgText::dropped_set).unwrap_or_default(),
     );
     let delta = lycoris_engine::message::camp_windows::reflect_sprite_shift(
         &laid,
@@ -510,6 +519,38 @@ pub fn draw_friend_dictionary(
     widescreen: bool,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<usize> {
+    draw_friend_dictionary_pooled(
+        items,
+        images,
+        page,
+        font,
+        raster,
+        state,
+        names,
+        widescreen,
+        diagnostics,
+        None,
+    )
+}
+
+/// [`draw_friend_dictionary`] with the text pool's answers for the
+/// dictionary windows' messages (`field_text`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_friend_dictionary_pooled(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &FriendDictionaryPage,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    state: &FriendDictionarySnapshot,
+    names: &PersonalNames,
+    widescreen: bool,
+    diagnostics: &mut Vec<String>,
+    text: Option<&FieldTextSnapshot>,
+) -> io::Result<usize> {
+    let pool = |key: FieldWindowKey, object: usize| {
+        text.and_then(|text| text.find(key, u8::try_from(object).ok()?))
+    };
     if matches!(
         state.phase,
         // Finished keeps its base until Camp's post-fade close/stop deletes
@@ -595,7 +636,17 @@ pub fn draw_friend_dictionary(
         if !detail {
             if let Some(top) = page.posed(702, clock, exiting, widescreen) {
                 let offset = page.offset(702, widescreen);
-                if let Some(p) = top.evaluate(0.0, [0, 0]).primitives.first() {
+                // CDictionaryTopWindow::Run 3AABB0: the picture shows once
+                // its texture is attached and SetColor gives it the fading
+                // alpha (3AAD48..3AAD70); nothing before the attach.
+                if let Some(alpha) = state.top_alpha
+                    && let Some(p) = top.evaluate(0.0, [0, 0]).primitives.first()
+                {
+                    let mut p = *p;
+                    if alpha < 0x80 {
+                        p.colours = Some([u32::from(alpha) << 24 | 0x0080_8080; 4]);
+                    }
+                    let p = &p;
                     sprite(
                         items,
                         images,
@@ -606,7 +657,7 @@ pub fn draw_friend_dictionary(
                         &mut seq,
                     )?;
                 }
-                select_packet_run(
+                select_packet_run_pooled(
                     &mut runs,
                     font,
                     &primitives(&top),
@@ -614,6 +665,7 @@ pub fn draw_friend_dictionary(
                     page.packet(46),
                     offset,
                     None,
+                    pool(FieldWindowKey::DictionaryTop, 3),
                 )?;
                 fraction(items, images, page, &top, 2, known, total, offset, &mut seq)?;
             }
@@ -638,8 +690,18 @@ pub fn draw_friend_dictionary(
                     }
                 }
                 let p = primitives(&list);
-                select_packet_run(&mut runs, font, &p, 4, page.packet(47), offset, None)?;
-                select_packet_run(
+                let list_pool = |object: usize| pool(FieldWindowKey::DictionaryList, object);
+                select_packet_run_pooled(
+                    &mut runs,
+                    font,
+                    &p,
+                    4,
+                    page.packet(47),
+                    offset,
+                    None,
+                    list_pool(4),
+                )?;
+                select_packet_run_pooled(
                     &mut runs,
                     font,
                     &p,
@@ -647,10 +709,11 @@ pub fn draw_friend_dictionary(
                     page.packet(if state.sort_mode == 0 { 51 } else { 52 }),
                     offset,
                     None,
+                    list_pool(5),
                 )?;
                 for (visible, row) in state.rows.iter().skip(state.first).take(10).enumerate() {
                     if row.state == 0xfe {
-                        select_packet_run(
+                        select_packet_run_pooled(
                             &mut runs,
                             font,
                             &p,
@@ -658,6 +721,7 @@ pub fn draw_friend_dictionary(
                             page.packet(53),
                             offset,
                             None,
+                            list_pool(8 + visible),
                         )?;
                     } else {
                         let mut words = page.chara_name(names, row.character);
@@ -668,7 +732,15 @@ pub fn draw_friend_dictionary(
                             let count = words.iter().take_while(|word| **word != 0).count().min(20);
                             words = vec![question; count];
                         }
-                        words_run(&mut runs, font, &list, 8 + visible, &words, offset)?;
+                        words_run(
+                            &mut runs,
+                            font,
+                            &list,
+                            8 + visible,
+                            &words,
+                            offset,
+                            list_pool(8 + visible),
+                        )?;
                     }
                     if row.state == 1 {
                         art(
@@ -686,8 +758,15 @@ pub fn draw_friend_dictionary(
         } else if let Some(detail) = page.posed(708, clock, exiting, widescreen) {
             let offset = page.offset(708, widescreen);
             let p = primitives(&detail);
+            let detail_pool = |object: usize| {
+                if exiting {
+                    None
+                } else {
+                    pool(FieldWindowKey::DictionaryDetail, object)
+                }
+            };
             for (object, packet) in [(1, 48), (2, 49), (3, 50)] {
-                select_packet_run(
+                select_packet_run_pooled(
                     &mut runs,
                     font,
                     &p,
@@ -695,20 +774,27 @@ pub fn draw_friend_dictionary(
                     page.packet(packet),
                     offset,
                     None,
+                    detail_pool(object),
                 )?;
             }
+            // ClearChangeMsg 3AA680 empties objects 4..7 until Run's Update
+            // (+0xEA); the leaving detail keeps its texts.
+            let texts = exiting || !state.detail_message_hidden;
             if let Some(character) = character {
-                words_run(
-                    &mut runs,
-                    font,
-                    &detail,
-                    4,
-                    &page.chara_name(names, character),
-                    offset,
-                )?;
-                for field in 0..3 {
+                if texts {
+                    words_run(
+                        &mut runs,
+                        font,
+                        &detail,
+                        4,
+                        &page.chara_name(names, character),
+                        offset,
+                        detail_pool(4),
+                    )?;
+                }
+                for field in (0..3).filter(|_| texts) {
                     let bytes = page.profiles.packet(character * 3 + field as u16);
-                    select_packet_run(
+                    select_packet_run_pooled(
                         &mut profile_runs,
                         font,
                         &p,
@@ -716,6 +802,24 @@ pub fn draw_friend_dictionary(
                         bytes,
                         offset,
                         if field == 2 { page.profile_pitch } else { None },
+                        detail_pool(5 + field),
+                    )?;
+                }
+                // Update 3AA968..3AA9B8: object 11 (CAMPWINDAT 3B5710 type
+                // 0x85, the top's fraction kind) shows GetSelectPage 3AAFF0
+                // (+0x1134 + 1, less 1 with the completion entry) over the
+                // entry count (+0x1148, less the completion entry), 3 digits.
+                if texts {
+                    fraction(
+                        items,
+                        images,
+                        page,
+                        &detail,
+                        11,
+                        (state.cursor + 1).saturating_sub(usize::from(complete)),
+                        total,
+                        offset,
+                        &mut seq,
                     )?;
                 }
                 match page.portraits.get(usize::from(character)) {

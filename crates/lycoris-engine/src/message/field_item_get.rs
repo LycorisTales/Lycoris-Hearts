@@ -50,6 +50,68 @@ pub fn grant(
     Ok(inventory.set_possession_item(table, request.item, 1)? >= 0)
 }
 
+/// `(float)(u32)value` as InitTextPos converts a width (USA392768..392794,
+/// 3928A8..3928D4): a negative word is halved with its low bit kept,
+/// converted and doubled.
+fn unsigned_to_float(value: i32) -> f32 {
+    use crate::camera_runtime::r5900;
+    if value >= 0 {
+        return r5900::cvt_s_w(value);
+    }
+    let bits = value as u32;
+    let half = r5900::cvt_s_w(((bits >> 1) | (bits & 1)) as i32);
+    r5900::add_register(half, half)
+}
+
+/// `CItemGetWindowManager::CItemGetCard::InitTextPos` USA392630 for an item
+/// (parameter +0x40 == 0, 3926D8..3927CC): the caption (object 6) and the
+/// name (object 5) as one row centred on the plate (object 2). `x0 =
+/// (float)(plate_width - caption - name) / 2.0 + plate_x`; the caption takes
+/// `cvt.w.s(x0)`, the name `cvt.w.s(x0 + caption)`, each stored as a
+/// halfword. Answers `[caption_x, name_x]`.
+#[must_use]
+pub fn item_text_positions(plate_x: i32, plate_width: i32, caption: i32, name: i32) -> [i16; 2] {
+    use crate::camera_runtime::r5900;
+    let free = plate_width.wrapping_sub(caption.wrapping_add(name));
+    let mut x = r5900::add_register(
+        r5900::div_register(r5900::cvt_s_w(free), 2.0),
+        r5900::cvt_s_w(plate_x),
+    );
+    let caption_x = r5900::cvt_w_s(x) as i16;
+    x = r5900::add_register(x, unsigned_to_float(caption));
+    [caption_x, r5900::cvt_w_s(x) as i16]
+}
+
+/// InitTextPos for money (parameter +0x40 == 1, 3927D0..392984): the row is
+/// the caption (object 6), the number's shown digits (object 3, `visible`,
+/// sub_3220D0) and the currency mark (object 4). The caption takes
+/// `cvt.w.s(x0)`; the number object starts `caption - (number_width -
+/// visible)` further on, so its blank leading digits stand under the
+/// caption; the mark follows the whole number object. Answers
+/// `[caption_x, number_x, mark_x]`.
+#[must_use]
+pub fn money_text_positions(
+    plate_x: i32,
+    plate_width: i32,
+    caption: i32,
+    number_width: i32,
+    visible: i32,
+    mark: i32,
+) -> [i16; 3] {
+    use crate::camera_runtime::r5900;
+    let row = caption.wrapping_add(visible).wrapping_add(mark);
+    let mut x = r5900::add_register(
+        r5900::div_register(r5900::cvt_s_w(plate_width.wrapping_sub(row)), 2.0),
+        r5900::cvt_s_w(plate_x),
+    );
+    let caption_x = r5900::cvt_w_s(x) as i16;
+    let blank = number_width.wrapping_sub(visible);
+    x = r5900::add_register(x, unsigned_to_float(caption.wrapping_sub(blank)));
+    let number_x = r5900::cvt_w_s(x) as i16;
+    x = r5900::add_register(x, unsigned_to_float(number_width));
+    [caption_x, number_x, r5900::cvt_w_s(x) as i16]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemGetPhase {
     WaitingParameter,

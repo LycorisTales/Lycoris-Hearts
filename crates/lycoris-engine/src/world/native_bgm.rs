@@ -164,6 +164,19 @@ impl World {
         if self.audio.native_bgm.is_none() {
             return;
         }
+        // CRadiSound::Run USA2DD8F8 reads past its 134-row table for an
+        // on-memory music above 134; what that file is, is stated once.
+        if let AudioRequestKind::BgmSet { music, flags, .. } = *kind
+            && flags & 1 != 0
+            && let Some(note) = crate::bgm_control::on_memory_file(music).playtest_note(music)
+        {
+            self.note_once_dynamic(
+                format!("session.bgm.on_memory_past_table:{music}"),
+                "session.bgm.on_memory_past_table",
+                note,
+                None,
+            );
+        }
         let Some(order) = u32::try_from(order).ok().filter(|order| *order < u32::MAX) else {
             self.refuse_accuracy("SC17", "native BGM request caller order exceeds its bound");
             return;

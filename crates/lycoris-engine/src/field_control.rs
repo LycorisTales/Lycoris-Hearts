@@ -12,12 +12,18 @@ pub struct FieldIntent {
     pub rate: f32,
 }
 
-/// Retail caller passes look.z in f12 and look.x in f13 to atan2f.
+/// CharacterControlByJoyPad 3883D0..388424: look.z in f12 and look.x in f13
+/// to atan2f 121678 (__ieee754_atan2f 11F0B8), `sub.s` from 3pi/2, fmodf
+/// 1216A8 (__ieee754_fmodf 11F4F0) by 2pi, then `add.s` 2pi when negative.
 pub fn camera_base_yaw(look_x: f32, look_z: f32) -> f32 {
+    use crate::world::fall_ground::{atan2f, fmodf};
     let tau = f32::from_bits(0x40c90fdb);
-    let mut yaw = (f32::from_bits(0x4096cbe4) - look_z.atan2(look_x)) % tau;
-    if yaw < 0. {
-        yaw += tau;
+    let mut yaw = fmodf(
+        ee::sub(f32::from_bits(0x4096cbe4), atan2f(look_z, look_x)),
+        tau,
+    );
+    if ee::lt(yaw, 0.) {
+        yaw = ee::add(yaw, tau);
     }
     yaw
 }
@@ -36,6 +42,8 @@ pub fn hero_speed_percent(configured: i32, flag0: bool, flag507: bool) -> i32 {
 
 /// Inputs are the native processed analog polar values, camera-relative base
 /// yaw and the two character option fields. Raw PS2 calibration belongs to pad.
+use crate::fall_control::ee;
+
 pub fn select_intent(
     camera_yaw: f32,
     analog_angle: f32,
@@ -62,9 +70,14 @@ pub fn select_intent(
         if option2 & 3 == 0 {
             lower = upper;
         }
-        result.yaw = analog_angle + (camera_yaw - f32::from_bits(0x3fc90fdb));
+        // CharacterControlByJoyPad 3884B0..3884D4 (`sub.s`, `add.s`) and
+        // 38850C (`div.s`).
+        result.yaw = ee::add(
+            analog_angle,
+            ee::sub(camera_yaw, f32::from_bits(0x3fc90fdb)),
+        );
         if radius <= lower {
-            result.rate = radius / lower;
+            result.rate = ee::div(radius, lower);
             result.group = 0;
         } else if radius <= upper {
             result.group = 2;
@@ -88,7 +101,9 @@ pub fn select_intent(
             return result;
         }
     };
-    result.yaw = camera_yaw - f32::from_bits(angle);
+    // 3885D0..38867C: `sub.s f22, f20, angle` (0x40 is `mov.s`, the same
+    // value).
+    result.yaw = ee::sub(camera_yaw, f32::from_bits(angle));
     result
 }
 

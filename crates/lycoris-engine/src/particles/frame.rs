@@ -4,7 +4,7 @@
 //! world matrix with a camera billboard. Parent and pivot composition follow
 //! the same MakeMatrix path as every other object.
 
-use crate::camera_runtime::r5900::{add, div, mul, sub};
+use crate::camera_runtime::r5900::{add, div, div_truncated, mul, sub};
 use crate::dynamics::Matrix;
 use lycoris_formats::ssf::TransformChannels;
 use std::io;
@@ -212,20 +212,19 @@ fn normalization_reciprocal(square: f32) -> f32 {
     // An exponent-zero denominator, including a squared length that
     // underflowed, saturates Q finitely. Use the established portable EE
     // maximum rather than IEEE infinity, which would invent 0*inf NaNs.
+    // Both steps are VU0 (not covered by the dumps' div.s/sqrt.s evidence)
+    // and keep the truncating model.
     if square.to_bits() & 0x7f80_0000 == 0 {
         f32::MAX
     } else {
-        div(1.0, sqrt(square))
+        div_truncated(1.0, vu_sqrt(square))
     }
 }
 
-fn sqrt(value: f32) -> f32 {
-    let nearest = value.sqrt();
-    if nearest.is_finite() && f64::from(nearest) * f64::from(nearest) > f64::from(value) {
-        f32::from_bits(nearest.to_bits() - 1)
-    } else {
-        nearest
-    }
+/// VU0 VSQRT / the micro RSQRT's root as the port models them:
+/// `crate::vu0::sqrt`, the root truncated toward zero.
+fn vu_sqrt(value: f32) -> f32 {
+    crate::vu0::sqrt(value)
 }
 
 fn precious_sine(input: f32) -> f32 {
@@ -284,10 +283,18 @@ fn rational(t: f32, sdk: bool) -> f32 {
     for bits in denominator.into_iter().skip(1) {
         q = add(mul(t, q), f32::from_bits(bits));
     }
-    div(mul(t, p), add(mul(t, q), 1.0))
+    // asinf divides with div.s (11EEC4, 11EFE0/11F058), rounded to nearest;
+    // fast_acosf with VU0 VDIV (1E9C60, 1E9CFC, 1E9DC4), kept truncating.
+    if sdk {
+        div(mul(t, p), add(mul(t, q), 1.0))
+    } else {
+        div_truncated(mul(t, p), add(mul(t, q), 1.0))
+    }
 }
 
 /// fast_acosf1E9B60, including saturation and its truncated-sqrt correction.
+/// Its roots (VSQRT 1E9CB4/1E9D38) and divides (VDIV) are VU0 macro ops and
+/// keep the truncating model.
 #[must_use]
 pub fn fast_acos(value: f32) -> f32 {
     let magnitude = value.to_bits() & 0x7fff_ffff;
@@ -303,26 +310,28 @@ pub fn fast_acos(value: f32) -> f32 {
     }
     if value < 0.0 {
         let t = mul(add(1.0, value), 0.5);
-        let s = sqrt(t);
+        let s = vu_sqrt(t);
         let w = add(s, sub(mul(rational(t, false), s), PIO2_LO));
         return sub(f32::from_bits(0x4049_0fda), add(w, w));
     }
     let t = mul(sub(1.0, value), 0.5);
-    let s = sqrt(t);
+    let s = vu_sqrt(t);
     let truncated = f32::from_bits(s.to_bits() & 0xffff_f000);
-    let correction = div(sub(t, mul(truncated, truncated)), add(s, truncated));
+    let correction = div_truncated(sub(t, mul(truncated, truncated)), add(s, truncated));
     let w = add(mul(rational(t, false), s), correction);
     add(add(truncated, w), add(truncated, w))
 }
 
 /// Retail SDK __ieee754_asinf11ED18, called through wrapper121660.
-fn sdk_asin(value: f32) -> f32 {
+pub(crate) fn sdk_asin(value: f32) -> f32 {
     let magnitude = value.to_bits() & 0x7fff_ffff;
     if magnitude == 0x3f80_0000 {
         return add(mul(value, PIO2_HI), mul(value, PIO2_LO));
     }
     if magnitude > 0x3f80_0000 {
-        return f32::NAN;
+        // 11ED78..11ED90: (x-x)/(x-x), `div.s` 0/0 = the +Fmax word 0x7FFFFFFF.
+        let zero = crate::fall_control::ee::sub(value, value);
+        return crate::fall_control::ee::div(zero, zero);
     }
     if magnitude < 0x3f00_0000 {
         if magnitude < 0x3200_0000 {
@@ -331,7 +340,8 @@ fn sdk_asin(value: f32) -> f32 {
         return add(value, mul(value, rational(mul(value, value), true)));
     }
     let t = mul(sub(1.0, value.abs()), 0.5);
-    let s = sqrt(t);
+    // 11EFBC: jal __ieee754_sqrtf 120250, the integer root (not sqrt.s).
+    let s = crate::camera_runtime::libm::sqrtf(t);
     let ratio = rational(t, true);
     let out = if magnitude > 0x3f79_9999 {
         sub(

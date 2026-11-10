@@ -632,6 +632,7 @@ pub struct SimulationWorker {
     cancel_start: Arc<AtomicBool>,
     freeze_for_capture: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
+    lens_flare_coverage: LensFlareCoverageSender,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -650,6 +651,57 @@ impl AccuracyFaultSender {
         self.commands
             .send(WorkerCommand::AccuracyFault { epoch, fault })
             .map_err(|_| TransportError::Gone)
+    }
+}
+
+/// The lens flare pass reports its CFlareCoverageInvestigator rows
+/// (`LensFlarePass::coverage_rows`) for each picture it prepared. A
+/// `.lycostate` capture stores the latest rows at or before its boundary, so
+/// the restored picture draws with the +0x42C the console held.
+/// It is a latest-value slot, not a command: a report per picture never
+/// competes with transport commands for the bounded queue.
+#[derive(Clone, Debug, Default)]
+pub struct LensFlareCoverageSender {
+    latest: Arc<Mutex<Option<LensFlareCoverageReport>>>,
+}
+
+/// One prepared picture's rows.
+#[derive(Clone, Debug)]
+struct LensFlareCoverageReport {
+    epoch: u64,
+    tick: Tick,
+    rows: Vec<lycoris_engine::lens_flare::FlareCoverage>,
+}
+
+impl LensFlareCoverageSender {
+    /// Replace the latest report. Never blocks on the simulation; a poisoned
+    /// slot drops the report, and a capture with no rows restores its flares
+    /// as new investigators.
+    pub fn submit(
+        &self,
+        epoch: u64,
+        tick: Tick,
+        rows: Vec<lycoris_engine::lens_flare::FlareCoverage>,
+    ) {
+        if let Ok(mut latest) = self.latest.lock() {
+            *latest = Some(LensFlareCoverageReport { epoch, tick, rows });
+        }
+    }
+
+    /// The rows a capture at `boundary` in `epoch` stores: the latest
+    /// report of this epoch at or before the boundary, else none.
+    fn rows_for(
+        &self,
+        epoch: u64,
+        boundary: Tick,
+    ) -> Vec<lycoris_engine::lens_flare::FlareCoverage> {
+        self.latest
+            .lock()
+            .ok()
+            .and_then(|latest| latest.clone())
+            .filter(|report| report.epoch == epoch && report.tick.0 <= boundary.0)
+            .map(|report| report.rows)
+            .unwrap_or_default()
     }
 }
 
@@ -887,11 +939,13 @@ impl SimulationWorker {
         let cancel_start = Arc::new(AtomicBool::new(false));
         let freeze_for_capture = Arc::new(AtomicBool::new(false));
         let epoch = Arc::new(AtomicU64::new(0));
+        let lens_flare_coverage = LensFlareCoverageSender::default();
         let thread = {
             let status = Arc::clone(&status);
             let cancel_start = Arc::clone(&cancel_start);
             let freeze_for_capture = Arc::clone(&freeze_for_capture);
             let epoch = Arc::clone(&epoch);
+            let lens_flare_coverage = lens_flare_coverage.clone();
             std::thread::Builder::new()
                 .name("lycoris-simulation".to_owned())
                 .stack_size(SIMULATION_STACK_BYTES)
@@ -960,6 +1014,7 @@ impl SimulationWorker {
                         restore_snapshot,
                         restored: None,
                         run_observer: None,
+                        lens_flare_coverage,
                     };
                     if worker.restore_snapshot.is_some() {
                         worker.start();
@@ -974,6 +1029,7 @@ impl SimulationWorker {
             cancel_start,
             freeze_for_capture,
             epoch,
+            lens_flare_coverage,
             thread,
         }
     }
@@ -1176,6 +1232,13 @@ impl SimulationWorker {
     /// a capture. Ignored unless that exact `(epoch, tick)` is being held.
     pub fn finish_capture_hold(&self, epoch: u64, tick: Tick) -> Result<(), TransportError> {
         self.enqueue(WorkerCommand::CaptureHeld { epoch, tick })
+    }
+
+    /// The renderer's half of the lens flare coverage report
+    /// ([`LensFlareCoverageSender`]), handed to the picture worker the way
+    /// [`Self::accuracy_fault_sender`] is.
+    pub fn lens_flare_coverage_sender(&self) -> LensFlareCoverageSender {
+        self.lens_flare_coverage.clone()
     }
 
     /// Admit a painted map boundary or completed opaque fade endpoint.
@@ -1390,6 +1453,8 @@ struct Worker {
     restored: Option<RestoredBoundary>,
     /// [`SimulationWorker::set_run_observer`].
     run_observer: Option<RunObserver>,
+    /// [`LensFlareCoverageSender`]: the latest prepared picture's rows.
+    lens_flare_coverage: LensFlareCoverageSender,
 }
 
 /// A snapshot [`Worker::start`] installed, awaiting its picture.
@@ -2401,9 +2466,13 @@ impl Worker {
             eligible: false,
         });
         self.committed_motor_unpaced = unpaced_run;
+        // A `--playtest` launch also logs the engine's `session.*` stand-in
+        // notes (counted, never on screen); other launches skip them.
         for diagnostic in session.diagnostics_since(diagnostic_start) {
             if diagnostic.code == "accuracy.preview.fallback" {
                 crate::accuracy_log::record(&diagnostic.message);
+            } else {
+                crate::accuracy_log::record_session_note(&diagnostic.code, &diagnostic.message);
             }
         }
         if let Some(reply) = self.pending_normal_save_reply.take() {
@@ -3897,6 +3966,14 @@ impl Worker {
                     .publish_initial_picture()
                     .map_err(|error| error.to_string())?;
             }
+            // CFlareCoverageInvestigator +0x420/+0x424/+0x42C are EE state.
+            // The renderer measures them, so the boundary carries the rows of
+            // the latest painted picture at or before it; with none, a
+            // restored flare starts as a new investigator.
+            let coverage = self
+                .lens_flare_coverage
+                .rows_for(self.epoch.load(Ordering::Acquire), target);
+            session.set_lens_flare_coverage(coverage);
             let export = session
                 .export_snapshot(lycoris_snapshot::CODEC)
                 .map_err(|error| format!("session snapshot failed: {error}"))?;
@@ -4317,7 +4394,6 @@ pub(crate) fn report_field_camera(world: &lycoris_engine::world::World, tick: u6
                 "row":row_json(s.row),"parameter":s.parameter,
                 "item_table_sha256":s.item_table_digest.iter().map(|byte|format!("{byte:02x}")).collect::<String>()})),
             "live_row":live_row.map(|s|row_json(s.row)),"source_still_equal":source.zip(live_row).map(|(expected,live)|expected==live),
-            "first_consume_stack":use_child.and_then(|child|child.applied.as_ref()).and_then(|applied|applied.first_stack).map(row_json),
             "targets":targets,
             "current_items_rows":menu.items_rows.as_ref().map(|rows|rows.iter().take(8).map(|row|serde_json::json!({"index":row.inventory_index,
                 "item":row.item,"quantity":row.quantity,"equipped":row.equipped})).collect::<Vec<_>>())});

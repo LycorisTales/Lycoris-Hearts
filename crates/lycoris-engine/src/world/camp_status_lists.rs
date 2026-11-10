@@ -23,6 +23,14 @@ pub struct PersonalList {
     pub move_bits: u32,
     pub detail_bits: Option<u32>,
     pub detail_exit_bits: Option<u32>,
+    /// An older detail still playing its exit when a newer one closed (the
+    /// Square guard 3FB73C lets one open while another leaves).
+    #[serde(default)]
+    pub detail_exit_older_bits: Option<u32>,
+    /// Which detail window is open, exiting and older-exiting (in that
+    /// order), kept through its exit, so its Camp text stays its own.
+    #[serde(default)]
+    pub detail_serials: [u32; 3],
     pub page_bits: Option<u32>,
     pub scroll: Option<(u8, bool, u32)>,
     pub hand: super::camp_equipment::EquipmentScrollHand,
@@ -59,6 +67,8 @@ impl PersonalList {
             move_bits: 0,
             detail_bits: None,
             detail_exit_bits: None,
+            detail_exit_older_bits: None,
+            detail_serials: [0; 3],
             page_bits: None,
             scroll: None,
             hand: Default::default(),
@@ -96,12 +106,25 @@ impl PersonalList {
     pub fn exit_clock(self) -> Option<f32> {
         self.exit_bits.map(f32::from_bits)
     }
+    /// Detail windows this list holds in the window list (open or exiting).
+    #[must_use]
+    pub fn detail_windows(self) -> usize {
+        [
+            self.detail_bits,
+            self.detail_exit_bits,
+            self.detail_exit_older_bits,
+        ]
+        .iter()
+        .flatten()
+        .count()
+    }
+    /// The list's own OnPush gate (CheckAnimMoving, 3FB508..3FB548). A detail
+    /// playing its exit is a separate window and does not hold the list.
     pub fn accepts_input(self) -> bool {
         self.clock() >= 9.0
             && self.exit_bits.is_none()
             && self.scroll.is_none()
             && self.page_bits.is_none()
-            && self.detail_exit_bits.is_none()
             && self
                 .detail_bits
                 .is_none_or(|clock| f32::from_bits(clock) >= 9.0)
@@ -123,6 +146,7 @@ impl PersonalList {
         for clock in [
             &mut self.detail_bits,
             &mut self.detail_exit_bits,
+            &mut self.detail_exit_older_bits,
             &mut self.page_bits,
         ]
         .into_iter()
@@ -130,11 +154,10 @@ impl PersonalList {
         {
             *clock = (f32::from_bits(*clock) + delta).to_bits();
         }
-        if self
-            .detail_exit_bits
-            .is_some_and(|clock| f32::from_bits(clock) >= 9.0)
-        {
-            self.detail_exit_bits = None;
+        for exit in [&mut self.detail_exit_bits, &mut self.detail_exit_older_bits] {
+            if exit.is_some_and(|clock| f32::from_bits(clock) >= 9.0) {
+                *exit = None;
+            }
         }
         if self
             .page_bits
@@ -164,6 +187,7 @@ impl PersonalList {
             self.move_bits,
             self.detail_bits.unwrap_or(u32::MAX),
             self.detail_exit_bits.unwrap_or(u32::MAX),
+            self.detail_exit_older_bits.unwrap_or(u32::MAX),
             self.page_bits.unwrap_or(u32::MAX),
         ] {
             fold(value);
@@ -227,12 +251,9 @@ impl World {
         interpreter: &mut Interpreter,
         skill: u8,
     ) -> io::Result<()> {
-        if !(1..40).contains(&skill) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Personal skill ID outside list",
-            ));
-        }
+        // SwapSkillData USA3FA1A0 takes any id: an empty list's zero row
+        // (memset 401EB4, one kept point 3FA988) passes 0. Ids outside 1..39
+        // keep rank and progress 0 (3FA350, 3FA3D0) and still replace +0x58.
         let character = u32::from(
             self.game_mode
                 .menu
@@ -261,8 +282,14 @@ impl World {
             person.prefix()[0x59],
             person.prefix()[0x5a],
         );
-        let rank = bits(&state.flags, 1800 + 3 * u32::from(skill - 1), 3).min(5);
-        let progress = bits(&state.flags, 4000 + 8 * u32::from(skill - 1), 8).min(160);
+        let (rank, progress) = if (1..40).contains(&skill) {
+            (
+                bits(&state.flags, 1800 + 3 * u32::from(skill - 1), 3).min(5),
+                bits(&state.flags, 4000 + 8 * u32::from(skill - 1), 8).min(160),
+            )
+        } else {
+            (0, 0)
+        };
         let in_battle = state.flags.get(220);
         let battle_actor = if in_battle {
             Some(
@@ -288,7 +315,11 @@ impl World {
         // Instance-zero StatusParameter borrows these same bytes on console.
         // Mirror the portable cache before any new skill callback observes it.
         staged.battle_mirror_personal_life_lane(character, 0x58, 3)?;
-        staged.display_camp_skill_effect(character, battle_actor, skill, rank, &mut random)?;
+        // SetSkillSpecialEffect 2DF980: nothing runs for skill byte 0 or
+        // rank 0 (2DFA2C..2DFA3C); the 0xC000 abort above already ran.
+        if skill != 0 && rank != 0 {
+            staged.display_camp_skill_effect(character, battle_actor, skill, rank, &mut random)?;
+        }
         let seed = staged
             .session_seed
             .as_ref()
@@ -376,7 +407,11 @@ impl World {
         Ok(())
     }
 
-    fn camp_skill_stat_delta(&self, interpreter: &Interpreter, skill: u8) -> io::Result<[i32; 5]> {
+    fn camp_skill_stat_delta(
+        &self,
+        interpreter: &mut Interpreter,
+        skill: u8,
+    ) -> io::Result<[i32; 5]> {
         let character = self
             .game_mode
             .menu
@@ -406,31 +441,56 @@ impl World {
             ])
         };
         let before = stats(&seed.state)?;
-        let rank = bits(&interpreter.flags, 1800 + 3 * u32::from(skill - 1), 3).min(5);
+        // DisplaySkillSpEffect 319BD8..319C1C: the flags' 3-bit rank, unclamped.
+        let rank = bits(&interpreter.flags, 1800 + 3 * u32::from(skill - 1), 3);
         // USA319C80 computes after-before with only the old/candidate effects
-        // exchanged, then restores HP. Keep all callbacks in an isolated copy
-        // so browsing cannot clamp live HP, replace skill bytes or advance RNG.
+        // exchanged, then restores HP. Keep the state callbacks in an
+        // isolated copy so browsing cannot clamp live HP or replace skill
+        // bytes. Retail cannot restore Random(), though: Disarm (319E70),
+        // Display(candidate) (319E84), Disarm (319FF8) and Display(original
+        // person+0x58, rank from its flags) (31A024) all run on the live
+        // stream, and ExecuteSpecialEffect_Main draws Random 1239F0 in its
+        // battle arms (2E0AB8, 2E26E8). Those draws advance the real stream.
         let after = if interpreter.flags.get(220) {
+            let original = seed
+                .state
+                .people
+                .get(u32::from(character))
+                .map_or(0, |person| person.prefix()[0x58]);
+            let original_rank = if original == 0 || original >= 0x28 {
+                0
+            } else {
+                bits(&interpreter.flags, 1800 + 3 * u32::from(original - 1), 3)
+            };
+            let random = &mut interpreter.random;
             let mut preview = self.clone();
-            let mut random = interpreter.random.clone();
             let actor = preview
                 .battle_action_parameter_character(u32::from(character), 0)
                 .ok_or_else(|| io::Error::other("Personal skill battle actor absent"))?;
-            preview.disarm_camp_skill_effect(u32::from(character), Some(actor), &mut random)?;
+            preview.disarm_camp_skill_effect(u32::from(character), Some(actor), random)?;
             preview.display_camp_skill_effect(
                 u32::from(character),
                 Some(actor),
                 skill,
                 rank,
-                &mut random,
+                random,
             )?;
-            stats(
+            let after = stats(
                 &preview
                     .session_seed
                     .as_ref()
                     .ok_or_else(|| io::Error::other("Personal skill preview seed absent"))?
                     .state,
-            )?
+            )?;
+            preview.disarm_camp_skill_effect(u32::from(character), Some(actor), random)?;
+            preview.display_camp_skill_effect(
+                u32::from(character),
+                Some(actor),
+                original,
+                original_rank,
+                random,
+            )?;
+            after
         } else {
             let mut state = seed.state.clone();
             state.flags = interpreter.flags.clone();
@@ -448,7 +508,7 @@ impl World {
 
     fn refresh_camp_skill_preview(
         &mut self,
-        interpreter: &Interpreter,
+        interpreter: &mut Interpreter,
         list: &mut PersonalList,
     ) -> io::Result<()> {
         list.stat_delta = None;
@@ -474,6 +534,7 @@ impl World {
         directions: u16,
         fresh: u16,
     ) -> io::Result<()> {
+        let windows = self.game_mode.menu.camp_detail_windows();
         let Some(mut list) = self.game_mode.menu.status_personal.and_then(|p| p.list) else {
             return Ok(());
         };
@@ -487,7 +548,9 @@ impl World {
             // Triangle were pressed (& 0xEF0F, 3FB954).
             if pressed & !pad::R3 != 0 {
                 list.detail_bits = None;
+                list.detail_exit_older_bits = list.detail_exit_bits.take();
                 list.detail_exit_bits = Some(0);
+                list.detail_serials = [0, list.detail_serials[0], list.detail_serials[1]];
                 if pressed & 0xef0f != 0 {
                     sounds.push(CampSound::Ok);
                 }
@@ -515,39 +578,44 @@ impl World {
                 crate::message::list_navigation::shoulder_page_bound(bound, pressed, directions)
             };
             let (pushed, kept) = if list.skills && pressed & pad::CROSS != 0 {
-                if let Some(id) = list.id() {
-                    match self.equip_camp_skill(interpreter, id) {
-                        Ok(()) => {
-                            list.exit_bits = Some(0);
-                            sounds.push(CampSound::Ok);
-                            (true, false)
-                        }
-                        Err(error) => {
-                            self.accuracy_limitation(
-                                crate::accuracy::UnsupportedBehavior::new(
-                                    "FL02",
-                                    format!("Camp skill change: {error}"),
-                                    self.tick,
-                                ),
-                                "retain the previous skill, effects and progress; leave the skill menu open",
-                            )?;
-                            sounds.push(CampSound::Warning);
-                            (true, true)
-                        }
+                // OnPush 3FA7A0..3FA7B8 passes the cursor row's id, which is
+                // 0 on an empty list (ids memset at 401EB4, one point kept by
+                // SetCursorPoints 3FA988); SwapSkillData returns 1 for it too.
+                let id = list.ids[usize::from(list.selected).min(list.ids.len() - 1)];
+                match self.equip_camp_skill(interpreter, id) {
+                    Ok(()) => {
+                        list.exit_bits = Some(0);
+                        sounds.push(CampSound::Ok);
+                        (true, false)
                     }
-                } else {
-                    sounds.push(CampSound::Warning);
-                    (true, true)
+                    Err(error) => {
+                        self.accuracy_limitation(
+                            crate::accuracy::UnsupportedBehavior::new(
+                                "FL02",
+                                format!("Camp skill change: {error}"),
+                                self.tick,
+                            ),
+                            "retain the previous skill, effects and progress; leave the skill menu open",
+                        )?;
+                        sounds.push(CampSound::Warning);
+                        (true, true)
+                    }
                 }
             } else if pressed & pad::CIRCLE != 0 {
                 list.exit_bits = Some(0);
                 sounds.push(CampSound::Cancel);
                 (true, false)
             } else if !list.skills && pressed & pad::SQUARE != 0 {
-                // An empty entry returns silently (3FB6A8). The detail draws
-                // the selected command, so it stops the page here.
-                if list.id().is_some() {
+                // An empty entry returns silently (3FB6F0), and so does a
+                // window list already holding two detail windows (3FB73C).
+                // The detail draws the selected command, so it stops the page.
+                if list.id().is_some() && windows < 2 {
                     list.detail_bits = Some(0);
+                    list.detail_serials[0] = list
+                        .detail_serials
+                        .iter()
+                        .max()
+                        .map_or(0, |serial| serial.wrapping_add(1));
                     sounds.push(CampSound::Ok);
                     (true, false)
                 } else {

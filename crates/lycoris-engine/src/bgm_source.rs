@@ -902,12 +902,15 @@ impl BgmWorkState {
                         continue;
                     }
                     let admission = find_admission(prepared, music)?;
-                    if resume {
-                        let saved = step
-                            .next
-                            .retained
-                            .clone()
-                            .ok_or_else(|| unsupported("BGM Pop has no retained producer"))?;
+                    // A Pop with no valid snapshot or no synthesis owner (the
+                    // Push reached no live owner of its slot) starts the
+                    // source fresh under the Pop ramp instead of refusing.
+                    let pop = if resume && step.next.current.is_some() {
+                        step.next.retained.clone()
+                    } else {
+                        None
+                    };
+                    if let Some(saved) = pop {
                         if saved.descriptor.as_ref() != admission.descriptor.as_ref() {
                             step.next.emit(
                                 &mut step.receipts,
@@ -968,7 +971,15 @@ impl BgmWorkState {
                         // IOP ring owner survive. The wake below steps the ramp
                         // before the first Prepare.
                         step.next.controls.ramp = crate::native_audio_ramp::LevelRamp::settled(0);
-                        step.next.controls.ramp.to(127, start_offset as u16);
+                        if resume {
+                            // The fresh fallback of a Pop keeps the Pop ramp
+                            // (PopMusic 12E0F0 stores +0x3C = 60) and drops
+                            // any snapshot, as an admitted Pop does.
+                            step.next.retained = None;
+                            step.next.controls.ramp.to(127, ramp);
+                        } else {
+                            step.next.controls.ramp.to(127, start_offset as u16);
+                        }
                     }
                     // Csd 0x4B54 clears the native played counter for both
                     // ordinary Play and producer Pop before the first wake.
@@ -1005,20 +1016,29 @@ impl BgmWorkState {
                     }
                 }
                 BgmSourceCommand::Push { token, handle } => {
-                    let owner = step
+                    // CSoundManager::PushMusic 12E144..12E15C sends
+                    // CSound::PushSac 13F2C0 (SIF 0x18) with no handle, also
+                    // before the Play reply has given the EE one. In FIFO
+                    // order the Play this slot sent is already applied, so
+                    // the live owner is snapshotted by token alone. A Push
+                    // that reaches no live owner of its slot (its Play not
+                    // yet sent) saves nothing valid; the Csd side of that
+                    // case was not read, so the snapshot is cleared and a
+                    // later Pop starts its source fresh (see Play above).
+                    let _ = handle;
+                    step.next.retained = match step
                         .next
                         .current
                         .as_ref()
-                        .filter(|owner| {
-                            handle == 1 && owner.handle == 1 && owns(owner.token, token)
-                        })
-                        .ok_or_else(|| invalid("BGM Push does not own the active native handle"))?;
-                    let producer = owner.checkpoint.producer_checkpoint()?;
-                    step.next.retained = Some(BgmRetainedProducer {
-                        descriptor: owner.descriptor.clone(),
-                        token: owner.token,
-                        producer,
-                    });
+                        .filter(|owner| owner.handle == 1 && owns(owner.token, token))
+                    {
+                        Some(owner) => Some(BgmRetainedProducer {
+                            descriptor: owner.descriptor.clone(),
+                            token: owner.token,
+                            producer: owner.checkpoint.producer_checkpoint()?,
+                        }),
+                        None => None,
+                    };
                 }
                 BgmSourceCommand::QueryPlayed { token, handle } => {
                     // CSound Main queries the global Csd played counter even

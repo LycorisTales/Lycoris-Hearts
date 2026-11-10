@@ -6,7 +6,8 @@ use crate::{
     actors::ActorId,
     animation_driver::{EzProcessor, EzResolution, FieldLasting},
     complement::EzRequest,
-    movement::{WalkVolume, move_collision_position, sin_cos},
+    fall_control::ee,
+    movement::{WalkVolume, chr_collision},
     pad::{CROSS, Ps2PadState},
 };
 use std::io;
@@ -88,7 +89,14 @@ impl World {
         let Some(actor) = self.actors.get(hero) else {
             return Ok(false);
         };
-        let kicking = actor.anim.running().is_some_and(|clip| clip.index == 8);
+        // CharacterControlByJoyPad 388184..388194: the kick branch needs
+        // GetCharaLandAtari (a collision class) and motion +0xC0 & 0xFFFFFF
+        // == 8.
+        let kicking = actor.collision_present
+            && actor
+                .anim
+                .running()
+                .is_some_and(|clip| clip.index & 0x00ff_ffff == 8);
         if kicking {
             if actor.anim.counter() < 0.0 {
                 return Ok(true);
@@ -126,15 +134,14 @@ impl World {
             .session_seed
             .as_ref()
             .is_some_and(|seed| seed.state.flags.get(892));
+        // 3888D0..3888E4: IsWorkingFade(0) asks slot 0 only, the colour fade
+        // (SetColorFade 2B1684; battle-in is slot 1, dissolves slot 2).
         let fade = self
-            .dissolve
-            .as_ref()
-            .is_some_and(|fade| fade.working() != 0)
-            || self
-                .fade
-                .get(0)
-                .is_some_and(|fade| crate::fade::FadeEffect::working(fade) != 0);
-        if disabled || fade {
+            .fade
+            .get(0)
+            .is_some_and(|fade| crate::fade::FadeEffect::working(fade) != 0);
+        // 388A38..388A48: CGame+0x24 must be 0.
+        if disabled || fade || self.application.field_game.kick_wait != 0.0 {
             return Ok(false);
         }
         let actor = self.actors.get(hero).unwrap();
@@ -176,26 +183,9 @@ impl World {
                     pending_blend: None,
                 },
             );
-            // The lasting request survives the immediate kick and selects the
-            // authored successor when actual motion 8 finishes.
-            actor.animation.field_lasting = Some(FieldLasting {
-                resolution: EzResolution {
-                    processor: EzProcessor::Field,
-                    motion: 1,
-                    group: 0,
-                    index: 1,
-                    set,
-                    slot: slot as u8,
-                },
-                request: EzRequest {
-                    request: 1,
-                    play_speed: 1.,
-                    flags: 6,
-                    pending_blend: None,
-                },
-                pending_blend: None,
-            });
-            actor.anim.set_play_speed(1.);
+            // 388A84..388AC8, then 388B80: the lasting request is the Run's
+            // own motion/group with play speed 1.0, which the caller
+            // (`run_field_control`) installs.
         }
         Ok(true)
     }
@@ -209,8 +199,10 @@ impl World {
         let Some(actor) = self.actors.get(hero) else {
             return Ok(false);
         };
+        // CheckKickChara 386BB8..386C0C: the kicker's model +0x20 position and
+        // GetCharaRotate2 28A3E0's yaw (ToEuler of the handler's +0x30).
         let origin = actor.placement.position.as_array();
-        let yaw = actor.placement.posture.yaw;
+        let yaw = super::fall_control::chara_rotate2(actor)[1];
         let character = actor.number as u16;
         let variant = (actor.packed & 255) as u16;
         let current_events = actor.floor.land_event;
@@ -243,8 +235,11 @@ impl World {
                             target.number as u16,
                             (target.packed & 255) as u16,
                             target.action,
-                            target.placement.position.as_array(),
-                            target.placement.posture.yaw,
+                            // 386F24 and GetMoveCollisionPosition read the
+                            // handler's +0x90 translation; CheckCollisionAndLine
+                            // 2A30FC turns by GetCharaRotate2.
+                            super::fall_control::handler_translation(target),
+                            super::fall_control::chara_rotate2(target)[1],
                             walk.volume(),
                         )
                     })
@@ -296,8 +291,14 @@ impl World {
                 self.play_field_kick_contact(assets, hero, number, interpreter.as_deref_mut())?;
             }
 
-            let (s, c) = sin_cos(yaw);
-            let point = [origin[0] + 55. * s, origin[1], origin[2] + 55. * c];
+            // CGame::CheckKickEvent 386954..386A18 (step1_01): the model
+            // object's matrix (+0x90 rows) times (0, 0, 55, 1) on VU0 —
+            // `vmul` each row, `vadday`, `vmaddaz` by 1, `vmaddw` by 1.
+            let root = self
+                .actors
+                .get(hero)
+                .map_or(crate::dynamics::IDENTITY, |actor| actor.hierarchy_root());
+            let point = kick_event_probe(&root);
             if let Some(hit) = assets.ground_height(self.map.data_map(), point)? {
                 let mut started = false;
                 for lane in 0..3 {
@@ -348,8 +349,9 @@ impl World {
             return Ok(false);
         };
         let from = actor.placement.position.as_array();
-        let (s, c) = sin_cos(actor.placement.posture.yaw);
-        let to = [from[0] + 10. * s, from[1], from[2] + 10. * c];
+        // CheckKickWall 385FF8..386070: fast_sincosf 1E8E60 of the yaw, then
+        // the mula.s/madd.s turn of (0, 0, 10) and add.s of the position.
+        let to = kick_probe(from, actor.placement.posture.yaw, 10.0);
         let own_group = (actor.floor.land_normal >> 24) as u8;
         let Some(hit) = assets.ground_height(self.map.data_map(), to)? else {
             return Ok(false);
@@ -367,14 +369,17 @@ impl World {
         if !wall_faces_kick(edge.a, edge.b, from, to) {
             return Ok(false);
         }
-        let edge_angle = (edge.b[2] - edge.a[2]).atan2(edge.b[0] - edge.a[0]);
-        let (s, c) = sin_cos(1.5 * std::f32::consts::PI - edge_angle);
-        for direction in [1., -1.] {
-            let side = [
-                to[0] + direction * 55. * s,
-                to[1],
-                to[2] + direction * 55. * c,
-            ];
+        // 3863D0..3864A8: fast_sincosf of wrap(3pi/2 - edge) turns (0, 0, 55)
+        // onto `to`; 386670..3866EC mirrors it through `to` with two sub.s.
+        let edge_angle = wall_edge_angle(edge.a, edge.b);
+        let first = kick_probe(
+            to,
+            wrap_tau(ee::sub(f32::from_bits(0x4096_cbe4), edge_angle)),
+            55.0,
+        );
+        let second: [f32; 3] =
+            std::array::from_fn(|lane| ee::sub(to[lane], ee::sub(first[lane], to[lane])));
+        for side in [first, second] {
             if let Some(edge) = assets.kick_cross_line(self.map.data_map(), group, side, to)? {
                 if wall_faces_kick(edge.a, edge.b, side, to) {
                     return Ok(false);
@@ -558,6 +563,63 @@ impl World {
     }
 }
 
+/// CheckKickEvent's probe point: lane i = ((m[i][0] * 0 + m[i][1] * 0) +
+/// 1 * (m[i][2] * 55)) + 1 * (m[i][3] * 1), VU0.
+fn kick_event_probe(root: &crate::dynamics::Matrix) -> [f32; 3] {
+    use crate::vu0;
+    let probe = [0.0, 0.0, 55.0, 1.0];
+    std::array::from_fn(|lane| {
+        let row: [f32; 4] =
+            std::array::from_fn(|column| vu0::mul(root[lane][column], probe[column]));
+        vu0::madd(
+            vu0::madd(vu0::add(row[0], row[1]), 1.0, row[2]),
+            1.0,
+            row[3],
+        )
+    })
+}
+
+/// CGame::CheckKickChara 386BD8..386DDC: the three kick lines. Each starts at
+/// the kicker's position and ends at the tip: (0, 0, 75) turned by
+/// fast_sincosf 1E8E60 of the yaw (`mula.s`/`madd.s`), `add.s` of the
+/// position, y less 5. The lines are offset by -1, +1 and +2 times (0, 0, 14)
+/// turned by fast_sincosf of pi/2 + yaw (`sub.s`/`add.s` lanes). Returns the
+/// lines' x/z and the tip's y.
+fn kick_lines(origin: [f32; 3], yaw: f32) -> ([[chr_collision::Point; 2]; 3], f32) {
+    let [cosine, sine] = crate::particles::math::fast_sincos(yaw);
+    let reach_x = ee::add(ee::mul(0.0, cosine), ee::mul(75.0, sine));
+    let reach_z = ee::add(ee::mul(0.0, ee::neg(sine)), ee::mul(75.0, cosine));
+    let tip = [
+        ee::add(reach_x, origin[0]),
+        ee::sub(ee::add(0.0, origin[1]), 5.0),
+        ee::add(reach_z, origin[2]),
+    ];
+    let [cosine, sine] =
+        crate::particles::math::fast_sincos(ee::add(f32::from_bits(0x3fc9_0fdb), yaw));
+    let side_x = ee::add(ee::mul(0.0, cosine), ee::mul(14.0, sine));
+    let side_z = ee::add(ee::mul(0.0, ee::neg(sine)), ee::mul(14.0, cosine));
+    let twice_x = ee::add(side_x, side_x);
+    let twice_z = ee::add(side_z, side_z);
+    let line = |op: fn(f32, f32) -> f32, x: f32, z: f32| {
+        [
+            [op(origin[0], x), op(origin[2], z)],
+            [op(tip[0], x), op(tip[2], z)],
+        ]
+    };
+    (
+        [
+            line(ee::sub, side_x, side_z),
+            line(ee::add, side_x, side_z),
+            line(ee::add, twice_x, twice_z),
+        ],
+        tip[1],
+    )
+}
+
+/// CheckKickChara 386F10..386FA0: the tip's y must not be `c.lt.s` above
+/// 30 + the target's y nor below its y less the walk height; then the lines
+/// in order through CheckCollisionAndLine 2A3080 until one crosses.
+/// `position` stands for the target model's +0x9C/+0xAC/+0xBC translation.
 fn kick_hits(
     origin: [f32; 3],
     yaw: f32,
@@ -565,73 +627,68 @@ fn kick_hits(
     target_yaw: f32,
     volume: WalkVolume,
 ) -> bool {
-    let tip_y = origin[1] - 5.;
-    if tip_y > position[1] + 30. || tip_y < position[1] - volume.height {
+    let (lines, tip_y) = kick_lines(origin, yaw);
+    if ee::lt(ee::add(30.0, position[1]), tip_y) {
         return false;
     }
-    let centre = move_collision_position(position, volume, target_yaw);
-    let (s, c) = sin_cos(yaw);
-    [-14., 14., 28.].into_iter().any(|side| {
-        let from = [origin[0] + side * c, origin[2] - side * s];
-        let to = [from[0] + 75. * s, from[1] + 75. * c];
-        if !volume.box_shape {
-            line_circle(from, to, [centre[0], centre[2]], volume.radius)
-        } else {
-            let (s, c) = sin_cos(target_yaw);
-            let local = |p: [f32; 2]| {
-                let x = p[0] - centre[0];
-                let z = p[1] - centre[2];
-                [x * c - z * s, x * s + z * c]
-            };
-            let a = local(from);
-            let b = local(to);
-            let corners = [
-                [-volume.half_x, -volume.half_z],
-                [-volume.half_x, volume.half_z],
-                [volume.half_x, volume.half_z],
-                [volume.half_x, -volume.half_z],
-            ];
-            (0..4).any(|i| line_segments(a, b, corners[i], corners[(i + 1) % 4]))
-        }
+    if ee::lt(tip_y, ee::sub(position[1], volume.height)) {
+        return false;
+    }
+    lines.into_iter().any(|[start, end]| {
+        chr_collision::check_collision_and_line(position, target_yaw, volume, start, end)
     })
 }
-fn line_circle(a: [f32; 2], b: [f32; 2], centre: [f32; 2], radius: f32) -> bool {
-    let d = [b[0] - a[0], b[1] - a[1]];
-    let inside =
-        |p: [f32; 2]| (p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2) < radius * radius;
-    if inside(a) && inside(b) {
-        return false;
-    }
-    let n = d[0] * d[0] + d[1] * d[1];
-    if n == 0. {
-        return false;
-    }
-    let t = (((centre[0] - a[0]) * d[0] + (centre[1] - a[1]) * d[1]) / n).clamp(0., 1.);
-    let x = a[0] + t * d[0] - centre[0];
-    let z = a[1] + t * d[1] - centre[1];
-    x * x + z * z <= radius * radius
-}
-fn line_segments(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
-    let u = [b[0] - a[0], b[1] - a[1]];
-    let v = [d[0] - c[0], d[1] - c[1]];
-    let cross = |p: [f32; 2], q: [f32; 2]| p[0] * q[1] - p[1] * q[0];
-    let denominator = cross(u, v);
-    if denominator == 0. {
-        return false;
-    }
-    let offset = [c[0] - a[0], c[1] - a[1]];
-    let t = cross(offset, v) / denominator;
-    let s = cross(offset, u) / denominator;
-    (0. ..=1.).contains(&t) && (0. ..=1.).contains(&s)
+
+/// CheckKickWall 385FF8..386070 and 386420..3864A8: fast_sincosf 1E8E60 of
+/// `yaw`, (0, 0, `reach`) turned by mula.s/madd.s (0 * cos + reach * sin,
+/// 0 * -sin + reach * cos), then add.s of `origin`.
+fn kick_probe(origin: [f32; 3], yaw: f32, reach: f32) -> [f32; 3] {
+    let [cosine, sine] = crate::particles::math::fast_sincos(yaw);
+    let x = ee::add(ee::mul(0.0, cosine), ee::mul(reach, sine));
+    let z = ee::add(ee::mul(0.0, ee::neg(sine)), ee::mul(reach, cosine));
+    [
+        ee::add(x, origin[0]),
+        ee::add(0.0, origin[1]),
+        ee::add(z, origin[2]),
+    ]
 }
 
+/// fmodf 1216A8 (__ieee754_fmodf 11F4F0) by 2pi, add.s 2pi when negative.
+fn wrap_tau(angle: f32) -> f32 {
+    const TAU: f32 = f32::from_bits(0x40c9_0fdb);
+    let angle = super::fall_ground::fmodf(angle, TAU);
+    if ee::lt(angle, 0.0) {
+        ee::add(angle, TAU)
+    } else {
+        angle
+    }
+}
+
+/// 38626C..386274: atan2f 121678 (__ieee754_atan2f 11F0B8) of the crossed
+/// edge's sub.s direction, z in f12.
+fn wall_edge_angle(a: [f32; 3], b: [f32; 3]) -> f32 {
+    super::fall_ground::atan2f(ee::sub(b[2], a[2]), ee::sub(b[0], a[0]))
+}
+
+/// CheckKickWall 38626C..3863B0 (again at 386524): edge and ray headings by
+/// atan2f, each wrapped into [0, 2pi), the sub.s arc folded past pi, abs.s,
+/// then strictly between 0x3F5F66F3 and 0x4011361E.
 fn wall_faces_kick(a: [f32; 3], b: [f32; 3], from: [f32; 3], to: [f32; 3]) -> bool {
-    let edge = (b[2] - a[2]).atan2(b[0] - a[0]);
-    let ray = (to[2] - from[2]).atan2(to[0] - from[0]);
-    let angle = ((edge - ray + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-        - std::f32::consts::PI)
-        .abs();
-    angle > f32::from_bits(0x3f5f66f3) && angle < f32::from_bits(0x4011361e)
+    const PI: f32 = f32::from_bits(0x4049_0fdb);
+    const TAU: f32 = f32::from_bits(0x40c9_0fdb);
+    let edge = wrap_tau(wall_edge_angle(a, b));
+    let ray = wrap_tau(super::fall_ground::atan2f(
+        ee::sub(to[2], from[2]),
+        ee::sub(to[0], from[0]),
+    ));
+    let mut angle = ee::sub(edge, ray);
+    if ee::lt(angle, 0.0) {
+        angle = ee::sub(ray, edge);
+    }
+    if ee::lt(PI, angle) {
+        angle = ee::sub(TAU, angle);
+    }
+    ee::lt(f32::from_bits(0x3f5f66f3), angle) && ee::lt(angle, f32::from_bits(0x4011361e))
 }
 
 #[cfg(test)]

@@ -65,7 +65,9 @@ fn fixture(variant: u8, marker: bool, rotation: bool) -> io::Result<(World, Acto
         character: 7,
         variant: 0,
     };
-    let attachment = world.attach_bustup_clone(speaker, 0, variant).unwrap();
+    let attachment = world
+        .attach_bustup_clone(speaker, 0, variant, None)
+        .unwrap();
     let clone = attachment.actor;
     world
         .messages

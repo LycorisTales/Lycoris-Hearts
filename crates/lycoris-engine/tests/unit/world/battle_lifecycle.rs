@@ -455,3 +455,17 @@ fn a_field_only_session_finishes_the_field_task_end_for_a_title_reset() -> io::R
     assert!(!world.field_active);
     Ok(())
 }
+
+#[test]
+fn saved_field_stand_saturates_and_uses_libm_atan2f() -> io::Result<()> {
+    use crate::fall_control::ee;
+    // 2C3B7C `cvt.w.s` saturates a position past the word range instead of
+    // refusing; the low half of 0x7FFFFFFF is -1.
+    let stand = saved_field_stand([1.0e10, -3.7, 12.9], [1.0, 0.0, 1.0])?;
+    assert_eq!(&stand[..3], &[-1, -3, 12]);
+    // 2C3B40..2C3B78: atan2f(x, z), `mul.s` 4096, `div.s` 0x40C90FDA.
+    let yaw = crate::world::fall_ground::atan2f(1.0, 1.0);
+    let expected = ee::cvt_w_s(ee::div(ee::mul(4096.0, yaw), f32::from_bits(0x40c9_0fda)));
+    assert_eq!(stand[3], expected as i16);
+    Ok(())
+}

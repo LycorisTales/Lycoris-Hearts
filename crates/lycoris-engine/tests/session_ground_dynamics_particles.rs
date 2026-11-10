@@ -305,6 +305,7 @@ fn synthetic_emitter() -> EmitterParameters {
         emitter_life: [0.0; 2],
         record: [0, 0, 0],
         clip_out: Default::default(),
+        filter: Default::default(),
     }
 }
 

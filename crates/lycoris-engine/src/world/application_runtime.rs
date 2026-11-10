@@ -325,11 +325,13 @@ impl World {
                         })
                         .map_or(0, |row| row.item);
 
-                    // The detail sets the cursor hold (+470, 4068DC).
+                    // The detail sets the cursor hold (+470, 4068DC). Item 0
+                    // warns (406950); two detail windows already in the list
+                    // return silently (4068A8..4068B8).
                     let opened = self.game_mode.menu.start_items_detail(item);
                     if opened {
                         self.play_camp_sound(CampSound::Ok);
-                    } else {
+                    } else if item == 0 {
                         self.play_camp_sound(CampSound::Warning);
                     }
                     (true, !opened)
@@ -433,13 +435,16 @@ impl World {
                 self.run_camp_book(pad.pressed, sync)?;
             }
             CampItemsFocus::Action => {
-                // ActWindow OnPush407BF0: Circle plays Cancel (+0xD0 vtC); Use
-                // and Discard play OK once their child opens, else Warning.
-                if pad.pressed & crate::pad::CIRCLE != 0 {
+                // ActWindow OnPush407BF0: Cross (407BFC) is tested before
+                // Circle (407EB0), which plays Cancel (+0xD0 vtC); Use and
+                // Discard play OK once their child opens, else Warning.
+                if pad.pressed & crate::pad::CROSS == 0 && pad.pressed & crate::pad::CIRCLE != 0 {
                     if self.game_mode.menu.cancel_items_action() {
                         self.play_camp_sound(CampSound::Cancel);
                     }
-                } else if directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
+                } else if pad.pressed & crate::pad::CROSS == 0
+                    && directions & (crate::pad::UP | crate::pad::DOWN) != 0
+                {
                     let action = self.game_mode.menu.items_action.as_mut().unwrap();
                     let before = action.selected;
                     action.select_action(directions & crate::pad::DOWN != 0);
@@ -495,12 +500,15 @@ impl World {
                     .items_action
                     .as_ref()
                     .is_some_and(|action| action.count_moving());
-                if pad.pressed & crate::pad::CIRCLE != 0 {
-                    self.game_mode.menu.cancel_items_count();
-                    self.play_camp_sound(CampSound::Cancel);
-                } else if pad.pressed & crate::pad::CROSS != 0 {
+                // OnPush tests Down (31AEFC) and Up (31B028) before Cross
+                // (31B140) and Circle (31B178); a new button drops the Run's
+                // directions (31EF60), so Cross wins over Circle.
+                if pad.pressed & crate::pad::CROSS != 0 {
                     self.game_mode.menu.start_items_last_ask();
                     self.play_camp_sound(CampSound::Ok);
+                } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                    self.game_mode.menu.cancel_items_count();
+                    self.play_camp_sound(CampSound::Cancel);
                 } else if !moving && directions & (crate::pad::LEFT | crate::pad::RIGHT) != 0 {
                     let tens = directions & crate::pad::LEFT != 0;
                     if self
@@ -514,7 +522,8 @@ impl World {
                         self.play_camp_sound(CampSound::Cursor);
                     }
                 } else if !moving && directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
-                    let increment = directions & crate::pad::UP != 0;
+                    // Down (0x40) is tested first (31AEFC).
+                    let increment = directions & crate::pad::DOWN == 0;
                     let edge = if increment {
                         crate::pad::UP
                     } else {
@@ -544,13 +553,16 @@ impl World {
                 {
                     return Ok(());
                 }
-                // LastAsk OnPush 408390: Circle plays Cancel, Cross on No
-                // plays OK, and Cross on Yes plays nothing (List Work plays OK
-                // after the discard). CCampCursor::Run plays Cursor on a move.
-                if pad.pressed & crate::pad::CIRCLE != 0 {
+                // LastAsk OnPush 408390: Cross (4083E4) is tested before
+                // Circle (408488). Circle plays Cancel, Cross on No plays OK,
+                // and Cross on Yes plays nothing (List Work plays OK after the
+                // discard). CCampCursor::Run plays Cursor on a move.
+                if pad.pressed & crate::pad::CROSS == 0 && pad.pressed & crate::pad::CIRCLE != 0 {
                     self.game_mode.menu.finish_items_last_ask(false);
                     self.play_camp_sound(CampSound::Cancel);
-                } else if directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
+                } else if pad.pressed & crate::pad::CROSS == 0
+                    && directions & (crate::pad::UP | crate::pad::DOWN) != 0
+                {
                     let action = self.game_mode.menu.items_action.as_mut().unwrap();
                     let yes = directions & crate::pad::UP != 0;
                     if action.ask_yes != yes {
@@ -653,14 +665,10 @@ impl World {
                         });
                     }
                 }
-                None if axis != [0; 2] => {
-                    return Err(crate::accuracy::UnsupportedBehavior::new(
-                        "FL02",
-                        "map camp OtherData 8 point records are unavailable to place the cursor",
-                        self.tick,
-                    )
-                    .into_error());
-                }
+                // CCampFreeCursor::Run 31C220 runs whatever the point records
+                // hold; the console carries on. Without records the port has
+                // no cursor position to move (where retail's starts was not
+                // read), so the stick moves nothing and the buttons still act.
                 None => {
                     if pad.connected && pad.pressed & (crate::pad::CIRCLE | crate::pad::R1) != 0 {
                         map.working = false;
@@ -806,15 +814,7 @@ impl World {
         let Some(bytes) = assets.prepare_fixed_message_data(book.message())? else {
             return Ok(());
         };
-        let pages = super::camp_book::rmf_packet_count(&bytes).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "camp book message {} has no RMF packet table",
-                    book.message()
-                ),
-            )
-        })?;
+        let pages = super::camp_book::rmf_packet_count(&bytes);
         if let Some(book) = self.game_mode.menu.items_book.as_mut() {
             book.admit_pages(pages);
         }
@@ -1180,7 +1180,7 @@ impl World {
                     }
                 }
                 Err(error) => {
-                    self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new("FL02", format!("Camp Use Work transaction: {error}"), self.tick),
+                    self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new("FL02", format!("Camp Use Work: {error}"), self.tick),
                         "retain the owned Use receipt and refuse the unqualified recovery/consume boundary")?;
                     return Ok(true);
                 }
@@ -1626,6 +1626,16 @@ impl World {
             // CRadiCampBasic::Clear USA411804..411808 (step2_00).
             *self.stick_as_dpad_mut() = saved;
         }
+        // Clear(false) deletes the window manager and with it every window
+        // (CRadiCampBasic::Clear USA4116E0): each window's text goes.
+        {
+            let text = &mut self.game_mode.menu.text;
+            text.retire_all();
+            let pool = &mut self.talk.runtime.text_pool;
+            for mut window in std::mem::take(&mut text.released) {
+                window.release(&mut text.ids, pool);
+            }
+        }
         self.game_mode.menu = Default::default();
         for group in 0..crate::script_sprites::GROUP_COUNT {
             self.script_sprites.set_helper_display(group, true);
@@ -1685,6 +1695,9 @@ impl World {
         fresh_directions: u16,
         sync: f32,
     ) -> io::Result<Vec<ModeEffect>> {
+        // Windows deleted since the last Run (Clear(true) for Settings, a
+        // reset menu) release their text before anything else runs.
+        self.run_camp_text();
         if self.game_mode.menu.settings_request.is_some() {
             return Ok(Vec::new());
         }
@@ -1750,14 +1763,15 @@ impl World {
                 || self.game_mode.menu.settings_stage.is_some()
                 || settings_releasing
                 || self.fade.get(0).is_some_and(|fade| fade.working() == 1));
-        if !camp_cursor_locked && pad.connected && pad.pressed & crate::pad::TRIANGLE != 0 {
-            self.cancel_camp_item_use_for_owner_change("Camp Triangle exit")?;
-        }
         let exit_shortcut = !camp_cursor_locked
             && pad.connected
             && pad.pressed & crate::pad::TRIANGLE != 0
             && self.game_mode.menu.exit_shortcut();
         if exit_shortcut {
+            // Only an accepted exit takes the Use windows down. A refused one
+            // (SetNoExitShortCat after LastAsk Yes, 408438) leaves the applied
+            // Use running to its SetItemData405C90; retail undoes nothing.
+            self.cancel_camp_item_use_for_owner_change("Camp Triangle exit")?;
             self.play_camp_sound(super::game_mode::CampSound::Cancel);
         }
         if camp_cursor_locked || exit_shortcut {
@@ -1784,7 +1798,6 @@ impl World {
             && child == CampPage::Top
             && self.game_mode.menu.request.is_none()
             && pad.connected
-            && pad.pressed & crate::pad::CIRCLE == 0
             && pad.pressed & crate::pad::CROSS != 0
             && self.game_mode.menu.selected_tag_state() != Some(2)
             && self
@@ -1808,7 +1821,6 @@ impl World {
 
         let personal_source = if child == CampPage::Status
             && pad.connected
-            && pad.pressed & crate::pad::CIRCLE == 0
             && pad.pressed & crate::pad::CROSS != 0
             && !self
                 .game_mode
@@ -1939,10 +1951,19 @@ impl World {
                     .is_some_and(|cursor| cursor.selection_clock() < TOP_CURSOR_MOVE_FRAMES)
             {
             } else if child == CampPage::Status {
-                if pad.pressed & crate::pad::CIRCLE != 0 {
-                    if self.game_mode.menu.begin_status_return() {
-                        self.play_camp_sound(CampSound::Cancel);
+                // CCampListPartyStatus::OnPush USA404F30 (the list
+                // CCampPartyStatusCtrlBase holds at +0xE4, opened by
+                // BackDataSwitch 40F530): Cross (404F4C) sets result 2 and
+                // ChangeCharaNumInParty, else Circle (404F90) sets result 1.
+                // Neither plays a sound: that OnPush, the Ctrl Work 405100
+                // that reads the result and state_BackDataLoop 40FD60 make no
+                // CCampSound call. Up/Down are CCampCursor moves.
+                if let Some((character, facts)) = personal_source {
+                    if self.game_mode.menu.begin_status_personal(character) {
+                        self.game_mode.menu.personal_facts = Some(facts);
                     }
+                } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                    let _ = self.game_mode.menu.begin_status_return();
                 } else if directions & crate::pad::UP != 0 {
                     if self.game_mode.menu.move_status_party(false) {
                         self.play_camp_sound(CampSound::Cursor);
@@ -1950,11 +1971,6 @@ impl World {
                 } else if directions & crate::pad::DOWN != 0 {
                     if self.game_mode.menu.move_status_party(true) {
                         self.play_camp_sound(CampSound::Cursor);
-                    }
-                } else if let Some((character, facts)) = personal_source {
-                    if self.game_mode.menu.begin_status_personal(character) {
-                        self.game_mode.menu.personal_facts = Some(facts);
-                        self.play_camp_sound(CampSound::Ok);
                     }
                 }
             } else if child == CampPage::PersonalStatus {
@@ -2004,7 +2020,12 @@ impl World {
                         if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
                             let before = personal.volty.map(|view| view.row);
                             let mut sound = None;
-                            if pad.pressed & crate::pad::CIRCLE != 0 {
+                            if pad.pressed & crate::pad::CROSS != 0 {
+                                // CCampVoltyWindow::OnPush USA400B04 tests
+                                // Cross first; with the view open (+0xD8) it
+                                // returns at once (400B14), so Circle in the
+                                // same Run does not close it.
+                            } else if pad.pressed & crate::pad::CIRCLE != 0 {
                                 personal.close_volty();
                                 sound = Some(CampSound::Cancel);
                             } else if directions & crate::pad::DOWN != 0 {
@@ -2021,10 +2042,13 @@ impl World {
                         }
                     }
                 } else if self.run_camp_personal_detail(pad.pressed) {
-                } else if pad.pressed & crate::pad::CIRCLE != 0 {
-                    if self.game_mode.menu.begin_status_personal_return() {
-                        self.play_camp_sound(CampSound::Cancel);
-                    }
+                    // The point's own window reads the press first: Cross in
+                    // CCampPersonalStatus 401D7C, CCampEquipSelectWindow
+                    // 400240 (then Square 400448), CCampTecWindow 3FD8FC,
+                    // CCampVoltyWindow 400B04 and CCampOrderListWindow 3FB56C.
+                    // Anything else goes on to CCampPersonalStatusBase::OnPush
+                    // 4044E0 (Circle 40450C, Left, L1/R1), so Cross wins over
+                    // Circle in one Run.
                 } else if pad.pressed & crate::pad::CROSS != 0
                     && self.game_mode.menu.status_personal.is_some_and(|personal| {
                         personal.focus_move() <= 0.0
@@ -2077,6 +2101,10 @@ impl World {
                         .status_personal
                         .is_some_and(|p| p.focus == 2);
                     self.open_camp_status_list(interpreter, skills)?;
+                } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                    if self.game_mode.menu.begin_status_personal_return() {
+                        self.play_camp_sound(CampSound::Cancel);
+                    }
                 } else {
                     self.run_camp_personal_focus(pad.pressed, directions)?;
                 }
@@ -2100,7 +2128,7 @@ impl World {
                 let Some(link) = self.game_mode.menu.link.as_mut() else {
                     unreachable!("Link child was checked before input")
                 };
-                let (_, sound) = link
+                let (_, sounds) = link
                     .run_input_with_sound(pressed, directions, party, &mut interpreter.flags)
                     .map_err(|gap| {
                         crate::accuracy::UnsupportedBehavior::new(
@@ -2110,7 +2138,7 @@ impl World {
                         )
                         .into_error()
                     })?;
-                if let Some(sound) = sound {
+                for sound in sounds {
                     self.play_camp_sound(sound);
                 }
             } else if child == CampPage::Items {
@@ -2123,12 +2151,13 @@ impl World {
                 )?;
             } else if child == CampPage::Dictionary {
             } else if self.game_mode.menu.selection_clock() < TOP_CURSOR_MOVE_FRAMES {
-            } else if pad.pressed & crate::pad::CIRCLE != 0 {
-                if self.game_mode.menu.cancel() {
-                    self.play_camp_sound(CampSound::Cancel);
-                }
-            } else if self.game_mode.menu.request.is_none() {
-                if pad.pressed & crate::pad::CROSS != 0 {
+            } else if self.game_mode.menu.request.is_none() && pad.pressed & crate::pad::CROSS != 0
+            {
+                // CRadiCampBasic::state_TopLoop USA410040 tests Cross (or
+                // +0x183, which only the constructor 411D58 and 41030C write,
+                // both zero) before Circle (410318): with both pressed in one
+                // Run, Cross enters the tag and Circle is never read.
+                {
                     let tag = self.game_mode.menu.selection;
                     let denied = self.game_mode.menu.selected_tag_state() == Some(2);
                     if denied {
@@ -2170,7 +2199,13 @@ impl World {
                                 .replace(0, ColorFade::new(0, 0x8000_0000, 20.0, 17, 0)?)?;
                         }
                     }
-                } else if directions & crate::pad::UP != 0 {
+                }
+            } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                if self.game_mode.menu.cancel() {
+                    self.play_camp_sound(CampSound::Cancel);
+                }
+            } else if self.game_mode.menu.request.is_none() {
+                if directions & crate::pad::UP != 0 {
                     if self.game_mode.menu.move_selection(false) {
                         self.play_camp_sound(CampSound::Cursor);
                     }
@@ -2204,6 +2239,8 @@ impl World {
         {
             self.refuse_accuracy("CB10c", "Camp party-card animation has no admitted finite PAF5 owner; preview retains the last admitted card geometry");
         }
+        // The cards and the control guide made or deleted this Run.
+        self.run_camp_text();
         if let Some(layout) = &self.camp_cursor_layout
             && !layout.run_items_parent(
                 &mut self.game_mode.menu,
@@ -2367,6 +2404,9 @@ impl World {
                     self.fade
                         .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
                     interpreter.flags.set(0, false);
+                    // GameModeChangeProc_Camp 2C3540..2C3558: after the
+                    // config-flag loop, GetProcessTask(2) (CGame) +0x24 = 30.
+                    self.application.field_game.camp_mode_ended();
                     for index in 0..interpreter.slots().len() {
                         if let Some(slot) = interpreter.slot_mut(index) {
                             if slot.defaults.status & 0x0f == 3 {
@@ -2411,3 +2451,6 @@ impl World {
 #[cfg(test)]
 #[path = "../../tests/unit/world/application_runtime/tests.rs"]
 mod tests;
+
+#[path = "camp_text.rs"]
+mod camp_text;

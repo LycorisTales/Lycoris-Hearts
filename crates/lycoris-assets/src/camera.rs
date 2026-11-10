@@ -502,7 +502,9 @@ pub fn bind(
     Ok(cameras)
 }
 
-fn system_aspect_chopped(width: i16, height: i16) -> f32 {
+/// The EE's system aspect: `mul.s` truncating, `div.s` rounding to nearest
+/// (docs/development/audit/findings/ee-division-rounding.md).
+fn system_aspect_ee(width: i16, height: i16) -> f32 {
     /// The next `f32` toward zero.
     fn toward_zero(value: f32) -> f32 {
         let bits = value.to_bits();
@@ -522,19 +524,10 @@ fn system_aspect_chopped(width: i16, height: i16) -> f32 {
             nearest
         }
     }
-    /// `div.s`, corrected against the residual `a - q * b` (exact in `f64`).
+    /// `div.s`: the quotient rounded to nearest, ties to even, which the
+    /// host's `f32` division gives.
     fn div(a: f32, b: f32) -> f32 {
-        let (a64, b64) = (f64::from(a), f64::from(b));
-        let nearest = (a64 / b64) as f32;
-        if !nearest.is_finite() || nearest == 0.0 {
-            return nearest;
-        }
-        let residual = a64 - f64::from(nearest) * b64;
-        if residual != 0.0 && (residual < 0.0) != (a64 < 0.0) {
-            toward_zero(nearest)
-        } else {
-            nearest
-        }
+        a / b
     }
     div(
         mul(
@@ -565,7 +558,7 @@ impl CameraProjectionState {
         let half_height = i32::from(height) / 2;
         Self {
             fog: CameraFogCullingFields::from_constructor(),
-            ratio_27c: system_aspect_chopped(width, height),
+            ratio_27c: system_aspect_ee(width, height),
             viewport_290: [
                 (2048 - half_width) as f32,
                 (2048 - half_height) as f32,

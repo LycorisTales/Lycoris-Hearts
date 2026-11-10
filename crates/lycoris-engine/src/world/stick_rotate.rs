@@ -68,12 +68,13 @@ impl World {
     /// phase.
     pub fn stick_rotate_yaw(&self) -> Option<f32> {
         let pad = self.battle.pad;
-        target_yaw(
-            self.camera.target.x - self.camera.position.x,
-            self.camera.target.z - self.camera.position.z,
-            pad.native_stick_position(),
-            pad.connected,
-        )
+        // 29EE8C..29EEB0: MakeCameraMatrix 1B4E20, then GetCameraLookAt
+        // 1B47C0 (column 2 of the camera matrix), x in f13 and z in f12.
+        let [look_x, look_z] = super::field_control_runtime::camera_look_xz(
+            self.camera.position.as_array(),
+            self.camera.target.as_array(),
+        );
+        target_yaw(look_x, look_z, pad.native_stick_position(), pad.connected)
     }
 }
 

@@ -92,9 +92,19 @@ fn place_line(
     let box_height = i32::try_from(font::glyph_box([dimension, dimension])[1]).unwrap_or(0);
     let priority = u16::try_from(line.priority).unwrap_or(u16::MAX);
     let mut pen = i32::from(line.x);
+    // Draw indices as `TextPool::text_out_sjis` counts them: glyphs and
+    // spaces. A glyph the shared pool found no cell for has no sprite and
+    // the pen moves one glyph box (PutText USA2B9408 -> 2B9850..2B9860).
+    let mut draw = 0u16;
     for &code in &line.codes {
         match convert(font, code) {
             Converted::Glyph(slot) => {
+                let index = draw;
+                draw = draw.wrapping_add(1);
+                if line.dropped_glyphs.contains(&index) {
+                    pen += box_width;
+                    continue;
+                }
                 if out.len() >= MAX_DEBUG_GLYPHS {
                     return;
                 }
@@ -113,6 +123,7 @@ fn place_line(
                     .unwrap_or(box_width);
             }
             Converted::Space => {
+                draw = draw.wrapping_add(1);
                 report.spaces += 1;
 
                 pen += box_width;

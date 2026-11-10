@@ -1,9 +1,11 @@
 use crate::item_window_draw::{
     CARD_FIRST_SEQUENCE, CampCardPage, CardRun, animated_setup, camp_text_style, draw_card_runs,
-    draw_select_number, draw_select_primitive, lay_words, primitives, select_asset_run,
+    draw_select_number, draw_select_primitive, lay_words_dropping, primitives,
+    select_asset_run_pooled,
 };
 use crate::live_message::{GlyphRaster, PAGE_FIRST_KEY};
 use lycoris_core::GameBuild;
+use lycoris_engine::message::window_manager::field_text::{FieldTextSnapshot, FieldWindowKey};
 use lycoris_engine::message::{
     camp_windows as law,
     field_item_get::{ItemGetPhase, ItemGetSnapshot},
@@ -45,6 +47,35 @@ pub fn draw_field_item_get(
     widescreen: bool,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
+    draw_field_item_get_pooled(
+        items,
+        images,
+        page,
+        font,
+        raster,
+        state,
+        widescreen,
+        diagnostics,
+        None,
+    )
+}
+
+/// [`draw_field_item_get`] with the text pool's answers for
+/// `CItemGetCard::Update` USA392B30's messages (object 5 the item name,
+/// object 6 the caption): no slot -> left out, dropped glyphs no sprite.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_field_item_get_pooled(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    state: &ItemGetSnapshot,
+    widescreen: bool,
+    diagnostics: &mut Vec<String>,
+    text: Option<&FieldTextSnapshot>,
+) -> io::Result<()> {
+    let pool = |object: u8| text.and_then(|text| text.find(FieldWindowKey::ItemGetCard, object));
     let revise = |id: u16| {
         if widescreen && page.member(id + 1).is_some_and(|p| p.duration != u16::MAX) {
             id + 1
@@ -75,7 +106,7 @@ pub fn draw_field_item_get(
         draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
     }
     let mut runs = Vec::<CardRun>::new();
-    select_asset_run(
+    select_asset_run_pooled(
         &mut runs,
         font,
         &prims,
@@ -83,17 +114,20 @@ pub fn draw_field_item_get(
         page.packet_asset(23),
         shift,
         None,
+        pool(6),
     )?;
     if state.abstraction == 0
         && let Some(p) = prims.get(4)
+        && pool(5).is_none_or(|name| name.shown())
     {
-        let mut laid = lay_words(
+        let mut laid = lay_words_dropping(
             &page.item_names.words(
                 u16::try_from(state.item)
                     .map_err(|_| io::Error::other("item name index exceeds u16"))?,
             ),
             camp_text_style(p.scale),
             &SpacingTable::new(font),
+            &pool(5).map(|name| name.dropped_set()).unwrap_or_default(),
         )?;
         let delta = law::reflect_sprite_shift(
             &laid,
@@ -119,9 +153,12 @@ pub fn draw_field_item_get(
         let plate_width = sprites::scaled_extent(plate.size[0], plate.scale[0]);
         let plate_x = i32::from(plate.position[0]) + i32::from(shift[0]);
         let mut number_geometry = None;
+        // CItemGetCard::Update 392B30: parameter 0 shows the name (object
+        // 5) and hides the mark; any other value shows the number (object 3,
+        // eight digits) and the mark (392C50..392CFC).
         let tail_width = if state.abstraction == 0 {
             name_width
-        } else if state.abstraction == 1 {
+        } else {
             if let (Some(number), Some(marker)) = (prims.get(2), prims.get(3)) {
                 let value = i64::from(state.item as i32);
                 let digits = law::number_digits(value, 8, number.scale[0]);
@@ -139,17 +176,56 @@ pub fn draw_field_item_get(
             } else {
                 0
             }
-        } else {
-            0
         };
-        let [caption_x, value_x] = item_get_row_positions(
-            font.build(),
-            plate_x,
-            plate_width,
-            caption_width,
-            tail_width,
-        );
-        for run in &mut runs {
+        let japan = font.build() == GameBuild::Japan;
+        // USA CItemGetCard::InitTextPos 392630: the EE's float centring and
+        // truncating conversions (field_item_get::*_text_positions). The
+        // Japan arm keeps its own row (no JP disassembly read).
+        let mut usa_number_x = None;
+        let [caption_x, value_x] = if japan {
+            item_get_row_positions(
+                font.build(),
+                plate_x,
+                plate_width,
+                caption_width,
+                tail_width,
+            )
+        } else if state.abstraction == 0 {
+            let [caption, name] = lycoris_engine::message::field_item_get::item_text_positions(
+                plate_x,
+                plate_width,
+                caption_width,
+                name_width,
+            );
+            [i32::from(caption), i32::from(name)]
+        } else if state.abstraction == 1
+            && let Some((_, marker, _, full, first)) = number_geometry
+        {
+            let marker_width = sprites::scaled_extent(marker.size[0], marker.scale[0]);
+            let [caption, number, mark] =
+                lycoris_engine::message::field_item_get::money_text_positions(
+                    plate_x,
+                    plate_width,
+                    caption_width,
+                    full,
+                    full - first,
+                    marker_width,
+                );
+            usa_number_x = Some((i32::from(number), i32::from(mark)));
+            [i32::from(caption), i32::from(number) + first]
+        } else {
+            item_get_row_positions(
+                font.build(),
+                plate_x,
+                plate_width,
+                caption_width,
+                tail_width,
+            )
+        };
+        // 3926CC..3926D4 / 3927D4: a parameter other than 0 and 1 leaves
+        // every object where the setup put it.
+        let repositions = japan || state.abstraction <= 1;
+        for run in runs.iter_mut().filter(|_| repositions) {
             let x = if run.object == 6 { caption_x } else { value_x };
             let y = prims
                 .get(usize::from(run.object) - 1)
@@ -158,12 +234,22 @@ pub fn draw_field_item_get(
             translate_page(&mut run.page, delta);
         }
         if let Some((mut number, marker, value, full, first)) = number_geometry {
-            let number_x = value_x
-                - if font.build() == GameBuild::Japan {
-                    0
-                } else {
-                    first
-                };
+            let number_x = if !repositions {
+                // Not moved by InitTextPos: the setup's place.
+                i32::from(number.position[0]) + i32::from(shift[0])
+            } else {
+                value_x
+                    - if font.build() == GameBuild::Japan {
+                        0
+                    } else {
+                        first
+                    }
+            };
+            let marker_x = if repositions {
+                usa_number_x.map_or(number_x + full, |(_, mark)| mark)
+            } else {
+                i32::from(marker.position[0]) + i32::from(shift[0])
+            };
             number.position[0] = number_x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             draw_select_number(
                 items,
@@ -175,7 +261,6 @@ pub fn draw_field_item_get(
                 [0, shift[1]],
                 &mut seq,
             )?;
-            let marker_x = number_x + full;
             let marker_shift = [
                 (marker_x - i32::from(marker.position[0]))
                     .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,

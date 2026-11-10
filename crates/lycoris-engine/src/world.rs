@@ -12,6 +12,7 @@ mod application_runtime;
 #[path = "../tests/unit/world/attach_made_matrix_tests.rs"]
 mod attach_made_matrix_tests;
 pub mod audio;
+pub mod auto_focus;
 mod auto_rate_colour;
 mod auto_rate_scale;
 pub mod background_environment;
@@ -174,6 +175,9 @@ pub mod talk;
 pub mod talk_resources;
 pub mod triggers;
 pub mod vibration;
+#[cfg(test)]
+#[path = "../tests/unit/world/warp_win_init_tests.rs"]
+mod warp_win_init_tests;
 pub mod world_wind;
 
 use crate::{
@@ -811,6 +815,22 @@ pub trait EventAssets {
 
     /// OtherData 8 region members for the warp map (disc 206).
     fn warp_region(&mut self, _region: u8) -> io::Result<Option<crate::message::warp::WarpRegion>> {
+        Ok(None)
+    }
+
+    /// One Camp message file's packets (`GetPacketAddress` per packet), as
+    /// the Camp's `CCampMsgObject` setters read them. `Ok(None)`: the
+    /// provider has no such file, which the Camp treats as not loaded.
+    fn camp_message_packets(
+        &mut self,
+        _source: crate::message::text_pool::CampTextSource,
+    ) -> io::Result<Option<Arc<crate::message::text_pool::CampPackets>>> {
+        Ok(None)
+    }
+
+    /// Item names (`CRadiDataCenter::GetCharaParameterData(6)`, the words
+    /// `SetItemMsg2` reads), for the Camp text pool.
+    fn camp_item_name_words(&mut self, _item: u16) -> io::Result<Option<Vec<u16>>> {
         Ok(None)
     }
 
@@ -2010,6 +2030,31 @@ pub trait EventAssets {
         selector: Option<u8>,
     ) -> io::Result<Option<Arc<crate::clip_out_model::ClipOutModel>>> {
         let _ = (disk, selector);
+        Ok(None)
+    }
+
+    /// CAutoFocus's depth query (`auto_focus::depth`): the drawn mesh
+    /// triangles of a map's scene tree package or a character's model
+    /// package. None: no model bytes, so nothing of it is in the query.
+    fn depth_model(
+        &mut self,
+        source: auto_focus::depth::DepthSource,
+    ) -> io::Result<Option<Arc<auto_focus::depth::DepthModel>>> {
+        let _ = source;
+        Ok(None)
+    }
+
+    /// Every node world of the map's background tree (the tree
+    /// `background_node_matrix` searches) at this frame, in tree order.
+    /// None: no prepared answer; the query uses the authored channels.
+    fn background_node_worlds(
+        &mut self,
+        _map: u32,
+        _frame: Option<f32>,
+        _day: f32,
+        _objects: &[map_object_animation::Frame],
+        _state: &mut BackgroundPoseState,
+    ) -> io::Result<Option<Vec<Option<crate::dynamics::Matrix>>>> {
         Ok(None)
     }
 
@@ -5590,38 +5635,102 @@ impl World {
         Ok(())
     }
 
-    /// CModifierManager::Run 1EC910 for the displayed map tree's wave
-    /// modifiers. Run returns before PrepareModifier while the object carries
-    /// `+0x6C & 0x59`; the tree-wide display flag is the part this session owns.
+    /// The level-11 CModifierManager tasks (Run 1EC910) of the displayed map
+    /// tree and every character model, in task-list order: each tree's
+    /// managers are appended when it is created (CTaskManager::Add 13A690 via
+    /// SetObject 1EE518) and MakeTaskList 13A258 walks them oldest first, so
+    /// the order is the trees' creation order (`task_serial`). The Run gates
+    /// (1EC998..1ECA1C): the hooked polygon object's `+0x704` (vtable `+0xAC`,
+    /// 209920) is set for every built mesh; `m_bDisableAllModifiers`
+    /// (0x37EF08) has no USA writer; mode `+0x88` is only ever 0 or 2
+    /// (CSsfHandler2::SetModifierStatus 311E50, from CreateClone 28A564 and
+    /// DetachData 28B584), and mode 2 runs a hidden (`+0x6C & 0x59`) object.
     pub(crate) fn run_wave_modifiers(
         &mut self,
         assets: &mut dyn EventAssets,
         sync: f32,
         random: &mut crate::rng::EngineRandom,
     ) -> io::Result<()> {
-        let Some(map) = self.map.data_map() else {
-            return Ok(());
+        // Trees created while no shared Random was at hand are built here.
+        let pack = match self.map.data_map() {
+            Some(map) => assets.map_display_pack(map)?,
+            None => None,
         };
-        let Some(pack) = assets.map_display_pack(map)? else {
-            return Ok(());
-        };
-        if !pack.waves.lens_flares.is_empty() {
-            self.map.object_display.attach(Arc::clone(&pack));
-            self.map.object_display.create_lens_flares(random);
+        // CProjectorManager::Run (2175F0) is a level-9 task, ahead of the
+        // level-11 modifier managers; a tree with no projector has none.
+        if let (Some(map), Some(pack)) = (self.map.data_map(), &pack)
+            && !pack.projectors.is_empty()
+        {
+            self.map.object_display.attach(Arc::clone(pack));
+            self.run_map_projectors(assets, map, pack, sync);
         }
-        if !pack.waves.owners.is_empty() && self.map.visibility.display(0) != Some(false) {
-            self.map.object_display.attach(pack);
-            self.map.object_display.run_waves(sync / 60.0, random);
+        if let Some(pack) = &pack {
+            if !pack.waves.lens_flares.is_empty() {
+                self.map.object_display.attach(Arc::clone(pack));
+                self.map.object_display.create_lens_flares(random);
+            }
+            if !pack.waves.owners.is_empty() {
+                self.map.object_display.attach(Arc::clone(pack));
+            }
+            if self.map.object_display.modifier_task == 0
+                && let Some(resource) = self.map.data_resource()
+            {
+                self.map.object_display.modifier_task = self.object_registration.map(resource);
+            }
         }
-        self.run_actor_wave_modifiers(assets, sync, random)
+        self.create_actor_wave_runtimes(assets, random)?;
+
+        // (serial, None = map tree / Some = character)
+        let mut tasks: Vec<(u64, Option<ActorId>)> = Vec::new();
+        if pack.is_some() {
+            tasks.push((self.map.object_display.modifier_task, None));
+        }
+        for actor in self.actors.iter() {
+            if let Some(waves) = &actor.waves {
+                tasks.push((waves.task_serial, Some(actor.id)));
+            }
+        }
+        tasks.sort_by_key(|(serial, _)| *serial);
+        for (_, owner) in tasks {
+            match owner {
+                None => {
+                    let Some(pack) = &pack else {
+                        continue;
+                    };
+                    if !pack.waves.owners.is_empty()
+                        && self.map.visibility.display(0) != Some(false)
+                    {
+                        self.map.object_display.run_waves(sync / 60.0, random);
+                    }
+                }
+                Some(id) => {
+                    // CreateClone sets the source's modifier status 2 while
+                    // a clone of it lives; a hidden model then still runs.
+                    let cloned = self.actors.iter().any(|other| other.clone_of == Some(id));
+                    let Some(actor) = self.actors.get_mut(id) else {
+                        continue;
+                    };
+                    if !actor.anim.data_attached() {
+                        continue;
+                    }
+                    if !actor.render.drawn(actor.data_attached) && !cloned {
+                        continue;
+                    }
+                    if let Some(waves) = actor.waves.as_mut() {
+                        waves.run(sync / 60.0, random);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
-    /// The characters' modifier managers, in actor slot order. A hidden
-    /// character (`+0x6C & 0x59`) skips PrepareModifier.
-    fn run_actor_wave_modifiers(
+    /// A model whose tree the attach could not build with the shared Random
+    /// (no interpreter at hand) gets its CreateTree draws here, appended to
+    /// the task list at this point.
+    fn create_actor_wave_runtimes(
         &mut self,
         assets: &mut dyn EventAssets,
-        sync: f32,
         random: &mut crate::rng::EngineRandom,
     ) -> io::Result<()> {
         let ids: Vec<_> = self.actors.iter().map(|actor| actor.id).collect();
@@ -5641,23 +5750,7 @@ impl World {
                 .as_ref()
                 .is_some_and(|waves| waves.disk == file.disk && waves.selector == selector);
             if !current {
-                let layout = assets
-                    .actor_wave_layout(file.disk, selector)?
-                    .unwrap_or_default();
-                if let Some(actor) = self.actors.get_mut(id) {
-                    actor.waves = Some(Box::new(crate::wave_modifier::WaveRuntime::new(
-                        file.disk, selector, layout, random,
-                    )));
-                }
-            }
-            let Some(actor) = self.actors.get_mut(id) else {
-                continue;
-            };
-            if !actor.render.drawn(actor.data_attached) {
-                continue;
-            }
-            if let Some(waves) = actor.waves.as_mut() {
-                waves.run(sync / 60.0, random);
+                self.actor_tree_created(assets, id, random)?;
             }
         }
         Ok(())
@@ -5668,12 +5761,18 @@ impl World {
         assets: &mut dyn EventAssets,
         sync: f32,
     ) -> io::Result<()> {
+        // The state belongs to the attached slot-0 tree: ChangeMap's state 6
+        // attaches (and CreateTree draws its flares) Runs before SettingMap
+        // makes it the displayed map, and that tree must not be rebuilt.
+        let attached = self.map.slots.slots()[0]
+            .resource
+            .map(|resource| resource.map);
         if self
             .map
             .object_display
             .pack
             .as_ref()
-            .is_some_and(|p| Some(p.map) != self.map.displayed)
+            .is_some_and(|p| Some(p.map) != self.map.displayed && Some(p.map) != attached)
         {
             self.map.object_display = Default::default();
         }
@@ -6934,7 +7033,15 @@ impl World {
                 self.executed();
             }
             EngineRequest::BackgroundLoad { origin, request } => {
-                self.background_load(assets, origin, request)?;
+                self.background_load_with_entry_random(
+                    assets,
+                    origin,
+                    request,
+                    map_change::ENTRY_SETTING_MAP_ARGUMENT,
+                    script_values
+                        .as_deref_mut()
+                        .map(crate::interpreter::ScriptValueAccess::shared_random),
+                )?;
                 self.executed();
             }
             EngineRequest::Fade { request, .. } => {
@@ -6956,8 +7063,47 @@ impl World {
                     self.debug_text.layout(layout);
                 }
                 if let Some(output) = output {
+                    use crate::debug_text::Output;
+                    use crate::message::text_pool::{DEBUG_TEXT_ID, TextPoolOp};
+                    // TextOutforSJIS (USA2B9E30) converts the bytes with
+                    // ConvetStringFromSJIS (2B9C30) before its TextOut.
+                    let tokens = crate::debug_text::DebugTextState::print_bytes(&output, value)
+                        .map(|bytes| {
+                            let font = self.talk.font();
+                            crate::message::text_pool::convert_sjis(&bytes, |code| {
+                                font.and_then(|font| font.glyph_for_shift_jis(code))
+                            })
+                        });
+                    let pool = &mut self.talk.runtime.text_pool;
+                    // Command_8f (USA2D9520): sub-modes 0 and 1 print through
+                    // TextOutforSJIS (2D95C8, 2D960C), whose TextOut
+                    // (2B9E8C) takes a slot for id 0xFA or answers -1 and
+                    // makes nothing (2B9A08..2B9A14); with speed 0 every
+                    // glyph looks up its cell at once (2B9BC8..2B9BEC), and a
+                    // glyph with no cell has no sprite. Sub-mode 7 clears the
+                    // id's messages and cells (2D9624, 2D9634).
+                    let (printed, dropped) = match &output {
+                        Output::Literal { .. } | Output::Number { .. } => {
+                            let (slot, dropped) = pool.text_out_sjis(
+                                DEBUG_TEXT_ID,
+                                crate::debug_text::OUTPUT_FONT_PAGE,
+                                tokens.as_deref().unwrap_or_default(),
+                            );
+                            (slot >= 0, dropped)
+                        }
+                        Output::Clear => {
+                            pool.apply(TextPoolOp::ClearById(i32::from(DEBUG_TEXT_ID)));
+                            pool.apply(TextPoolOp::ClearTextCache(i32::from(DEBUG_TEXT_ID)));
+                            (true, Vec::new())
+                        }
+                        Output::NoArm { .. } => (true, Vec::new()),
+                    };
                     let tick = self.tick;
-                    self.debug_text.output(tick, &output, value);
+                    if printed {
+                        self.debug_text.output_pooled(tick, &output, value, dropped);
+                    } else {
+                        self.debug_text.refuse();
+                    }
                 }
                 self.executed();
             }
@@ -7508,6 +7654,19 @@ impl World {
         request: BackgroundLoad,
         entry_argument: u16,
     ) -> io::Result<()> {
+        self.background_load_with_entry_random(assets, origin, request, entry_argument, None)
+    }
+
+    /// LoadData with the shared Random a slot-0 SettingMap's CreateTree
+    /// draws its flares from (`None` leaves them to the Modifiers phase).
+    fn background_load_with_entry_random(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: RequestOrigin,
+        request: BackgroundLoad,
+        entry_argument: u16,
+        random: Option<&mut crate::rng::EngineRandom>,
+    ) -> io::Result<()> {
         let build = self.build;
         let slot = usize::from(request.slot);
         let map = request.map;
@@ -7587,7 +7746,7 @@ impl World {
                         self.map.displayed = None;
                     }
                 } else {
-                    self.enter_slot_zero_map(assets, map, result == 1, entry_argument)?;
+                    self.enter_slot_zero_map(assets, map, result == 1, entry_argument, random)?;
                 }
             }
         } else {
@@ -7682,6 +7841,7 @@ impl World {
         map: u32,
         already_resident: bool,
         argument: u16,
+        random: Option<&mut crate::rng::EngineRandom>,
     ) -> io::Result<()> {
         self.map.displayed = Some(map);
         if !self.policy.slot_zero_load_enters_settled || self.map.animation.settled {
@@ -7702,7 +7862,7 @@ impl World {
         self.diagnosed();
 
         self.prepare_map_entry(assets, map)?;
-        let _ = map_change::setting_map(self, assets, argument)?;
+        let _ = map_change::setting_map_with_random(self, assets, argument, false, random)?;
         Ok(())
     }
 
@@ -8103,7 +8263,7 @@ impl World {
         assets: &mut dyn EventAssets,
         origin: RequestOrigin,
         command: &DecodedCommand,
-        script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
+        mut script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<()> {
         let slot = usize::from(command.argument & 3);
         // Command45/46/4B name mode 2 reads SCR_DATA+0x14 while status bit 7
@@ -8129,8 +8289,15 @@ impl World {
                 self.executed();
             }
             0x42 => {
-                let result =
-                    map_change::setting_map(self, assets, u16::from(command.argument & 0x0f))?;
+                let result = map_change::setting_map_with_random(
+                    self,
+                    assets,
+                    u16::from(command.argument & 0x0f),
+                    false,
+                    script_values
+                        .as_deref_mut()
+                        .map(crate::interpreter::ScriptValueAccess::shared_random),
+                )?;
                 if result >= 0 {
                     self.pending_map_wait = Some(TriggerRecord {
                         loading: Default::default(),
@@ -10588,18 +10755,14 @@ impl World {
             }
         }
 
+        // CameraProcess_CharaPos USA278984..278990 zeroed the active camera's
+        // +0x210 and +0x208 in this Run's mode 5.
+        self.camera_system.settle_character_position();
         self.refresh_camera_look(assets);
-        // CCameraManager::Run enables CAutoFocus while +0x3E0 and +0x3DF are
-        // set (1B5B48..1B5B90, 1B6040..1B6080); its Run reads the GS Z buffer
-        // back (SetDefStoreImage, 1B33B0) to rewrite +0x244 and +0x3DE.
-        let lens = self.camera_system.system.lens();
-        if lens.manager_3e0 && lens.stored_3d8[7].is_some_and(|byte| byte != 0) {
-            self.note_once(
-                "session.camera.autofocus_unported",
-                "a SetValue store set the active camera's +0x3DF while its depth of field is on, so CAutoFocus::Run (1B3270) would refocus +0x244 from a GS Z-buffer readback; the port reads no rendered depth back and keeps the stored focus distance".to_owned(),
-                None,
-            );
-        }
+        // CCameraManager::Run creates and switches CAutoFocus on +0x3DF and
+        // +0x3E0 (1B5B30..1B5B94, 1B6028..1B6090); its Run (1B3270) refocuses
+        // +0x244 from a Z readback, here an engine depth query.
+        self.run_auto_focus(assets, sync);
         if let Some(name) = background_target_parent {
             self.camera_system.target_parent_node = Some(name);
         }
@@ -10791,7 +10954,7 @@ impl World {
         origin: RequestOrigin,
         command: &DecodedCommand,
         resolved_character: Option<(u16, u16)>,
-        script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
+        mut script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<()> {
         self.messages.last_opcode = Some(command.opcode);
         match command.opcode {
@@ -11046,6 +11209,9 @@ impl World {
                             request.character,
                             request.bustup_slot(),
                             request.bustup_variant(),
+                            script_values
+                                .as_deref_mut()
+                                .map(crate::interpreter::ScriptValueAccess::shared_random),
                         )
                     })
                     .flatten();
@@ -11096,6 +11262,181 @@ impl World {
                 Ok(())
             }
         }
+    }
+
+    /// USA CWarpWindowManager::winInit 3A4780, which basestate_Init
+    /// (3178F0, manager vt+0x100) calls in the first Run of a window 18 that
+    /// is not suspended (3175F0..3176A4): GetCharaSlot(9900, variant 0)
+    /// 3A479C, CGame::WhereIsHeroMain on that hero 3A47F8, and only then
+    /// Radi+0x49C is read (3A4800). It saves Radi+0x176 bit 5 masked by
+    /// !Radi+0x177 bit 1 in +0x2A8 and clears the bit (3A499C..3A49E0;
+    /// CRadiApp::WhetherCanPause 2A8CC4 reads it). The world runs it just
+    /// before that window Run. Warp data a dispatch already built from the
+    /// old location is rebuilt from the new one, as winFrameIn (after
+    /// winInit) reads the fresh code.
+    fn run_warp_win_init(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        let due = self
+            .messages
+            .windows
+            .get(18)
+            .is_some_and(|process| match &process.state {
+                crate::message::window::WindowProcessState::CampStyle(window) => {
+                    window.has_manager
+                        && !window.suspended()
+                        && window.state == crate::message::window_camp::BaseState::Init
+                }
+                _ => false,
+            });
+        if !due {
+            return Ok(());
+        }
+        let before = self
+            .session_seed
+            .as_ref()
+            .map(|seed| seed.state.config.warp_location_code());
+        if let Some(hero) = self
+            .actors
+            .find(u32::from(self.policy.current_character), 0)
+        {
+            self.where_is_hero(assets, hero)?;
+        }
+        self.application.flags_176 &= !0x20;
+        let after = self
+            .session_seed
+            .as_ref()
+            .map(|seed| seed.state.config.warp_location_code());
+        if after != before && self.messages.windows.session_warp_region.is_some() {
+            self.install_warp_region(assets, None)?;
+        }
+        Ok(())
+    }
+
+    /// The warp display's region data (OtherData 8 points and names, the
+    /// admitted ids and the town/castle base) for the current location code,
+    /// which CWarpWindowManager::winInit (USA3A4800) and winFrameIn
+    /// (3A41E0..3A448C) read. `strict_command` is the dispatch that asked for
+    /// it, whose Strict policy refuses a missing region.
+    fn install_warp_region(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        strict_command: Option<&DecodedCommand>,
+    ) -> io::Result<()> {
+        let region_number = self
+            .session_seed
+            .as_ref()
+            .and_then(|seed| crate::message::warp::region(seed.state.config.warp_location_code()));
+        let source_region = match region_number {
+            Some(number) => assets.warp_region(number)?,
+            None => None,
+        };
+        if let Some(command) = strict_command
+            && source_region.is_none()
+            && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+        {
+            let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                "WG03",
+                "warp OtherData 8 point/name members are unavailable",
+                self.tick,
+            );
+            fault.opcode = Some(command.opcode);
+            fault.offset = Some(command.offset);
+            return Err(fault.into_error());
+        }
+        let selected = source_region.as_ref().map_or_else(Vec::new, |source| {
+            if region_number != Some(1)
+                || self
+                    .session_seed
+                    .as_ref()
+                    .is_some_and(|seed| seed.state.flags.get(787))
+            {
+                return Vec::new();
+            }
+            source.selected_ids(|flag| {
+                self.session_seed
+                    .as_ref()
+                    .is_some_and(|seed| seed.state.flags.get(u32::from(flag)))
+            })
+        });
+        let cursor_ids: Vec<u16> = selected
+            .iter()
+            .copied()
+            .filter(|id| {
+                !self
+                    .session_seed
+                    .as_ref()
+                    .is_some_and(|seed| seed.state.flags.get(4657 + u32::from(*id)))
+            })
+            .collect();
+        let mut names = Vec::with_capacity(selected.len());
+        let metrics = if source_region.is_none() {
+            None
+        } else {
+            Some(assets.glyph_metrics()?)
+        };
+        for point in source_region.iter().flat_map(|source| &source.points) {
+            let Some(source) = source_region
+                .as_ref()
+                .filter(|_| matches!(point.kind, 2 | 3))
+            else {
+                names.push(None);
+                continue;
+            };
+            let packet_number = crate::message::warp::name_packet(point.map);
+            let asset = assets.fixed_message_asset_from_bytes(&source.name_rmf, packet_number)?;
+            let page = if let Some(asset) = asset {
+                let packet = crate::message::MessagePacket::parse(
+                    usize::from(packet_number),
+                    &asset.packet,
+                    crate::message::PageStyle::default(),
+                    talk::MAX_PACKET_TOKENS,
+                )?;
+                match metrics.as_ref().and_then(|metrics| metrics.font()) {
+                    Some(font) => Some(packet.simple_page(
+                        [0, 0],
+                        crate::message::PageStyle::default().dimensions,
+                        &crate::message::SpacingTable::new(font),
+                    )),
+                    None => Some(packet.simple_page(
+                        [0, 0],
+                        crate::message::PageStyle::default().dimensions,
+                        &crate::message::FixedPitch,
+                    )),
+                }
+            } else {
+                None
+            };
+            names.push(page);
+        }
+        let base = source_region
+            .as_ref()
+            .filter(|_| matches!(region_number, Some(0 | 2)))
+            .map(|points| {
+                let seed = self.session_seed.as_ref();
+                let location = seed.map_or(0, |seed| seed.state.config.warp_location_code());
+                let targets = seed.map_or([0; 4], |seed| seed.state.config.map_icon_targets());
+                let yaw = seed
+                    .and_then(|seed| {
+                        self.actors
+                            .find_any_variant(u32::from(seed.state.config.current_character()))
+                    })
+                    .and_then(|id| self.actors.get(id))
+                    .map(|actor| actor.placement.posture.yaw);
+                let mut base = game_mode::MapCamp::new(location);
+                base.attach_source(
+                    points,
+                    self.messages.windows.session_map,
+                    yaw,
+                    targets,
+                    |id| seed.is_some_and(|seed| seed.state.flags.get(id)),
+                );
+                base
+            });
+        self.messages.windows.set_warp_base_seed(base);
+        self.messages
+            .windows
+            .set_warp_region(source_region, selected, names);
+        self.messages.windows.set_warp_cursor_ids(cursor_ids);
+        Ok(())
     }
 
     fn window_dispatch(
@@ -11253,9 +11594,6 @@ impl World {
         } = &dispatch.param
             && matches!(attach, PlainAttach::WarpCharacterActData)
         {
-            let region_number = self.session_seed.as_ref().and_then(|seed| {
-                crate::message::warp::region(seed.state.config.warp_location_code())
-            });
             self.messages.windows.set_warp_name(None);
 
             let actor_id = self
@@ -11307,116 +11645,7 @@ impl World {
                 fault.offset = Some(command.offset);
                 return Err(fault.into_error());
             }
-            let source_region = match region_number {
-                Some(number) => assets.warp_region(number)?,
-                None => None,
-            };
-            if source_region.is_none()
-                && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
-            {
-                let mut fault = crate::accuracy::UnsupportedBehavior::new(
-                    "WG03",
-                    "warp OtherData 8 point/name members are unavailable",
-                    self.tick,
-                );
-                fault.opcode = Some(command.opcode);
-                fault.offset = Some(command.offset);
-                return Err(fault.into_error());
-            }
-            let selected = source_region.as_ref().map_or_else(Vec::new, |source| {
-                if region_number != Some(1)
-                    || self
-                        .session_seed
-                        .as_ref()
-                        .is_some_and(|seed| seed.state.flags.get(787))
-                {
-                    return Vec::new();
-                }
-                source.selected_ids(|flag| {
-                    self.session_seed
-                        .as_ref()
-                        .is_some_and(|seed| seed.state.flags.get(u32::from(flag)))
-                })
-            });
-            let cursor_ids: Vec<u16> = selected
-                .iter()
-                .copied()
-                .filter(|id| {
-                    !self
-                        .session_seed
-                        .as_ref()
-                        .is_some_and(|seed| seed.state.flags.get(4657 + u32::from(*id)))
-                })
-                .collect();
-            let mut names = Vec::with_capacity(selected.len());
-            let metrics = if source_region.is_none() {
-                None
-            } else {
-                Some(assets.glyph_metrics()?)
-            };
-            for point in source_region.iter().flat_map(|source| &source.points) {
-                let Some(source) = source_region
-                    .as_ref()
-                    .filter(|_| matches!(point.kind, 2 | 3))
-                else {
-                    names.push(None);
-                    continue;
-                };
-                let packet_number = crate::message::warp::name_packet(point.map);
-                let asset =
-                    assets.fixed_message_asset_from_bytes(&source.name_rmf, packet_number)?;
-                let page = if let Some(asset) = asset {
-                    let packet = crate::message::MessagePacket::parse(
-                        usize::from(packet_number),
-                        &asset.packet,
-                        crate::message::PageStyle::default(),
-                        talk::MAX_PACKET_TOKENS,
-                    )?;
-                    match metrics.as_ref().and_then(|metrics| metrics.font()) {
-                        Some(font) => Some(packet.simple_page(
-                            [0, 0],
-                            crate::message::PageStyle::default().dimensions,
-                            &crate::message::SpacingTable::new(font),
-                        )),
-                        None => Some(packet.simple_page(
-                            [0, 0],
-                            crate::message::PageStyle::default().dimensions,
-                            &crate::message::FixedPitch,
-                        )),
-                    }
-                } else {
-                    None
-                };
-                names.push(page);
-            }
-            self.messages.windows.session_warp_base = source_region
-                .as_ref()
-                .filter(|_| matches!(region_number, Some(0 | 2)))
-                .map(|points| {
-                    let seed = self.session_seed.as_ref();
-                    let location = seed.map_or(0, |seed| seed.state.config.warp_location_code());
-                    let targets = seed.map_or([0; 4], |seed| seed.state.config.map_icon_targets());
-                    let yaw = seed
-                        .and_then(|seed| {
-                            self.actors
-                                .find_any_variant(u32::from(seed.state.config.current_character()))
-                        })
-                        .and_then(|id| self.actors.get(id))
-                        .map(|actor| actor.placement.posture.yaw);
-                    let mut base = game_mode::MapCamp::new(location);
-                    base.attach_source(
-                        points,
-                        self.messages.windows.session_map,
-                        yaw,
-                        targets,
-                        |id| seed.is_some_and(|seed| seed.state.flags.get(id)),
-                    );
-                    base
-                });
-            self.messages
-                .windows
-                .set_warp_region(source_region, selected, names);
-            self.messages.windows.set_warp_cursor_ids(cursor_ids);
+            self.install_warp_region(assets, Some(command))?;
         }
         if matches!(dispatch.param, WindowParam::Ignored) {
             self.note_once_dynamic(
@@ -11679,6 +11908,23 @@ impl World {
         )?;
         let text_origin = window::box_text_origin(self.build);
         let mut main_page = main_packet.simple_page_with_style(text_origin, style, metrics);
+        // CMessageBoxWindow::Run stage 1 makes the question's message with
+        // RmfStartSimple (USA2FE694) under id 0x16 (2FE5C0) and speed 0, so
+        // TextOut takes a slot and PutText looks up every glyph's cell at
+        // once (2B9BC8..2B9BEC). No slot: Run answers 1 (2FE69C..2FE6B0).
+        let text_due = self.messages.windows.message_box_text_due();
+        if text_due.is_some() {
+            use crate::message::text_pool::MESSAGE_BOX_TEXT_ID;
+            let pool = &mut self.talk.runtime.text_pool;
+            if pool.text_out(MESSAGE_BOX_TEXT_ID) < 0 {
+                self.messages.windows.refuse_message_box_text();
+                return Ok(());
+            }
+            let dropped = pool.page_glyph_cells(MESSAGE_BOX_TEXT_ID, &main_page);
+            if !dropped.is_empty() {
+                main_page = main_packet.simple_page_dropping(text_origin, style, metrics, &dropped);
+            }
+        }
         let measure_lines = |page: &mut LaidPage| {
             if self.build == GameBuild::Japan {
                 page.extent[1]
@@ -11700,6 +11946,22 @@ impl World {
                 crate::world::talk::MAX_PACKET_TOKENS,
             )?;
             option_page = parsed.simple_page_with_style(text_origin, style, metrics);
+            // USA2FEB64..2FEC9C: only the choice box (+0x7A == 2) makes the
+            // options' message, the next packet under the same id; no slot
+            // answers 1 as the question does (2FECA4..2FECB8).
+            if text_due == Some(true) {
+                use crate::message::text_pool::MESSAGE_BOX_TEXT_ID;
+                let pool = &mut self.talk.runtime.text_pool;
+                if pool.text_out(MESSAGE_BOX_TEXT_ID) < 0 {
+                    self.messages.windows.refuse_message_box_text();
+                    return Ok(());
+                }
+                let dropped = pool.page_glyph_cells(MESSAGE_BOX_TEXT_ID, &option_page);
+                if !dropped.is_empty() {
+                    option_page =
+                        parsed.simple_page_dropping(text_origin, style, metrics, &dropped);
+                }
+            }
             option_lines = measure_lines(&mut option_page);
         }
         let main_block = BoxTextBlock {
@@ -11801,6 +12063,12 @@ impl World {
     /// Keep `MessageState::open_windows` in step with the manager, obi
     /// included.
     fn window_list_changed(&mut self) {
+        // USA CWarpWindowManager::winEnd 3A40B0, called by the window's
+        // destructor (317BB8): Radi+0x176 bit 5 is set unconditionally
+        // (3A40D8..3A40F4); the +0x2A8 copy winInit saved is not written back.
+        if self.messages.windows.take_warp_manager_ended() {
+            self.application.flags_176 |= 0x20;
+        }
         let mut live = self.messages.windows.open_ids();
         live.extend(
             self.battle
@@ -11963,6 +12231,7 @@ impl World {
         character: crate::message::SpeakerEntry,
         slot: u8,
         variant: u8,
+        mut random: Option<&mut crate::rng::EngineRandom>,
     ) -> Option<crate::message::bustup::CloneAttachment> {
         if self.messages.bustup.suspended || self.messages.bustup.search(character).is_some() {
             return None;
@@ -12023,6 +12292,7 @@ impl World {
                 self.refuse_accuracy("native-object-registration", error.to_string());
                 return None;
             }
+            self.clone_tree_created(id, random.as_deref_mut());
             if self.equipment_lists.get(usize::from(id.index)).is_none() {
                 if let Err(error) = self.equipment_character_created(id) {
                     self.refuse_accuracy(
@@ -12047,9 +12317,16 @@ impl World {
             actor.floor.landscape_follow = false;
         }
         self.configure_bustup_clone_tree(clone, slot, variant);
+        // CTalkBustup::Init USA2F0434..2F0454 reads the new clone's +0x0A bit
+        // 0 (its no-render flag) as it leaves CreateCloneCharacter.
+        let no_render = self
+            .actors
+            .get(clone)
+            .is_none_or(|actor| !actor.data_attached || actor.render.no_render);
         Some(crate::message::bustup::CloneAttachment {
             actor: clone,
             offsets,
+            no_render,
         })
     }
 
@@ -12169,7 +12446,9 @@ impl World {
         Ok(())
     }
 
-    fn arm_balloon(&mut self) {
+    /// _CbWaitSelect2 USA2F1D9C..2F1DD8: the hero's bust-up slot when its
+    /// +0x10 bit 0 is set, else 0, read inside PutText.
+    fn arm_balloon_mirror(&mut self) {
         let mirror = self
             .messages
             .bustup
@@ -12179,6 +12458,9 @@ impl World {
             })
             .unwrap_or(0);
         self.talk.runtime.set_balloon_mirror(mirror);
+    }
+
+    fn arm_balloon(&mut self) {
         let accepting = self.talk.runtime.balloon_accepting_input();
         let input = if accepting {
             self.run_input.take()
@@ -12224,83 +12506,66 @@ impl World {
         }
     }
 
-    /// One Run of every live window process, and the `PlaySe` calls it made.
+    /// CGramophoneWindowManager::Decide USA398C50..398CB0, subtype 4 only:
+    /// SearchItemInfo 292910 (holder, item, 0) finds an entry whose count
+    /// byte +2 is 1, and the item's parameter halfword +0x18 equals event
+    /// value 26 (Radi+0x164 +0x478). Retail tests no item kind here.
+    fn gramophone_take_out_stops(
+        table: &lycoris_formats::item_parameters::ItemParameters<'_>,
+        holder: &crate::inventory::PersonalInventory,
+        item: u16,
+        playing: u32,
+    ) -> io::Result<bool> {
+        let Some((_, entry)) = holder.search(u32::from(item), 0) else {
+            return Ok(false);
+        };
+        if entry.quantity() != 1 {
+            return Ok(false);
+        }
+        Ok(u32::from(table.record(u32::from(item))?.record_music()) == playing)
+    }
+
+    /// The item move of CBookshelfWindowManager::Decide USA398610,
+    /// CLibraryWindowManager::Decide USA3982D0 and
+    /// CGramophoneWindowManager::Decide USA398BA0..398D74 (subtypes 4/5).
+    /// Item 0 or an absent holder does nothing. The holder loses the item
+    /// (DeletePossessionItem 292BC0 on the row's possession index when the
+    /// parameter byte +0x16 bit 4 is set, else SetPossessionItem 292CD0 with
+    /// -1), then the receiver gets SetPossessionItem(item, 1). Retail checks
+    /// neither result: a full receiver loses the item.
     fn transfer_window_item(
         seed: &mut crate::game_state::ReadySessionSeed,
         from: u16,
         to: u16,
         item: u16,
-        count: u8,
         source_slot: u32,
-    ) -> io::Result<bool> {
+    ) -> io::Result<()> {
+        if item == 0 {
+            return Ok(());
+        }
         let bytes = seed.resources.item_parameters.clone();
         let table =
             lycoris_formats::item_parameters::ItemParameters::parse(&bytes, bytes.len() / 28)?;
-        let requested = u32::from(count);
-        let source_before = seed
-            .state
-            .people
-            .get(u32::from(from))
-            .map(|person| person.inventory.one_item_num(&table, u32::from(item)))
-            .transpose()?
-            .unwrap_or(0);
-        if source_before < requested {
-            return Ok(false);
-        }
+        let Some(holder) = seed.state.people.get_mut(u32::from(from)) else {
+            return Ok(());
+        };
         let individual = table.record(u32::from(item))?.bytes()[0x16] & 0x10 != 0;
-        let removed = seed
-            .state
-            .people
-            .get_mut(u32::from(from))
-            .map(|person| {
-                if individual {
-                    Ok(person.inventory.delete_possession_item(source_slot))
-                } else {
-                    person
-                        .inventory
-                        .set_possession_item(&table, u32::from(item), -i32::from(count))
-                        .map(|remainder| remainder == 0)
-                }
-            })
-            .transpose()?
-            .unwrap_or(false);
-        if !removed {
-            return Ok(false);
-        }
-        let destination_before = seed
-            .state
-            .people
-            .get(u32::from(to))
-            .map(|person| person.inventory.one_item_num(&table, u32::from(item)))
-            .transpose()?
-            .unwrap_or(0);
-        if let Some(destination) = seed.state.people.get_mut(u32::from(to)) {
-            destination
+        if individual {
+            holder.inventory.delete_possession_item(source_slot);
+        } else {
+            holder
                 .inventory
-                .set_possession_item(&table, u32::from(item), i32::from(count))?;
+                .set_possession_item(&table, u32::from(item), -1)?;
         }
-        let destination_after = seed
-            .state
-            .people
-            .get(u32::from(to))
-            .map(|person| person.inventory.one_item_num(&table, u32::from(item)))
-            .transpose()?
-            .unwrap_or(destination_before);
-        let moved = destination_after
-            .saturating_sub(destination_before)
-            .min(requested);
-        if moved < requested
-            && let Some(source) = seed.state.people.get_mut(u32::from(from))
-        {
-            source.inventory.set_possession_item(
-                &table,
-                u32::from(item),
-                i32::try_from(requested - moved).unwrap_or(i32::MAX),
-            )?;
+        if let Some(receiver) = seed.state.people.get_mut(u32::from(to)) {
+            receiver
+                .inventory
+                .set_possession_item(&table, u32::from(item), 1)?;
         }
-        Ok(moved == requested)
+        Ok(())
     }
 
+    /// One Run of every live window process, and the `PlaySe` calls it made.
     fn run_windows(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -12366,6 +12631,9 @@ impl World {
                 Some(0x1b),
             );
             input = None;
+            // The windows read the Run's pad words themselves, so the guard
+            // has to silence those too.
+            self.messages.windows.set_save_load_pad(0, 0);
         }
         if unmodelled_town_view {
             self.note_once("session.warp.town_view_presentation",
@@ -12380,7 +12648,22 @@ impl World {
             }
         }
 
-        let selector_live = self.messages.windows.get(13).is_some();
+        // Window 20's select arm builds the same CPartyChrParamWindow for the
+        // member under the list cursor and for the joiner (USA
+        // CEventChrInOutWindowManager::winFrameIn 3A0300..3A052C), whose
+        // Update 39DB10 reads any personal record +0xEC names.
+        let event_joiner = self
+            .messages
+            .windows
+            .get(20)
+            .and_then(|process| match &process.state {
+                crate::message::window::WindowProcessState::CampStyle(window) => {
+                    Some(window.character)
+                }
+                _ => None,
+            })
+            .filter(|character| *character != 0);
+        let selector_live = self.messages.windows.get(13).is_some() || event_joiner.is_some();
         let mut missing_experience_table = false;
         let mut missing_name_sort = false;
         let party_protected = self.session_seed.as_ref().map_or([false; 4], |seed| {
@@ -12410,10 +12693,20 @@ impl World {
                     // 3A1900 leaves off the friends list (no personal bit 4,
                     // e.g. the hero) still shows its stats, so it gets a row
                     // outside the list.
-                    let unlisted = configured_party[..crate::message::camp_windows::PARTY_SLOTS]
+                    let mut unlisted: Vec<u16> = Vec::new();
+                    for member in configured_party[..crate::message::camp_windows::PARTY_SLOTS]
                         .iter()
                         .copied()
-                        .filter(|member| *member != 0 && !recruited.contains(member));
+                        .chain(event_joiner)
+                    {
+                        if member != 0
+                            && !recruited.contains(&member)
+                            && !unlisted.contains(&member)
+                        {
+                            unlisted.push(member);
+                        }
+                    }
+                    let unlisted = unlisted.into_iter();
                     let rows = recruited
                         .iter()
                         .map(|character| (*character, true))
@@ -12628,6 +12921,7 @@ impl World {
         self.messages
             .windows
             .set_display_mode(self.camera_system.display_option.widescreen());
+        self.run_warp_win_init(assets)?;
         let warp_location = self
             .session_seed
             .as_ref()
@@ -12797,6 +13091,11 @@ impl World {
         }
 
         let mut gramophone = None;
+        let item_select_subtype = self
+            .messages
+            .windows
+            .item_select_request()
+            .map(|(subtype, _, _)| subtype);
         if let Some(action) = self.messages.windows.take_item_select_action() {
             use crate::message::item_select_window::ItemSelectAction;
             match action {
@@ -12844,13 +13143,45 @@ impl World {
                     from,
                     to,
                     item,
-                    count,
+                    count: _,
                     source_slot,
                 } => {
                     let from = self.resolve_inventory_character(u32::from(from))? as u16;
                     let to = self.resolve_inventory_character(u32::from(to))? as u16;
+                    // CGramophoneWindowManager::Decide USA398C50..398CB0 runs
+                    // only for window subtype 4 (take a record out), and
+                    // before the item leaves the holder (398CB8 onward).
+                    // Event value 26 lives at Radi+0x164 +0x478; a write
+                    // queued this Run is the value retail would read.
+                    let playing = self
+                        .pending_event_values
+                        .iter()
+                        .rev()
+                        .find(|(id, _)| *id == 26)
+                        .map(|&(_, value)| value)
+                        .or_else(|| interpreter.as_deref().map(|i| i.values.global[26]));
+                    if item_select_subtype == Some(4)
+                        && item != 0
+                        && let Some(playing) = playing
+                        && let Some(seed) = self.session_seed.as_ref()
+                        && let Some(holder) = seed.state.people.get(u32::from(from))
+                    {
+                        let bytes = &seed.resources.item_parameters;
+                        let table = lycoris_formats::item_parameters::ItemParameters::parse(
+                            bytes,
+                            bytes.len() / 28,
+                        )?;
+                        if Self::gramophone_take_out_stops(
+                            &table,
+                            &holder.inventory,
+                            item,
+                            playing,
+                        )? {
+                            gramophone = Some(None);
+                        }
+                    }
                     if let Some(seed) = self.session_seed.as_mut() {
-                        Self::transfer_window_item(seed, from, to, item, count, source_slot)?;
+                        Self::transfer_window_item(seed, from, to, item, source_slot)?;
                     }
                 }
                 ItemSelectAction::Shop {
@@ -13643,9 +13974,41 @@ impl World {
             .map_or(self.talk.runtime.config.message_speed, |seed| {
                 (seed.state.config.bytes()[0] >> 4) & 3
             });
-        // CRadiSceneAfter::Run USA2C4CE0..2C4D68: the window list runs before
-        // CTalk::Process (2C4D80) and PutText (2C4DDC).
+        // CRadiSceneAfter::Run USA2C4CE0..2C4D68: the window list (the obi
+        // and every other window process) runs before CTalk::Process
+        // (2C4D80), the bust-ups' Process (2C4D98) and PutText (2C4DDC). A
+        // message the talk sends a window this Run is first acted on by that
+        // window's next Run; one a script sent (earlier in the frame,
+        // 2C4C1C) is acted on by this Run's.
         self.run_obi(sync);
+        // Party windows can install/finish SpeedUp. cfg+4E0 aliases global52;
+        // transfer at the window boundary.
+        if let (Some(interpreter), Some(seed)) =
+            (interpreter.as_deref_mut(), self.session_seed.as_mut())
+        {
+            seed.state
+                .set_hero_speed_setting(interpreter.values.global[52] as i32);
+            for flag in special_effects::field_effect_flags() {
+                seed.state
+                    .set_config_event_flag(flag, interpreter.flags.get(flag));
+            }
+        }
+        self.run_windows(assets, interpreter.as_deref_mut(), sync, random)?;
+        if let (Some(interpreter), Some(seed)) =
+            (interpreter.as_deref_mut(), self.session_seed.as_ref())
+        {
+            interpreter.values.global[52] = seed.state.global_values[52];
+            for flag in special_effects::field_effect_flags() {
+                interpreter.flags.set(flag, seed.state.flags.get(flag));
+            }
+        }
+        // What the window list released from the shared text pool (a message
+        // box's Delete, a name plate's Clear 2F65D0) happened inside the list,
+        // ahead of the talk's TextOut calls below.
+        self.apply_window_text();
+        // The field camp-style windows' Updates and deletes (their
+        // CCampMsgObject text, inside the same window list).
+        self.apply_field_window_text(assets);
         // CTalk::Process USA2EB460..2EB48C: an ended talk (+0x28 == 1) sends
         // window 0x19 message 5 and reads the result it published before
         // RmfExit.
@@ -13654,8 +14017,71 @@ impl World {
             let result = self.messages.obi_window_result;
             self.talk.runtime.set_exit_obi_result(result);
         }
+        // CTalk::Process USA2EB2F0..2EB4BC: the pad latch, the text skip,
+        // the lip request and RmfExit. What RmfExit sends (the obi's 0x0C,
+        // ReleaseBustup at 2EBF30) reaches the bust-ups' Process below in
+        // this Run and the windows in the next.
+        let put_text = {
+            let speaker_pans = self.voice_speaker_pans();
+            let Self {
+                talk,
+                audio,
+                audio_requests,
+                audio_notes,
+                audio_generation,
+                policy,
+                ..
+            } = self;
+            let mut channel = audio::VoiceChannel {
+                tick,
+                generation: *audio_generation,
+                voice_timing: policy.voice_timing,
+                dual_voice_wait: policy.dual_voice_wait,
+                voice_slot_release: policy.voice_slot_release_runs,
+                state: audio,
+                assets,
+                requests: audio_requests,
+                notes: audio_notes,
+                speaker_pans: &speaker_pans,
+            };
+            talk.runtime.set_accuracy_boundary(
+                policy.accuracy == crate::accuracy::AccuracyPolicy::Strict,
+                tick,
+            );
+            talk.runtime
+                .set_observed_message_speed(persisted_message_speed);
+            talk.runtime.set_jump_defer(interpreter.is_some());
+            talk.process_with_random(sync, tick, auto, session_confirm, &mut channel, random)
+        };
+        self.drain_message_events_with(Some(&mut *random));
+        let diagnostics = std::mem::take(&mut self.talk.diagnostics);
+        for diagnostic in diagnostics {
+            self.note_message(diagnostic);
+        }
+        // CTalkBustupTotalControl::Process USA2EEFB0 (2C4D98), between
+        // CTalk::Process and PutText: a bust-up a talk callback creates or
+        // releases this Run is first counted down by the next Run's. Each
+        // CTalkBustup::Process (2EFCC0) counts its erase bits first
+        // (2EFCE0..2EFD1C) and only then, unless the erase delay holds it
+        // (2EFD28..2EFD80), takes SetPosition (2EFDE8). The SetPosition calls
+        // are applied in call order after it, behind any a script's 0x8B
+        // Create made earlier in the frame (SetDefaultCloneParam 2F0378).
+        // The attached children are folded afterwards: MakeMatrix 1CEB4C
+        // builds them from the anchor when they are drawn.
+        self.run_bustup(sync);
+        self.apply_bustup_set_positions(assets)?;
+        self.fold_bustup_children(assets)?;
+        self.apply_bustup_shadow_hides(assets)?;
+        // _CbWaitSelect2 USA2F1D9C..2F1DD8 reads the hero's bust-up (+0x10
+        // bit 0 and slot) inside PutText, after that Process.
+        self.arm_balloon_mirror();
         let mut resume_target: Option<Option<u32>> = None;
         let mut jump_count = 0usize;
+        // A bust-up Create callback yields PutText (TalkRuntime's clone
+        // yield) so the clone is made, drawing its flares from the shared
+        // stream, before the callbacks after it run: one stream, in the
+        // order the console's callbacks draw from it.
+        let mut continue_clone = false;
         loop {
             if let Some(Some(target)) = resume_target {
                 self.talk.retarget_jump(target)?;
@@ -13692,26 +14118,45 @@ impl World {
                 talk.runtime
                     .set_observed_message_speed(persisted_message_speed);
                 talk.runtime.set_jump_defer(interpreter.is_some());
-                if let Some(target) = resume_target.take() {
+                talk.runtime.set_clone_yield(true);
+                let result = if std::mem::take(&mut continue_clone) {
+                    talk.continue_put_text_with_random(tick, &mut channel, random)
+                } else if let Some(target) = resume_target.take() {
                     talk.runtime.balloon.set_random_state(random);
                     let result = talk.resume_jump(target, tick, &mut channel);
                     talk.runtime.balloon.copy_random_state_to(random);
-                    result?;
+                    result
+                } else if put_text {
+                    talk.put_text_with_random(tick, &mut channel, random)
                 } else {
-                    talk.step_with_random(sync, tick, auto, session_confirm, &mut channel, random)?;
-                }
+                    Ok(())
+                };
+                talk.runtime.set_clone_yield(false);
+                result?;
             }
 
-            self.drain_message_events();
+            self.drain_message_events_with(Some(&mut *random));
+            // CTalkBustup::SetDefaultCloneParam USA2F0378: a bust-up a
+            // callback created (Init 2F048C) or moved to the other slot
+            // (Create 2EED8C -> ReInit 2EFFCC) takes SetPosition inside that
+            // callback, not at the next Process.
+            if self.apply_bustup_set_positions(assets)? {
+                self.fold_bustup_children(assets)?;
+            }
             // CTalk::_CbWaitSelect / _CbWaitSelect2 store Radi+0x580 here in
-            // the Run (USA2F2360, 2F248C, 2F1E18, 2F1FE4), ahead of the
-            // windows that run after the talk.
+            // the Run (USA2F2360, 2F248C, 2F1E18, 2F1FE4), after this Run's
+            // windows (CRadiSceneAfter::Run 2C4CF8..2C4D44), which read the
+            // byte on the next Run.
             self.messages
                 .windows
                 .push_stick_dpad_stores(self.talk.runtime.take_stick_dpad_stores());
             let diagnostics = std::mem::take(&mut self.talk.diagnostics);
             for diagnostic in diagnostics {
                 self.note_message(diagnostic);
+            }
+            if self.talk.runtime.clone_yielded() {
+                continue_clone = true;
+                continue;
             }
             let Some(jump) = self.talk.runtime.take_pending_jump() else {
                 break;
@@ -13758,39 +14203,25 @@ impl World {
         for note in notes {
             self.note_audio(note);
         }
-        // The talk step rebuilt its snapshot after the obi's Run above, and
-        // may have sent the obi a message since.
-        self.talk.snapshot.obi = self.messages.obi.publish();
-
-        self.run_bustup_anchors(assets)?;
-        self.fold_bustup_children(assets)?;
-        self.run_bustup(sync);
         self.apply_bustup_shadow_hides(assets)?;
-        // Every other window process runs in the same place and for the same
-        // reason as the obi: the console runs each as its own task, this port
-        // has no task scheduler, and the message phase is where the window
-        // family's other producers already are.
-        // Party windows can install/finish SpeedUp. cfg+4E0 aliases global52;
-        // transfer at the window boundary, after any RMF script callbacks.
-        if let (Some(interpreter), Some(seed)) =
-            (interpreter.as_deref_mut(), self.session_seed.as_mut())
-        {
-            seed.state
-                .set_hero_speed_setting(interpreter.values.global[52] as i32);
-            for flag in special_effects::field_effect_flags() {
-                seed.state
-                    .set_config_event_flag(flag, interpreter.flags.get(flag));
-            }
-        }
-        self.run_windows(assets, interpreter.as_deref_mut(), sync, random)?;
-        if let (Some(interpreter), Some(seed)) =
-            (interpreter.as_deref_mut(), self.session_seed.as_ref())
-        {
-            interpreter.values.global[52] = seed.state.global_values[52];
-            for flag in special_effects::field_effect_flags() {
-                interpreter.flags.set(flag, seed.state.flags.get(flag));
-            }
-        }
+
+        // The window text work the talk's messages to the windows made
+        // (_CbNameWindow 2F27C0 runs inside PutText, between the talk's own
+        // TextOut calls).
+        self.apply_window_text();
+
+        // The talk step rebuilt its snapshot after the window list and the
+        // bust-ups published theirs, and its callbacks may have sent them
+        // messages since: the Run publishes what the frame's draw reads.
+        self.talk.snapshot.obi = self.messages.obi.publish();
+        self.window_list_changed();
+        self.talk.snapshot.windows = self.messages.windows.publish();
+        self.talk.snapshot.bustup = self.messages.bustup.publish();
+
+        // CRadiSceneAfter::Run's last text step: RefreshCache (USA2C4F20),
+        // after every window, the talk and PutText for slots 1..0xFF
+        // (2C4DC8..2C4DF4) ran this frame.
+        self.talk.runtime.text_pool.refresh_cache();
 
         self.particles
             .random_mut()
@@ -13798,10 +14229,108 @@ impl World {
         Ok(())
     }
 
+    /// The windows' work on the shared text pool since the last call, in the
+    /// order it was made: their own releases (a message box's Delete), then
+    /// window 6's name plates, Clear's releases (2F65D0) and Disp's SetText*
+    /// (TextPool::name_plate_text).
+    fn apply_window_text(&mut self) {
+        for op in self.messages.windows.take_text_ops() {
+            self.talk.runtime.text_pool.apply(op);
+        }
+        let (releases, requests) = self.messages.windows.take_name_plate_text();
+        for op in releases {
+            self.talk.runtime.text_pool.apply(op);
+        }
+        if requests.is_empty() {
+            return;
+        }
+        let question = self
+            .talk
+            .font()
+            .and_then(|font| font.glyph_for_shift_jis(0x4881));
+        for (record, param, id) in requests {
+            let text = self
+                .talk
+                .runtime
+                .text_pool
+                .name_plate_text(id, &param, question);
+            for op in self.messages.windows.set_name_plate_text(
+                record,
+                text.slot,
+                text.dropped,
+                text.cleared,
+            ) {
+                self.talk.runtime.text_pool.apply(op);
+            }
+        }
+    }
+
+    /// The field windows' text step (`message::window_manager::field_text`):
+    /// the message files they read are loaded first (the console's
+    /// `CCampWindowManager::CheckAndLoadMsgData` has them loaded before the
+    /// windows run; a file the provider cannot give stays not loaded and
+    /// `RmfStartSimple` answers -1 for it), then each window's Update and
+    /// each deleted window's or manager's releases reach the shared pool.
+    fn apply_field_window_text(&mut self, assets: &mut dyn EventAssets) {
+        let (sources, items) = self.messages.windows.field_text_wanted();
+        for source in sources {
+            match assets.camp_message_packets(source) {
+                Ok(Some(packets)) => {
+                    self.messages
+                        .windows
+                        .field_text
+                        .sources
+                        .files
+                        .insert(source, packets);
+                }
+                _ => {
+                    self.messages.windows.field_text.missing.insert(source);
+                }
+            }
+        }
+        for item in items {
+            match assets.camp_item_name_words(item) {
+                Ok(Some(words)) => {
+                    self.messages
+                        .windows
+                        .field_text
+                        .sources
+                        .item_names
+                        .insert(item, words);
+                }
+                _ => {
+                    self.messages.windows.field_text.missing_items.insert(item);
+                }
+            }
+        }
+        // ChangeQuestions' `？` (SJIS 0x8148) and NumberToWideText's
+        // full-width digits (0x824F + digit) as the font's glyph words.
+        let font = self.talk.font();
+        let question = font.and_then(|font| font.glyph_for_shift_jis(0x4881));
+        let mut digits = [None; 10];
+        for (digit, word) in digits.iter_mut().enumerate() {
+            *word = font.and_then(|font| font.glyph_for_shift_jis(0x4F82 + ((digit as u16) << 8)));
+        }
+        let text = &mut self.messages.windows.field_text;
+        text.sources.question = question;
+        text.digits = digits;
+        self.messages
+            .windows
+            .apply_field_text(&mut self.talk.runtime.text_pool);
+    }
+
     fn drain_message_events(&mut self) {
+        self.drain_message_events_with(None);
+    }
+
+    /// [`Self::drain_message_events`] for the message phase, which holds the
+    /// shared stream: a bust-up the talk creates draws its clone's flares
+    /// from it (CTalkBustup::Init USA2F03F0 calls CreateCloneCharacter inside
+    /// the PutText callback).
+    fn drain_message_events_with(&mut self, mut random: Option<&mut crate::rng::EngineRandom>) {
         let events = std::mem::take(&mut self.talk.events);
         for event in &events {
-            self.route_message_event(event);
+            self.route_message_event_with(event, random.as_deref_mut());
         }
         let mut events = events;
         events.clear();
@@ -13915,6 +14444,14 @@ impl World {
     /// Route one drained [`crate::message::MessageEvent`] to the subsystem
     /// `message-runtime.md` §5 names for it.
     fn route_message_event(&mut self, event: &crate::message::MessageEvent) {
+        self.route_message_event_with(event, None);
+    }
+
+    fn route_message_event_with(
+        &mut self,
+        event: &crate::message::MessageEvent,
+        mut random: Option<&mut crate::rng::EngineRandom>,
+    ) {
         use crate::message::MessageEvent as Event;
         let speaker = |index: Option<usize>, talk: &TalkState| -> Option<(u16, u16)> {
             let entry = talk.speakers.get(index?)?;
@@ -13959,11 +14496,10 @@ impl World {
                 self.window_send(6, crate::message::window::message::CLOSE, None);
             }
             Event::WindowClosed => {
-                // RmfExit 2EBE60 calls _CbEnd itself when the stream never
-                // reached its end command.
-                if self.messages.windows.get(6).is_some() {
-                    self.window_send(6, crate::message::window::message::CLOSE, None);
-                }
+                // USA CTalk::RmfExit 2EBE20 sends window 6 nothing itself: its
+                // _CbEnd call (2EBE60) hides the plate only when the stream
+                // never reached its end (+0x28, 2F313C), and the port's
+                // `rmf_exit` raises that as `MessageEnded` above.
                 let speakers: Vec<crate::message::SpeakerEntry> = self.talk.speakers.clone();
                 for (index, character) in speakers.into_iter().enumerate() {
                     let delay = self
@@ -14029,7 +14565,14 @@ impl World {
                             self.faces.route_face(id, *value);
                         }
                     }
-                    1 => self.faces.blink_control(target, *value, 0.0),
+                    1 => {
+                        self.faces.blink_control(target, *value, 0.0);
+                        // The blink draws from the one FastRandom word
+                        // (USA0037EDE0); the particle copy must see it.
+                        self.particles
+                            .random_mut()
+                            .set_fast_state(self.faces.fast_random_state());
+                    }
                     2 => {
                         let value = *value;
                         self.faces
@@ -14144,9 +14687,11 @@ impl World {
                 {
                     let slot = self.bustup_slot(*parameter, index, 0x0E);
 
-                    let clone = (self.messages.bustup.search(character).is_none())
-                        .then(|| self.attach_bustup_clone(character, slot, 0))
-                        .flatten();
+                    let clone = if self.messages.bustup.search(character).is_none() {
+                        self.attach_bustup_clone(character, slot, 0, random.as_deref_mut())
+                    } else {
+                        None
+                    };
                     self.messages.bustup.disp(
                         tick,
                         character,
@@ -14192,9 +14737,11 @@ impl World {
                     }
                     crate::message::talk::BustupAction::Create { parameter } => {
                         let slot = self.bustup_slot(*parameter, index, 0x89);
-                        let clone = (self.messages.bustup.search(character).is_none())
-                            .then(|| self.attach_bustup_clone(character, slot, 0))
-                            .flatten();
+                        let clone = if self.messages.bustup.search(character).is_none() {
+                            self.attach_bustup_clone(character, slot, 0, random.as_deref_mut())
+                        } else {
+                            None
+                        };
                         self.messages.bustup.disp(
                             tick,
                             character,
@@ -17800,6 +18347,10 @@ mod accuracy_field_tests;
 mod bustup_command_tests;
 
 #[cfg(test)]
+#[path = "../tests/unit/world/talk_frame_order_tests.rs"]
+mod talk_frame_order_tests;
+
+#[cfg(test)]
 #[path = "../tests/unit/world/p06_tests.rs"]
 mod p06_tests;
 
@@ -17818,3 +18369,7 @@ mod playtest_script_particle_tests;
 #[cfg(test)]
 #[path = "../tests/unit/world/provider_miss_tests.rs"]
 mod provider_miss_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/world/gramophone_take_out_tests.rs"]
+mod gramophone_take_out_tests;

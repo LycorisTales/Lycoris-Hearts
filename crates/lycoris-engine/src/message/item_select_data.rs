@@ -148,6 +148,11 @@ pub fn build_rows(
                 .transpose()?
                 .unwrap_or(false),
         };
+        // CShopWindowBase::IsPurchase USA2FA0D0..2FA1C8.
+        let purchasable = data.subtype != 8
+            || data.recipient.is_some_and(|buyer| {
+                buyer.money() >= u32::from_le_bytes(bytes[12..16].try_into().unwrap())
+            });
         let owned = data
             .owned_by
             .map(|person| person.inventory.one_item_num(table, u32::from(item)))
@@ -163,6 +168,7 @@ pub fn build_rows(
             owned: owned.min(u32::from(u16::MAX)) as u16,
             owned_marker: false,
             enabled,
+            purchasable,
         });
     }
     Ok(rows)

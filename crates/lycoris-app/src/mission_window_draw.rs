@@ -1,8 +1,10 @@
 use crate::item_window_draw::{
     CARD_FIRST_SEQUENCE, CampCardPage, CardPrimitive, CardRun, animated_setup, draw_card_runs,
-    draw_select_cursor, draw_select_primitive, primitives, replay_paf_animation, select_asset_run,
+    draw_select_cursor, draw_select_primitive, primitives, replay_paf_animation,
+    select_asset_run_pooled,
 };
 use crate::live_message::PAGE_FIRST_KEY;
+use lycoris_engine::message::window_manager::field_text::{FieldTextSnapshot, FieldWindowKey};
 use lycoris_engine::message::{
     layout::{DrawKind, glyph_box},
     mission_window::{MissionFocus, MissionPhase, MissionSnapshot},
@@ -27,6 +29,42 @@ pub fn draw_mission(
     diagnostics: &mut Vec<String>,
     cursor: Option<&lycoris_engine::cursor_orbit::CampCursor>,
 ) -> io::Result<()> {
+    draw_mission_pooled(
+        items,
+        images,
+        page,
+        font,
+        raster,
+        state,
+        widescreen,
+        diagnostics,
+        cursor,
+        None,
+    )
+}
+
+/// [`draw_mission`] with the text pool's answers for the mission windows'
+/// messages (`field_text`): a message with no slot is left out and its
+/// dropped glyphs have no sprite.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_mission_pooled(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    font: &Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    state: &MissionSnapshot,
+    widescreen: bool,
+    diagnostics: &mut Vec<String>,
+    cursor: Option<&lycoris_engine::cursor_orbit::CampCursor>,
+    text: Option<&FieldTextSnapshot>,
+) -> io::Result<()> {
+    let pool = |key: FieldWindowKey, object: usize| {
+        text.and_then(|text| text.find(key, u8::try_from(object).ok()?))
+    };
+    // During a scroll the rows keep the old page's messages and the
+    // arriving row (object 13) is DrawScrlItem's (`field_text`).
+    let list_pool = |object: usize| pool(FieldWindowKey::MissionList, object);
     if matches!(state.phase, MissionPhase::Waiting | MissionPhase::Finished) {
         return Ok(());
     }
@@ -62,7 +100,7 @@ pub fn draw_mission(
             for object in [1, 2, 36] {
                 draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
             }
-            select_asset_run(
+            select_asset_run_pooled(
                 &mut runs,
                 font,
                 &prims,
@@ -70,6 +108,7 @@ pub fn draw_mission(
                 page.packet_asset(32),
                 shift,
                 None,
+                list_pool(37),
             )?;
             for row in 0..if state.scroll_from.is_some() { 11 } else { 10 } {
                 let index = if let Some(first) = state.scroll_from {
@@ -88,7 +127,7 @@ pub fn draw_mission(
                 let Some(mission) = state.rows.get(index) else {
                     continue;
                 };
-                select_asset_run(
+                select_asset_run_pooled(
                     &mut runs,
                     font,
                     &prims,
@@ -96,6 +135,7 @@ pub fn draw_mission(
                     page.mission_packet_asset(4 * u16::from(mission.mission.saturating_sub(1))),
                     shift,
                     None,
+                    list_pool(3 + row),
                 )?;
                 if mission.status != 1 {
                     draw_select_primitive(items, images, page, &setup, 25 + row, shift, &mut seq)?;
@@ -161,7 +201,7 @@ pub fn draw_mission(
                     }
                     for (object, field) in [(3, 0), (5, 1), (7, 2), (9, 3)] {
                         let before = runs.len();
-                        select_asset_run(
+                        select_asset_run_pooled(
                             &mut runs,
                             font,
                             &prims,
@@ -169,6 +209,7 @@ pub fn draw_mission(
                             page.mission_packet_asset(4 * u16::from(mission - 1) + field),
                             shift,
                             if object == 9 { Some(28) } else { None },
+                            pool(FieldWindowKey::MissionDetail, object),
                         )?;
                         if matches!(object, 5 | 7) && runs.len() > before {
                             if let Some(primitive) = prims.get(object - 1) {
@@ -177,7 +218,7 @@ pub fn draw_mission(
                         }
                     }
                     for (object, packet) in [(4, 33), (6, 34), (8, 35)] {
-                        select_asset_run(
+                        select_asset_run_pooled(
                             &mut runs,
                             font,
                             &prims,
@@ -185,6 +226,7 @@ pub fn draw_mission(
                             page.packet_asset(packet),
                             shift,
                             None,
+                            pool(FieldWindowKey::MissionDetail, object),
                         )?;
                     }
                 }
@@ -215,8 +257,13 @@ pub fn draw_mission(
                 } else {
                     39
                 };
+                let key = if focus == MissionFocus::TakeAsk {
+                    FieldWindowKey::MissionTakeAsk
+                } else {
+                    FieldWindowKey::MissionEndAsk
+                };
                 for (object, packet) in [(4, first), (5, first + 1), (6, first + 2)] {
-                    select_asset_run(
+                    select_asset_run_pooled(
                         &mut runs,
                         font,
                         &prims,
@@ -224,6 +271,7 @@ pub fn draw_mission(
                         page.packet_asset(packet),
                         shift,
                         None,
+                        pool(key, object),
                     )?;
                 }
                 if !modal_exit && state.phase == MissionPhase::Active && state.focus_clock() >= 11.0

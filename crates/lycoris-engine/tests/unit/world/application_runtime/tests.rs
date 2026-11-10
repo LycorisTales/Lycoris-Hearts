@@ -1007,3 +1007,80 @@ fn castle_map_ignores_input_while_the_floor_number_slides() -> io::Result<()> {
     assert!(!world.game_mode.menu.map.as_ref().unwrap().working);
     Ok(())
 }
+
+// CRadiCampBasic::state_TopLoop USA40FFB0 tests Cross (410040) before Circle
+// (410318). On a denied tag (TagMenuState 2, flags 439/440) Cross plays
+// Warning (4100DC..4100E8) and Circle in the same Run is never read, so Camp
+// does not start its exit.
+#[test]
+fn camp_top_cross_is_read_before_circle() -> io::Result<()> {
+    let mut seed = crate::game_state::SessionSeed::blank(
+        GameBuild::Usa,
+        "camp-top-order".into(),
+        std::sync::Arc::from(vec![0u8; crate::game_state::ITEM_PARAMETER_BYTES]),
+    )?;
+    let ready = seed.ready_mut().unwrap();
+    ready.state.config.set_current_character(1);
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    world.install_session_seed(ready.clone());
+    assert!(world.game_mode.menu.start(3));
+    let mut flags = ready.state.flags.clone();
+    flags.set(439, false);
+    flags.set(440, true);
+    let mut interpreter = Interpreter::new(flags, crate::rng::EngineRandom::from_seed(1));
+    let pad = |pressed| Ps2PadState {
+        connected: true,
+        pressed,
+        ..Default::default()
+    };
+    for _ in 0..9 {
+        world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+    }
+    assert_eq!(world.game_mode.menu.selection, 1);
+    assert_eq!(world.game_mode.menu.selected_tag_state(), Some(2));
+    let sounds = world.audio_requests.len();
+    let both = crate::pad::CROSS | crate::pad::CIRCLE;
+    world.run_application_mode(&mut interpreter, pad(both), 1.)?;
+    assert_ne!(world.game_mode.menu.request, Some(CampRequest::Exit));
+    assert_eq!(world.game_mode.menu.page, CampPage::Top);
+    let ids: Vec<u32> = world.audio_requests[sounds..]
+        .iter()
+        .filter_map(|request| match &request.kind {
+            super::super::audio::AudioRequestKind::SePlay { bank: 0, id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, vec![3]);
+    Ok(())
+}
+
+// CCampFreeCursor::Run USA31C220 runs with or without point records: a map
+// whose cursor was never placed takes a stick push without refusing the Run,
+// and Circle still leaves (CRadiMapDispBase::OnPush 416C98).
+#[test]
+fn map_without_point_records_carries_on() -> io::Result<()> {
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    let map = crate::world::game_mode::MapCamp::new(0);
+    world.game_mode.menu.kind = 4;
+    world.game_mode.menu.map = Some(map);
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let stick = Ps2PadState {
+        connected: true,
+        sticks: [255, 128, 128, 128],
+        ..Default::default()
+    };
+    world.run_application_mode_with_repeat(&mut interpreter, stick, 0, 0, 1.)?;
+    assert!(world.game_mode.menu.map.as_ref().unwrap().working);
+    let circle = Ps2PadState {
+        connected: true,
+        held: crate::pad::CIRCLE,
+        pressed: crate::pad::CIRCLE,
+        ..Default::default()
+    };
+    world.run_application_mode_with_repeat(&mut interpreter, circle, 0, 0, 1.)?;
+    assert!(!world.game_mode.menu.map.as_ref().unwrap().working);
+    Ok(())
+}

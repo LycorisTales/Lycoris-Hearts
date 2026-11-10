@@ -1429,13 +1429,20 @@ fn compare<T: PartialOrd>(a: T, b: T, operator: u8) -> AiResult<bool> {
     })
 }
 
+/// Command_GetNearLandscapeDistance 3DF880..3DF894: `sub.s`, `mul.s`,
+/// `add.s` x*x + z*z, `sqrt.s`.
 pub(super) fn xz_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
-    let x = b[0] - a[0];
-    let z = b[2] - a[2];
-    (x * x + z * z).sqrt()
+    use crate::fall_control::ee;
+    let x = ee::sub(b[0], a[0]);
+    let z = ee::sub(b[2], a[2]);
+    ee::sqrt(ee::add(ee::mul(x, x), ee::mul(z, z)))
 }
+/// atan2f 121678 of the `sub.s` deltas b - a (GetDirectionTo 3DBEA0,
+/// GetNearLandscapeDistance 3DF8B4); GetDirectionTo's fmodf fold is left to
+/// the callers' angle_difference.
 pub(super) fn direction_to(a: [f32; 3], b: [f32; 3]) -> f32 {
-    (b[0] - a[0]).atan2(b[2] - a[2])
+    use crate::fall_control::ee;
+    crate::world::fall_ground::atan2f(ee::sub(b[0], a[0]), ee::sub(b[2], a[2]))
 }
 pub(super) fn angle_difference(angle: f32, from: f32) -> f32 {
     let two_pi = f32::from_bits(0x40c9_0fdb);

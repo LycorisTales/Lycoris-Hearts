@@ -20,6 +20,7 @@ pub mod packet;
 pub mod paf;
 pub mod save_load_window;
 pub mod talk;
+pub mod text_pool;
 pub mod tokens;
 pub mod training_window;
 pub mod warp;
@@ -240,6 +241,10 @@ pub struct MessageSnapshot {
     pub packet: u16,
 
     pub text_slot: i32,
+    /// `gpCTMessage`'s slots and glyph cells as digest words
+    /// ([`text_pool::TextPool::digest_words`]), shared by every text user.
+    #[serde(default)]
+    pub text_pool_words: Vec<u32>,
     /// Which `0F x5` page is live, if any.
     pub page: Option<usize>,
     /// Drawn tokens revealed so far — glyphs *and* `01` spaces, the two that

@@ -784,7 +784,11 @@ fn plan(
                         .get(item)
                         .ok_or_else(|| other("ordered Alpha submission has no item"))?;
                     Ok(
-                        if count != 0 && !item.shadow && item.key.blend == BlendMode::Alpha {
+                        if count != 0
+                            && !item.shadow
+                            && item.key.blend == BlendMode::Alpha
+                            && !item.key.destination_alpha
+                        {
                             PassIsolation::Submission
                         } else {
                             PassIsolation::Ordinary
@@ -843,11 +847,14 @@ fn plan(
             if unit.indices.is_none() && selected.iter().all(|&(_, _, count)| count == 0) {
                 continue;
             }
+            // A DATE record (TEST_1 from `+0x59C`, USA 20E89C..20E8F4) tests the
+            // destination alpha, which the ordered batch does not model. It
+            // stays legacy, where its triangles take layered snapshots.
             let blend = match selected {
                 [(item, _, count)] if *count != 0 => scene
                     .items
                     .get(*item)
-                    .filter(|item| !item.shadow)
+                    .filter(|item| !item.shadow && !item.key.destination_alpha)
                     .map(|item| item.key.blend),
                 _ => None,
             };

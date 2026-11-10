@@ -1,7 +1,7 @@
-use std::cmp::Ordering;
 use std::io;
 
 pub mod battle_floor;
+pub mod chr_collision;
 pub mod connect;
 
 // ---------------------------------------------------------------------------
@@ -568,17 +568,25 @@ impl CharacterRotate {
                 *remaining -= sync;
             }
         }
+        // CCharacterRotate::Run 29F314..29F388: 1 - powf(1 - rate, sync)
+        // (powf 1216C0, __ieee754_powf 11F6C0), or the speed limit as
+        // min.s(mul.s speed * sync div.s angle, 1.0) with `c.eq.s 0` giving 0.
+        use crate::fall_control::ee;
         let amount = if self.speed_limited {
             let angle = quaternion_facing_angle(self.current_quaternion, self.target_quaternion);
-            if angle == 0.0 {
+            if ee::eq(0.0, angle) {
                 0.0
             } else {
-                (self.angular_speed * sync / angle).min(1.0)
+                let amount = ee::div(ee::mul(self.angular_speed, sync), angle);
+                if ee::lt(1.0, amount) { 1.0 } else { amount }
             }
-        } else if self.rate >= 1.0 {
-            1.0
         } else {
-            1.0 - (1.0 - self.rate).powf(sync)
+            // No rate shortcut: a rate of 1 (snap, Command_2D) takes powf(0,
+            // sync) = 0 and FastSlerp by 1 like any other rate.
+            ee::sub(
+                1.0,
+                crate::camera_runtime::libm::powf(ee::sub(1.0, self.rate), sync),
+            )
         };
         self.current_quaternion =
             crate::dynamics::fast_slerp(self.current_quaternion, self.target_quaternion, amount);
@@ -592,11 +600,23 @@ fn quaternion_facing_angle(from: [f32; 4], to: [f32; 4]) -> f32 {
         let matrix = crate::dynamics::quaternion_rows(quaternion, [0.0; 3]);
         [matrix[0][2], matrix[1][2], matrix[2][2]]
     };
+    // CCharacterRotate::GetQuaternionDif 29F1C4..29F250: mul.s per lane,
+    // add.s z + (x + y), `c.le.s 1.0` / `c.lt.s -1.0` clamps, then acosf
+    // 121648 (__ieee754_acosf 11E8F0). The forward columns come from a VU0
+    // microprogram (vcallms 0xE4) the port forms on the host.
+    use crate::fall_control::ee;
     let a = forward(from);
     let b = forward(to);
-    (a[2] * b[2] + (a[0] * b[0] + a[1] * b[1]))
-        .clamp(-1.0, 1.0)
-        .acos()
+    let mut dot = ee::add(
+        ee::mul(a[2], b[2]),
+        ee::add(ee::mul(a[0], b[0]), ee::mul(a[1], b[1])),
+    );
+    if !ee::le(dot, 1.0) {
+        dot = 1.0;
+    } else if ee::lt(dot, -1.0) {
+        dot = -1.0;
+    }
+    crate::camera_runtime::libm::acosf(dot)
 }
 
 fn posture_quaternion(posture: crate::placement::Posture) -> [f32; 4] {
@@ -609,13 +629,9 @@ fn quaternion_posture(quaternion: [f32; 4]) -> crate::placement::Posture {
 }
 
 fn quaternion_with_differ(quaternion: [f32; 4], differ: [f32; 4]) -> [f32; 4] {
-    let value = crate::dynamics::quaternion_multiply(quaternion, differ);
-    let length = value.iter().map(|lane| lane * lane).sum::<f32>().sqrt();
-    if length > 0.0 && length.is_finite() {
-        value.map(|lane| lane / length)
-    } else {
-        quaternion
-    }
+    // CQuaternion::Normalize USA1EA1F0 (VU0 micro 0xCE): a zero product
+    // stays zero, as on the console.
+    crate::vu0::micro_normalize4(crate::dynamics::quaternion_multiply(quaternion, differ))
 }
 
 fn mask_posture(
@@ -694,8 +710,6 @@ pub enum MovementDiagnostic {
     CharacterCollisionUnported,
 
     FallProcUnported,
-
-    SlideUnverified,
 }
 
 impl MovementDiagnostic {
@@ -714,7 +728,6 @@ impl MovementDiagnostic {
             Self::LandscapeEnableIgnored(_) => "movement.ground.landscape_enable_ignored",
             Self::CharacterCollisionUnported => "movement.ground.character_collision_unported",
             Self::FallProcUnported => "movement.run.fall_proc_unported",
-            Self::SlideUnverified => "movement.ground.slide_unverified",
         }
     }
 }
@@ -776,32 +789,50 @@ pub fn is_less(a: f32, b: f32) -> bool {
     matches!(a.partial_cmp(&b), Some(std::cmp::Ordering::Less))
 }
 
+/// The inline CVector length every retail caller of this helper uses
+/// (CCharacterMove::CalcTotalDistance 29B7C0, Run 29A044, CalcRotate
+/// 2994F4, the walking distance 28AE98): vmul.xyz, vadday.x, vmaddz.x, VSQRT.
 pub fn length3(vector: [f32; 3]) -> f32 {
-    ((vector[0] * vector[0] + vector[1] * vector[1]) + vector[2] * vector[2]).sqrt()
+    crate::vu0::length(vector)
 }
 
 /// CVector::LookAtYAxis1EADF0 from the origin with angle 0: the Euler
 /// triple that turns +Y onto `direction`.
 pub(crate) fn look_at_y_axis(direction: [f32; 3]) -> [f32; 3] {
+    // 1EAE38..1EAEAC: mul.s squares, `c.eq.s 0`, add.s, sqrt.s, then
+    // atan2f 121678 (__ieee754_atan2f 11F0B8) twice.
+    use crate::fall_control::ee;
+    use crate::world::fall_ground::atan2f;
     let [dx, dy, dz] = direction;
-    if dx * dx == 0.0 && dy * dy == 0.0 {
-        let pitch = if dz < 0.0 {
+    let (xx, yy) = (ee::mul(dx, dx), ee::mul(dy, dy));
+    if ee::eq(0.0, xx) && ee::eq(0.0, yy) {
+        let pitch = if ee::lt(dz, 0.0) {
             std::f32::consts::FRAC_PI_2
         } else {
             -std::f32::consts::FRAC_PI_2
         };
         return [pitch, 0.0, 0.0];
     }
-    [(-dz).atan2((dx * dx + dy * dy).sqrt()), 0.0, dx.atan2(dy)]
+    [
+        atan2f(ee::neg(dz), ee::sqrt(ee::add(xx, yy))),
+        0.0,
+        atan2f(dx, dy),
+    ]
 }
 
+/// CVector::LookAt 1EAEE0 with angle 0: sub.s deltas, mul.s squares,
+/// `c.eq.s 0`, add.s, sqrt.s, then atan2f 121678 (__ieee754_atan2f 11F0B8)
+/// for the pitch (-dy over the root) and the yaw (dx over dz).
 pub fn look_at(from: [f32; 3], to: [f32; 3]) -> (f32, f32) {
-    let dx = to[0] - from[0];
-    let dy = to[1] - from[1];
-    let dz = to[2] - from[2];
-    if dx * dx == 0.0 && dz * dz == 0.0 {
+    use crate::fall_control::ee;
+    use crate::world::fall_ground::atan2f;
+    let dx = ee::sub(to[0], from[0]);
+    let dz = ee::sub(to[2], from[2]);
+    let (xx, zz) = (ee::mul(dx, dx), ee::mul(dz, dz));
+    let dy = ee::sub(to[1], from[1]);
+    if ee::eq(0.0, xx) && ee::eq(0.0, zz) {
         return (
-            if dy < 0.0 {
+            if ee::lt(dy, 0.0) {
                 std::f32::consts::FRAC_PI_2
             } else {
                 -std::f32::consts::FRAC_PI_2
@@ -809,7 +840,10 @@ pub fn look_at(from: [f32; 3], to: [f32; 3]) -> (f32, f32) {
             0.0,
         );
     }
-    ((-dy).atan2((dx * dx + dz * dz).sqrt()), dx.atan2(dz))
+    (
+        atan2f(ee::neg(dy), ee::sqrt(ee::add(xx, zz))),
+        atan2f(dx, dz),
+    )
 }
 
 pub fn lift_yaw(yaw: f32) -> f32 {
@@ -1504,16 +1538,23 @@ impl CharacterMove {
             let mut cumulative = 0.0f32;
             let mut previous_percent = 0.0f32;
             let mut selected = None;
+            // USA MoveStart 29B2E0..29B360: add.s of the leg's cvt.s.w, mul.s
+            // by 100, div.s by the total (+Fmax when it is 0), `c.lt.s`, and
+            // the fraction as two sub.s and a div.s.
+            use crate::fall_control::ee;
             for i in 0..self.last as usize {
-                cumulative += self.points[i].leg as f32;
-                let percent = 100.0 * cumulative / self.total;
-                if is_less(percent, start_percent)
+                cumulative = ee::add(cumulative, self.points[i].leg as f32);
+                let percent = ee::div(ee::mul(100.0, cumulative), self.total);
+                if ee::lt(percent, start_percent)
                     || (flags & 255 != 0 && self.points[i].point_type as u32 == flags & 255)
                 {
                     previous_percent = percent;
                     continue;
                 }
-                let fraction = (start_percent - previous_percent) / (percent - previous_percent);
+                let fraction = ee::div(
+                    ee::sub(start_percent, previous_percent),
+                    ee::sub(percent, previous_percent),
+                );
                 self.index = i as i16;
                 if (flags & 0x200 != 0 || is_less(fraction, 0.25)) && flags & 255 == 0 {
                     source_index = i.saturating_sub(1);
@@ -1953,20 +1994,24 @@ impl CharacterMove {
         } else {
             input.sync_count
         };
+        // CVibrationVector::Run 2BE610: every step is a COP1 add.s/mul.s/
+        // sub.s, the wrap is fmodf 1216A8 (__ieee754_fmodf 11F4F0).
+        use crate::fall_control::ee;
         let limit = if attr & 8 != 0 {
             std::f32::consts::PI
         } else {
             std::f32::consts::TAU
         };
-        params.field_0c += params.field_10 * rate;
+        params.field_0c = ee::add(params.field_0c, ee::mul(params.field_10, rate));
         let old_amplitude = params.field_18;
-        if params.field_0c > limit {
-            params.field_0c %= limit;
+        // 2BE6E8: `c.le.s phase, limit` true skips the wrap.
+        if !ee::le(params.field_0c, limit) {
+            params.field_0c = crate::world::fall_ground::fmodf(params.field_0c, limit);
             if attr & 16 != 0 {
-                params.field_10 += params.field_14;
+                params.field_10 = ee::add(params.field_10, params.field_14);
             }
             if attr & 32 != 0 {
-                params.field_18 += params.field_1c;
+                params.field_18 = ee::add(params.field_18, params.field_1c);
             }
             if mode == 1 {
                 if let VibrationCount::Raw(count) = &mut params.count {
@@ -1975,14 +2020,14 @@ impl CharacterMove {
             }
         }
         if attr & 16 == 0 {
-            params.field_10 += params.field_14 * rate;
+            params.field_10 = ee::add(params.field_10, ee::mul(params.field_14, rate));
         }
         if attr & 32 == 0 {
-            params.field_18 += params.field_1c * rate;
+            params.field_18 = ee::add(params.field_18, ee::mul(params.field_1c, rate));
         }
         if mode == 0 {
             if let VibrationCount::Frames(frames) = &mut params.count {
-                *frames -= rate;
+                *frames = ee::sub(*frames, rate);
             }
         }
         if attr & 64 != 0
@@ -1999,12 +2044,14 @@ impl CharacterMove {
             VibrationCount::Raw(count) => count & 0x7fff_ffff != 0,
             VibrationCount::One => true,
         };
+        // 2BE84C/2BE860: fast_sinf 1E9220, or fast_cosf 1E9060 with bit 7
+        // (the w and z lanes of fast_sincosf 1E8E60).
         let mut wave = if !active_after {
             0.0
         } else if attr & 128 != 0 {
-            params.field_0c.cos()
+            crate::particles::math::fast_sincos(params.field_0c)[0]
         } else {
-            params.field_0c.sin()
+            crate::particles::math::fast_sincos(params.field_0c)[1]
         };
         if active_after && params.field_20 != 0.0 {
             let Some(seed) = vibration_seed.as_deref_mut() else {
@@ -2015,16 +2062,18 @@ impl CharacterMove {
                 return outcome;
             };
             if vibration_noise_draw(seed) < params.field_24 {
-                let kick = params.field_20 * vibration_noise_draw(seed);
+                // 2BE988..2BE998: mul.s, then add.s or sub.s.
+                let kick = ee::mul(params.field_20, vibration_noise_draw(seed));
                 if params.attribute & (1 << 31) != 0 {
-                    wave -= kick;
+                    wave = ee::sub(wave, kick);
                 } else {
-                    wave += kick;
+                    wave = ee::add(wave, kick);
                 }
                 params.attribute ^= 1 << 31;
             }
         }
-        let value = wave * old_amplitude;
+        // 2BE9CC: mul.s by the amplitude read before the update.
+        let value = ee::mul(wave, old_amplitude);
         let output = [
             if attr & 1 != 0 { value } else { 0.0 },
             if attr & 2 != 0 { value } else { 0.0 },
@@ -2070,14 +2119,19 @@ impl CharacterMove {
             // (2BF0D4, 2BF0E8, 2BF100..2BF10C, 2BF124) and the height is one
             // sub.s (2BF110). None overflows to Inf: SetParam's Fmax words in
             // [+0x1C]/[+0x20] times the clock stay at Fmax.
+            // The chain stays in register words (an Fmax rise minus a small
+            // fall is still an exponent-255 word); only the stores are held
+            // as host floats.
+            use crate::fall_control::ee;
             let time = params.field_08;
-            let along = ee_mul(params.field_20, time);
-            let (sine, cosine) = sin_cos(params.field_18);
-            output[0] = ee_mul(along, sine);
-            output[2] = ee_mul(along, cosine);
-            let fall = ee_mul(0.5, ee_mul(time, ee_mul(params.field_10, time)));
-            let rise = ee_mul(params.field_1c, time);
-            output[1] = -ee_sub(rise, fall);
+            let along = ee::mul(params.field_20, time);
+            // 2BF0D0: fast_sincosf 1E8E60, sine in w (x lane), cosine in z.
+            let [cosine, sine] = crate::particles::math::fast_sincos(params.field_18);
+            output[0] = ee_finite(ee::mul(along, sine));
+            output[2] = ee_finite(ee::mul(along, cosine));
+            let fall = ee::mul(0.5, ee::mul(time, ee::mul(params.field_10, time)));
+            let rise = ee::mul(params.field_1c, time);
+            output[1] = ee_finite(ee::neg(ee::sub(rise, fall)));
             if params.field_08 != params.field_0c {
                 if params.attribute & (1 << 30) == 0 {
                     params.field_08 += input.sync_count / 60.0;
@@ -2514,21 +2568,10 @@ pub struct CharacterCollision<'a> {
     pub enrolled: bool,
 }
 
+/// GetMoveCollisionPosition 2A1EF0 (`chr_collision::get_move_collision_position`).
 #[must_use]
 pub fn move_collision_position(world: [f32; 3], volume: WalkVolume, yaw: f32) -> [f32; 3] {
-    if volume.centre_x == 0.0 && volume.centre_z == 0.0 {
-        return world;
-    }
-    let (sine, cosine) = sin_cos(yaw);
-    [
-        volume
-            .centre_x
-            .mul_add(cosine, volume.centre_z.mul_add(sine, world[0])),
-        world[1],
-        volume
-            .centre_z
-            .mul_add(cosine, (-volume.centre_x).mul_add(sine, world[2])),
-    ]
+    chr_collision::get_move_collision_position(world, volume, yaw)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -2544,337 +2587,22 @@ pub struct CollisionOutcome {
     pub diagnostics: Diagnostics,
 }
 
-type CollisionPoint = [f32; 2];
-
-fn collision_point_sub(a: CollisionPoint, b: CollisionPoint) -> CollisionPoint {
-    [a[0] - b[0], a[1] - b[1]]
-}
-
-fn collision_point_add(a: CollisionPoint, b: CollisionPoint) -> CollisionPoint {
-    [a[0] + b[0], a[1] + b[1]]
-}
-
-fn collision_point_scale(a: CollisionPoint, scale: f32) -> CollisionPoint {
-    [a[0] * scale, a[1] * scale]
-}
-
-fn collision_point_square(a: CollisionPoint) -> f32 {
-    a[0].mul_add(a[0], a[1] * a[1])
-}
-
-fn collision_point_cross(a: CollisionPoint, b: CollisionPoint) -> f32 {
-    a[0] * b[1] - a[1] * b[0]
-}
-
-fn collision_box_corners(
-    volume: WalkVolume,
-    centre: CollisionPoint,
-    yaw: f32,
-) -> [CollisionPoint; 4] {
-    let (sine, cosine) = sin_cos(wrap_tau(std::f32::consts::TAU - yaw));
-    let x_cos = volume.half_x * cosine;
-    let x_sin = volume.half_x * sine;
-    let z_cos = volume.half_z * cosine;
-    let z_sin = volume.half_z * sine;
-    [
-        [centre[0] + (x_cos - z_sin), centre[1] + (x_sin + z_cos)],
-        [centre[0] + (-x_cos - z_sin), centre[1] + (-x_sin + z_cos)],
-        [centre[0] + (-x_cos + z_sin), centre[1] + (-x_sin - z_cos)],
-        [centre[0] + (x_cos + z_sin), centre[1] + (x_sin - z_cos)],
-    ]
-}
-
-fn collision_box_contains(corners: &[CollisionPoint; 4], point: CollisionPoint) -> bool {
-    (0..4).all(|edge| {
-        let start = corners[edge];
-        collision_point_cross(
-            collision_point_sub(corners[(edge + 1) & 3], start),
-            collision_point_sub(point, start),
-        ) >= 0.0
-    })
-}
-
-/// Segment endpoints and parallel edges do not count as crossings.
-fn collision_segment_crossing(
-    a: CollisionPoint,
-    b: CollisionPoint,
-    c: CollisionPoint,
-    d: CollisionPoint,
-) -> Option<CollisionPoint> {
-    let ab = collision_point_sub(b, a);
-    let cd = collision_point_sub(d, c);
-    let c_side = collision_point_cross(ab, collision_point_sub(c, a));
-    let d_side = collision_point_cross(ab, collision_point_sub(d, a));
-    if !is_less(c_side * d_side, 0.0) {
-        return None;
-    }
-    let a_side = collision_point_cross(cd, collision_point_sub(a, c));
-    let b_side = collision_point_cross(cd, collision_point_sub(b, c));
-    if !is_less(a_side * b_side, 0.0) {
-        return None;
-    }
-    let divisor = collision_point_cross(ab, cd);
-    if divisor == 0.0 {
-        return None;
-    }
-    let along = collision_point_cross(collision_point_sub(c, a), cd) / divisor;
-    Some(collision_point_add(a, collision_point_scale(ab, along)))
-}
-
-/// Finds the first circle boundary crossing from the outside endpoint.
-fn collision_circle_crossing(
-    mut a: CollisionPoint,
-    mut b: CollisionPoint,
-    centre: CollisionPoint,
-    radius: f32,
-) -> Option<CollisionPoint> {
-    let radius_square = radius * radius;
-    if collision_point_square(collision_point_sub(a, centre)) < radius_square {
-        if collision_point_square(collision_point_sub(b, centre)) < radius_square {
-            return None;
-        }
-        std::mem::swap(&mut a, &mut b);
-    }
-    let step = collision_point_sub(b, a);
-    let relative = collision_point_sub(a, centre);
-    let square = collision_point_square(step);
-    let linear = 2.0 * (step[0] * relative[0] + step[1] * relative[1]);
-    let constant = collision_point_square(relative) - radius_square;
-    let discriminant = linear * linear - 4.0 * square * constant;
-    if discriminant < 0.0 || square == 0.0 {
-        return None;
-    }
-    let along = (-linear - discriminant.sqrt()) / (2.0 * square);
-    if !(along > 0.0 && along < 1.0) {
-        return None;
-    }
-    Some(collision_point_add(a, collision_point_scale(step, along)))
-}
-
-fn character_box_push(
-    walk: WalkVolume,
-    yaw: f32,
-    target: [f32; 3],
-    other: &CollisionCandidate,
-    resolve: bool,
-) -> Option<CollisionPoint> {
-    let centre = [target[0], target[2]];
-    let other_centre = [other.centre[0], other.centre[2]];
-    let corners = collision_box_corners(walk, centre, yaw);
-    let other_corners = collision_box_corners(other.volume, other_centre, other.yaw);
-    let mut edges = 0_u8;
-    if walk.box_shape && other.volume.box_shape {
-        for edge in 0..4 {
-            for other_edge in 0..4 {
-                if collision_segment_crossing(
-                    corners[edge],
-                    corners[(edge + 1) & 3],
-                    other_corners[other_edge],
-                    other_corners[(other_edge + 1) & 3],
-                )
-                .is_some()
-                {
-                    edges |= 1 << other_edge;
-                }
-            }
-        }
-    } else {
-        let (box_corners, circle_centre, radius) = if walk.box_shape {
-            (&corners, other_centre, other.volume.radius)
-        } else {
-            (&other_corners, centre, walk.radius)
-        };
-        for edge in 0..4 {
-            if collision_circle_crossing(
-                box_corners[edge],
-                box_corners[(edge + 1) & 3],
-                circle_centre,
-                radius,
-            )
-            .is_some()
-            {
-                edges |= 1 << edge;
-            }
-        }
-    }
-    if edges == 0
-        && ((walk.box_shape && collision_box_contains(&corners, other_centre))
-            || (other.volume.box_shape && collision_box_contains(&other_corners, centre)))
-    {
-        edges = 15;
-    }
-    if edges == 0 {
-        return None;
-    }
-    if !resolve {
-        return Some([0.0; 2]);
-    }
-
-    // Add the outward normals of the intersected edges. Opposing edges use
-    // the line between the centres instead of choosing an arbitrary side.
-    let normal_x = i32::from(edges & 8 != 0) - i32::from(edges & 2 != 0);
-    let normal_z = i32::from(edges & 1 != 0) - i32::from(edges & 4 != 0);
-    let direction = if normal_x == 0 && normal_z == 0 {
-        collision_point_sub(centre, other_centre)
-    } else {
-        let box_yaw = if walk.box_shape && !other.volume.box_shape {
-            yaw
-        } else {
-            other.yaw
-        };
-        let edge_angle = (normal_z as f32).atan2(normal_x as f32);
-        let (sine, cosine) = sin_cos(wrap_tau(
-            edge_angle + wrap_tau(std::f32::consts::TAU - box_yaw),
-        ));
-        collision_point_scale([cosine, sine], 2.0 * other.volume.radius)
-    };
-
-    let mut push = [0.0; 2];
-    let mut push_square = 0.0;
-    let mut keep_farthest = |candidate: CollisionPoint| {
-        let square = collision_point_square(candidate);
-        if square > push_square {
-            push = candidate;
-            push_square = square;
-        }
-    };
-    if walk.box_shape && other.volume.box_shape {
-        for corner in corners {
-            for edge in 0..4 {
-                if let Some(hit) = collision_segment_crossing(
-                    corner,
-                    collision_point_add(corner, direction),
-                    other_corners[edge],
-                    other_corners[(edge + 1) & 3],
-                ) {
-                    keep_farthest(collision_point_sub(hit, corner));
-                }
-            }
-        }
-        for corner in other_corners {
-            for edge in 0..4 {
-                if let Some(hit) = collision_segment_crossing(
-                    corner,
-                    collision_point_sub(corner, direction),
-                    corners[edge],
-                    corners[(edge + 1) & 3],
-                ) {
-                    keep_farthest(collision_point_sub(corner, hit));
-                }
-            }
-        }
-    } else if !walk.box_shape {
-        for edge in 0..4 {
-            let inward =
-                collision_point_sub(other_corners[(edge + 2) & 3], other_corners[(edge + 1) & 3]);
-            let probe = collision_point_add(centre, collision_point_scale(inward, walk.radius));
-            if let Some(hit) = collision_segment_crossing(
-                probe,
-                centre,
-                other_corners[edge],
-                other_corners[(edge + 1) & 3],
-            ) {
-                if let Some(boundary) =
-                    collision_circle_crossing(probe, centre, centre, walk.radius)
-                {
-                    push = collision_point_sub(hit, boundary);
-                    push_square = collision_point_square(push);
-                    break;
-                }
-            }
-        }
-        if push_square == 0.0 {
-            for corner in other_corners {
-                if collision_point_square(collision_point_sub(centre, corner))
-                    <= walk.radius * walk.radius
-                {
-                    if let Some(hit) = collision_circle_crossing(
-                        collision_point_sub(corner, direction),
-                        corner,
-                        centre,
-                        walk.radius,
-                    ) {
-                        let candidate = collision_point_sub(corner, hit);
-                        let square = collision_point_square(candidate);
-                        if square > push_square {
-                            push = candidate;
-                            push_square = square;
-                        }
-                    }
-                }
-            }
-        }
-    } else {
-        for edge in 0..4 {
-            let inward = collision_point_sub(corners[(edge + 2) & 3], corners[(edge + 1) & 3]);
-            let probe = collision_point_add(
-                other_centre,
-                collision_point_scale(inward, other.volume.radius),
-            );
-            if let Some(boundary) =
-                collision_circle_crossing(probe, other_centre, other_centre, other.volume.radius)
-            {
-                let probe = collision_point_add(
-                    boundary,
-                    collision_point_scale(collision_point_sub(other_centre, boundary), walk.radius),
-                );
-                if let Some(hit) = collision_segment_crossing(
-                    probe,
-                    boundary,
-                    corners[edge],
-                    corners[(edge + 1) & 3],
-                ) {
-                    let candidate = collision_point_sub(boundary, hit);
-                    let square = collision_point_square(candidate);
-                    if push_square == 0.0 || square < push_square {
-                        push = candidate;
-                        push_square = square;
-                    }
-                }
-            }
-        }
-        if push_square == 0.0 {
-            for corner in corners {
-                if collision_point_square(collision_point_sub(other_centre, corner))
-                    <= other.volume.radius * other.volume.radius
-                {
-                    if let Some(hit) = collision_circle_crossing(
-                        collision_point_sub(corner, direction),
-                        corner,
-                        other_centre,
-                        other.volume.radius,
-                    ) {
-                        let candidate = collision_point_sub(hit, corner);
-                        let square = collision_point_square(candidate);
-                        if square > push_square {
-                            push = candidate;
-                            push_square = square;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if push_square > 0.0 {
-        let distance = push_square.sqrt();
-        let reach = distance + 0.04;
-        Some([reach * (push[0] / distance), reach * (push[1] / distance)])
-    } else {
-        let distance = collision_point_square(direction).sqrt();
-        Some(if distance > 0.0 {
-            [direction[0] / distance, direction[1] / distance]
-        } else {
-            [0.0; 2]
-        })
-    }
-}
-
+/// CChrCollisionManager::CollisionCheckOfChara 2A4150..2A4480 (EE): the
+/// walker's centre `position + differ` (`add.s`) against each enrolled row in
+/// row order. A row counts when the `mula.s`/`madd.s` square is `c.lt.s` the
+/// squared radius sum, `target.y - height` is `c.lt.s` the row's y and the
+/// target is not `c.le.s` the row's y minus its height. Two circles push out
+/// to r1 + r2 + 0.2 along the centre line (`sqrt.s`, a zero root taken as 1,
+/// `div.s`); a box goes through CollisionCheckOfChara2 2A35D0. The first hit
+/// is the manager's +0x1D54. Unresolved, a hit zeroes differ x/z and returns
+/// 1; resolved, the pushed differ is re-checked unresolved (2A438C, 2A4404).
 pub fn collision_check_of_chara(
     collision: &CharacterCollision<'_>,
     position: [f32; 3],
     differ: [f32; 3],
     resolve: bool,
 ) -> CollisionOutcome {
+    use crate::fall_control::ee;
     let mut diagnostics = Diagnostics::default();
     let mut outcome = CollisionOutcome {
         differ,
@@ -2883,6 +2611,7 @@ pub fn collision_check_of_chara(
         diagnostics,
     };
 
+    // 2A41C8..2A41F8: no Collision class or no walk returns 0.
     let Some(walk) = collision.volume else {
         diagnostics.push(MovementDiagnostic::CharacterCollisionUnported);
         outcome.diagnostics = diagnostics;
@@ -2895,62 +2624,55 @@ pub fn collision_check_of_chara(
         outcome.diagnostics = diagnostics;
         outcome
     };
-    let target: [f32; 3] = std::array::from_fn(|lane| position[lane] + differ[lane]);
+    let target: [f32; 3] = std::array::from_fn(|lane| ee::add(position[lane], differ[lane]));
     for row in collision.candidates {
         if row.slot == collision.slot {
             continue;
         }
-        let dx = target[0] - row.centre[0];
-        let dz = target[2] - row.centre[2];
-        let square = dx.mul_add(dx, dz * dz);
-        let sum = walk.radius + row.volume.radius;
-
-        if !matches!(square.partial_cmp(&(sum * sum)), Some(Ordering::Less)) {
+        let dz = ee::sub(target[2], row.centre[2]);
+        let dx = ee::sub(target[0], row.centre[0]);
+        let square = ee::add(ee::mul(dx, dx), ee::mul(dz, dz));
+        let sum = ee::add(walk.radius, row.volume.radius);
+        if !ee::lt(square, ee::mul(sum, sum)) {
             continue;
         }
-
-        if !matches!(
-            (target[1] - walk.height).partial_cmp(&row.centre[1]),
-            Some(Ordering::Less)
-        ) {
+        if !ee::lt(ee::sub(target[1], walk.height), row.centre[1]) {
             continue;
         }
-        if target[1] <= row.centre[1] - row.volume.height {
+        if ee::le(target[1], ee::sub(row.centre[1], row.volume.height)) {
             continue;
         }
-        let box_push = if walk.box_shape || row.volume.box_shape {
-            let Some(push) = character_box_push(walk, collision.yaw, target, row, resolve) else {
+        let mut pushed = outcome.differ;
+        if walk.box_shape || row.volume.box_shape {
+            if !chr_collision::collision_check_of_chara2(
+                walk,
+                collision.yaw,
+                position,
+                &mut pushed,
+                row,
+                resolve,
+            ) {
                 continue;
-            };
-            Some(push)
-        } else {
-            None
-        };
-
+            }
+        }
         if outcome.hit.is_none() {
             outcome.hit = Some(row.slot);
         }
         if !resolve {
             return stop(outcome, diagnostics);
         }
-        let pushed = if let Some(push) = box_push {
-            [
-                outcome.differ[0] + push[0],
-                outcome.differ[1],
-                outcome.differ[2] + push[1],
-            ]
-        } else {
-            let mut distance = square.sqrt();
-            if distance == 0.0 {
+        if !walk.box_shape && !row.volume.box_shape {
+            // 2A4314..2A4390.
+            let mut distance = ee::sqrt(square);
+            if ee::eq(0.0, distance) {
                 distance = 1.0;
             }
-            let reach = sum + CHARACTER_PUSH_MARGIN;
-            [
-                (reach * (dx / distance)) + row.centre[0] - position[0],
-                outcome.differ[1],
-                (reach * (dz / distance)) + row.centre[2] - position[2],
-            ]
-        };
+            let unit_x = ee::div(dx, distance);
+            let unit_z = ee::div(dz, distance);
+            let reach = ee::add(sum, CHARACTER_PUSH_MARGIN);
+            pushed[0] = ee::sub(ee::add(row.centre[0], ee::mul(reach, unit_x)), position[0]);
+            pushed[2] = ee::sub(ee::add(row.centre[2], ee::mul(reach, unit_z)), position[2]);
+        }
         outcome.differ = pushed;
 
         let retry = collision_check_of_chara(collision, position, pushed, false);
@@ -3050,7 +2772,7 @@ pub fn cross_vector<Q: GroundQuery + ?Sized>(
     to: [f32; 3],
     flags: u32,
 ) -> io::Result<CrossVector> {
-    let mut diagnostics = Diagnostics::default();
+    let diagnostics = Diagnostics::default();
     if !query.has_landscape() {
         query.absent_cross()?;
         return Ok(CrossVector {
@@ -3093,27 +2815,16 @@ pub fn cross_vector<Q: GroundQuery + ?Sized>(
     let Some(segment) = segment.filter(|_| high & 4 != 0) else {
         return blocked(query, diagnostics);
     };
-    diagnostics.push(MovementDiagnostic::SlideUnverified);
-    let motion = (to[2] - from[2]).atan2(to[0] - from[0]);
-    let mut line = (segment.b[2] - segment.a[2]).atan2(segment.b[0] - segment.a[0]);
-    let mut arc = signed_arc(motion, line);
-    if SLIDE_REJECT_LOW < arc.abs() && arc.abs() < SLIDE_REJECT_HIGH {
+    // CBackGround::GetCrossVector 272AD8..272E0C, the same EE-word slide the
+    // Fall ground runs: atan2f/fmodf, the VU0 length with the cross point's
+    // Y (272D78..272DC8) and precious_cosf/precious_sinf.
+    let quad = |point: [f32; 3]| {
+        crate::fall_control::NativeQuad::from_f32([point[0], point[1], point[2], 1.0])
+    };
+    let Some(slid) = crate::world::fall_ground::edge_slide(quad(from), quad(to), &segment)? else {
         return blocked(query, diagnostics);
-    }
-    if arc.abs() > std::f32::consts::FRAC_PI_2 {
-        line += std::f32::consts::PI;
-        arc = signed_arc(motion, line);
-    }
-    line += if arc > 0.0 { SLIDE_BIAS } else { -SLIDE_BIAS };
-    let dx = segment.cross[0] - to[0];
-    let dz = segment.cross[2] - to[2];
-    let distance = (dx * dx + dz * dz).sqrt();
-    let (sin_line, cos_line) = sin_cos(line);
-    let slid = [
-        segment.cross[0] + distance * cos_line,
-        from[1],
-        segment.cross[2] + distance * sin_line,
-    ];
+    };
+    let slid = slid.xyz();
     let height = query.height(slid)?;
     if !height.accepted || !take_height(height.payload, high) {
         return blocked(query, diagnostics);
@@ -3242,24 +2953,40 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
     collision: &CharacterCollision<'_>,
     query: &mut Q,
 ) -> io::Result<FloorOutcome> {
+    use crate::fall_control::ee;
     let mut diagnostics = Diagnostics::default();
     let current = input.world_position;
     let mut differ = input.differ;
 
-    let centre = collision.volume.map_or(current, |walk| {
-        move_collision_position(current, walk, input.yaw)
-    });
     // USA 0x002A271C branches to 0x002A29F0 without the walker's own row:
     // `clear` stays false, so neither the moving check (0x002A28C4) nor the
     // settle after GetCrossVector (0x002A2B98) runs. CharacterRun 0x002A2D98
     // sends flag 0xDC to Battle2, so its 0x002A272C skip never applies here.
     let mut character_contacts = [None, None];
     let clear = collision.enrolled && {
-        let standing = collision_check_of_chara(collision, centre, [0.0; 3], false);
+        // 2A2740..2A27C8: the standing check turns the walk by CQuaternion::
+        // ToEuler 1EA360 of Collision+0x50 (the quaternion the previous Run
+        // published), fmodf-wrapped, with a zero differ.
+        let yaw = chr_collision::wrap_angle(
+            crate::particles::frame::quaternion_to_euler(follow.previous_posture)[1],
+        );
+        let standing_collision = CharacterCollision { yaw, ..*collision };
+        let centre = collision
+            .volume
+            .map_or(current, |walk| move_collision_position(current, walk, yaw));
+        let standing = collision_check_of_chara(&standing_collision, centre, [0.0; 3], false);
         character_contacts[0] = standing.hit;
         diagnostics.extend(standing.diagnostics);
         !standing.blocked
     };
+    // 2A28CC..2A2924: the moving check and the settle use the live yaw,
+    // fmodf-wrapped (the port's yaw stands for ToEuler of handler +0x30).
+    let yaw = chr_collision::wrap_angle(input.yaw);
+    let moving_collision = CharacterCollision { yaw, ..*collision };
+    let collision = &moving_collision;
+    let centre = collision
+        .volume
+        .map_or(current, |walk| move_collision_position(current, walk, yaw));
     if clear {
         let moving = collision_check_of_chara(collision, centre, differ, collision.resolve);
         character_contacts[1] = moving.hit;
@@ -3275,7 +3002,8 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
         return Ok(FloorOutcome {
             character_contacts,
             differ,
-            world_position: std::array::from_fn(|lane| current[lane] + differ[lane]),
+            // 2A2CD8..2A2CEC: add.s per lane.
+            world_position: std::array::from_fn(|lane| ee::add(current[lane], differ[lane])),
             hit: false,
 
             land_event: 0,
@@ -3292,14 +3020,16 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
     }
     let flags =
         group_word | (u32::from(follow.touched) << 9) | (((follow.attribute >> 8) & 1) << 10);
-    let tentative = std::array::from_fn(|lane| current[lane] + differ[lane]);
+    // 2A2A84..2A2A9C, 2A2B08..2A2B2C: add.s/sub.s lanes around
+    // GetCrossVector.
+    let tentative = std::array::from_fn(|lane| ee::add(current[lane], differ[lane]));
     let cross = cross_vector(query, current, tentative, flags)?;
     diagnostics.extend(cross.diagnostics);
     follow.last_height = cross.out[1];
 
-    differ[0] = cross.out[0] - current[0];
-    differ[2] = cross.out[2] - current[2];
-    let extra = (cross.out[1] - current[1]) - differ[1];
+    differ[0] = ee::sub(cross.out[0], current[0]);
+    differ[2] = ee::sub(cross.out[2], current[2]);
+    let extra = ee::sub(ee::sub(cross.out[1], current[1]), differ[1]);
     let mut limit = follow.climb_limit;
     if follow.unlimited_once {
         limit = f32::MAX;
@@ -3308,8 +3038,9 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
     if follow.attribute & 2 == 0 {
         limit = -f32::MAX;
     }
-    if extra * (1.0 / input.sync_count) < limit {
-        differ[1] += extra;
+    // 2A2A24 div.s 1/sync; 2A2B70..2A2B88 mul.s, c.lt.s, add.s.
+    if ee::lt(ee::mul(extra, ee::div(1.0, input.sync_count)), limit) {
+        differ[1] = ee::add(differ[1], extra);
     }
 
     let mut hit = cross.hit;
@@ -3331,7 +3062,8 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
     Ok(FloorOutcome {
         character_contacts,
         differ,
-        world_position: std::array::from_fn(|lane| current[lane] + differ[lane]),
+        // 2A2C5C..2A2C7C: add.s per lane.
+        world_position: std::array::from_fn(|lane| ee::add(current[lane], differ[lane])),
         hit,
 
         land_event: follow.land_event,
@@ -3605,7 +3337,9 @@ pub fn throw_set_param(
     } else {
         magnitude
     };
-    let (sine, cosine) = sin_cos(pitch);
+    // CThrowVector::SetParam 2BEF90: fast_sincosf 1E8E60 (2BF028), then
+    // mul.s of the w (sine) and z (cosine) lanes by the magnitude.
+    let [cosine, sine] = crate::particles::math::fast_sincos(pitch);
     ThrowParams {
         attribute,
         field_08: 0.0,
@@ -3613,47 +3347,9 @@ pub fn throw_set_param(
         field_10,
         field_14: pitch,
         field_18: heading,
-        field_1c: sine * magnitude,
-        field_20: cosine * magnitude,
+        field_1c: crate::fall_control::ee::mul(sine, magnitude),
+        field_20: crate::fall_control::ee::mul(cosine, magnitude),
         field_24,
-    }
-}
-
-/// `div.s` for a solve whose divisor can be zero. A quotient the host holds
-/// as a normal number is kept as it is; anything else (a zero or exponent-255
-/// operand, an overflow, an underflow) is the COP1 divide on the words. That
-/// has no Inf or NaN: a zero divisor, 0/0 included, gives +/-Fmax by the
-/// operands' sign product, and an exponent-255 word is an ordinary number.
-fn ee_div(a: f32, b: f32) -> f32 {
-    let quotient = a / b;
-    if quotient.is_normal() {
-        quotient
-    } else {
-        crate::camera_runtime::r5900::div_register(a, b)
-    }
-}
-
-/// `mul.s` for a product that can leave the host's finite range. A product
-/// the host holds as a normal number is kept as it is; anything else is the
-/// COP1 multiply on the words, which clamps at +/-Fmax (held as `f32::MAX`)
-/// and flushes an underflow to signed zero.
-fn ee_mul(a: f32, b: f32) -> f32 {
-    let product = a * b;
-    if product.is_normal() {
-        product
-    } else {
-        ee_finite(crate::camera_runtime::r5900::mul_register(a, b))
-    }
-}
-
-/// `sub.s` under the same rule as [`ee_mul`]: COP1 subtracts by adding the
-/// negated word.
-fn ee_sub(a: f32, b: f32) -> f32 {
-    let difference = a - b;
-    if difference.is_normal() {
-        difference
-    } else {
-        ee_finite(crate::camera_runtime::r5900::add_register(a, -b))
     }
 }
 
@@ -3679,38 +3375,43 @@ pub fn throw_set_param_to_point(
     rise: f32,
     field_24: f32,
 ) -> ThrowParams {
-    let horizontal = length3([target[0], 0.0, target[2]]);
-    let heading = if target[2] == 0.0 {
-        target[0].atan2(0.0)
+    use crate::fall_control::ee;
+    // 2BEE2C..2BEE48: VU0 length of (x, 0, z) — vmul, vadday, vmaddz, VSQRT.
+    let horizontal = crate::vu0::length([target[0], 0.0, target[2]]);
+    // 2BEE58: `c.eq.s 0, z`; both arms call atan2f 121678 with x in f12.
+    let heading = if ee::eq(0.0, target[2]) {
+        crate::world::fall_ground::atan2f(target[0], 0.0)
     } else {
-        target[0].atan2(target[2])
+        crate::world::fall_ground::atan2f(target[0], target[2])
     };
-    let speed = speed.abs();
+    // 2BEE1C: abs.s.
+    let speed = f32::from_bits(speed.to_bits() & 0x7fff_ffff);
     let height = target[1];
     let (field_1c, field_20);
     if solve_from_speed {
-        let along = rise * horizontal;
-        let along = horizontal * along;
-        let square = -speed * speed;
+        // 2BEF24..2BEF48: mula.s height * (-speed * speed), madd.s 0.5 *
+        // (horizontal * (rise * horizontal)), div.s by speed * horizontal.
+        let along = ee::mul(horizontal, ee::mul(rise, horizontal));
+        let square = ee::mul(ee::neg(speed), speed);
         field_20 = speed;
-        // 2BEF48: div.s by speed * horizontal.
-        field_1c = ee_div(height * square + 0.5 * along, speed * horizontal);
-    } else if height == 0.0 {
-        // 2BEEB4: div.s by 2.0 * speed.
-        field_20 = ee_div(rise * horizontal, 2.0 * speed);
+        field_1c = ee::div(
+            ee::add(ee::mul(height, square), ee::mul(0.5, along)),
+            ee::mul(speed, horizontal),
+        );
+    } else if ee::eq(0.0, height) {
+        // 2BEEAC..2BEEB4: div.s by 2.0 * speed.
+        field_20 = ee::div(ee::mul(rise, horizontal), ee::mul(2.0, speed));
         field_1c = speed;
     } else {
-        let along = rise * horizontal;
-        let along = horizontal * along;
-        let half = 0.5 * along;
-        let four = 4.0 * height;
-        let discriminant = four * -half;
-        let linear = speed * horizontal;
+        // 2BEECC..2BEF1C.
+        let along = ee::mul(horizontal, ee::mul(rise, horizontal));
+        let half = ee::neg(ee::mul(0.5, along));
+        let discriminant = ee::mul(ee::mul(4.0, height), half);
+        let linear = ee::mul(speed, horizontal);
         // 2BEF04: sqrt.s of a negative operand (a height the speed cannot
         // reach) is the root of its magnitude, not NaN.
-        let root = (linear * linear - discriminant).abs().sqrt();
-        // 2BEF1C: div.s by 2.0 * height.
-        field_20 = ee_div(-linear + root, 2.0 * height);
+        let root = ee::sqrt(ee::sub(ee::mul(linear, linear), discriminant));
+        field_20 = ee::div(ee::add(ee::neg(linear), root), ee::mul(2.0, height));
         field_1c = speed;
     }
     ThrowParams {
@@ -3718,7 +3419,7 @@ pub fn throw_set_param_to_point(
         field_08: 0.0,
         // 2BEF50: div.s by the [+0x20] word itself, so horizontal / Fmax
         // underflows to zero; the stores hold Fmax as f32::MAX.
-        field_0c: ee_finite(ee_div(horizontal, field_20)),
+        field_0c: ee_finite(ee::div(horizontal, field_20)),
         field_10: rise,
         field_14: 0.0,
         field_18: heading,
@@ -3849,11 +3550,30 @@ impl Default for ConnectParams {
     }
 }
 
+/// CQuaternion::GetLookAtVector 1E9720 on COP1: (2(xz - wy), 2(yz + wx),
+/// 1 - 2(xx + yy), 1), each pair a mula.s with madd.s/msub.s.
+#[must_use]
+pub fn quaternion_look_at_vector(q: [f32; 4]) -> [f32; 4] {
+    use crate::fall_control::ee;
+    let [x, y, z, w] = q;
+    [
+        ee::mul(2.0, ee::sub(ee::mul(x, z), ee::mul(w, y))),
+        ee::mul(2.0, ee::add(ee::mul(y, z), ee::mul(w, x))),
+        ee::sub(1.0, ee::mul(2.0, ee::add(ee::mul(x, x), ee::mul(y, y)))),
+        1.0,
+    ]
+}
+
+/// CRadiScript::Command_2a MoveThrow arm 2D2970..2D29BC: `c.eq.s 0, z` of
+/// CQuaternion::GetLookAtVector 1E9720's vector, then atan2f 121678
+/// (__ieee754_atan2f 11F0B8) of (x, y) or (x, z), passed straight to
+/// CCharacterMove::ThrowPosition 29ABC0 with no add.s or fmodf.
 pub fn throw_heading(look: [f32; 4]) -> f32 {
-    if look[2] == 0.0 {
-        look[0].atan2(look[1])
+    use crate::world::fall_ground::atan2f;
+    if crate::fall_control::ee::eq(0.0, look[2]) {
+        atan2f(look[0], look[1])
     } else {
-        look[0].atan2(look[2])
+        atan2f(look[0], look[2])
     }
 }
 
@@ -4056,15 +3776,9 @@ pub fn rotate_posture_product(target: [f32; 4], source: [f32; 4]) -> [f32; 4] {
 }
 
 pub fn rotate_posture_normalize(q: [f32; 4]) -> io::Result<[f32; 4]> {
-    let square = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
-    if !square.is_finite() || square <= 0.0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "the rotate post-process quaternion has no length",
-        ));
-    }
-    let scale = 1.0 / square.sqrt();
-    Ok([q[0] * scale, q[1] * scale, q[2] * scale, q[3] * scale])
+    // CQuaternion::Normalize USA1EA1F0 (VU0 micro 0xCE) never refuses: a
+    // zero quaternion normalises to zero.
+    Ok(crate::vu0::micro_normalize4(q))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

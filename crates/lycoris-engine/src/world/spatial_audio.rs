@@ -168,15 +168,35 @@ pub fn stereo_volume(
     radius: f32,
     speakers: [f32; 4],
 ) -> io::Result<SpatialVolume> {
-    relative[2] -= offset;
-    let distance_squared = relative.iter().map(|v| v * v).sum::<f32>().max(1.0);
-    let width = (127.0 * (radius * radius) / distance_squared).min(127.0) * 129.0;
-    let mut angle = relative[2].atan2(relative[0]);
-    if angle < 0.0 {
-        angle += std::f32::consts::TAU;
+    use crate::fall_control::ee;
+    const TAU: f32 = f32::from_bits(0x40c9_0fdb);
+    // Calc3DVolume 12E5E0..12E5F0: sub.s of the manager's +0x1394 offset.
+    relative[2] = ee::sub(relative[2], offset);
+    // 12E5F4..12E620: the VU0 (x*x + y*y) + z*z, max.s 1.0.
+    let distance_squared = ee::max(
+        ee::length2([relative[0], relative[1], relative[2], 0.0]),
+        1.0,
+    );
+    // 12E6B0..12E6EC: 127 * [+0x1398] div.s by it, min.s 127, then mul.s by
+    // 129 * [+0x34C].
+    let width = ee::div(ee::mul(127.0, ee::mul(radius, radius)), distance_squared);
+    let width = if ee::lt(127.0, width) { 127.0 } else { width };
+    let width = ee::mul(width, 129.0);
+    // 12E6E8..12E704: Normalize3 1EB6A0, Y cleared, Normalize3 twice more,
+    // then atan2f 121678 (z in f12, x in f13), add.s 2pi when negative.
+    let normalize3 = |v: [f32; 3]| {
+        let inverse = ee::rsqrt(1.0, ee::length2([v[0], v[1], v[2], 0.0]));
+        v.map(|lane| ee::mul(lane, inverse))
+    };
+    let mut direction = normalize3(relative);
+    direction[1] = 0.0;
+    let direction = normalize3(normalize3(direction));
+    let mut angle = super::fall_ground::atan2f(direction[2], direction[0]);
+    if ee::lt(angle, 0.0) {
+        angle = ee::add(angle, TAU);
     }
-    // Calc3DVolume12E3E0 pans between the sound manager's four speaker
-    // angles (+139C), which SetConfigSpeakerAngle keeps equal to config+854.
+    // 12E748..12E808: the sound manager's four speaker angles (+139C), which
+    // SetConfigSpeakerAngle keeps equal to config+854.
     let sectors = speakers;
     let outputs = [
         [0x3fc90fdb, 0],
@@ -187,62 +207,100 @@ pub fn stereo_volume(
     let mut theta = 0.0;
     for i in 0..4 {
         let start = sectors[i];
-        let mut end = sectors[(i + 1) % 4];
-        let mut a = angle;
-        if end < start {
-            end += std::f32::consts::TAU;
-            if a < start {
-                a += std::f32::consts::TAU;
-            }
-        }
-        if a >= start && a < end {
+        let end = sectors[(i + 1) % 4];
+        // (span, along) as each arm forms them.
+        let found = if ee::le(start, end) {
+            // 12E7D0..12E7F0.
+            (!ee::lt(angle, start) && ee::lt(angle, end))
+                .then(|| (ee::sub(end, start), ee::sub(angle, start)))
+        } else if !ee::lt(angle, start) {
+            // 12E780..12E79C.
+            Some((ee::add(ee::sub(TAU, start), end), ee::sub(angle, start)))
+        } else if ee::lt(angle, end) {
+            // 12E7A0..12E7C8.
+            Some((
+                ee::add(ee::sub(TAU, start), end),
+                ee::sub(ee::add(TAU, angle), start),
+            ))
+        } else {
+            None
+        };
+        if let Some((span, along)) = found {
+            // 12E838..12E850: out0 + (along * (out1 - out0)) / span.
             let pair = outputs[i].map(f32::from_bits);
-            theta = pair[0] + (a - start) * (pair[1] - pair[0]) / (end - start);
+            theta = ee::add(
+                pair[0],
+                ee::div(ee::mul(along, ee::sub(pair[1], pair[0])), span),
+            );
             break;
         }
     }
+    // 12E854: precious_sincosf 1E8D30.
     let [mut left, mut right] = crate::head_look::precious_sincos(theta)?;
     if left < 0.0 && right < f32::from_bits(0x3f34fdf4) {
         left = -left;
         right = -right;
     }
+    // 12E8A8..12E954: mul.s by the width, min.s 16383, max.s -16383, cvt.w.s.
+    let pan = |lane: f32| {
+        let value = ee::mul(lane, width);
+        let value = if ee::lt(16383.0, value) {
+            16383.0
+        } else {
+            value
+        };
+        let value = if ee::lt(value, -16383.0) {
+            -16383.0
+        } else {
+            value
+        };
+        ee::cvt_w_s(value) as i16
+    };
     Ok(SpatialVolume {
         token,
-        left: (left * width).clamp(-16383.0, 16383.0) as i16,
-        right: (right * width).clamp(-16383.0, 16383.0) as i16,
+        left: pan(left),
+        right: pan(right),
         reverb: 0,
     })
 }
 /// USA12E90C..944: signed room-table curve and retained manager+451 byte.
 pub fn native_reverb_send(mut relative: [f32; 3], offset: f32, curve: [i16; 4]) -> io::Result<u8> {
-    relative[2] -= offset;
+    use crate::fall_control::ee;
+    relative[2] = ee::sub(relative[2], offset);
     if relative.iter().any(|value| !value.is_finite()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "nonfinite bound sound position",
         ));
     }
-    let distance = relative
-        .iter()
-        .map(|value| value * value)
-        .sum::<f32>()
-        .max(1.0)
-        .sqrt();
+    // Calc3DVolume 12E5F4..12E620: VU0 (x*x + y*y) + z*z, max.s 1.0, sqrt.s.
+    let distance = ee::sqrt(ee::max(
+        ee::length2([relative[0], relative[1], relative[2], 0.0]),
+        1.0,
+    ));
+    // +0x13AC low, +0x13B0 high, +0x13B4 near, +0x13B8 far.
     let [low, high, near, far] = curve.map(f32::from);
-    let send = if distance < near {
+    let send = if ee::lt(distance, near) {
         low
-    } else if distance > far {
+    } else if !ee::le(distance, far) {
         high
     } else {
-        low + (high - low) * (distance - near) / (far - near)
+        // 12E674..12E6A4: low + (high - low) * ((d - near) / (far - near)),
+        // div.s first (Fmax for a zero span), then min.s 126 and max.s 1;
+        // only this arm is clamped.
+        let along = ee::div(ee::sub(distance, near), ee::sub(far, near));
+        let send = ee::add(low, ee::mul(ee::sub(high, low), along));
+        let send = if ee::lt(126.0, send) { 126.0 } else { send };
+        if ee::lt(send, 1.0) { 1.0 } else { send }
     };
-    if !send.is_finite() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "native sound curve has an undefined interpolation",
-        ));
-    }
-    Ok((send.clamp(1.0, 126.0).trunc() as u8) | 0x80)
+    // 12E900..12E948: cvt.w.s, through `sub.s 2^31` and the sign bit at or
+    // past 2^31, then the low byte with bit 7 set.
+    let word = if ee::le(2_147_483_648.0, send) {
+        ee::cvt_w_s(ee::sub(send, 2_147_483_648.0)) as u32 | 0x8000_0000
+    } else {
+        ee::cvt_w_s(send) as u32
+    };
+    Ok(word as u8 | 0x80)
 }
 impl World {
     pub(super) fn position_sound_volume(

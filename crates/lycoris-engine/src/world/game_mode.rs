@@ -328,13 +328,12 @@ impl MapCamp {
             position: [point.x, point.y],
             floor: point.floor,
 
-            arrow_bits: (point.arrow != 0).then(|| {
-                hero_yaw
-                    .map_or(0.0, |yaw| {
-                        let bearing = wrap(f32::from_bits(0x3C8E_FA35) * f32::from(point.bearing));
-                        wrap(tau - (yaw + bearing))
-                    })
-                    .to_bits()
+            // CRadiPointCursor::Init 4150C8..415290: arrow byte zero hides
+            // object 2, and so does GetCharaSlot(current, 0) < 0 (415268);
+            // otherwise its rotation is fmod(tau - (yaw + bearing), tau).
+            arrow_bits: (point.arrow != 0).then_some(hero_yaw).flatten().map(|yaw| {
+                let bearing = wrap(f32::from_bits(0x3C8E_FA35) * f32::from(point.bearing));
+                wrap(tau - (yaw + bearing)).to_bits()
             }),
         });
         // The four icon windows take the first matching kind-4/5/6 record.
@@ -364,14 +363,23 @@ impl MapCamp {
         }
 
         let mut warp_icons = [None; 24];
+        // CRadiWorldMapDisp::SetSpriteStatus 4160A8..416224: with flag 0x313
+        // clear, every kind-1 record (in record order) whose id is 1..=25 and
+        // whose flag 0x63F+id is set creates a CMapWarpIcon at its own x/y,
+        // up to 0x18 icons.
         if region == 1 && !flag(787) {
-            let ids = points.selected_ids(|id| flag(u32::from(id)));
-            for (slot, id) in ids.iter().take(24).enumerate() {
-                warp_icons[slot] = points
-                    .points
-                    .iter()
-                    .find(|point| point.id == *id && point.kind == 1)
-                    .map(|point| [point.x, point.y]);
+            for (slot, point) in points
+                .points
+                .iter()
+                .filter(|point| {
+                    point.kind == 1
+                        && (1..=25).contains(&point.id)
+                        && flag(0x63F + u32::from(point.id))
+                })
+                .take(24)
+                .enumerate()
+            {
+                warp_icons[slot] = Some([point.x, point.y]);
             }
         }
         {
@@ -575,12 +583,17 @@ impl MapCamp {
         let Some(position) = self.cursor() else {
             return;
         };
+        use crate::camera_runtime::r5900;
         let old = self.hover.map_or(0, |hover| hover.map);
-        let cursor = position.map(|value| f32::from(value as i32 as i16));
+        // CRadiMapDispBase::Work 416668..4166B4: cvt.w.s, a halfword, back
+        // to a float.
+        let cursor = position.map(|value| f32::from(r5900::cvt_w_s(value) as i16));
+        // 416744..416758 (mula/madd) and 4168D8..4168F0: EE sub/mul/add, then
+        // sqrt.s.
         let distance = |x: i16, y: i16, at: [f32; 2]| {
-            let dx = f32::from(x) - at[0];
-            let dy = f32::from(y) - at[1];
-            (dx * dx + dy * dy).sqrt()
+            let dx = r5900::sub(f32::from(x), at[0]);
+            let dy = r5900::sub(f32::from(y), at[1]);
+            r5900::add(r5900::mul(dx, dx), r5900::mul(dy, dy)).sqrt()
         };
         let mut current: Option<&crate::message::warp::WarpPoint> = None;
         let mut named: Option<&crate::message::warp::WarpPoint> = None;
@@ -804,6 +817,10 @@ impl CampItemsAction {
 pub struct CampItemDetail {
     pub item: u16,
     entry_clock_bits: u32,
+    /// Which detail window this is, kept through its exit, so its Camp text
+    /// stays its own.
+    #[serde(default)]
+    pub serial: u32,
 }
 impl CampItemDetail {
     #[must_use]
@@ -854,9 +871,23 @@ pub struct CampItemsView {
     icons_bits: Option<u32>,
 
     detail_exit: Option<(u16, u32)>,
+    /// An older closing detail still in the window list when a newer one
+    /// closes (the list Square guard 4068B4 lets a detail open while one
+    /// closes, and counts both).
+    detail_exit_older: Option<(u16, u32)>,
+    /// The exiting details' serials: [older, newer].
+    detail_exit_serials: [u32; 2],
 }
 
 impl CampItemsView {
+    /// The exiting details' serials, in `detail_exits` order.
+    #[must_use]
+    pub fn detail_exit_serials(&self) -> [Option<u32>; 2] {
+        [
+            self.detail_exit_older.map(|_| self.detail_exit_serials[0]),
+            self.detail_exit.map(|_| self.detail_exit_serials[1]),
+        ]
+    }
     #[must_use]
     pub fn list_anim(&self) -> Option<(u16, f32)> {
         self.list_anim.map(|(id, bits)| (id, f32::from_bits(bits)))
@@ -869,6 +900,12 @@ impl CampItemsView {
     pub fn detail_exit(&self) -> Option<(u16, f32)> {
         self.detail_exit
             .map(|(item, bits)| (item, f32::from_bits(bits)))
+    }
+    /// Every closing detail, older first.
+    #[must_use]
+    pub fn detail_exits(&self) -> [Option<(u16, f32)>; 2] {
+        [self.detail_exit_older, self.detail_exit]
+            .map(|exit| exit.map(|(item, bits)| (item, f32::from_bits(bits))))
     }
 
     pub fn delete_icons(&mut self) {
@@ -905,6 +942,9 @@ impl CampItemsView {
         for word in pair(self.detail_exit) {
             fold(word);
         }
+        for word in pair(self.detail_exit_older) {
+            fold(word);
+        }
     }
     fn tick(&mut self, delta: f32, list_settled: bool) {
         let advance = |bits: &mut u32| *bits = (f32::from_bits(*bits) + delta).to_bits();
@@ -919,14 +959,13 @@ impl CampItemsView {
         if let Some(bits) = self.icons_bits.as_mut() {
             advance(bits);
         }
-        if let Some((_, bits)) = self.detail_exit.as_mut() {
-            advance(bits);
-        }
-        if self
-            .detail_exit()
-            .is_some_and(|(_, clock)| clock >= ITEMS_DETAIL_EXIT_FRAMES)
-        {
-            self.detail_exit = None;
+        for exit in [&mut self.detail_exit, &mut self.detail_exit_older] {
+            if let Some((_, bits)) = exit.as_mut() {
+                advance(bits);
+            }
+            if exit.is_some_and(|(_, bits)| f32::from_bits(bits) >= ITEMS_DETAIL_EXIT_FRAMES) {
+                *exit = None;
+            }
         }
         // List Work creates the icons once no list animation moves.
         let bank_moving = self
@@ -1101,6 +1140,12 @@ pub struct PersonalTec {
     list_bits: u32,
     list_exit_bits: Option<u32>,
     row_move_bits: u32,
+    /// The list's cursor moved since it opened: the first
+    /// `CCampTecListWindow::OnCursorMoveStart` USA3FC0A0 -> SwitchMsg
+    /// 3FBFD0 rewrites the simple info, which its Init made with technique 0
+    /// (`+0xD0` 0 from the ctor, 3FC9A0).
+    #[serde(default)]
+    pub info_moved: bool,
 }
 
 impl PersonalTec {
@@ -1128,6 +1173,19 @@ impl PersonalTec {
             (self.row + 10) % 11
         };
         self.row_move_bits = 6.0f32.to_bits();
+        self.info_moved = true;
+    }
+
+    /// `CCampTecSimpleInfoWindow +0xD0` for the list's info panel: 0 until
+    /// the cursor first moves (Init's Update), then `CCampTecListWindow::
+    /// SwitchMsg` USA3FBFD0: an available row -> the row (3FC060); else, for
+    /// the current character the list belongs to, -1 (3FC078).
+    #[must_use]
+    pub fn info_technique(&self, available: impl Fn(u8) -> bool) -> Option<u8> {
+        if !self.info_moved {
+            return Some(0);
+        }
+        available(self.row).then_some(self.row)
     }
 
     pub fn after_add(&mut self) {
@@ -1212,6 +1270,7 @@ impl StatusPersonalChild {
             list_bits: 0.0f32.to_bits(),
             list_exit_bits: None,
             row_move_bits: 0.0f32.to_bits(),
+            info_moved: false,
         });
         self.switch_target = Some(PersonalSection::Tec);
         self.sections_exit_bits = Some(0.0f32.to_bits());
@@ -1568,6 +1627,272 @@ pub struct CampMenu {
     /// Semantic movement receipts; actual coordinates/history are retained below.
     pub cursor_moves: [Option<CampCursorMove>; 4],
     pub native_cursor: crate::cursor_orbit::CampCursor,
+    /// The Camp windows' messages on the shared text pool.
+    #[serde(default)]
+    pub text: CampText,
+}
+
+/// `CCampCharaStatusWindow` (the party card)'s text objects (Update
+/// USA40D8EC..40D95C): object 10 the name, object 14 the skill name.
+pub const CARD_NAME_TEXT: usize = 10;
+pub const CARD_SKILL_TEXT: usize = 14;
+
+/// A Camp window the port keeps that makes `CCampMsgObject` text.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum CampWindowKey {
+    /// `CCampCharaStatusWindow` of party card slot `n`.
+    Card(u8),
+    /// `CCampCtrlInfoWindow` (the idle control guide).
+    CtrlInfo,
+    /// The guide window playing its exit (DeleteThis 40EBB0) until deleted.
+    CtrlInfoExit,
+    /// `CCampPersonalStatus` (the Personal page's status window).
+    PersonalStatus,
+    /// `CCampChrAbilityWindow` (the Personal page's ability rows).
+    ChrAbility,
+    /// `CCampChrSInfoWindow` (the Personal page's one-line description).
+    ChrSInfo,
+    /// The description window playing its exit.
+    ChrSInfoExit,
+    /// The Personal page's `CCampEquipItemDtlCmtWin` (open or exiting).
+    PersonalDetail,
+    /// An older Personal detail still playing its exit.
+    PersonalDetailClosing,
+    /// The skill list's `CCampSkillSimpleInfoWindow`.
+    SkillSimpleInfo,
+    /// The command list's `CCampOrderDtlCmtWin` (open), by its serial.
+    OrderDetail(u32),
+    /// A command detail playing its exit, by its serial.
+    OrderDetailExit(u32),
+    /// The Equip list's `CCampEquipSimpleInfoWindow`.
+    EquipSimpleInfo,
+    /// The Equip list's `CCampEquipItemDtlCmtWin` (open), by its serial.
+    EquipDetail(u32),
+    /// An Equip list detail playing its exit, by its serial.
+    EquipDetailExit(u32),
+    /// The Items page's `CCampItemDtlCmtWin` (open), by its serial.
+    ItemDetail(u32),
+    /// An Items page detail playing its exit, by its serial.
+    ItemDetailExit(u32),
+    /// The Use page's `CCampItemCharaStatusWindow` for target card `n`.
+    UseCard(u8),
+    /// The Use page's `CCampItemEnemyStatusWindow` for target card `n`.
+    UseEnemy(u8),
+    /// The Use page's `CCampChrAbilityWindow` (by its serial).
+    UseAbility(u32),
+    /// A deleted ability window still playing its exit (by its serial).
+    UseAbilityExit(u32),
+    /// The Use page's `CCampOrderGetWindow` (tactic learned).
+    UseOrderGet,
+    /// The Use page's `CCampItemWarningWindow`.
+    UseWarning,
+    /// The warning window playing its exit.
+    UseWarningExit,
+    /// The Use page's `CCampItemLastAskWindow`.
+    UseLastAsk,
+    /// `CCampBookViewWindow` (a book read from the Items page).
+    BookView,
+    /// The map camp's `CRadiMapDispBase` name object.
+    MapName,
+    /// `CCampLinkNaviWindow`.
+    LinkNavi,
+    /// `CCampLinkRankWindow`.
+    LinkRank,
+    /// `CCampLinkListWindow`.
+    LinkList,
+    /// `CCampLinkDInfoWindow` (by its serial).
+    LinkDInfo(u32),
+    /// A closed DInfo window still playing its exit (by its serial).
+    LinkDInfoExit(u32),
+    /// The Personal page's `CCampEquipSelectWindow` (the equipment section).
+    EquipSelect,
+    /// The Personal page's `CCampTecWindow` (the attack section).
+    TecWindow,
+    /// The Personal page's `CCampOrderListWindow` (the command section).
+    OrderList,
+    /// The Personal page's `CCampVoltyWindow`.
+    Volty,
+    /// The Volty window's `CCampTecSimpleInfoWindow` (its `+0xF0`).
+    VoltyInfo,
+    /// `CCampTecListWindow` (attack editing).
+    TecList,
+    /// The Tec list's `CCampTecSimpleInfoWindow` (its `+0xE8`).
+    TecInfo,
+    /// `CCampSkillListWindow`.
+    SkillList,
+    /// `CCampEquipListWindow`.
+    EquipList,
+    /// The Items page's `CCampItemBack`.
+    ItemBack,
+    /// The Items page's `CCampItemListWindow`.
+    ItemList,
+    /// The Items page's `CCampItemSimpleInfoWindow`.
+    ItemSimpleInfo,
+    /// The Items page's `CCampItemActWindow`.
+    ItemAct,
+}
+
+/// One window the text step wants live, with its `Update`'s steps in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CampWindowDesired {
+    pub key: CampWindowKey,
+    /// What the window shows (a card's character, ...), for the drawing.
+    pub subject: u32,
+    pub ops: Vec<crate::message::text_pool::CampMsgOp>,
+    /// `+0xB8` bit 3: another live window has the same nonzero single id.
+    pub waiting: bool,
+}
+
+/// A live window's text and the `Update` it last ran.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CampWindowState {
+    pub key: CampWindowKey,
+    pub subject: u32,
+    pub ops: Vec<crate::message::text_pool::CampMsgOp>,
+    pub window: crate::message::text_pool::CampWindowText,
+}
+
+/// The Camp windows' message bookkeeping: `CRadiCampBasic`'s window
+/// manager id bitmap (`+0xE8` -> `+0x18`) and, per window the port keeps
+/// that makes `CCampMsgObject` text, its ids and slots. Published to the
+/// drawing side, which leaves out what the pool refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CampText {
+    pub ids: crate::message::text_pool::CampMsgIds,
+    /// Live windows in the order they were added to the manager.
+    pub windows: Vec<CampWindowState>,
+    /// Windows deleted since the last text step, released in this order.
+    pub released: Vec<crate::message::text_pool::CampWindowText>,
+    /// The message files the port has loaded for the Camp (filled between
+    /// Runs by `prepare_camp_text_sources`; a restored state reloads them).
+    #[serde(skip)]
+    pub sources: crate::message::text_pool::CampTextSources,
+    /// Item names (`GetCharaParameterData(6)`) the text step has read.
+    #[serde(skip)]
+    pub item_names: std::collections::BTreeMap<u16, Vec<u16>>,
+}
+
+impl CampText {
+    /// A window was deleted: its destructor's releases are due.
+    pub(crate) fn retire(&mut self, key: CampWindowKey) {
+        if let Some(at) = self.windows.iter().position(|state| state.key == key) {
+            let state = self.windows.remove(at);
+            self.released.push(state.window);
+        }
+    }
+
+    pub(crate) fn retire_card(&mut self, slot: usize) {
+        self.retire(CampWindowKey::Card(slot as u8));
+    }
+
+    pub(crate) fn retire_cards(&mut self) {
+        for slot in 0..4 {
+            self.retire_card(slot);
+        }
+    }
+
+    /// Every window deleted at once (the Camp's `Clear`).
+    pub(crate) fn retire_all(&mut self) {
+        for state in std::mem::take(&mut self.windows) {
+            self.released.push(state.window);
+        }
+    }
+
+    #[must_use]
+    pub fn window(&self, key: CampWindowKey) -> Option<&CampWindowState> {
+        self.windows.iter().find(|state| state.key == key)
+    }
+
+    /// The published text of `key`'s object `object` (retail's object
+    /// number), when the window is live.
+    #[must_use]
+    pub fn message(
+        &self,
+        key: CampWindowKey,
+        object: usize,
+    ) -> Option<crate::message::text_pool::CampMsgText> {
+        self.window(key).map(|state| state.window.message(object))
+    }
+
+    /// The text step: deleted windows release (`~CCampWindow` USA3219A0 ->
+    /// ClearObjects 321880), a window that moved keeps its text (`moves`),
+    /// then each wanted window runs its `Update` when it is new (the
+    /// manager's Add 2F6B70 -> Init -> Update) or when what it shows changed
+    /// (the class's Update callers), in the order given.
+    pub(crate) fn apply(
+        &mut self,
+        desired: &[CampWindowDesired],
+        moves: &[(CampWindowKey, CampWindowKey)],
+        pool: &mut crate::message::text_pool::TextPool,
+    ) {
+        for mut window in std::mem::take(&mut self.released) {
+            window.release(&mut self.ids, pool);
+        }
+        for (from, to) in moves {
+            let wanted = |key: &CampWindowKey| desired.iter().any(|want| want.key == *key);
+            if wanted(from) || !wanted(to) || !self.windows.iter().any(|state| state.key == *from) {
+                continue;
+            }
+            if let Some(old) = self.windows.iter().position(|state| state.key == *to) {
+                let mut old = self.windows.remove(old);
+                old.window.release(&mut self.ids, pool);
+            }
+            if let Some(state) = self.windows.iter_mut().find(|state| state.key == *from) {
+                state.key = *to;
+            }
+        }
+        let mut index = 0;
+        while index < self.windows.len() {
+            if desired
+                .iter()
+                .any(|want| want.key == self.windows[index].key)
+            {
+                index += 1;
+            } else {
+                let mut state = self.windows.remove(index);
+                state.window.release(&mut self.ids, pool);
+            }
+        }
+        for want in desired {
+            if let Some(state) = self.windows.iter_mut().find(|state| state.key == want.key) {
+                // CCampWindow::Run 3209A0..320A88: the wait ends -> Update.
+                let resumed = state.window.waiting && !want.waiting;
+                if (resumed || state.ops != want.ops || state.subject != want.subject)
+                    && !self.sources.ready(&want.ops)
+                {
+                    // Its files are read between Runs; the Update runs in
+                    // the first Run that has them (see `ready`).
+                    continue;
+                }
+                state.window.waiting = want.waiting;
+                if resumed || state.ops != want.ops || state.subject != want.subject {
+                    state
+                        .window
+                        .update(&want.ops, &self.sources, &mut self.ids, pool);
+                    state.ops = want.ops.clone();
+                    state.subject = want.subject;
+                }
+                continue;
+            }
+            if !self.sources.ready(&want.ops) {
+                // The window's Init waits for its message files.
+                continue;
+            }
+            let mut window = crate::message::text_pool::CampWindowText::new(0);
+            // Setup (3214BC..321578) sets the wait before Init's Update.
+            window.waiting = want.waiting;
+            window.update(&want.ops, &self.sources, &mut self.ids, pool);
+            self.windows.push(CampWindowState {
+                key: want.key,
+                subject: want.subject,
+                ops: want.ops.clone(),
+                window,
+            });
+        }
+    }
 }
 
 impl CampMenu {
@@ -1634,16 +1959,30 @@ impl CampMenu {
             cursor_frame_bits: 0.0f32.to_bits(),
             cursor_moves: [None; 4],
             native_cursor: crate::cursor_orbit::CampCursor::default(),
+            // Windows still holding text are released by the next text
+            // step; state_Loading USA410F34..410FE4 sets up a fresh id
+            // bitmap.
+            text: CampText {
+                ids: crate::message::text_pool::CampMsgIds::camp(),
+                ..std::mem::take(&mut self.text)
+            },
         };
         true
     }
 
     pub fn start_map(&mut self, location_code: u32) -> bool {
+        // CRadiCampMapBasic::state_Init USA3F6800..3F68B4 (step2_00): its
+        // window manager's bitmap holds 5 ids from 1.
+        let text = CampText {
+            ids: crate::message::text_pool::CampMsgIds::with(5, 1),
+            ..std::mem::take(&mut self.text)
+        };
         *self = Self {
             kind: 4,
             active: true,
             page: CampPage::Map,
             map: Some(MapCamp::new(location_code)),
+            text,
             ..Self::default()
         };
         true
@@ -1825,6 +2164,7 @@ impl CampMenu {
         }
     }
     fn recreate_party_cards(&mut self) {
+        self.text.retire_cards();
         self.party_card_windows = Default::default();
         self.party_card_requests.clear();
         self.party_cards_deleted = false;
@@ -1994,6 +2334,7 @@ impl CampMenu {
         self.top_row_focus = None;
         self.row_points = Default::default();
         self.row_points_initialized = false;
+        self.text.retire_cards();
         self.party_card_windows = Default::default();
         self.party_card_requests.clear();
         self.native_cursor = Default::default();
@@ -2028,6 +2369,9 @@ impl CampMenu {
         }
         self.page = CampPage::Top;
         self.recreate_party_cards();
+        // The return runs state_Loading again: a fresh id bitmap
+        // (USA410F34..410FE4).
+        self.text.ids = crate::message::text_pool::CampMsgIds::camp();
         self.idle_clock_bits = 0.0f32.to_bits();
         self.entry_clock_bits = 0.0f32.to_bits();
         self.selection_clock_bits = 0.0f32.to_bits();
@@ -2267,6 +2611,28 @@ impl CampMenu {
     pub fn items_list_moving(&self) -> bool {
         self.items.is_some() && self.items_list_clock() < 9.0
     }
+    /// The detail windows (CCampDtlCmtWinBase, GetSingleID 1 at 412D70; every
+    /// other camp window answers 0 at 2F6970) in the window list: open ones
+    /// and ones still playing their exit. The Square guards (3F8D5C, 3F9924,
+    /// 3FB73C, 3FEFF4, 3FFFC4, 4004C4, 4068B4) open a detail only below 2.
+    #[must_use]
+    pub fn camp_detail_windows(&self) -> usize {
+        let mut count = usize::from(self.items_detail.is_some())
+            + self.items_view.detail_exits().iter().flatten().count();
+        if let Some(personal) = self.status_personal.as_ref() {
+            count += personal.info.detail_windows();
+            count += personal
+                .equipment
+                .as_ref()
+                .map_or(0, |list| list.detail_windows());
+            count += personal
+                .list
+                .as_ref()
+                .map_or(0, |list| list.detail_windows());
+        }
+        count += self.link.as_ref().map_or(0, |link| link.detail_windows());
+        count
+    }
     /// List Square creates a detail child only for a selected nonzero item.
     /// The modeled normal browse state has no other list-local queue child.
     pub fn start_items_detail(&mut self, item: u16) -> bool {
@@ -2274,12 +2640,20 @@ impl CampMenu {
             || self.items_focus != Some(CampItemsFocus::List)
             || self.items_detail.is_some()
             || item == 0
+            || self.camp_detail_windows() >= 2
         {
             return false;
         }
+        let serial = self
+            .items_view
+            .detail_exit_serials
+            .iter()
+            .max()
+            .map_or(0, |serial| serial.wrapping_add(1));
         self.items_detail = Some(CampItemDetail {
             item,
             entry_clock_bits: 0.0f32.to_bits(),
+            serial,
         });
 
         self.items_view.delete_icons();
@@ -2290,7 +2664,10 @@ impl CampMenu {
         let Some(detail) = self.items_detail.take() else {
             return false;
         };
+        self.items_view.detail_exit_older = self.items_view.detail_exit.take();
         self.items_view.detail_exit = Some((detail.item, 0.0f32.to_bits()));
+        self.items_view.detail_exit_serials =
+            [self.items_view.detail_exit_serials[1], detail.serial];
         self.items_view.icons_armed = true;
         true
     }

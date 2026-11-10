@@ -55,6 +55,21 @@ fn hp_damage_cap_invulnerability_and_already_dead_do_not_draw() {
 }
 
 #[test]
+fn forced_damage_is_a_signed_wrapping_add_of_the_negated_amount() {
+    // SetDamage 3AF0BC `negu`, 3AF0E0 `addu`: forced 0xFFFFFFFF adds one,
+    // then 3AF110 stores the maximum when the sum is above it.
+    let mut c = character(0, 1);
+    c.hp = 50;
+    let mut random = EngineRandom::from_seed(7);
+    let hit = c.set_damage(u32::MAX, true, &mut random);
+    assert_eq!(c.hp, 51);
+    assert_eq!(hit.removed, 0);
+    c.hp = 100;
+    c.set_damage(u32::MAX - 9, true, &mut random);
+    assert_eq!(c.hp, 100);
+}
+
+#[test]
 fn no_ko_effect_undoes_forced_damage_and_keeps_one_normally() {
     let mut c = character(0, 1);
     c.active_effects.insert(0x9060);

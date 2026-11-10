@@ -143,6 +143,32 @@ pub fn owners_from_package(package: &[u8]) -> io::Result<Vec<LensFlareOwner>> {
     Ok(owners)
 }
 
+/// One CFlareCoverageInvestigator's EE state at a Run boundary, as a saved
+/// state carries it. Run 1D93F0 issues SetDefStoreImage 269620 for the
+/// window at max(0, +0x420/+0x424 - 8), clears the first-run flag +0x1C on
+/// its first call (1D9498..1D94A8) and otherwise stores count / 256 of the
+/// previous request's Z words below +0x428 to +0x42C (1D95B8..1D95D0). The
+/// count reads the GS, so the renderer measures it; the row is what the
+/// renderer reported for the boundary picture. A saved investigator has
+/// always run, so +0x1C is clear.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FlareCoverage {
+    pub id: ColourObjectId,
+    /// The window the boundary frame's Run requested.
+    pub window: [i32; 2],
+    /// `+0x42C` after that Run.
+    pub coverage: f32,
+    /// The Run boundary the row belongs to; the renderer seeds from it only
+    /// for the picture of this tick.
+    #[serde(default)]
+    pub tick: u64,
+    /// The character slot whose model owns the flare (`Actor::waves`), or
+    /// `None` for the attached map's tree. A whole-session snapshot restores
+    /// every actor in its slot, so the slot finds the same flare.
+    #[serde(default)]
+    pub actor_slot: Option<u16>,
+}
+
 /// A built CLensFlare: its definition and, per element, the streak layout
 /// MakeFlare drew (`None` for the ghosts, which draw nothing at load).
 #[serde_with::serde_as]
@@ -153,6 +179,12 @@ pub struct LensFlarePresentation {
     pub definition: Arc<LensFlare>,
     #[serde_as(as = "crate::snapshot::Shared")]
     pub streaks: Arc<[Option<FlareLayout>]>,
+    /// The investigator state a loaded state restored for this flare. Only a
+    /// restored boundary's presentation carries it (the next Run drops it);
+    /// the renderer seeds its investigator from it. GPU-measured, so it is
+    /// left out of [`Self::fold_digest`].
+    #[serde(default)]
+    pub coverage: Option<FlareCoverage>,
 }
 
 impl LensFlarePresentation {
@@ -190,6 +222,7 @@ pub fn create(
                     _ => None,
                 })
                 .collect(),
+            coverage: None,
         })
         .collect()
 }

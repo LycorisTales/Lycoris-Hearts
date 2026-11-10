@@ -159,13 +159,11 @@ impl CampBook {
                 }
             }
             CampBookStage::Loading => {
-                if !fade_working && let Some(pages) = self.pages {
-                    if pages == 0 {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "camp book talk data has no RMF packets",
-                        ));
-                    }
+                // state_Loading 3F76E4..3F7774 stores GetRmfPacketNumber at
+                // +0xDC without a test and goes on to state_Run. With 0 pages
+                // Update shows neither arrow (3F7854, 3F78F4: page < -1 is
+                // false), R1 never turns (3F75AC..3F75BC) and Circle closes.
+                if !fade_working && self.pages.is_some() {
                     self.stage = CampBookStage::Reading;
                     self.update_arrows();
                     effects.push(CampBookEffect::Fade {
@@ -243,27 +241,23 @@ impl CampBook {
     }
 }
 
-/// `CTalk::GetRmfPacketNumber` for one message-data container.
-pub fn rmf_packet_count(container: &[u8]) -> Option<u16> {
-    use lycoris_formats::rmf::{GlyphTable, Limits, Options, PacketEnd, Rmf, TableBase};
-    let at = lycoris_formats::rmf::find_magic(container)?;
-    let bytes = container.get(at..)?;
-    [TableBase::English, TableBase::Japanese]
-        .into_iter()
-        .find_map(|table_base| {
-            Rmf::parse(
-                bytes,
-                Options {
-                    table_base,
-                    packet_end: PacketEnd::LocalGlyphBlock,
-                },
-                Limits::default(),
-                &GlyphTable::empty(),
-            )
-            .ok()
-            .filter(|rmf| rmf.diagnostics.is_empty())
-            .and_then(|rmf| u16::try_from(rmf.packets.len()).ok())
-        })
+/// `CTalk::GetRmfPacketNumber` USA2EBD70 for one message-data container.
+/// It returns the attached slot data's word +0x10 (2EBDDC, 2EBDF8) with no
+/// check against the packets the file holds. The slot data starts at the
+/// RMF magic (AttachData 2EC790 tests the magic at the data start), so the
+/// word sits 0x10 past it. Without attached data the call returns -1
+/// (2EBDB8, 2EBDF0); a negative count reads as no pages (page < count - 1 is
+/// never true, 3F75B8, 3F78F8). A word past the end of the container reads
+/// as 0.
+pub fn rmf_packet_count(container: &[u8]) -> u16 {
+    let Some(at) = lycoris_formats::rmf::find_magic(container) else {
+        return 0;
+    };
+    let mut word = [0u8; 4];
+    for (index, byte) in word.iter_mut().enumerate() {
+        *byte = container.get(at + 0x10 + index).copied().unwrap_or(0);
+    }
+    i32::from_le_bytes(word).clamp(0, i32::from(u16::MAX)) as u16
 }
 
 #[cfg(test)]

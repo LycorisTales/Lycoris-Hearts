@@ -94,6 +94,7 @@ fn kamikaze_explosion_selects_damage_attack_instead_of_contact_probe() -> io::Re
                 owner,
             ),
             move_box: None,
+            hit_geometry: None,
         }
         .execute_navigation(command)
     };
@@ -139,4 +140,27 @@ fn kamikaze_explosion_selects_damage_attack_instead_of_contact_probe() -> io::Re
         }
     }
     Ok(())
+}
+
+#[test]
+fn wave_direction_is_atan2f_of_previous_minus_own_even_when_stacked() {
+    // 3CA480..3CA484: no equal-position special case; atan2f(+0, +0) is +0.
+    assert_eq!(
+        wave_direction([5.0, 1.0, 5.0], [5.0, 9.0, 5.0]).to_bits(),
+        0
+    );
+    assert_eq!(
+        wave_direction([4.0, 0.0, 6.0], [1.0, 0.0, 2.0]).to_bits(),
+        crate::world::fall_ground::atan2f(3.0, 4.0).to_bits()
+    );
+}
+
+#[test]
+fn wave_distance_to_measures_own_minus_collision_point_with_sqrt_s() {
+    // GetDistanceTo 3D3DCC..3D3DE0: XZ only, sqrt.s of 1 + 4 rounded to
+    // nearest (ee-division-rounding.md case C).
+    assert_eq!(
+        wave_distance_to([1.0, 50.0, 2.0], [0.0, -3.0, 0.0]).to_bits(),
+        0x400f_1bbd
+    );
 }

@@ -57,7 +57,10 @@ fn source() -> crate::materials::LensFlareSource {
                 elements: vec![element],
             }),
             streaks: vec![None].into(),
+            coverage: None,
         },
+        actor_slot: None,
+        picture: None,
     }
 }
 
@@ -198,4 +201,80 @@ fn a_clear_window_draws_from_the_second_frame_and_a_covered_one_never_does()
     // Depth 0.0 is the nearest Z: every pixel is in front of the light.
     assert_eq!(run(0.0, 3)?, [0, 0, 0, 255]);
     Ok(())
+}
+
+/// Run 1D93F0: a new investigator's first call only requests (+0x1C); one a
+/// loaded state restored has made that call, requests the saved window,
+/// draws at the saved +0x42C and counts its next readback normally.
+#[test]
+fn restored_investigator_keeps_saved_coverage_and_skips_the_first_run() {
+    let saved = lycoris_engine::lens_flare::FlareCoverage {
+        id: ColourObjectId {
+            tree_offset: 0,
+            node: 1,
+        },
+        window: [0, 92],
+        coverage: 0.25,
+        tick: 7,
+        actor_slot: None,
+    };
+    let mut restored = Investigator::restored(saved);
+    restored.state.run(None);
+    assert_eq!(restored.state.window(), [0, 92]);
+    assert_eq!(restored.state.coverage, 0.25);
+    restored.state.query.z = 1;
+    restored.state.run(Some(&[0u32; 256]));
+    assert_eq!(restored.state.coverage, 1.0);
+
+    let mut fresh = Investigator::new();
+    fresh.state.query.z = 1;
+    fresh.state.run(Some(&[0u32; 256]));
+    assert_eq!(fresh.state.coverage, 0.0);
+}
+
+/// A saved row seeds only the picture of its own boundary tick, and a
+/// capture's rows name the map's flares by owner and a character's by slot.
+#[test]
+fn coverage_rows_seed_their_own_tick_and_key_map_and_character_flares() {
+    let picture = |tick| {
+        Arc::new(crate::materials::LensFlarePicture {
+            epoch: 3,
+            tick,
+            map_owner: "map".to_owned(),
+            report: None,
+        })
+    };
+    let row = lycoris_engine::lens_flare::FlareCoverage {
+        id: ColourObjectId {
+            tree_offset: 0,
+            node: 1,
+        },
+        window: [4, 4],
+        coverage: 0.5,
+        tick: 7,
+        actor_slot: None,
+    };
+    let mut restored = source();
+    restored.flare.coverage = Some(row);
+    restored.picture = Some(picture(7));
+    assert_eq!(restored_row(&restored), Some(row));
+    restored.picture = Some(picture(8));
+    assert_eq!(restored_row(&restored), None);
+    restored.picture = None;
+    assert_eq!(restored_row(&restored), None);
+
+    let mut investigators = BTreeMap::new();
+    investigators.insert(("map".to_owned(), 0, 1), Investigator::restored(row));
+    let mut character = Investigator::new();
+    character.actor_slot = Some(5);
+    investigators.insert(("actor slot 5".to_owned(), 16, 2), character);
+    investigators.insert(("elsewhere".to_owned(), 0, 1), Investigator::new());
+    let rows = coverage_rows(&investigators, &picture(9));
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.tick == 9));
+    assert_eq!(rows[0].actor_slot, Some(5));
+    assert_eq!(rows[0].id.tree_offset, 16);
+    assert_eq!(rows[1].actor_slot, None);
+    assert_eq!(rows[1].coverage, 0.5);
+    assert_eq!(rows[1].window, [4, 4]);
 }

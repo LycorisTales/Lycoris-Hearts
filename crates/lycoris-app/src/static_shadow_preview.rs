@@ -69,6 +69,7 @@ pub fn prepare(
         .collect();
     let mut scene = StaticTerrainScene::from_tree_with_volumes(
         &tree,
+        &segments,
         RuntimeRoot {
             visibility: VisibilityNode::plain_hierarchy(),
             local_position: model_position,
@@ -187,6 +188,7 @@ pub fn prepare(
         }
         let map_scene = StaticTerrainScene::from_tree(
             &tree,
+            &map_segments,
             RuntimeRoot {
                 visibility: VisibilityNode::plain_hierarchy(),
                 local_position: [0.; 3],

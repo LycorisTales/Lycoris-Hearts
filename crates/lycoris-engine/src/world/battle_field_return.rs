@@ -79,6 +79,9 @@ impl World {
         self.application.flags_176 &= !0x78;
         // TaskStart3855B4 zeroes the HeroProcess smoke accumulator.
         self.hero_speed_smoke_timer = 0.0;
+        // CGame::TaskStart 385598..3855B4 also zeroes +0x14/+0x18 (Step5)
+        // and the +0x24/+0x28 lockout timers.
+        self.application.field_game.task_start();
         self.field_transition = None;
         self.event_leave = crate::event_leave::EventLeaveManager::default();
         self.retire_field_chara_put_manager();

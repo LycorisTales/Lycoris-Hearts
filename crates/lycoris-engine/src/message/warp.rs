@@ -181,7 +181,23 @@ pub const fn point_member(region: u8) -> Option<u16> {
     }
 }
 
+/// The free cursor's object 1: CCampCursor::Init (USA31FF20) builds it from
+/// PAF member 2 of the window's archive, whose single record sets size
+/// 42 x 42 and scale 1.0 x 1.0 in both the field archive (PAF slot 8) and
+/// the Camp one (slot 5) (read from disc file 203 through disc 5's PAF
+/// directory, members 8 and 5).
 pub const FREE_CURSOR_EXTENT: [i32; 2] = [42, 42];
+pub const FREE_CURSOR_SCALE: [f32; 2] = [1.0, 1.0];
+
+/// CCampFreeCursor::Run USA31C38C..31C3E0 (and 31C4CC..31C520): the half
+/// extent is `cvt.w.s((float)(u16)width * scale)` divided by two with C
+/// truncation (the `+1` before `sra` for a negative word).
+#[must_use]
+pub fn free_cursor_half_extent(axis: usize) -> i32 {
+    use crate::camera_runtime::r5900;
+    let size = r5900::cvt_s_w(FREE_CURSOR_EXTENT[axis] & 0xFFFF);
+    r5900::cvt_w_s(r5900::mul_register(size, FREE_CURSOR_SCALE[axis])) / 2
+}
 
 pub const HOVER_MOVE_FRAMES: f32 = 4.0;
 
@@ -195,14 +211,16 @@ pub fn free_cursor_step(position: [f32; 2], axis: [i16; 2], analog: bool, sync: 
             *value += f32::from(word / 16) * sync;
         }
     }
-    let clamp = |value: f32, extent: i32, limit: f32| {
-        let low = -(limit - (extent / 2) as f32);
+    // 31C3E0..31C4B4 / 31C520..31C5F4: below `-(320 - half)` the position
+    // becomes that bound; above 320 (240) it becomes 320 (240).
+    let clamp = |value: f32, half: i32, limit: f32| {
+        let low = -(limit - half as f32);
         let value = if value < low { low } else { value };
         if value <= limit { value } else { limit }
     };
     [
-        clamp(next[0], FREE_CURSOR_EXTENT[0], 320.0),
-        clamp(next[1], FREE_CURSOR_EXTENT[1], 240.0),
+        clamp(next[0], free_cursor_half_extent(0), 320.0),
+        clamp(next[1], free_cursor_half_extent(1), 240.0),
     ]
 }
 

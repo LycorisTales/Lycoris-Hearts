@@ -107,8 +107,8 @@ pub enum Diagnostic {
     PositionBasedColourUnported,
 
     InvalidAngleRadius,
-    /// Renderer 5 simulates but has no draw. The USA disc census (723 particle
-    /// trees) found no emitter that authors it.
+    /// Retained for stored snapshots; renderer 5 is drawn
+    /// (`vu1_filterspriteparticle_renderer`) and nothing pushes this.
     FilterRendererUnported,
     /// Retained for stored snapshots; plane life is `step::plane_death`
     /// (USA 261CD0..261D10) and nothing pushes this.
@@ -720,11 +720,13 @@ impl ParticleWorld {
                     uvs: sprite.map(SpriteRecord::uvs).unwrap_or_default(),
                 });
                 // Renderer 0 emits POINT for every native stream vertex,
-                // not a textured quad for one pool slot. Tail RGBA is already
-                // the preprocedure's historical copy and alpha decrement.
+                // not a textured quad for one pool slot; renderer 1 runs a
+                // LINESTRIP through the same vertices (`_$prnf_loop`, DEBUG
+                // 392730), head first. Tail RGBA is already the preprocedure's
+                // historical copy and alpha decrement.
                 for tail in engine.pool.trails[slot]
                     .iter()
-                    .filter(|_| renderer == Some(0))
+                    .filter(|_| matches!(renderer, Some(0 | 1)))
                 {
                     if out.len() >= limit {
                         return;
@@ -853,7 +855,11 @@ impl ParticleWorld {
                 .map_err(io::Error::other)?
                 .max(1);
             let mut pool = Pool::new(capacity)?;
-            if parameters.renderer == 0 {
+            // Renderers 0 and 1 build the same untextured class for every
+            // moving kind (CreateParticleObject USA 232DE0's table 371D60 sends
+            // both to 232E08), so the line strip's stream carries the same
+            // `connection - 1` tails as the dot stream.
+            if matches!(parameters.renderer, 0 | 1) {
                 pool.configure_trails(usize::from(parameters.connection.saturating_sub(1)))?;
             } else if parameters.renderer == 2 && parameters.connection >= 2 {
                 // The owned BROADLINE consumer has one head/tail segment.
@@ -941,12 +947,14 @@ impl ParticleWorld {
         }
     }
 
+    /// CParticleEmitter::Run's rate clock (USA 1FF1E8..1FF2F0): below 100 %
+    /// one `Random(10000)` (1FF220) scales `rate * gfDt`; the whole part of
+    /// the accumulator is emitted. The age (1FEEE0) is advanced by the caller.
     fn rate_clock(
         emitter: &mut Emitter,
         dt: f32,
         random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
     ) -> u32 {
-        emitter.age += dt;
         let percent = emitter.parameters.rate_percent;
         let scale = if percent < 100.0 {
             let draw = random.knuth_modulo(10_000) as f32;
@@ -1002,18 +1010,21 @@ impl ParticleWorld {
             let count = {
                 let emitter = &mut self.emitters[index];
                 let elapsed = if emitter.halt_flags_4a0 == 0 { dt } else { 0.0 };
-                let requested = if held {
-                    emitter.age += elapsed;
-                    0
-                } else {
-                    Self::rate_clock(emitter, elapsed, random)
-                };
+                // 1FEEE0..1FEEF0: the age advances first. 1FEF08..1FEFE8: an
+                // emitter whose life has run out returns (or is deleted)
+                // before the hold test and the rate clock, so the Run that
+                // crosses `+0x404` neither draws Random(10000) nor emits.
+                emitter.age += elapsed;
                 if emitter.parameters.emitter_life_enabled
                     && emitter.age >= emitter.parameters.emitter_life[0]
                 {
                     emitter.alive = false;
+                    0
+                } else if held {
+                    0
+                } else {
+                    Self::rate_clock(emitter, elapsed, random)
                 }
-                requested
             };
             for _ in 0..count {
                 self.spawn_one(index, random);
@@ -1318,7 +1329,17 @@ impl ParticleWorld {
         engine.pool.travel[slot] = [0.0; 4];
         engine.pool.colour_speed[slot] = spawned.colour_speed;
         engine.pool.colour_accel[slot] = spawned.colour_accel;
+        // Emit writes lane w only through an installed filter-size setter
+        // (USA 1FD990..1FDA60); otherwise the slot's element keeps it. The
+        // element storage is the pool's own array, which Alloc (USA 244AF0)
+        // builds with a vtable-only constructor (245050) over uncleared
+        // MallocHigh memory, so a never-used slot starts here at this pool's
+        // zero.
+        let lane_w = engine.pool.rotation[slot][3];
         engine.pool.rotation[slot] = spawned.rotation;
+        if spawned.keeps_lane_w {
+            engine.pool.rotation[slot][3] = lane_w;
+        }
         engine.pool.rotation_speed[slot] = spawned.rotation_speed;
         engine.pool.owner[slot] = index as u16;
 

@@ -22,6 +22,77 @@ fn tactics_file(world: &World) -> io::Result<BattleSetFile> {
     )
 }
 
+/// CBtlCharacterSearcher::SieveBySameTeam 3B6C60 over SetAll 3B6360, which
+/// walks the battle character array (CBtlCharacterManager+20, one entry per
+/// character slot) in slot order. A neutral (team 15) owner is sieved by
+/// SieveByChrCls 3B6D10 and keeps only itself. Otherwise 3B8E50 keeps every
+/// same-team character; argument -1 (`exclude_owner`) drops the owner.
+pub(super) fn same_team_sieve(
+    characters: &[crate::combat::character::BattleCharacter],
+    owner: ActorId,
+    team: u8,
+    exclude_owner: bool,
+) -> Vec<ActorId> {
+    let mut kept: Vec<ActorId> = characters
+        .iter()
+        .filter(|character| {
+            if team == 0xf {
+                character.actor == owner
+            } else {
+                character.team == team && !(exclude_owner && character.actor == owner)
+            }
+        })
+        .map(|character| character.actor)
+        .collect();
+    kept.sort_by_key(|actor| actor.index);
+    kept
+}
+
+#[cfg(test)]
+mod same_team_sieve_tests {
+    use super::*;
+    use crate::combat::{
+        action::ActionState,
+        character::{BattleCharacter, CharacterParameters},
+        setup::{BattleOrder, OrderFlags},
+    };
+
+    fn character(index: u16, team: u8) -> io::Result<BattleCharacter> {
+        let mut character = BattleCharacter::new(
+            ActorId {
+                index,
+                generation: 1,
+            },
+            BattleOrder {
+                character: 2000 + u32::from(index),
+                instance: 0,
+                stand: 0,
+                placement_a: 0,
+                placement_b: 0,
+                placement_c: 0,
+                flags: OrderFlags(0),
+            },
+            CharacterParameters::default(),
+            ActionState::new(false, [0xff; 5], 0),
+        )?;
+        character.team = team;
+        Ok(character)
+    }
+
+    #[test]
+    fn usa_same_team_sieve_keeps_only_a_neutral_owner() -> io::Result<()> {
+        let characters = vec![character(1, 0xf)?, character(2, 0xf)?, character(3, 1)?];
+        let owner = characters[0].actor;
+        // 3B6CA0: team 15 goes to SieveByChrCls(owner), even for argument -2.
+        assert_eq!(same_team_sieve(&characters, owner, 0xf, false), vec![owner]);
+        // 3B8E50 with argument -2 keeps the owner; -1 drops it.
+        let ally = characters[2].actor;
+        assert_eq!(same_team_sieve(&characters, ally, 1, false), vec![ally]);
+        assert!(same_team_sieve(&characters, ally, 1, true).is_empty());
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod receiver_tests {
     use super::*;
@@ -406,18 +477,11 @@ impl World {
                 .ok_or_else(|| invalid("former leader retired during ChangeLeader"))?
                 .leader = false;
         }
-        if team != 0xf {
-            let mut recipients = self
-                .battle
-                .characters
-                .iter()
-                .filter(|character| character.team == team)
-                .map(|character| character.actor)
-                .collect::<Vec<_>>();
-            recipients.sort_by_key(|actor| actor.index);
-            for recipient in recipients {
-                self.battle_parameter_leader_changed_value(recipient, leader)?;
-            }
+        // USA38A118..38A1AC: SieveBySameTeam(-2) keeps the subject too; a
+        // neutral subject sieves to itself (SieveByChrCls), so it is still
+        // notified with itself as the new leader.
+        for recipient in same_team_sieve(&self.battle.characters, actor, team, false) {
+            self.battle_parameter_leader_changed_value(recipient, leader)?;
         }
         Ok(())
     }
@@ -811,15 +875,14 @@ impl World {
                 .map(|_| vec![recipient])
                 .unwrap_or_default()
         } else {
-            self.battle
-                .characters
-                .iter()
-                .filter(|c| c.team == owner.team && !c.effect)
-                .map(|c| c.actor)
+            // USA396088..3960A4: SieveBySameTeam(-2) then SieveByNotEffect.
+            same_team_sieve(&self.battle.characters, sender, owner.team, false)
+                .into_iter()
+                .filter(|actor| self.battle.character(*actor).is_some_and(|c| !c.effect))
                 .collect::<Vec<_>>()
         };
-        // Native ascending Fisher-Yates consumes Random(i+1), including every
-        // element after the first; singleton/empty searches consume no RNG.
+        // Shuffle 3B6FD0: ascending Fisher-Yates, Random(i+1) per element
+        // after the first; singleton/empty searches consume no RNG.
         for index in 1..recipients.len() {
             let selected = runtime.random().draw_modulo((index + 1) as u32) as usize;
             recipients.swap(index, selected);

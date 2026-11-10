@@ -582,6 +582,12 @@ impl World {
         }
         self.tail_model_attached(assets, id)?;
         self.ensure_actor_particle_tree(assets, id)?;
+        // AttachModeling 28B97C → CreateTree: MakeFlare's draws and the
+        // modifier/force-emitter registrations happen here, before the
+        // animation attach's script callbacks.
+        if let Some(scripts) = interpreter.as_deref_mut() {
+            self.actor_tree_created(assets, id, &mut scripts.random)?;
+        }
         if shared {
             let slot_attached = self.attach_shared_actor_animation_with_scripts(
                 assets,
@@ -610,6 +616,9 @@ impl World {
         if let Some(actor) = self.actors.get_mut(id) {
             actor.setting_option_class();
         }
+        // CCharacterOption::AttachModeling (SettingCharacter 281B24 /
+        // CharaOptionManager::CharacterAttachData 285E04): Face Init draws.
+        self.actor_option_attached(assets, id)?;
         Ok(true)
     }
 }

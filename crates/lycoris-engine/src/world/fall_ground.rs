@@ -514,12 +514,12 @@ impl FallQueries for PreparedFallGround {
 /// CBackGround::GetCrossVector edge slide, USA272AD8..272E0C: rotate the
 /// clipped remainder along the crossed landscape line. `None` is the native
 /// near-perpendicular rejection (branch to the blocked tail at 272E68).
-fn edge_slide(
+pub(crate) fn edge_slide(
     from: NativeQuad,
     to: NativeQuad,
     segment: &crate::movement::CrossSegment,
 ) -> io::Result<Option<NativeQuad>> {
-    use crate::fall_control::ee::{add, le, length2, lt, mul, neg, sqrt, sub};
+    use crate::fall_control::ee::{add, le, length2, lt, mul, neg, sub, vsqrt};
     const PI: f32 = f32::from_bits(0x4049_0fdb);
     const TAU: f32 = f32::from_bits(0x40c9_0fdb);
     const HALF_PI: f32 = f32::from_bits(0x3fc9_0fdb);
@@ -574,7 +574,7 @@ fn edge_slide(
     };
     // 272D78..272DC8: VU length of (cross - to) with the cross point's Y,
     // then VSQRT.
-    let distance = sqrt(length2([
+    let distance = vsqrt(length2([
         sub(segment.cross[0], to.lane(0)),
         segment.cross[1],
         sub(segment.cross[2], to.lane(2)),
@@ -591,7 +591,7 @@ fn edge_slide(
 
 /// __ieee754_atan2f 11F0B8 as LIBM.A ships it: no NaN/Inf arms, so every EE
 /// word takes the integer tests (a zero or denormal word counts as zero).
-pub(super) fn atan2f(y: f32, x: f32) -> f32 {
+pub(crate) fn atan2f(y: f32, x: f32) -> f32 {
     use crate::fall_control::ee::{div, sub};
     const PI: f32 = f32::from_bits(0x4049_0fda);
     const PI_LO: f32 = f32::from_bits(0x3422_2168);
@@ -707,7 +707,7 @@ fn atanf(x: f32) -> f32 {
 
 /// __ieee754_fmodf 11F4F0 as LIBM.A ships it: no NaN arms; the remainder is
 /// formed on the integer significands, so any EE word has its exact answer.
-pub(super) fn fmodf(x: f32, y: f32) -> f32 {
+pub(crate) fn fmodf(x: f32, y: f32) -> f32 {
     use crate::fall_control::ee::{div, mul};
     // 14D6A0: Zero[] = {+0, -0}, by the sign of x.
     let zero = |sign: i32| f32::from_bits(if sign == 0 { 0 } else { 0x8000_0000 });

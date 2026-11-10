@@ -350,12 +350,18 @@ fn talk_name_command_drives_window_6_through_the_manager() {
     for tick in 0..6 {
         manager.run(4 + tick, 1.0, None, None);
         assert!(manager.publish().name_disp.is_some());
+        assert!(manager.get(6).is_some());
     }
     manager.run(10, 1.0, None, None);
     assert_eq!(manager.publish().name_disp, None);
     assert!(manager.publish().name_disp_routed);
+    // Run answered 1 (2F4444), so the list deleted the window that Run
+    // (USA CRadiSceneAfter::Run 2C4D10..2C4D44).
+    assert!(manager.get(6).is_none());
+    assert_eq!(manager.closed, 1);
 
-    // A window 5 request (cmd[4] bit 3) is left to its own class.
+    // A window 5 request (cmd[4] bit 3) goes to window 5, never window 6;
+    // with the field overlay not running it cannot start.
     let field = NameWindow {
         mode: 9,
         window: 5,

@@ -5,6 +5,7 @@ use lycoris_engine::{
     message::{
         MessagePacket, camp_windows as number_law,
         layout::{LaidPage, SpacingTable},
+        text_pool::CampMsgText,
     },
     world::{camp_item_use::CampUseHpNumber, camp_presentation::CampPartyCard},
 };
@@ -734,6 +735,90 @@ pub(crate) fn draw_words(
     )
 }
 
+/// `draw_words` for a `CCampMsgObject` message the engine ran through the
+/// text pool: a message with no slot draws nothing (`SetMsg` attaches no
+/// sprites, USA2EAB08..2EAB0C), and a glyph that found no cell has no
+/// sprite while the pen still moves one glyph box (`PutText` 2B9408 ->
+/// 2B9850), as `layout_page_dropping` lays it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_pool_words(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    plate: &paf::Paf,
+    index: usize,
+    anchor: [i16; 2],
+    words: &[u16],
+    text: Option<&CampMsgText>,
+    key: u64,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    let Some(text) = text else {
+        return draw_words(
+            items,
+            images,
+            font,
+            raster,
+            plate,
+            index,
+            anchor,
+            words,
+            key,
+            sequence,
+            diagnostics,
+        );
+    };
+    if !text.shown() {
+        return Ok(0);
+    }
+    let prims = primitives(plate);
+    let Some(primitive) = prims.get(index) else {
+        return Ok(0);
+    };
+    let words: Vec<_> = words
+        .iter()
+        .copied()
+        .take_while(|word| *word != 0)
+        .collect();
+    if words.is_empty() {
+        return Ok(0);
+    }
+    let dropped: std::collections::BTreeSet<usize> = (0..words.len())
+        .filter(|glyph| !text.glyph_shown(*glyph))
+        .collect();
+    let metrics = SpacingTable::new(font);
+    let mut stream = Vec::new();
+    stream
+        .try_reserve_exact(words.len() * 2)
+        .map_err(io::Error::other)?;
+    for word in &words {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    let tokens = lycoris_engine::message::tokens::walk_tokens(&stream, 0, MAX_TOKENS)?;
+    let laid = lycoris_engine::message::layout::layout_page_dropping(
+        &tokens,
+        camp_text_style(primitive.scale),
+        [0, 0],
+        &metrics,
+        &dropped,
+    );
+    draw_laid(
+        items,
+        images,
+        font,
+        raster,
+        plate,
+        index,
+        anchor,
+        laid,
+        key,
+        sequence,
+        diagnostics,
+    )
+}
+
 pub fn draw_vp_gauge(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -848,6 +933,54 @@ pub fn draw_card_with_hp(
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<usize> {
+    draw_card_with_text(
+        items,
+        images,
+        page11,
+        assets,
+        font,
+        raster,
+        plate,
+        anchor,
+        alias_offset,
+        card,
+        hp_number,
+        None,
+        mode,
+        sequence,
+        diagnostics,
+    )
+}
+
+/// The text of one `CCampCharaStatusWindow` as the engine's text pool left
+/// it: object 10's name and object 14's skill name (Update USA40D8EC..
+/// 40D95C).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CardText {
+    pub name: CampMsgText,
+    pub skill: CampMsgText,
+}
+
+/// `draw_card_with_hp` that leaves out what the text pool refused when
+/// `text` is given.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_card_with_text(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page11: &paf::TexturePageImage,
+    assets: &CampDynamicPage,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    plate: &paf::Paf,
+    anchor: [i16; 2],
+    alias_offset: [i16; 2],
+    card: &CampPartyCard,
+    hp_number: Option<CampUseHpNumber>,
+    text: Option<&CardText>,
+    mode: DisplayMode,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
     let anchor = [
         anchor[0].saturating_add(alias_offset[0]),
         anchor[1].saturating_add(alias_offset[1]),
@@ -899,7 +1032,7 @@ pub fn draw_card_with_hp(
         widen_native_primitive(&mut items[start..], mode, plate, 8);
     }
     let start = items.len();
-    draw_words(
+    draw_pool_words(
         items,
         images,
         font,
@@ -908,6 +1041,7 @@ pub fn draw_card_with_hp(
         9,
         anchor,
         &card.name_words,
+        text.map(|text| &text.name),
         FIRST_KEY + 0x0040_0000 + (u64::from(card.character) << 8),
         sequence,
         diagnostics,
@@ -964,8 +1098,11 @@ pub fn draw_card_with_hp(
         }
         widen_native_primitive(&mut items[start..], mode, plate, 12);
     }
+    // A skill-name message the pool gave no slot has no sprites.
+    let skill_shown = text.is_none_or(|text| text.skill.shown());
     if let Some(raw) = u8::try_from(card.skill)
         .ok()
+        .filter(|_| skill_shown)
         .and_then(|skill| assets.skills.packet(skill))
     {
         let style = prims
@@ -973,7 +1110,13 @@ pub fn draw_card_with_hp(
             .map_or_else(|| camp_text_style([1.0, 1.0]), |p| camp_text_style(p.scale));
         let packet = MessagePacket::parse(usize::from(card.skill - 1), raw, style, MAX_TOKENS)?;
         let metrics = SpacingTable::new(font);
-        let page = packet.simple_page_with_style([0, 0], style, &metrics);
+        // Glyphs the pool found no cell for are laid as PutText lays them.
+        let page = match text {
+            Some(text) => {
+                packet.simple_page_dropping([0, 0], style, &metrics, &text.skill.dropped_set())
+            }
+            None => packet.simple_page_with_style([0, 0], style, &metrics),
+        };
         let start = items.len();
         draw_laid_with_local(
             items,

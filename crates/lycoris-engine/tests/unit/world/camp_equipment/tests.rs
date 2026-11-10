@@ -556,3 +556,318 @@ fn equipment_commit_leaves_out_an_unowned_effect_and_equips() -> io::Result<()> 
     assert!(world.special_effects.is_none());
     Ok(())
 }
+
+// CCampEquipSelectWindow::OnPush USA400210: Cross (400240) is read before
+// Square (400448); Square on an empty slot returns silently (400474) and only
+// a created detail plays OK (400550).
+#[test]
+fn equip_slot_square_is_silent_on_an_empty_slot_and_yields_to_cross() -> io::Result<()> {
+    use super::super::game_mode::CampSound;
+    let mut world = fixture()?;
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 3;
+    world
+        .game_mode
+        .menu
+        .personal_facts
+        .as_mut()
+        .unwrap()
+        .equipment[0] = None;
+    let sounds = world.audio_requests.len();
+    assert!(world.run_camp_personal_detail(crate::pad::SQUARE));
+    assert_eq!(world.audio_requests.len(), sounds);
+    let personal = world.game_mode.menu.status_personal.unwrap();
+    assert!(personal.info.detail.is_none());
+    world
+        .game_mode
+        .menu
+        .personal_facts
+        .as_mut()
+        .unwrap()
+        .equipment[0] = Some(1);
+    assert!(!world.run_camp_personal_detail(crate::pad::SQUARE | crate::pad::CROSS));
+    assert_eq!(world.audio_requests.len(), sounds);
+    assert!(world.run_camp_personal_detail(crate::pad::SQUARE));
+    let ids: Vec<u32> = world.audio_requests[sounds..]
+        .iter()
+        .filter_map(|request| match &request.kind {
+            super::super::audio::AudioRequestKind::SePlay { bank: 0, id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, vec![CampSound::Ok.id()]);
+    Ok(())
+}
+
+// CCampEquipListWindow::OnPush USA3FEA54..3FEF38 on an empty list: the one
+// kept point reads row 0, all zeros (memset 3FE850), so Cross does not warn;
+// SetEquipedItemByIndex(character, 0, 2) (3FEBFC, result unread) sets the
+// equipped bit of inventory row 0 when it is equippable, the accessory slot
+// bit goes to that same row (3FECEC..3FED14), and the list closes with OK.
+#[test]
+fn empty_equip_list_cross_commits_row_zero_like_retail() -> io::Result<()> {
+    use super::super::game_mode::CampSound;
+    struct Assets;
+    impl super::super::EventAssets for Assets {}
+    let mut world = fixture()?;
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 6;
+    world.open_camp_equipment()?;
+    let list = world
+        .game_mode
+        .menu
+        .status_personal
+        .as_mut()
+        .unwrap()
+        .equipment
+        .as_mut()
+        .unwrap();
+    list.rows = [EquipRow::default(); 110];
+    list.count = 0;
+    list.selected = 0;
+    list.top = 0;
+    list.old_item = 0;
+    list.move_bits = 0;
+    let sounds = world.audio_requests.len();
+    world.run_camp_equipment(crate::pad::CROSS, 0, 0)?;
+    world.commit_camp_equipment(&mut Assets)?;
+    let inventory = &world
+        .session_seed
+        .as_ref()
+        .unwrap()
+        .state
+        .people
+        .get(1)
+        .unwrap()
+        .inventory;
+    assert_eq!(inventory.get(0).unwrap().0[3], 0x81);
+    let list = world
+        .game_mode
+        .menu
+        .status_personal
+        .unwrap()
+        .equipment
+        .unwrap();
+    assert!(!list.working && !list.commit_pending);
+    let ids: Vec<u32> = world.audio_requests[sounds..]
+        .iter()
+        .filter_map(|request| match &request.kind {
+            super::super::audio::AudioRequestKind::SePlay { bank: 0, id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, vec![CampSound::Ok.id()]);
+    Ok(())
+}
+
+// SwapSkillData USA3FA1A0 with id 0 (an empty skill list's zero row): it
+// saves the old skill's rank and progress (3FA270..3FA314), aborts the 0xC000
+// skill effect (3FA340), writes +0x58..+0x5A = 0 and returns 1;
+// SetSkillSpecialEffect 2DF980 runs nothing for skill 0 (2DFA30).
+#[test]
+fn skill_zero_clears_the_skill_and_its_effect() -> io::Result<()> {
+    use super::super::special_effects::SpecialEffectCollection;
+    use crate::{flags::EventFlags, interpreter::Interpreter, rng::EngineRandom};
+    let mut world = fixture()?;
+    world
+        .session_seed
+        .as_mut()
+        .unwrap()
+        .state
+        .people
+        .get_mut(1)
+        .unwrap()
+        .prefix_mut()[0x58..0x5b]
+        .copy_from_slice(&[1, 2, 47]);
+    let mut effects = SpecialEffectCollection {
+        equipment_owned: true,
+        skill_parameters: vec![[0x18, 0, 0, 0, 0, 0], [0x19, 0, 0, 0, 0, 0]],
+        ..Default::default()
+    };
+    effects.install_character_skill(&mut world.session_seed.as_mut().unwrap().state, 1)?;
+    world.special_effects = Some(effects);
+    let mut interpreter =
+        Interpreter::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(1));
+    world.equip_camp_skill(&mut interpreter, 0)?;
+    let person = world
+        .session_seed
+        .as_ref()
+        .unwrap()
+        .state
+        .people
+        .get(1)
+        .unwrap();
+    assert_eq!(&person.prefix()[0x58..0x5b], &[0, 0, 0]);
+    let read = |base: u32, count: u32| {
+        (0..count).fold(0u8, |v, bit| {
+            v | (u8::from(interpreter.flags.get(base + bit)) << bit)
+        })
+    };
+    assert_eq!(read(1800, 3), 2);
+    assert_eq!(read(4000, 8), 47);
+    let effects = world.special_effects.as_ref().unwrap().for_character(1, 0);
+    assert!(effects.is_none_or(|effects| !effects.contains(0xc018, 0xffff)));
+    Ok(())
+}
+
+// CCampEquipListWindow::OnPush USA3FEF80..3FEFF8 (and EntryItemDtlInfo
+// 3FFF7C..3FFFC8): Square opens a detail only while fewer than two detail
+// windows (GetSingleID 1, 412D70) are in the list; a closed one still counts
+// while its exit plays.
+#[test]
+fn equip_list_square_waits_for_two_detail_windows() -> io::Result<()> {
+    let mut world = fixture()?;
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 6;
+    world.open_camp_equipment()?;
+    fn list(world: &World) -> PersonalEquipment {
+        world
+            .game_mode
+            .menu
+            .status_personal
+            .unwrap()
+            .equipment
+            .unwrap()
+    }
+    world
+        .game_mode
+        .menu
+        .status_personal
+        .as_mut()
+        .unwrap()
+        .equipment
+        .as_mut()
+        .unwrap()
+        .move_bits = 0;
+    for _ in 0..2 {
+        world.run_camp_equipment(crate::pad::SQUARE, 0, 0)?;
+        assert!(list(&world).detail_bits.is_some());
+        world.run_camp_equipment(crate::pad::CIRCLE, 0, 0)?;
+        assert!(list(&world).detail_bits.is_none());
+    }
+    assert_eq!(list(&world).detail_windows(), 2);
+    assert_eq!(world.game_mode.menu.camp_detail_windows(), 2);
+    let sounds = world.audio_requests.len();
+    world.run_camp_equipment(crate::pad::SQUARE, 0, 0)?;
+    assert!(list(&world).detail_bits.is_none());
+    assert_eq!(world.audio_requests.len(), sounds);
+    Ok(())
+}
+
+// EntryItemDtlInfo USA3FFF50..3FFFFC gives each detail window the item of the
+// row it opened on (+0xE8); a closing detail keeps showing that item.
+#[test]
+fn equip_list_details_keep_their_own_items() -> io::Result<()> {
+    let mut world = fixture()?;
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 6;
+    world.open_camp_equipment()?;
+    fn list(world: &mut World) -> &mut PersonalEquipment {
+        world
+            .game_mode
+            .menu
+            .status_personal
+            .as_mut()
+            .unwrap()
+            .equipment
+            .as_mut()
+            .unwrap()
+    }
+    list(&mut world).move_bits = 0;
+    list(&mut world).selected = 0;
+    world.run_camp_equipment(crate::pad::SQUARE, 0, 0)?;
+    world.run_camp_equipment(crate::pad::CIRCLE, 0, 0)?;
+    list(&mut world).selected = 2;
+    world.run_camp_equipment(crate::pad::SQUARE, 0, 0)?;
+    assert_eq!(list(&mut world).detail_items, [4, 3, 0]);
+    world.run_camp_equipment(crate::pad::CIRCLE, 0, 0)?;
+    assert_eq!(list(&mut world).detail_items, [0, 4, 3]);
+    Ok(())
+}
+
+// CCampEquipListWindow::OnPush USA3FEA60..3FEA74: while
+// CCharacterManager::IsLoadingData(0, 0, 0xFFFF) reports a pending read,
+// Cross is not taken (no commit, no Warning) and the list stays open.
+#[test]
+fn equip_list_cross_waits_for_character_loads() -> io::Result<()> {
+    let mut world = fixture()?;
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 6;
+    world.open_camp_equipment()?;
+    let file = crate::placement::character_file(1, GameBuild::Usa).unwrap();
+    let crate::actors::CreateOutcome::Created(id) = world.actors.create(1, 0, Some(file), 0)?
+    else {
+        panic!("character slot required");
+    };
+    world.actors.get_mut(id).unwrap().model_load = crate::actors::ModelLoadState::Requested;
+    let list = world
+        .game_mode
+        .menu
+        .status_personal
+        .as_mut()
+        .unwrap()
+        .equipment
+        .as_mut()
+        .unwrap();
+    list.selected = 2;
+    list.move_bits = 0;
+    let sounds = world.audio_requests.len();
+    world.run_camp_equipment(crate::pad::CROSS, 0, 0)?;
+    let list = world
+        .game_mode
+        .menu
+        .status_personal
+        .unwrap()
+        .equipment
+        .unwrap();
+    assert!(list.working && !list.commit_pending);
+    assert_eq!(world.audio_requests.len(), sounds);
+    world.actors.get_mut(id).unwrap().model_load = crate::actors::ModelLoadState::Idle;
+    world.run_camp_equipment(crate::pad::CROSS, 0, 0)?;
+    let list = world
+        .game_mode
+        .menu
+        .status_personal
+        .unwrap()
+        .equipment
+        .unwrap();
+    assert!(list.commit_pending);
+    Ok(())
+}
+
+// OnPush USA3FEB40..3FEBE4: a nonzero old item that no equipped row holds
+// leaves the row index at 0 (3FEB4C), so inventory row 0 is unequipped.
+#[test]
+fn equip_commit_unequips_row_zero_when_the_old_item_has_no_row() -> io::Result<()> {
+    struct Assets;
+    impl super::super::EventAssets for Assets {}
+    let mut world = fixture()?;
+    world.special_effects = None;
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 6;
+    world.open_camp_equipment()?;
+    let list = world
+        .game_mode
+        .menu
+        .status_personal
+        .as_mut()
+        .unwrap()
+        .equipment
+        .as_mut()
+        .unwrap();
+    list.selected = 2;
+    list.move_bits = 0;
+    list.old_item = 5;
+    world.run_camp_equipment(crate::pad::CROSS, 0, 0)?;
+    world.commit_camp_equipment(&mut Assets)?;
+    let inventory = &world
+        .session_seed
+        .as_ref()
+        .unwrap()
+        .state
+        .people
+        .get(1)
+        .unwrap()
+        .inventory;
+    assert!(!inventory.get(0).unwrap().equipped(), "row 0 unequipped");
+    assert!(
+        inventory.get(3).unwrap().equipped(),
+        "the worn accessory stays"
+    );
+    assert!(inventory.get(4).unwrap().equipped());
+    Ok(())
+}

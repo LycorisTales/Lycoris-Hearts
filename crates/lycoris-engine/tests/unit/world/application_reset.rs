@@ -179,3 +179,33 @@ fn field_mode_one_releases_a_live_field_without_reloading_it() -> io::Result<()>
     assert_eq!(world.application.records[field].flags, 0);
     Ok(())
 }
+
+/// SelectCamera 27A180 never refuses: cut 0 and a missing node both take
+/// the system's +0x100 (GetCameraObject 27A850). The reset's selection is
+/// silent when applied; a node the session could not place is stated once.
+#[test]
+fn reset_select_camera_outcome_is_applied_or_stated() -> io::Result<()> {
+    let (mut world, _) = reset_world()?;
+    let count = |world: &World| {
+        world
+            .diagnostics()
+            .iter()
+            .filter(|event| event.code == "session.camera.select_outcome")
+            .count()
+    };
+    world.note_select_camera_outcome(camera::CameraOutcome::Applied, "application reset");
+    assert_eq!(count(&world), 0);
+    let name = camera::SceneCameraName {
+        selector: 0,
+        cut: 3,
+        target: false,
+    };
+    for _ in 0..2 {
+        world.note_select_camera_outcome(
+            camera::CameraOutcome::SceneUnresolved(name),
+            "application reset",
+        );
+    }
+    assert_eq!(count(&world), 1);
+    Ok(())
+}

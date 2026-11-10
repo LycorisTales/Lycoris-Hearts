@@ -346,10 +346,7 @@ impl World {
             .collect::<Vec<_>>();
         weapons.sort_unstable();
         weapons.dedup();
-        for weapon in weapons {
-            let names=assets.prepared_camp_technique_names(hero,style,weapon)?.ok_or_else(||invalid(format!("results technique text for hero {hero} style {style} weapon {weapon} unprepared")))?;
-            result.insert(TECHNIQUE_TEXT_BASE + u32::from(weapon), names);
-        }
+        results_technique_text(assets, hero, style, &weapons, &mut result)?;
         Ok(result)
     }
     pub(super) fn battle_results_window_message(&mut self, message: u32) -> io::Result<i32> {
@@ -556,6 +553,35 @@ impl World {
             .as_ref()
             .map(|manager| manager.state)
     }
+}
+
+/// The technique names the results page attaches, one per learned weapon.
+/// CBtlEndOtherData::GetTecMsg USA3F0440: an empty slot (GetData 31B9B0
+/// answers 0, 3F04A8..3F04B4, or no record matches, the walk 3F0558..3F0630
+/// falls out and 3F0638..3F0648 attaches a null message) gives the window
+/// no technique message and the results screen carries on; the name is
+/// left out. An archive that is not admitted yet stays a host error.
+fn results_technique_text(
+    assets: &mut dyn EventAssets,
+    hero: u16,
+    style: u8,
+    weapons: &[u8],
+    result: &mut BTreeMap<u32, Arc<[u8]>>,
+) -> io::Result<()> {
+    for &weapon in weapons {
+        let names = match assets.prepared_camp_technique_names(hero, style, weapon) {
+            Ok(names) => names,
+            Err(error) if lycoris_formats::camp_technique::is_empty_slot(&error) => continue,
+            Err(error) => return Err(error),
+        };
+        let names = names.ok_or_else(|| {
+            invalid(format!(
+                "results technique text for hero {hero} style {style} weapon {weapon} unprepared"
+            ))
+        })?;
+        result.insert(TECHNIQUE_TEXT_BASE + u32::from(weapon), names);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

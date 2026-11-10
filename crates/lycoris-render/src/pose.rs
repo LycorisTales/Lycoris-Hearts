@@ -582,7 +582,10 @@ impl ScenePose {
             let node = &tree.nodes[index];
             let local = match self.node(index).visibility {
                 Some(value) => value,
-                None if matches!((node.category(), node.node_type()), (0 | 2, 1 | 8 | 9)) => {
+                // CSsfHandler::CreateTree's SetVisibility(+0x20) classes: type 1
+                // (USA 23B354), type 8 (23B874) and the shared 6/9 case
+                // (23BFF8, SetVisibility 23C094).
+                None if matches!((node.category(), node.node_type()), (0 | 2, 1 | 6 | 8 | 9)) => {
                     node.floats::<1>(0x20)?[0]
                 }
                 None => 1.0,

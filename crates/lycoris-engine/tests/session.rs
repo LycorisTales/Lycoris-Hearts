@@ -292,6 +292,7 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             unresolved_commands: 0,
         },
         map: MapPresentation {
+            projectors: Default::default(),
             renderer_constructor_flags_59d: None,
             object_registration: 0,
             background_owner: None,

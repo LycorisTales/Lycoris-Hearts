@@ -151,6 +151,18 @@ pub struct PersonalEquipment {
     pub move_bits: u32,
     pub detail_bits: Option<u32>,
     pub detail_exit_bits: Option<u32>,
+    /// An older detail still playing its exit when a newer one closed (the
+    /// Square guard 3FEFF4 lets one open while another leaves).
+    #[serde(default)]
+    pub detail_exit_older_bits: Option<u32>,
+    /// The item each detail window holds (EntryItemDtlInfo 3FFF50 stores the
+    /// row's item at +0xE8 when it opens): open, exiting, older exiting.
+    #[serde(default)]
+    pub detail_items: [u16; 3],
+    /// Which detail window each of `detail_items` is (open, exit, older),
+    /// kept through its exit, so its Camp text stays its own.
+    #[serde(default)]
+    pub detail_serials: [u32; 3],
     pub scroll: Option<(u8, bool, u32)>,
     pub hand: EquipmentScrollHand,
 }
@@ -173,6 +185,9 @@ impl PersonalEquipment {
             move_bits: 0,
             detail_bits: None,
             detail_exit_bits: None,
+            detail_exit_older_bits: None,
+            detail_items: [0; 3],
+            detail_serials: [0; 3],
             scroll: None,
             hand: EquipmentScrollHand::default(),
         }
@@ -205,6 +220,9 @@ impl PersonalEquipment {
             move_bits: 6.0f32.to_bits(),
             detail_bits: None,
             detail_exit_bits: None,
+            detail_exit_older_bits: None,
+            detail_items: [0; 3],
+            detail_serials: [0; 3],
             scroll: None,
             hand: EquipmentScrollHand::default(),
         };
@@ -227,6 +245,12 @@ impl PersonalEquipment {
     pub fn selected(&self) -> Option<EquipRow> {
         (self.selected < self.count).then(|| self.rows[usize::from(self.selected)])
     }
+    /// The row under the cursor as OnPush reads it (+0x2EC + row * 16).
+    /// ReloadEpuipListData 3FE850 memsets every row and SetCursorPoints
+    /// 3FF1B0 keeps one point on an empty list, so there it is row 0, zeros.
+    pub fn cursor_row(&self) -> EquipRow {
+        self.rows[usize::from(self.selected).min(self.rows.len() - 1)]
+    }
     pub fn row(&self) -> u8 {
         self.selected - self.top
     }
@@ -235,6 +259,18 @@ impl PersonalEquipment {
     }
     pub fn exit_clock(&self) -> Option<f32> {
         self.exit_bits.map(f32::from_bits)
+    }
+    /// Detail windows this list holds in the window list (open or exiting).
+    #[must_use]
+    pub fn detail_windows(&self) -> usize {
+        [
+            self.detail_bits,
+            self.detail_exit_bits,
+            self.detail_exit_older_bits,
+        ]
+        .iter()
+        .flatten()
+        .count()
     }
     pub fn accepts_input(&self) -> bool {
         self.working
@@ -260,17 +296,17 @@ impl PersonalEquipment {
             &mut self.exit_bits,
             &mut self.detail_bits,
             &mut self.detail_exit_bits,
+            &mut self.detail_exit_older_bits,
         ]
         .into_iter()
         .flatten()
         {
             *clock = (f32::from_bits(*clock) + delta).to_bits();
         }
-        if self
-            .detail_exit_bits
-            .is_some_and(|clock| f32::from_bits(clock) >= 9.0)
-        {
-            self.detail_exit_bits = None;
+        for exit in [&mut self.detail_exit_bits, &mut self.detail_exit_older_bits] {
+            if exit.is_some_and(|clock| f32::from_bits(clock) >= 9.0) {
+                *exit = None;
+            }
         }
     }
     pub fn move_row(&mut self, down: bool, fresh: bool) -> bool {
@@ -334,6 +370,10 @@ impl PersonalEquipment {
             self.move_bits,
             self.detail_bits.unwrap_or(u32::MAX),
             self.detail_exit_bits.unwrap_or(u32::MAX),
+            self.detail_exit_older_bits.unwrap_or(u32::MAX),
+            u32::from(self.detail_items[0]),
+            u32::from(self.detail_items[1]),
+            u32::from(self.detail_items[2]),
         ] {
             fold(value);
         }
@@ -733,16 +773,22 @@ impl World {
     /// Consume the closing input here so it cannot also leave the status page.
     pub(super) fn run_camp_personal_detail(&mut self, pressed: u16) -> bool {
         let menu = &mut self.game_mode.menu;
+        let windows = menu.camp_detail_windows();
         let Some(personal) = menu.status_personal.as_mut() else {
             return false;
         };
-        if personal.info.detail.is_some() {
+        // 400234: only an open detail (+0x118) takes the press; one playing
+        // its exit no longer holds the window (cleared at 4005A4).
+        if personal.info.detail_open() {
             if pressed & !4 != 0 && personal.info.close_detail() && pressed & 0xef0f != 0 {
                 self.play_camp_sound(CampSound::Ok);
             }
             return true;
         }
+        // CCampEquipSelectWindow::OnPush tests Cross (400240) before Square
+        // (400448); Cross on a slot always acts (equip list or Warning).
         if pressed & crate::pad::SQUARE == 0
+            || pressed & crate::pad::CROSS != 0
             || !matches!(personal.focus, 3..=6)
             || personal.focus_move() > 0.0
         {
@@ -755,12 +801,12 @@ impl World {
             // The hero/flag530 restrictions only guard Cross's equip branch.
             .and_then(|facts| facts.equipment[usize::from(personal.focus - 3)])
             .unwrap_or(0);
-        let opened = personal.info.open_detail(item);
-        self.play_camp_sound(if opened {
-            CampSound::Ok
-        } else {
-            CampSound::Warning
-        });
+        // 400454..400474: an empty slot (item 0) returns silently, and so
+        // does a window list already holding two detail windows (4004C4);
+        // only a created detail plays OK (400548..400550).
+        if windows < 2 && personal.info.open_detail(item) {
+            self.play_camp_sound(CampSound::Ok);
+        }
         true
     }
 
@@ -771,6 +817,15 @@ impl World {
         fresh: u16,
     ) -> io::Result<()> {
         use crate::pad::*;
+        let windows = self.game_mode.menu.camp_detail_windows();
+        // 3FEA60..3FEA74: CCharacterManager::IsLoadingData(0, 0, 0xFFFF)
+        // (281240) walks every character slot (281130, with its person
+        // children); while any read is pending Cross is not taken and the
+        // press goes on to the Circle/Square/L2/R2 tests.
+        let loading = self
+            .actors
+            .iter()
+            .any(|actor| !self.battle_loader_resources_ready(actor.id));
         let Some(list) = self
             .game_mode
             .menu
@@ -787,7 +842,10 @@ impl World {
         if list.detail_bits.is_some() {
             if pressed & !4 != 0 {
                 list.detail_bits = None;
+                list.detail_exit_older_bits = list.detail_exit_bits.take();
                 list.detail_exit_bits = Some(0);
+                list.detail_items = [0, list.detail_items[0], list.detail_items[1]];
+                list.detail_serials = [0, list.detail_serials[0], list.detail_serials[1]];
                 if pressed & 0xef0f != 0 {
                     sounds.push(CampSound::Ok);
                 }
@@ -811,8 +869,10 @@ impl World {
             } else {
                 crate::message::list_navigation::shoulder_page_bound(bound, pressed, directions)
             };
-            let (pushed, kept) = if pressed & CROSS != 0 {
-                if list.selected().is_none_or(|row| row.equipped) {
+            let (pushed, kept) = if pressed & CROSS != 0 && !loading {
+                // 3FEA9C: only the row's equipped byte (+0x2F8) warns; an
+                // empty list's zero row commits (3FEBFC).
+                if list.cursor_row().equipped {
                     sounds.push(CampSound::Warning);
                     (true, true)
                 } else {
@@ -824,15 +884,22 @@ impl World {
                 sounds.push(CampSound::Cancel);
                 (true, false)
             } else if pressed & SQUARE != 0 {
-                if list.selected().is_some_and(|row| row.item != 0) {
-                    if list.detail_exit_bits.is_none() {
+                // 3FEFA8 warns on item 0; 3FEFF4 and EntryItemDtlInfo
+                // 3FFFC4 return silently while two detail windows exist.
+                if let Some(row) = list.selected().filter(|row| row.item != 0) {
+                    if windows < 2 {
                         list.detail_bits = Some(0);
+                        list.detail_items[0] = row.item;
+                        list.detail_serials[0] = list
+                            .detail_serials
+                            .iter()
+                            .max()
+                            .map_or(0, |serial| serial.wrapping_add(1));
                         sounds.push(CampSound::Ok);
                         // Retail leaves the cursor free here (+470 = 0,
                         // 3FF028) and keeps paging behind the detail, which
-                        // holds its item. Ours draws the selected row's
-                        // item, so the page is not taken.
-                        (true, false)
+                        // holds its own item.
+                        (true, true)
                     } else {
                         (true, true)
                     }
@@ -971,13 +1038,7 @@ impl World {
         let Some(list) = personal.equipment.filter(|list| list.commit_pending) else {
             return Ok(());
         };
-        let row = list
-            .selected()
-            .ok_or_else(|| io::Error::other("equipment selection absent"))?;
-        self.require_camp_use_write_access(
-            Some(u32::from(personal.character)),
-            "Camp equipment HP/Finish writer",
-        )?;
+        let row = list.cursor_row();
         let seed = self
             .session_seed
             .as_ref()
@@ -1017,7 +1078,10 @@ impl World {
         // OnPush3FEBCC..3FEC40 mutates each compact index before that item's
         // effect callback. The surrounding World transaction makes host errors
         // atomic without combining these two native mutation phases.
-        if let Some(index) = old_index {
+        // 3FEB40..3FEBE4: only a nonzero old item (+0x2DC) unequips and
+        // disarms. The row search leaves index 0 (a2 = 0 at 3FEB4C) when no
+        // equipped row holds the old item, and index 0 is then unequipped.
+        if list.old_item != 0 {
             crate::equipment::set_equipped_index(
                 self.session_seed
                     .as_mut()
@@ -1028,19 +1092,19 @@ impl World {
                     .map(|person| &mut person.inventory),
                 &table,
                 u32::from(personal.character),
-                index,
+                old_index.unwrap_or(0),
                 0,
                 false,
                 |_| Ok(()),
             )?;
+            self.camp_apply_equipment_effect(
+                assets,
+                interpreter.as_deref_mut(),
+                personal.character,
+                old_effect,
+                true,
+            )?;
         }
-        self.camp_apply_equipment_effect(
-            assets,
-            interpreter.as_deref_mut(),
-            personal.character,
-            old_effect,
-            true,
-        )?;
         let result = crate::equipment::set_equipped_index(
             self.session_seed
                 .as_mut()
@@ -1056,11 +1120,10 @@ impl World {
             false,
             |_| Ok(()),
         )?;
-        if result < 0 {
-            return Err(io::Error::other(format!(
-                "native equipment selection refused: {result}"
-            )));
-        }
+        // 3FEBFC..3FEC04 does not read SetEquipedItemByIndex's result: an
+        // empty row 0 (-1) or a non-equippable one (-2) changes nothing and the
+        // commit goes on (DisplaySpEffect, EquipAllType, close with OK).
+        let _ = result;
         self.camp_apply_equipment_effect(
             assets,
             interpreter.as_deref_mut(),
@@ -1086,19 +1149,21 @@ impl World {
                 display_operation: if in_battle && list.kind == 1 { 2 } else { 3 },
             },
         )?;
-        if list.kind == 3 {
-            let person = self
+        // 3FEC48..3FED14: an accessory writes its slot bit only for the
+        // current character (config +0x830), into whatever inventory row the
+        // list row names; GetItemInfo null (an empty row 0) skips it.
+        let current = self
+            .session_seed
+            .as_ref()
+            .map(|seed| seed.state.config.current_character());
+        if list.kind == 3
+            && current == Some(personal.character)
+            && let Some(item) = self
                 .session_seed
                 .as_mut()
-                .ok_or_else(|| io::Error::other("accessory commit lost its session seed"))?
-                .state
-                .people
-                .get_mut(u32::from(personal.character))
-                .ok_or_else(|| io::Error::other("accessory commit person is absent"))?;
-            let item = person
-                .inventory
-                .get_mut(u32::from(row.index))
-                .ok_or_else(|| io::Error::other("accessory commit inventory row is absent"))?;
+                .and_then(|seed| seed.state.people.get_mut(u32::from(personal.character)))
+                .and_then(|person| person.inventory.get_mut(u32::from(row.index)))
+        {
             item.0[3] = (item.0[3] & !0x80) | ((list.slot.saturating_sub(2) & 1) << 7);
         }
         if let Some((model, worn)) = armor {

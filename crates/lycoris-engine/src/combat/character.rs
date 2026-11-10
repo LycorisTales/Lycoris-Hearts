@@ -337,7 +337,15 @@ impl BattleCharacter {
         {
             investigator.finish.flags |= 1;
         }
-        self.hp = self.hp.saturating_sub(actual).min(self.hp_max);
+        // USA SetDamage 3AF0B8..3AF16C: `negu` then signed `addu` (wrapping),
+        // above the maximum stores the maximum, below zero stores zero. Only a
+        // forced amount can exceed 9999, so a huge one wraps back upward.
+        let next = (self.hp as i32).wrapping_sub(actual as i32);
+        self.hp = if (self.hp_max as i32) < next {
+            self.hp_max
+        } else {
+            next.max(0) as u32
+        };
         if self.hp == 0 && self.has_effect(0x60) {
             self.hp = if forced { old } else { 1 }.min(self.hp_max);
         }
@@ -353,7 +361,7 @@ impl BattleCharacter {
             self.ailment_elapsed = 0.0;
             result.died = true;
         }
-        result.removed = old - self.hp;
+        result.removed = old.saturating_sub(self.hp);
         result.low_hp = !forced && self.hp != 0 && self.hp_percent() <= f32::from_bits(0x3e19_999a);
         result
     }

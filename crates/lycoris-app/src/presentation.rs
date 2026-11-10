@@ -1454,6 +1454,11 @@ impl Presenter {
         else {
             return true;
         };
+        // A talk's plate (CTalk::_CbNameWindow USA2F2814) draws the speaker's
+        // name or the talk's own packet, never the map's packet.
+        if plate.text.source == lycoris_engine::message::window_camp::MapNameSource::Talk {
+            return true;
+        }
         let Some(loader) = self
             .overlay_assets
             .as_ref()
@@ -3575,12 +3580,16 @@ impl Presenter {
                 (assets.camp_items.as_ref(), assets.camp_menu.as_ref())
             {
                 let mark = overlay_mark(&composed);
-                if let Err(error) = crate::camp_items_draw::draw_book(
+                // The text pool's slots and cells for the book's text
+                // (CCampBookViewWindow through CCampMsgObject).
+                let pooled = packet.overlay.camp_menu.as_ref().map(|menu| &menu.text);
+                if let Err(error) = crate::camp_items_draw::draw_book_pooled(
                     &mut composed.items,
                     &mut composed.images,
                     items_page,
                     textures,
                     book,
+                    pooled,
                     display,
                     &assets.font,
                     assets.glyph_raster().as_ref(),
@@ -3851,13 +3860,17 @@ impl Presenter {
                     match name {
                         Ok(Some((name_packet, tiles))) => {
                             let mark = overlay_mark(&composed);
-                            if let Err(error) = crate::warp_window_draw::draw_map_camp_name(
+                            // The text pool's slot and cells for the map
+                            // name (DrawMapName USA4163F0).
+                            let pooled = packet.overlay.camp_menu.as_ref().map(|menu| &menu.text);
+                            if let Err(error) = crate::warp_window_draw::draw_map_camp_name_pooled(
                                 &mut composed.items,
                                 &mut composed.images,
                                 page,
                                 region,
                                 &name_packet,
                                 tiles.as_deref(),
+                                pooled,
                                 &assets.font,
                                 assets.glyph_raster().as_ref(),
                                 &mut composed.diagnostics,

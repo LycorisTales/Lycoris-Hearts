@@ -213,7 +213,13 @@ impl ConversationHost for ConversationBridge<'_> {
         let identity = self
             .identity(speaker)
             .ok_or_else(|| absent("battle portrait speaker is absent"))?;
-        let clone = self.world.attach_bustup_clone(identity, 0, flags);
+        // CreateClone USA28A564 draws the clone's flares from the shared
+        // stream when the tree is cloned.
+        let random = self
+            .interpreter
+            .as_deref_mut()
+            .map(|interpreter| &mut interpreter.random);
+        let clone = self.world.attach_bustup_clone(identity, 0, flags, random);
         if self.world.messages.bustup.disp(
             self.world.tick,
             identity,

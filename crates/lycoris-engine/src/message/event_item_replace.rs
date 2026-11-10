@@ -50,10 +50,31 @@ pub struct Replacement {
     pub confirm_closing: bool,
     pub leave_after_confirm: bool,
     /// MyItemList +0x10C, CPresentDtlCmtWindow: its item and entry clock.
+    /// The incoming list's own detail (NewItemList +0xEC, the same class)
+    /// shares it: only the list with the cursor can open one.
     detail: Option<(u16, u32)>,
     /// A closed detail playing its exit, with its exit clock.
     detail_exit: Option<(u16, u32)>,
+    /// An earlier closed detail still playing its exit: it stays in the
+    /// manager until then (CCampWindowManager), so it still counts for the
+    /// Square guard (395330 / 396340).
+    #[serde(default)]
+    detail_exit_older: Option<(u16, u32)>,
+    /// NewItemList +0xF0, CEvItemGetCaution (PAF 468/470/472, packet 69 on
+    /// object 3 at pitch 28): its entry clock while it is open.
+    #[serde(default)]
+    caution: Option<u32>,
+    /// A closed caution playing its exit 472 (CCampCommentWindowBase::
+    /// DeleteThis 31ACB0), with its exit clock.
+    #[serde(default)]
+    caution_exit: Option<u32>,
 }
+/// CEvItemGetCaution::GetInitID / GetEntryID / GetExitID (USA394750,
+/// 394740, 394730).
+pub const CAUTION_PAFS: [u16; 3] = [468, 470, 472];
+/// CEvItemGetCaution::Update USA3947A0 / 3947CC: packet 0x45 on object 3,
+/// ChangeLinesPitch(0x1C).
+pub const CAUTION_PACKET: u16 = 69;
 /// The CCampDtlCmtWinBase card's exit (camp items member 8) lasts 9 frames.
 const DETAIL_EXIT_FRAMES: f32 = 9.0;
 impl Replacement {
@@ -90,6 +111,9 @@ impl Replacement {
             leave_after_confirm: false,
             detail: None,
             detail_exit: None,
+            detail_exit_older: None,
+            caution: None,
+            caution_exit: None,
         };
         this.incoming[..usize::from(this.incoming_len)]
             .copy_from_slice(&incoming[..usize::from(this.incoming_len)]);
@@ -128,6 +152,42 @@ impl Replacement {
         self.keep_owned_visible(false);
         Ok(())
     }
+    /// Every live CPresentDtlCmtWindow: the open one (item, entry clock)
+    /// and the closing ones (item, `f32::MAX`, exit clock), oldest last.
+    #[must_use]
+    pub fn details(&self) -> Vec<(u16, f32, Option<f32>)> {
+        self.detail
+            .map(|(item, bits)| (item, f32::from_bits(bits), None))
+            .into_iter()
+            .chain(
+                [self.detail_exit, self.detail_exit_older]
+                    .into_iter()
+                    .flatten()
+                    .map(|(item, bits)| (item, f32::MAX, Some(f32::from_bits(bits)))),
+            )
+            .collect()
+    }
+    /// CCampDtlCmtWinBase::GetSingleID (field copy USA39CAA0) answers 1 and
+    /// CCampWindow::GetSingleID (38CC10) 0, so the lists' Square guard
+    /// (NewItemList 3952E8..395338, MyItemList 3962EC..396340) counts the
+    /// detail windows in the manager, closing ones included, and opens a new
+    /// one only below 2.
+    #[must_use]
+    pub fn live_details(&self) -> usize {
+        usize::from(self.detail.is_some())
+            + usize::from(self.detail_exit.is_some())
+            + usize::from(self.detail_exit_older.is_some())
+    }
+    /// Close the open detail (CCampDtlCmtWinBase::DeleteThis 31B7E0 plays
+    /// its exit); an earlier closing one keeps playing beside it.
+    fn close_detail(&mut self) {
+        if let Some((item, _)) = self.detail.take() {
+            if self.detail_exit.is_some() {
+                self.detail_exit_older = self.detail_exit;
+            }
+            self.detail_exit = Some((item, 0f32.to_bits()));
+        }
+    }
     /// The open detail (item, entry clock), else the closing one (item,
     /// `f32::MAX`, exit clock), for the shared CCampDtlCmtWinBase card.
     #[must_use]
@@ -138,6 +198,14 @@ impl Replacement {
                 self.detail_exit
                     .map(|(item, bits)| (item, f32::MAX, Some(f32::from_bits(bits))))
             })
+    }
+    /// The caution card: `(clock, exiting)`, the entry clock while open or
+    /// the exit clock once closed.
+    #[must_use]
+    pub fn caution(&self) -> Option<(f32, bool)> {
+        self.caution
+            .map(|bits| (f32::from_bits(bits), false))
+            .or_else(|| self.caution_exit.map(|bits| (f32::from_bits(bits), true)))
     }
     pub fn panel_clock(&self) -> f32 {
         f32::from_bits(self.panel_clock_bits)
@@ -236,11 +304,21 @@ impl Replacement {
         if let Some((_, bits)) = &mut self.detail {
             *bits = (f32::from_bits(*bits) + sync).to_bits();
         }
-        if let Some((_, bits)) = &mut self.detail_exit {
-            *bits = (f32::from_bits(*bits) + sync).to_bits();
-            if f32::from_bits(*bits) >= DETAIL_EXIT_FRAMES {
-                self.detail_exit = None;
+        for exit in [&mut self.detail_exit, &mut self.detail_exit_older] {
+            if let Some((_, bits)) = exit {
+                *bits = (f32::from_bits(*bits) + sync).to_bits();
+                if f32::from_bits(*bits) >= DETAIL_EXIT_FRAMES {
+                    *exit = None;
+                }
             }
+        }
+        // The caution's exit runs until its member ends; the drawer reads
+        // PAF 472's own duration.
+        for bits in [&mut self.caution, &mut self.caution_exit]
+            .into_iter()
+            .flatten()
+        {
+            *bits = (f32::from_bits(*bits) + sync).to_bits();
         }
         if !self.exiting && self.focus_changed {
             self.focus_clock_bits = (self.focus_clock() + sync).min(5.0).to_bits();
@@ -321,14 +399,54 @@ impl Replacement {
         if self.phase == Phase::Owned {
             // USA3961C0/3964A0: an open detail takes the OnPush. Every fresh
             // button except R3 closes it, silently, and releases the cursor.
-            if let Some((item, _)) = self.detail {
+            if self.detail.is_some() {
                 if pressed & 0xfffb != 0 {
-                    self.detail = None;
-                    self.detail_exit = Some((item, 0f32.to_bits()));
+                    self.close_detail();
                 }
                 return Vec::new();
             }
             return self.input_owned(input, pressed, repeated, before);
+        }
+        if self.phase == Phase::Incoming {
+            // CEvItemGet_NewItemList::OnPush USA3955F0..39563C: an open
+            // detail (+0xEC) takes the push; every fresh button except R3
+            // closes it, releases the cursor and plays OK.
+            if self.detail.is_some() {
+                if pressed & 0xfffb != 0 {
+                    self.close_detail();
+                    return vec![1];
+                }
+                return Vec::new();
+            }
+            // 395650..39569C: an open caution (+0xF0) closes on Cross or
+            // Circle, releases the cursor and plays OK.
+            if self.caution.is_some() {
+                if pressed & (crate::pad::CROSS | crate::pad::CIRCLE) != 0 {
+                    self.caution = None;
+                    self.caution_exit = Some(0f32.to_bits());
+                    return vec![1];
+                }
+                return Vec::new();
+            }
+            // Square (3952B8), tested after Cross and before Circle: on the
+            // End stop it warns (3952CC..3952D4); on a reward whose item is
+            // not 0 it opens CPresentDtlCmtWindow, holds the cursor and
+            // plays OK (395378..3953F4). The rows' item table is read for
+            // index <= count (395340..395378).
+            if pressed & crate::pad::CROSS == 0 && pressed & crate::pad::SQUARE != 0 {
+                if self.incoming_cursor >= self.incoming_len {
+                    return vec![3];
+                }
+                if self.live_details() >= 2 {
+                    return Vec::new();
+                }
+                let item = self.incoming[usize::from(self.incoming_cursor)].0;
+                if item != 0 {
+                    self.detail = Some((item, 0f32.to_bits()));
+                    return vec![1];
+                }
+                return Vec::new();
+            }
         }
         let Some(input) = input else {
             return Vec::new();
@@ -364,9 +482,14 @@ impl Replacement {
                     self.open_confirmation();
                     sound = Some(1);
                 }
-                // Without it CEvItemGetCaution opens with the Warning sound
-                // (3951B4, 395544); the caution card itself is not modelled.
-                WindowInput::Confirm | WindowInput::Cancel => sound = Some(3),
+                // Without it CEvItemGetCaution opens (395148..395180,
+                // 3954D4..395510), holds the cursor (+0x470) and plays the
+                // Warning sound (3951B4, 395544).
+                WindowInput::Confirm | WindowInput::Cancel => {
+                    self.caution = Some(0f32.to_bits());
+                    self.caution_exit = None;
+                    sound = Some(3);
+                }
                 _ => {}
             },
             Phase::Owned => unreachable!("owned input runs in input_owned"),
@@ -453,7 +576,12 @@ impl Replacement {
                     (true, true)
                 }
             }
-            Some(WindowInput::Confirm) => (true, true),
+            // USA396200..396280: an index at or past the count warns;
+            // SetCursorPoints keeps one point on an empty list (396570).
+            Some(WindowInput::Confirm) => {
+                sounds.push(3);
+                (true, true)
+            }
             Some(WindowInput::Cancel) => {
                 self.phase = Phase::Incoming;
                 self.select_owned(false);
@@ -464,6 +592,9 @@ impl Replacement {
             // CPresentDtlCmtWindow, holds the cursor (+470) and plays +D0 vt8.
             // The guard is `index <= count` (0x396358), so the row one past
             // the list reads as empty.
+            // 3962EC..396340: with two detail windows already in the
+            // manager the Square returns silently.
+            _ if pressed & crate::pad::SQUARE != 0 && self.live_details() >= 2 => (true, true),
             _ if pressed & crate::pad::SQUARE != 0 => {
                 let item = self
                     .owned

@@ -30,7 +30,8 @@ const NO_LOOK_RECORD: LookAttributes = LookAttributes {
 /// exponent 255 is an ordinary binade, denormal operands read as zero,
 /// results below 2^-126 store a signed zero and results at or past
 /// 0x7FFFFFFF clamp to it; a zero divisor gives that signed maximum.
-/// Inside the IEEE range these are `camera_runtime::r5900`'s div/mul.
+/// The multiply is `camera_runtime::r5900`'s inside the IEEE range; the
+/// divide is `r5900::div_register` (nearest).
 mod ee_float {
     use crate::camera_runtime::r5900;
 
@@ -90,29 +91,11 @@ mod ee_float {
         store(value(a) * value(b))
     }
 
+    /// `div.s`: `r5900::div_register`, rounded to nearest (ties to even) as
+    /// in docs/development/audit/findings/ee-division-rounding.md, with its
+    /// +/-MAX zero divisor, clamp and flush.
     pub(super) fn div(a: u32, b: u32) -> u32 {
-        let (a, b) = (operand(a), operand(b));
-        if b & !SIGN == 0 {
-            return ((a ^ b) & SIGN) | MAX;
-        }
-        let (x, y) = (f32::from_bits(a), f32::from_bits(b));
-        if x.is_finite() && y.is_finite() {
-            let quotient = r5900::div(x, y);
-            if quotient.is_finite() {
-                return operand(quotient.to_bits());
-            }
-        }
-        // Exponent-255 operands or a clamping quotient: truncate the f64
-        // quotient, then step toward zero when it overshot, as r5900::div.
-        let (x, y) = (value(a), value(b));
-        let stored = store(x / y);
-        if stored & !SIGN != 0 {
-            let residual = x - value(stored) * y;
-            if residual != 0.0 && (residual < 0.0) != (x < 0.0) {
-                return operand(stored - 1);
-            }
-        }
-        stored
+        r5900::div_register(f32::from_bits(a), f32::from_bits(b)).to_bits()
     }
 }
 
@@ -815,12 +798,16 @@ impl World {
     fn collision_cache_geometry(&self, id: ActorId) -> Option<crate::movement::CollisionCandidate> {
         let actor = self.actors.get(id)?;
         let volume = actor.camera_walk?.volume();
-        let yaw = actor.placement.posture.yaw;
+        // CHRCOL_CHECKDATA::RefreshMoveCollisionPosition 2A1AE0 (FirstSetting
+        // 2A1C80 and the next Run's 2A2554): row +8 is ToEuler 1EA360's y of
+        // Collision+0x50, not wrapped, and the centre is GetMoveCollisionPosition
+        // of the handler's +0x90 translation with that yaw.
+        let yaw = crate::particles::frame::quaternion_to_euler(actor.floor.previous_posture)[1];
         Some(crate::movement::CollisionCandidate {
             slot: usize::from(id.index),
             yaw,
             centre: crate::movement::move_collision_position(
-                actor.placement.position.as_array(),
+                super::fall_control::handler_translation(actor),
                 volume,
                 yaw,
             ),
@@ -1001,6 +988,17 @@ impl World {
         );
         #[cfg(feature = "step2-debug")]
         query.set_debug_walk_freely(walk_freely);
+        if let Some(fault) = query.admission_fault() {
+            let fault = fault.to_string();
+            self.note_once_dynamic(
+                format!("session.ground.admission:{map:?}"),
+                "session.ground.admission",
+                format!(
+                    "map {map:?}: {fault}. GetHeight USA2730AC has no admission step; the floor follows the provider's own landscape answer"
+                ),
+                None,
+            );
+        }
 
         let landscape_owned = query.landscape();
         let mut outcomes: Vec<(ActorId, crate::movement::Diagnostics)> = Vec::new();
@@ -1087,7 +1085,12 @@ impl World {
                 } else {
                     actor.animation.root_delta
                 },
-                yaw: actor.placement.posture.yaw,
+                // CharacterRun_Field 2A2630 / 2A28CC: ToEuler of handler +0x30
+                // (character_run_field wraps it by fmodf for the moving check
+                // and the settle; the standing check reads Collision+0x50).
+                yaw: crate::particles::frame::quaternion_to_euler(
+                    super::fall_control::handler_rotation(actor),
+                )[1],
             };
             let collision = crate::movement::CharacterCollision {
                 slot: usize::from(id.index),
@@ -1187,7 +1190,7 @@ impl World {
                     lane(outcome.differ[2]),
                     0.0,
                 ];
-                actor.floor.previous_posture = actor.world_quaternion();
+                actor.floor.previous_posture = super::fall_control::handler_rotation(actor);
             }
 
             // Battle2 2A0E48 calls SetCharaDifferFromWorldPos(...,1).
@@ -1305,6 +1308,9 @@ impl World {
         let tick = self.tick();
         let mut unresolved = 0usize;
         let mut refused: Vec<(ActorId, crate::dynamics::Diagnostic)> = Vec::new();
+        // m_cdForceEmitter in list order: the map's world winds and every
+        // model's circle/omni winds (CreateTree 23DB30, 23DBE0, 23DC88).
+        let emitters = self.force_emitter_list(assets)?;
         for id in &ids {
             let id = *id;
             // One ask per actor. `EventAssets::dynamics_rig` reads the entity
@@ -1424,7 +1430,7 @@ impl World {
             }
             let produced = rig
                 .rig
-                .advance_with_world_wind(
+                .advance_with_force_emitters(
                     crate::dynamics::Tick {
                         tick,
                         sync,
@@ -1436,7 +1442,7 @@ impl World {
                         // solver's halt arm is unreachable rather than guessed at.
                         halted: false,
                     },
-                    &self.map_wind.winds,
+                    &emitters,
                     self.particles.random_mut(),
                 )
                 .len();

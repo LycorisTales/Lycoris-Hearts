@@ -117,3 +117,103 @@ fn owned_list_square_opens_the_present_detail_until_any_press() -> io::Result<()
     assert_eq!(window.detail(), None);
     Ok(())
 }
+/// CEvItemGet_NewItemList::OnPush USA3950C0: the caution (+0xF0) opens on
+/// the End stop without IsCanEnd with the Warning sound, holds the cursor,
+/// and Cross or Circle closes it with OK (395650..39569C). Square warns on
+/// the End stop (3952D4) and opens a reward's detail with OK (3953F4),
+/// which any fresh button but R3 closes with OK (39563C).
+#[test]
+fn the_incoming_list_has_its_caution_and_detail_windows() -> io::Result<()> {
+    use crate::pad::{CIRCLE, CROSS, DOWN, R3, SQUARE, UP};
+    let mut bytes = data();
+    bytes[3 * 28 + 0x15] = 0;
+    let table = ItemParameters::parse(&bytes, 6)?;
+    let mut inv = inventory();
+    inv.second[0] = ItemInfo([1, 0, 1, 0]);
+    let mut window = Replacement::new(&[(3, 1)], &inv, &table)?;
+    assert!(!window.can_leave);
+    window.advance(9.0);
+    // Square on the reward row (item 3): the detail opens with OK.
+    assert_eq!(window.input_with_pads(None, (SQUARE, SQUARE)), vec![1]);
+    assert_eq!(window.detail(), Some((3, 0.0, None)));
+    // R3 alone (0xFFFB clears it) leaves it open; any other fresh button,
+    // a direction included, closes it with OK and the cursor stays.
+    assert!(window.input_with_pads(None, (R3, R3)).is_empty());
+    assert_eq!(
+        window.input_with_pads(Some(WindowInput::Down), (DOWN, DOWN)),
+        vec![1]
+    );
+    assert_eq!(window.incoming_cursor, 0);
+    assert_eq!(window.detail(), Some((3, f32::MAX, Some(0.0))));
+    // To the End stop; Square there only warns.
+    window.input_with_pads(Some(WindowInput::Down), (DOWN, DOWN));
+    assert_eq!(window.incoming_cursor, 1);
+    assert_eq!(window.input_with_pads(None, (SQUARE, SQUARE)), vec![3]);
+    // Cross on End without IsCanEnd: the caution, with the Warning sound.
+    assert_eq!(
+        window.input_with_pads(Some(WindowInput::Confirm), (CROSS, CROSS)),
+        vec![3]
+    );
+    assert_eq!(window.caution(), Some((0.0, false)));
+    assert!(
+        window
+            .input_with_pads(Some(WindowInput::Up), (UP, UP))
+            .is_empty()
+    );
+    assert_eq!(window.incoming_cursor, 1);
+    window.advance(2.0);
+    assert_eq!(
+        window.input_with_pads(Some(WindowInput::Cancel), (CIRCLE, CIRCLE)),
+        vec![1]
+    );
+    assert_eq!(window.caution(), Some((0.0, true)));
+    assert_eq!(window.phase, Phase::Incoming);
+    Ok(())
+}
+/// CEvItemGet_MyItemList::OnPush USA396200..396280: Cross with the index at
+/// or past the count warns; an empty list keeps one point (396570).
+#[test]
+fn cross_on_an_empty_owned_list_warns() -> io::Result<()> {
+    let bytes = data();
+    let table = ItemParameters::parse(&bytes, 6)?;
+    let inv = inventory();
+    let mut window = Replacement::new(&[(2, 3)], &inv, &table)?;
+    assert_eq!(window.owned_len, 0);
+    window.advance(9.0);
+    window.input(WindowInput::Confirm);
+    assert_eq!(window.phase, Phase::Owned);
+    window.advance(9.0);
+    assert_eq!(
+        window.input_with_pads(Some(WindowInput::Confirm), (crate::pad::CROSS, 0)),
+        vec![3]
+    );
+    assert_eq!(window.pending_swap, None);
+    Ok(())
+}
+/// CCampDtlCmtWinBase::GetSingleID (USA39CAA0) answers 1, so the lists'
+/// Square guard (MyItemList 3962EC..396340, NewItemList 3952E8..395338)
+/// counts every detail window in the manager, closing ones too, and opens no
+/// new one while two remain.
+#[test]
+fn square_opens_no_third_detail_while_two_are_closing() -> io::Result<()> {
+    use crate::pad::{CROSS, SQUARE};
+    let bytes = data();
+    let table = ItemParameters::parse(&bytes, 6)?;
+    let mut inv = inventory();
+    inv.second[0] = ItemInfo([1, 0, 7, 0]);
+    let mut window = Replacement::new(&[(2, 3)], &inv, &table)?;
+    window.advance(9.0);
+    window.input(WindowInput::Confirm);
+    window.advance(9.0);
+    for _ in 0..2 {
+        assert_eq!(window.input_with_pads(None, (SQUARE, SQUARE)), vec![1]);
+        assert!(window.input_with_pads(None, (CROSS, CROSS)).is_empty());
+    }
+    assert_eq!(window.live_details(), 2);
+    assert!(window.input_with_pads(None, (SQUARE, SQUARE)).is_empty());
+    assert_eq!(window.detail(), Some((1, f32::MAX, Some(0.0))));
+    window.advance(9.0);
+    assert_eq!(window.live_details(), 0);
+    assert_eq!(window.input_with_pads(None, (SQUARE, SQUARE)), vec![1]);
+    Ok(())
+}

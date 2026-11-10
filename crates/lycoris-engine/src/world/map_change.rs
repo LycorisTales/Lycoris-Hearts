@@ -161,6 +161,19 @@ pub(crate) fn setting_map_with_init_suppressed(
     argument: u16,
     suppress_init: bool,
 ) -> io::Result<i32> {
+    setting_map_with_random(world, assets, argument, suppress_init, None)
+}
+
+/// SettingMap with the shared Random its AttachData_Main's CreateTree draws
+/// from (MakeFlare). A caller without one leaves the flares to the
+/// Modifiers phase of the same Run.
+pub(crate) fn setting_map_with_random(
+    world: &mut World,
+    assets: &mut dyn crate::world::EventAssets,
+    argument: u16,
+    suppress_init: bool,
+    random: Option<&mut crate::rng::EngineRandom>,
+) -> io::Result<i32> {
     // Original USA SettingMap274470..2744A8 refuses pending raw data before
     // any scene query/publication. Command42 skips its wait on this -4 result.
     let new_tree = world.map.slots.slots()[0].status & 0x40 == 0;
@@ -186,6 +199,10 @@ pub(crate) fn setting_map_with_init_suppressed(
         world
             .object_registration
             .register_map_tree(resource, new_tree)?;
+        // AttachData_Main 2758F4 / 275F24: CreateTree's MakeFlare draws.
+        if new_tree && let Some(random) = random {
+            world.map_tree_created(assets, resource, random)?;
+        }
         world
             .object_registration
             .capture_map_renderer_constructor_flags(
@@ -506,6 +523,11 @@ pub(crate) fn process_with_scripts(
                     world
                         .object_registration
                         .register_map_tree(resource, new_tree)?;
+                    // AttachData_Main's CreateTree (2758F4 / 275F24) draws
+                    // the tree's flares here, with the shared Random.
+                    if new_tree && let Some(scripts) = interpreter.as_deref_mut() {
+                        world.map_tree_created(assets, resource, &mut scripts.random)?;
+                    }
                     world
                         .object_registration
                         .capture_map_renderer_constructor_flags(
@@ -542,7 +564,15 @@ pub(crate) fn process_with_scripts(
                     sound.set_sound_play_gate(0);
                 }
                 let argument = transition.flags >> 4;
-                let started = setting_map(world, assets, argument)?;
+                let started = setting_map_with_random(
+                    world,
+                    assets,
+                    argument,
+                    false,
+                    interpreter
+                        .as_deref_mut()
+                        .map(|scripts| &mut scripts.random),
+                )?;
                 let _ = started;
                 advance(world);
             }

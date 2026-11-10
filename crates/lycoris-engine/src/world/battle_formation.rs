@@ -1128,9 +1128,13 @@ impl World {
             .ok_or_else(|| invalid("synchronous formation callback retired its manager"))?;
         Ok(self.battle.formations.managers.remove(index))
     }
-    pub(super) fn battle_formation_character_deleted(
+    /// ActionStandard::CharacterDeleted 399B78..399B94 on the leader `leader`:
+    /// its formation manager's CharacterDeleted (vt+84 +10, base 399BD0).
+    /// DeleteBtlCharacter 390DE8 reaches it in the leader's slot turn.
+    pub(super) fn battle_formation_character_deleted_for(
         &mut self,
         assets: &mut dyn EventAssets,
+        leader: ActorId,
         id: ActorId,
         random: &mut EngineRandom,
     ) -> io::Result<()> {
@@ -1139,14 +1143,10 @@ impl World {
             .character(id)
             .ok_or_else(|| invalid("formation deletion follows character retirement"))?
             .clone();
-        let leaders = self
-            .battle
-            .formations
-            .managers
-            .iter()
-            .map(|m| m.leader.actor)
-            .collect::<Vec<_>>();
-        for leader in leaders {
+        if leader == id || self.battle.formations.manager_mut(leader).is_none() {
+            return Ok(());
+        }
+        {
             let manager = self
                 .battle
                 .formations

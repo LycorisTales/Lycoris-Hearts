@@ -1,7 +1,6 @@
 use crate::message::{
     AttachMode, FontMetrics, MessageAsset, MessageDiagnostic, MessageEvent, MessagePacket,
-    MessageSnapshot, NameSource, PadInput, PageStyle, SpeakerEntry, TalkConfig, TalkRmfRequest,
-    TalkRuntime,
+    MessageSnapshot, NameSource, PadInput, SpeakerEntry, TalkConfig, TalkRmfRequest, TalkRuntime,
     layout::{FixedPitch, SpacingTable},
     packet::MAX_SPEAKERS,
     talk::{NoVoiceSink, VoiceSink},
@@ -251,20 +250,92 @@ impl TalkState {
         session_confirm: bool,
         voice: &mut dyn VoiceSink,
     ) -> io::Result<()> {
+        if self.process_with(sync, tick, auto_advance, session_confirm, voice) {
+            self.put_text_with(tick, voice)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::process_with`] against the world's shared Knuth stream.
+    pub fn process_with_random(
+        &mut self,
+        sync: f32,
+        tick: u64,
+        auto_advance: bool,
+        session_confirm: bool,
+        voice: &mut dyn VoiceSink,
+        random: &mut crate::rng::EngineRandom,
+    ) -> bool {
+        self.runtime.balloon.set_random_state(random);
+        let put_text = self.process_with(sync, tick, auto_advance, session_confirm, voice);
+        self.runtime.balloon.copy_random_state_to(random);
+        put_text
+    }
+
+    /// [`Self::put_text_with`] against the world's shared Knuth stream.
+    pub fn put_text_with_random(
+        &mut self,
+        tick: u64,
+        voice: &mut dyn VoiceSink,
+        random: &mut crate::rng::EngineRandom,
+    ) -> io::Result<()> {
+        self.runtime.balloon.set_random_state(random);
+        let result = self.put_text_with(tick, voice);
+        self.runtime.balloon.copy_random_state_to(random);
+        result
+    }
+
+    /// The Run's `CTalk::Process` (USA 2EB2F0, called by
+    /// `CRadiSceneAfter::Run` at 2C4D80, after the window list and before
+    /// the bust-ups). Clears the Run's events and diagnostics. Answers
+    /// whether [`Self::put_text_with`] runs this Run; when it does not, the
+    /// Run's work (an exit included) is already drained and published.
+    pub fn process_with(
+        &mut self,
+        sync: f32,
+        tick: u64,
+        auto_advance: bool,
+        session_confirm: bool,
+        voice: &mut dyn VoiceSink,
+    ) -> bool {
         self.events.clear();
         self.diagnostics.clear();
-        let Some(bytes) = self.packet_bytes.clone() else {
+        if self.packet_bytes.is_none() {
             self.snapshot = self.runtime.snapshot(tick);
             self.resolve_snapshot_speaker();
-            return Ok(());
-        };
+            return false;
+        }
         if !self.runtime.window_open() {
             self.packet_bytes = None;
             self.snapshot = self.runtime.snapshot(tick);
             self.resolve_snapshot_speaker();
-            return Ok(());
+            return false;
         }
         self.runtime.config.sync = sync;
+        self.pad = if session_confirm || (auto_advance && self.runtime.waits_forever()) {
+            PadInput::press()
+        } else {
+            PadInput::none()
+        };
+        if self.runtime.process(self.pad, voice) {
+            // The Process half's own events (the lip request) go out now;
+            // the publication is rebuilt by the PutText half.
+            self.drain_events();
+            self.snapshot = self.runtime.snapshot(tick);
+            self.resolve_snapshot_speaker();
+            return true;
+        }
+        self.finish_step(tick);
+        false
+    }
+
+    /// The Run's `PutText` for the talk's slot (`CRadiSceneAfter::Run`
+    /// USA2C4DC8..2C4DF4, after the bust-ups' Process at 2C4D98), with the
+    /// pad [`Self::process_with`] latched.
+    pub fn put_text_with(&mut self, tick: u64, voice: &mut dyn VoiceSink) -> io::Result<()> {
+        let Some(bytes) = self.packet_bytes.clone() else {
+            return Ok(());
+        };
         let packet = MessagePacket::parse_stream(
             usize::from(self.stream_packet_index),
             &bytes,
@@ -273,12 +344,6 @@ impl TalkState {
             self.jump_stream,
         )?;
 
-        self.pad = if session_confirm || (auto_advance && self.runtime.waits_forever()) {
-            PadInput::press()
-        } else {
-            PadInput::none()
-        };
-
         let font = match self.metrics.as_ref() {
             Some(FontMetrics::Attached(font)) => Some(Arc::clone(font)),
             Some(FontMetrics::Unavailable(_)) | None => None,
@@ -286,13 +351,83 @@ impl TalkState {
         match font.as_deref() {
             Some(font) => {
                 self.runtime
-                    .step_with(&packet, &SpacingTable::new(font), self.pad, voice)?;
+                    .put_text_step(&packet, &SpacingTable::new(font), self.pad, voice)?;
             }
             None => {
                 self.runtime
-                    .step_with(&packet, &FixedPitch, self.pad, voice)?;
+                    .put_text_step(&packet, &FixedPitch, self.pad, voice)?;
             }
         }
+        self.end_put_text(tick);
+        Ok(())
+    }
+
+    /// [`Self::continue_put_text_with`] against the world's shared Knuth
+    /// stream.
+    pub fn continue_put_text_with_random(
+        &mut self,
+        tick: u64,
+        voice: &mut dyn VoiceSink,
+        random: &mut crate::rng::EngineRandom,
+    ) -> io::Result<()> {
+        self.runtime.balloon.set_random_state(random);
+        let result = self.continue_put_text_with(tick, voice);
+        self.runtime.balloon.copy_random_state_to(random);
+        result
+    }
+
+    /// The rest of a PutText a bust-up Create callback stopped
+    /// ([`TalkRuntime::continue_put_text`]), once the world has made the
+    /// clone.
+    pub fn continue_put_text_with(
+        &mut self,
+        tick: u64,
+        voice: &mut dyn VoiceSink,
+    ) -> io::Result<()> {
+        let Some(bytes) = self.packet_bytes.clone() else {
+            return Ok(());
+        };
+        let packet = MessagePacket::parse_stream(
+            usize::from(self.stream_packet_index),
+            &bytes,
+            self.runtime.config.initial_style,
+            MAX_PACKET_TOKENS,
+            self.jump_stream,
+        )?;
+        let font = match self.metrics.as_ref() {
+            Some(FontMetrics::Attached(font)) => Some(Arc::clone(font)),
+            Some(FontMetrics::Unavailable(_)) | None => None,
+        };
+        match font.as_deref() {
+            Some(font) => {
+                self.runtime
+                    .continue_put_text(&packet, &SpacingTable::new(font), voice)?;
+            }
+            None => {
+                self.runtime
+                    .continue_put_text(&packet, &FixedPitch, voice)?;
+            }
+        }
+        self.end_put_text(tick);
+        Ok(())
+    }
+
+    /// The end of one PutText call: a Create callback that stopped it hands
+    /// its events over (the snapshot rebuilt for the world's routing), and
+    /// the Run's talk work finishes only once the walk has really stopped.
+    fn end_put_text(&mut self, tick: u64) {
+        if self.runtime.clone_yielded() {
+            self.drain_events();
+            self.snapshot = self.runtime.snapshot(tick);
+            self.resolve_snapshot_speaker();
+        } else {
+            self.finish_step(tick);
+        }
+    }
+
+    /// The end of a Run's talk work: drained, published, and the packet
+    /// dropped once the talk has closed.
+    fn finish_step(&mut self, tick: u64) {
         self.stats.ticks_stepped = self.stats.ticks_stepped.saturating_add(1);
         self.drain(tick);
         self.resolve_snapshot_speaker();
@@ -301,7 +436,6 @@ impl TalkState {
             self.packet_bytes = None;
             self.message_asset = None;
         }
-        Ok(())
     }
 
     /// Select the RMF packet and token pointed to by a taken Jump before
@@ -456,6 +590,10 @@ impl TalkState {
                 .runtime
                 .resume_after_jump(&packet, &FixedPitch, voice)?,
         }
+        if self.runtime.clone_yielded() {
+            self.end_put_text(tick);
+            return Ok(());
+        }
         self.drain(tick);
         self.resolve_snapshot_speaker();
         self.validate_name_window(tick);
@@ -464,6 +602,17 @@ impl TalkState {
             self.message_asset = None;
         }
         Ok(())
+    }
+
+    /// `CTalk+0xB5`: the file slot of the running message, -1 for none
+    /// (read by `CRadiMapDispBase::DrawMapName` USA4164A0 and `AttachData`
+    /// 2EC878).
+    #[must_use]
+    pub fn file_slot(&self) -> i8 {
+        if !self.runtime.window_open() {
+            return -1;
+        }
+        self.runtime.snapshot(0).file_slot
     }
 
     pub fn release_resource(&mut self, tick: u64, voice: &mut dyn VoiceSink) {
@@ -475,6 +624,13 @@ impl TalkState {
     }
 
     fn drain(&mut self, tick: u64) {
+        self.drain_events();
+        self.diagnostics
+            .extend(self.runtime.diagnostics().iter().cloned());
+        self.snapshot = self.runtime.snapshot(tick);
+    }
+
+    fn drain_events(&mut self) {
         let before = self.events.len();
         self.runtime.take_events(&mut self.events);
         for event in self.events.get(before..).unwrap_or_default() {
@@ -497,9 +653,6 @@ impl TalkState {
                 _ => {}
             }
         }
-        self.diagnostics
-            .extend(self.runtime.diagnostics().iter().cloned());
-        self.snapshot = self.runtime.snapshot(tick);
     }
 
     fn resolve_snapshot_speaker(&mut self) {
@@ -591,11 +744,6 @@ pub fn slot_speaker(defaults: (u16, u16)) -> SpeakerEntry {
         character: defaults.0,
         variant: defaults.1,
     }
-}
-
-#[must_use]
-pub fn initial_style() -> PageStyle {
-    PageStyle::default()
 }
 
 #[cfg(test)]

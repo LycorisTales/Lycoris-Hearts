@@ -1,6 +1,7 @@
 use super::{World, WorldHost, clock, ground::AssetGround, pad};
 use crate::{
     condition::{BaseResult, Comparator, pack_control},
+    fall_control::ee,
     interpreter::{ConditionSlots, ScriptHost},
     movement::GroundQuery,
 };
@@ -313,8 +314,10 @@ fn facing_orientation_resolved(
     let yaw = placement.posture.yaw;
     let packed = (word1 >> 16) as u16;
     let radians = f32::from_bits(0x3c8e_fa35);
-    let offset = radians * (11.25 * f32::from(packed & 0x1f));
-    let tolerance = radians * f32::from(((packed >> 5) & 0x7f) * 2);
+    // CheckCondition_09 2C8E94..2C8F10: cvt.s.w, then mul.s by 11.25 and by
+    // the degree constant; the tolerance is one mul.s of twice the count.
+    let offset = ee::mul(radians, ee::mul(11.25, f32::from(packed & 0x1f)));
+    let tolerance = ee::mul(radians, f32::from(((packed >> 5) & 0x7f) * 2));
     if selector == 0 {
         return Some(BaseResult::returned(facing_yaws(yaw, offset, tolerance)));
     }
@@ -331,7 +334,11 @@ fn facing_orientation_resolved(
                 return Some(BaseResult::returned(false));
             };
             let answer = if orientation {
-                facing_yaws(yaw + offset, target.placement.posture.yaw, tolerance)
+                facing_yaws(
+                    ee::add(yaw, offset),
+                    target.placement.posture.yaw,
+                    tolerance,
+                )
             } else {
                 facing_position(
                     yaw,
@@ -349,7 +356,7 @@ fn facing_orientation_resolved(
                 // USA 2C93A0: orientation mode compares against angle 0.
                 StandLookup::Missing if orientation => {
                     return Some(BaseResult::returned(facing_yaws(
-                        yaw + offset,
+                        ee::add(yaw, offset),
                         0.0,
                         tolerance,
                     )));
@@ -357,7 +364,7 @@ fn facing_orientation_resolved(
                 StandLookup::Missing => return Some(BaseResult::returned(false)),
             };
             let answer = if orientation {
-                facing_yaws(yaw + offset, pose.rotation[1], tolerance)
+                facing_yaws(ee::add(yaw, offset), pose.rotation[1], tolerance)
             } else {
                 facing_position(
                     yaw,
@@ -380,28 +387,50 @@ fn facing_position(
     offset: f32,
     tolerance: f32,
 ) -> bool {
-    let dx = subject[0] - target[0];
-    let dz = subject[1] - target[1];
+    // CheckCondition_09 2C9040..2C90CC (and 2C9140..2C91CC): sub.s deltas,
+    // `c.eq.s 0` on both, atan2f 121678 (__ieee754_atan2f 11F0B8), add.s pi,
+    // sub.s offset, then the fmodf/add.s 2pi wrap before the shared compare.
+    let dx = ee::sub(subject[0], target[0]);
+    let dz = ee::sub(subject[1], target[1]);
 
-    if dx == 0.0 && dz == 0.0 {
+    if ee::eq(0.0, dx) && ee::eq(0.0, dz) {
         return true;
     }
-    let target_yaw = f32::from_bits(0x4049_0fdb) + dx.atan2(dz) - offset;
-    facing_yaws(yaw, target_yaw, tolerance)
+    let target_yaw = ee::sub(
+        ee::add(
+            f32::from_bits(0x4049_0fdb),
+            super::fall_ground::atan2f(dx, dz),
+        ),
+        offset,
+    );
+    facing_yaws(yaw, wrap_tau(target_yaw), tolerance)
 }
+
+/// fmodf 1216A8 (__ieee754_fmodf 11F4F0) by 2pi, then add.s 2pi when below
+/// zero.
+fn wrap_tau(angle: f32) -> f32 {
+    let tau = f32::from_bits(0x40c9_0fdb);
+    let angle = super::fall_ground::fmodf(angle, tau);
+    if ee::lt(angle, 0.0) {
+        ee::add(angle, tau)
+    } else {
+        angle
+    }
+}
+
+/// CheckCondition_09 2C91D0..2C92C4: both yaws wrapped, the sub.s arc folded
+/// past pi (sub.s from 2pi), abs.s, then `c.le.s` against the tolerance.
 fn facing_yaws(subject: f32, target: f32, tolerance: f32) -> bool {
     let tau = f32::from_bits(0x40c9_0fdb);
-    let normalize = |angle: f32| {
-        let angle = angle % tau;
-        if angle < 0.0 { angle + tau } else { angle }
-    };
-    let delta = (normalize(target) - normalize(subject)).abs();
-    let delta = if delta > f32::from_bits(0x4049_0fdb) {
-        tau - delta
-    } else {
-        delta
-    };
-    delta <= tolerance
+    let (subject, target) = (wrap_tau(subject), wrap_tau(target));
+    let mut delta = ee::sub(target, subject);
+    if ee::lt(delta, 0.0) {
+        delta = ee::sub(subject, target);
+    }
+    if ee::lt(f32::from_bits(0x4049_0fdb), delta) {
+        delta = ee::sub(tau, delta);
+    }
+    ee::le(delta, tolerance)
 }
 
 fn pad_buttons(
@@ -1040,6 +1069,25 @@ fn finish_word(world: &World, word0: u32) -> Option<BaseResult> {
     Some(BaseResult::returned(operand == actual))
 }
 
+/// CheckCondition_17 2C8178..2C82A8 (condition base 0x11, point mode):
+/// cvt.s.w of the unsigned radius (word1 low half) and degrees (bits
+/// 16..30), add.s(mul.s(degree constant, degrees), yaw), fast_sincosf
+/// 1E8E60, (0, 0, radius) turned by mula.s/madd.s, then add.s of the
+/// character's +0x20 position.
+fn line_of_sight_point(position: [f32; 3], yaw: f32, word1: u32) -> [f32; 3] {
+    let radius = (word1 & 0xffff) as f32;
+    let degrees = (word1 >> 16) & 0x7fff;
+    let angle = ee::add(ee::mul(f32::from_bits(0x3c8e_fa35), degrees as f32), yaw);
+    let [cos, sin] = crate::particles::math::fast_sincos(angle);
+    let x = ee::add(ee::mul(0.0, cos), ee::mul(radius, sin));
+    let z = ee::add(ee::mul(0.0, ee::neg(sin)), ee::mul(radius, cos));
+    [
+        ee::add(x, position[0]),
+        ee::add(0.0, position[1]),
+        ee::add(z, position[2]),
+    ]
+}
+
 fn line_of_sight(
     host: &mut WorldHost<'_>,
     word0: u32,
@@ -1068,16 +1116,8 @@ fn line_of_sight(
     }
     let point_mode = word1 & 0x8000_0000 != 0;
     let target = if point_mode {
-        let radius = (word1 & 0xffff) as f32;
-        let degrees = (word1 >> 16) & 0x7fff;
-        let angle = source_yaw + f32::from_bits(0x3c8e_fa35) * degrees as f32;
-        let (sin, cos) = crate::movement::sin_cos(angle);
         (
-            [
-                source_position[0] + radius * sin,
-                source_position[1],
-                source_position[2] + radius * cos,
-            ],
+            line_of_sight_point(source_position, source_yaw, word1),
             source_group,
         )
     } else {

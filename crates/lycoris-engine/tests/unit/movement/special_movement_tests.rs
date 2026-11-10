@@ -55,10 +55,14 @@ fn throw_to_point_releases_after_limit_and_retracts_pending_output() {
     let first = movement.run(&input([0.0; 3]));
     assert_eq!(first.world_position, Some([0.0; 3]));
     assert_eq!(first.state, move_state::THROW_TO_POINT);
+    // CThrowVector::Run 2BF0D0..2BF128: mul.s 60 * (1/60) chops to 1.0, and
+    // the z lane is that times fast_cosf(0) (fast_sincosf 1E8E60's z lane):
+    // its degree-9 sine polynomial at pi/2 steps to 0x3F80001E, not 1.0.
+    let reach = f32::from_bits(0x3f80_001e);
     let second = movement.run(&input([0.0; 3]));
-    assert_eq!(second.world_position, Some([0.0, 0.0, 1.0]));
+    assert_eq!(second.world_position, Some([0.0, 0.0, reach]));
     assert_eq!(second.state, move_state::THROW_TO_POINT);
-    let third = movement.run(&input([0.0, 0.0, 1.0]));
+    let third = movement.run(&input([0.0, 0.0, reach]));
     assert_eq!(third.world_position, Some([0.0; 3]));
     assert_eq!(third.state, move_state::IDLE);
 }

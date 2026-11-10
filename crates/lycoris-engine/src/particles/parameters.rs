@@ -132,6 +132,15 @@ pub mod offsets {
     pub const ATTENUATION_INNER_ANGLE: usize = 0x214;
     pub const ATTENUATION_OUTER_ANGLE: usize = 0x218;
 
+    /// Renderer 5 only (CreateParticles USA 235B48..235BC4): the size mode
+    /// (0 constant, 1 with range, other bytes install nothing), the size and
+    /// its range, the UV scale and the two UV offsets.
+    pub const FILTER_SIZE_MODE: usize = 0x1d6;
+    pub const FILTER_SIZE: usize = 0x21c;
+    pub const FILTER_SIZE_RANGE: usize = 0x220;
+    pub const FILTER_UV_SCALE: usize = 0x224;
+    pub const FILTER_UV_OFFSET: usize = 0x228;
+
     pub const RECORD_BASE: usize = 0x248;
     pub const RECORD_SPAN: usize = 0x249;
     pub const RECORD_STEP: usize = 0x24a;
@@ -511,6 +520,26 @@ pub struct ClipOut {
     pub parent_world: Option<super::Matrix>,
 }
 
+/// Renderer 5's authored terms, which `CSsfHandler::CreateParticles` installs
+/// only for that renderer (USA 235B48..235BC4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct FilterSprite {
+    /// [`offsets::FILTER_SIZE_MODE`]: 0 calls the constant setter (USA 1FE6E0,
+    /// emitter `+0x490 = 1`), 1 the ranged one (1FE6C0, `+0x490 = 2`); any
+    /// other byte calls neither and the constructor's `+0x490 = 0` (1FF8A0)
+    /// stays.
+    pub size_mode: u8,
+    /// [`offsets::FILTER_SIZE`] and [`offsets::FILTER_SIZE_RANGE`]: emitter
+    /// `+0x43C`/`+0x440`, which `Emit` writes to the element's quad lane w
+    /// (USA 1FD990..1FDA60).
+    pub size: [f32; 2],
+    /// [`offsets::FILTER_UV_SCALE`]: engine `+0xA70` and `+0xA74`.
+    pub uv_scale: f32,
+    /// [`offsets::FILTER_UV_OFFSET`]: engine `+0xA78`/`+0xA7C`.
+    pub uv_offset: [f32; 2],
+}
+
 /// One decoded `SSFPARTICLE`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EmitterParameters {
@@ -591,6 +620,9 @@ pub struct EmitterParameters {
     pub record: [u8; 3],
     #[serde(default)]
     pub clip_out: ClipOut,
+    /// Renderer 5's terms; see [`FilterSprite`].
+    #[serde(default)]
+    pub filter: FilterSprite,
 }
 
 fn f32_at(reader: Reader<'_>, at: usize) -> io::Result<f32> {
@@ -931,6 +963,18 @@ pub fn decode(
             freeze: byte_at(reader, offsets::CLIP_OUT_FREEZE)? != 0,
             grace: f32_at(reader, offsets::CLIP_OUT_GRACE)?,
             ..ClipOut::default()
+        },
+        filter: FilterSprite {
+            size_mode: byte_at(reader, offsets::FILTER_SIZE_MODE)?,
+            size: [
+                f32_at(reader, offsets::FILTER_SIZE)?,
+                f32_at(reader, offsets::FILTER_SIZE_RANGE)?,
+            ],
+            uv_scale: f32_at(reader, offsets::FILTER_UV_SCALE)?,
+            uv_offset: [
+                f32_at(reader, offsets::FILTER_UV_OFFSET)?,
+                f32_at(reader, offsets::FILTER_UV_OFFSET + 4)?,
+            ],
         },
     }))
 }

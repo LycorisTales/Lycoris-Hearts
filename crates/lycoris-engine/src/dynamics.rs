@@ -167,51 +167,61 @@ pub fn multiply(left: &Matrix, right: &Matrix) -> Matrix {
     result
 }
 
-/// `Vu0QuatMakeMatrixWithTranslate` (micro slot `0xE5`): the transposed
-/// Hamilton form the engine composes with, separate squares and doublings kept.
+/// `Vu0QuatMakeMatrixWithTranslate` (VU0 micro `0xE5`, read from the MPG
+/// image at 0x327850..0x327B10): the transposed Hamilton form the engine
+/// composes with, in the micro program's VU0 order
+/// ([`crate::vu0::micro_quaternion_matrix`]).
 pub fn quaternion_rows(q: [f32; 4], position: [f32; 3]) -> Matrix {
-    let square = q.map(|v| v * v);
-    let twice_square = square.map(|v| v + v);
-    let twice = q.map(|v| v + v);
-    let x = q.map(|v| v * twice[0]);
-    let w = q.map(|v| v * twice[3]);
-    let y = q.map(|v| v * twice[1]);
-    let z = q.map(|v| v * twice[2]);
-    [
-        [
-            (1. - twice_square[1]) - twice_square[2],
-            x[1] + w[2],
-            x[2] - w[1],
-            position[0],
-        ],
-        [
-            y[0] - w[2],
-            (1. - twice_square[0]) - twice_square[2],
-            y[2] + x[3],
-            position[1],
-        ],
-        [
-            z[0] + w[1],
-            z[1] - x[3],
-            (1. - twice_square[0]) - twice_square[1],
-            position[2],
-        ],
-        [0., 0., 0., 1.],
-    ]
+    crate::vu0::micro_quaternion_matrix(q, position)
 }
 
 #[must_use]
 pub fn root_quaternion(euler: [f32; 3]) -> [f32; 4] {
+    // CQuaternion::Euler 1EA830. RotateUnit 1EA170: precious_sincosf
+    // 1E8D30 of mul.s 0.5 * angle, mul.s of the axis by the sine. The
+    // CQuaternion::Normalize 1EA1F0 after each RotateUnit and after the
+    // products is VU0 micro 0xCE (`crate::vu0::micro_normalize4`).
+    use crate::fall_control::ee;
     let unit = |axis: [f32; 3], angle: f32| -> [f32; 4] {
-        let half = 0.5 * angle;
-        let (sine, cosine) = (half.sin(), half.cos());
-        normalize([axis[0] * sine, axis[1] * sine, axis[2] * sine, cosine])
+        let half = ee::mul(0.5, angle);
+        let [cosine, sine] =
+            crate::head_look::precious_sincos(half).unwrap_or_else(|_| [half.cos(), half.sin()]);
+        crate::vu0::micro_normalize4([
+            ee::mul(axis[0], sine),
+            ee::mul(axis[1], sine),
+            ee::mul(axis[2], sine),
+            cosine,
+        ])
+    };
+    // 1EA8CC..1EA928 / 1EA95C..1EA9B8: each lane a mul.s, mula.s/madd.s,
+    // adda.s and msub.s (w: mula.s, msub.s, suba.s, msub.s).
+    let product = |a: [f32; 4], b: [f32; 4]| -> [f32; 4] {
+        let [ax, ay, az, aw] = a;
+        let [bx, by, bz, bw] = b;
+        [
+            ee::sub(
+                ee::add(ee::mul(ay, bz), ee::add(ee::mul(aw, bx), ee::mul(bw, ax))),
+                ee::mul(az, by),
+            ),
+            ee::sub(
+                ee::add(ee::mul(az, bx), ee::add(ee::mul(aw, by), ee::mul(bw, ay))),
+                ee::mul(ax, bz),
+            ),
+            ee::sub(
+                ee::add(ee::mul(ax, by), ee::add(ee::mul(aw, bz), ee::mul(bw, az))),
+                ee::mul(ay, bx),
+            ),
+            ee::sub(
+                ee::sub(ee::sub(ee::mul(aw, bw), ee::mul(ax, bx)), ee::mul(ay, by)),
+                ee::mul(az, bz),
+            ),
+        ]
     };
     let x = unit([-1., 0., 0.], euler[0]);
     let y = unit([0., -1., 0.], euler[1]);
     let z = unit([0., 0., 1.], euler[2]);
 
-    normalize(quaternion_multiply(z, quaternion_multiply(x, y)))
+    crate::vu0::micro_normalize4(product(z, product(x, y)))
 }
 
 #[must_use]
@@ -279,10 +289,6 @@ fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
 fn scale3(a: [f32; 3], s: f32) -> [f32; 3] {
     [a[0] * s, a[1] * s, a[2] * s]
 }
@@ -292,85 +298,89 @@ fn square_length(a: [f32; 3]) -> f32 {
     ((a[0] * a[0]) + (a[1] * a[1])) + a[2] * a[2]
 }
 
-fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
-    ((a[0] * b[0]) + (a[1] * b[1])) + a[2] * b[2]
-}
-
-fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn quaternion_dot(a: [f32; 4], b: [f32; 4]) -> f32 {
-    (((a[1] * b[1]) + (a[0] * b[0])) + (a[2] * b[2])) + (a[3] * b[3])
-}
-
-fn normalise(q: [f32; 4]) -> [f32; 4] {
-    let square = (((q[0] * q[0]) + (q[1] * q[1])) + (q[2] * q[2])) + (q[3] * q[3]);
-    if square <= 0.0 || !square.is_finite() {
-        return q;
-    }
-    let scale = 1.0 / square.sqrt();
-    q.map(|v| v * scale)
-}
-
+/// CQuaternion::FastSlerp 1E9EF0. The dot (1E9F48..1E9F64) is a COP1
+/// mula.s/madd.s/adda.s chain and the angle is fast_acosf 1E9B60 of it, or of
+/// its neg.s when negative. Below 0.01 (`c.lt.s` 3C23D70A) the weights are
+/// (`sub.s` 1 - t, t); otherwise `sub.s`/`mul.s` (theta (1 - t), theta t,
+/// theta) go through fast_sin3fslerp 1E9E10 (VU0 micro 0x13D/0x143/0x14F,
+/// [`crate::vu0::micro_fast_sin3`]) and Q = VDIV 1 / sin theta. The blend is
+/// VU0: ACC = b * w_b (`vmulay`), then `vmsubx` (negative dot) or `vmaddx`
+/// a * w_a, times Q on the sine arm (`vmulq`); 1EA068..1EA088 normalise it
+/// with the same sequence as micro 0xCE.
 pub fn fast_slerp(a: [f32; 4], b: [f32; 4], s: f32) -> [f32; 4] {
-    let dot = quaternion_dot(a, b);
-    let flip = dot < 0.0;
-    let theta = if flip { -dot } else { dot }.clamp(-1.0, 1.0).acos();
-    let sign = if flip { -1.0f32 } else { 1.0f32 };
-    let out = if theta < FAST_SLERP_ANGLE_EPSILON {
-        let wa = sign * (1.0 - s);
-        [
-            b[0] * s + a[0] * wa,
-            b[1] * s + a[1] * wa,
-            b[2] * s + a[2] * wa,
-            b[3] * s + a[3] * wa,
-        ]
-    } else {
-        let sine = theta.sin();
-        let wa = sign * ((1.0 - s) * theta).sin();
-        let wb = (s * theta).sin();
-        [
-            (b[0] * wb + a[0] * wa) / sine,
-            (b[1] * wb + a[1] * wa) / sine,
-            (b[2] * wb + a[2] * wa) / sine,
-            (b[3] * wb + a[3] * wa) / sine,
-        ]
+    use crate::{fall_control::ee, vu0};
+    let dot = ee::add(
+        ee::add(
+            ee::mul(a[2], b[2]),
+            ee::add(ee::mul(a[1], b[1]), ee::mul(a[0], b[0])),
+        ),
+        ee::mul(a[3], b[3]),
+    );
+    let flip = ee::lt(dot, 0.0);
+    let theta = crate::particles::frame::fast_acos(if flip { ee::neg(dot) } else { dot });
+    let blend = |wa: f32, wb: f32| -> [f32; 4] {
+        std::array::from_fn(|lane| {
+            let acc = vu0::mul(b[lane], wb);
+            if flip {
+                vu0::msub(acc, a[lane], wa)
+            } else {
+                vu0::madd(acc, a[lane], wa)
+            }
+        })
     };
-    normalise(out)
+    let out = if ee::lt(theta, FAST_SLERP_ANGLE_EPSILON) {
+        blend(ee::sub(1.0, s), s)
+    } else {
+        let rest = ee::sub(1.0, s);
+        let sines = vu0::micro_fast_sin3([ee::mul(theta, rest), ee::mul(theta, s), theta]);
+        let q = vu0::div(1.0, sines[2]);
+        blend(sines[0], sines[1]).map(|lane| vu0::mul(lane, q))
+    };
+    vu0::micro_normalize4(out)
 }
 
 /// USA1E8720. In particular the source does not strip scale or route through
 /// Euler angles before producing the quaternion used by PRS.
 pub fn quaternion_from_matrix(matrix: &Matrix) -> [f32; 4] {
-    let trace = ((matrix[0][0] + matrix[1][1]) + matrix[2][2]) + matrix[3][3];
-    if trace >= 1.0 {
-        let twice = 2.0 * trace.sqrt();
-        let reciprocal = 1.0 / twice;
+    // CQuaternion::FromMatrix 1E8720, all COP1: add.s trace, `c.lt.s 1`,
+    // sqrt.s, mul.s 2 and 0.25, one div.s 1/twice, sub.s/add.s then mul.s.
+    use crate::fall_control::ee;
+    let trace = ee::add(
+        matrix[3][3],
+        ee::add(matrix[2][2], ee::add(matrix[0][0], matrix[1][1])),
+    );
+    if !ee::lt(trace, 1.0) {
+        let twice = ee::mul(2.0, ee::sqrt(trace));
+        let reciprocal = ee::div(1.0, twice);
         [
-            reciprocal * (matrix[1][2] - matrix[2][1]),
-            reciprocal * (matrix[2][0] - matrix[0][2]),
-            reciprocal * (matrix[0][1] - matrix[1][0]),
-            0.25 * twice,
+            ee::mul(reciprocal, ee::sub(matrix[1][2], matrix[2][1])),
+            ee::mul(reciprocal, ee::sub(matrix[2][0], matrix[0][2])),
+            ee::mul(reciprocal, ee::sub(matrix[0][1], matrix[1][0])),
+            ee::mul(0.25, twice),
         ]
     } else {
-        let mut i = if matrix[0][0] <= matrix[1][1] { 1 } else { 0 };
-        if matrix[2][2] > matrix[i][i] {
+        // 1E87D0..1E881C: `c.le.s` picks the largest diagonal.
+        let mut i = if ee::le(matrix[0][0], matrix[1][1]) {
+            1
+        } else {
+            0
+        };
+        if !ee::le(matrix[2][2], matrix[i][i]) {
             i = 2;
         }
         let j = (i + 1) % 3;
         let k = (j + 1) % 3;
-        let twice = 2.0 * (1.0 + ((matrix[i][i] - matrix[j][j]) - matrix[k][k])).sqrt();
-        let reciprocal = 1.0 / twice;
+        let root = ee::sqrt(ee::add(
+            1.0,
+            ee::sub(ee::sub(matrix[i][i], matrix[j][j]), matrix[k][k]),
+        ));
+        let twice = ee::mul(2.0, root);
+        let reciprocal = ee::div(1.0, twice);
         let mut result = [0.0; 4];
-        result[i] = 0.25 * twice;
-        result[j] = reciprocal * (matrix[i][j] + matrix[j][i]);
-        result[k] = reciprocal * (matrix[i][k] + matrix[k][i]);
-        result[3] = reciprocal * (matrix[j][k] - matrix[k][j]);
+        result[i] = ee::mul(0.25, twice);
+        result[j] = ee::mul(reciprocal, ee::add(matrix[i][j], matrix[j][i]));
+        result[k] = ee::mul(reciprocal, ee::add(matrix[i][k], matrix[k][i]));
+        result[3] = ee::mul(reciprocal, ee::sub(matrix[j][k], matrix[k][j]));
         result
     }
 }
@@ -386,71 +396,291 @@ pub fn quaternion_multiply(turn: [f32; 4], q: [f32; 4]) -> [f32; 4] {
     ]
 }
 
+/// CSegment::SquaredDistance(const CVector*, float*) 1E6DE0, all VU0: the
+/// segment `origin + t dir`, `point`. `vsub` point - origin, a = dir.dir and
+/// b = (point - origin).dir (`vmul`, `vadday.x`, `vmaddz.x` by 1); b <= 0
+/// (`c.le.s`) gives t = 0 and |point - origin|^2; otherwise VDIV b / a, and
+/// b not below a (`c.lt.s`) gives t = 1 and |point - origin - dir|^2, else
+/// t = Q (`vaddq.x` 0 + Q) and |ACC - dir Q|^2 (`vaddax`, `vmsubq`).
+/// Returns (squared distance, t).
+pub fn point_segment_squared_distance(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    point: [f32; 3],
+) -> (f32, f32) {
+    use crate::vu0;
+    let lanes = |v: [f32; 3]| vu0::madd(vu0::add(v[0], v[1]), 1.0, v[2]);
+    let product = |a: [f32; 3], b: [f32; 3]| {
+        [
+            vu0::mul(a[0], b[0]),
+            vu0::mul(a[1], b[1]),
+            vu0::mul(a[2], b[2]),
+        ]
+    };
+    let delta = vu0::sub3(point, origin);
+    let square = lanes(product(dir, dir));
+    let along = lanes(product(delta, dir));
+    if crate::fall_control::ee::le(along, 0.0) {
+        return (lanes(product(delta, delta)), 0.0);
+    }
+    let quotient = vu0::div(along, square);
+    if !crate::fall_control::ee::lt(along, square) {
+        let rest = vu0::sub3(delta, dir);
+        return (lanes(product(rest, rest)), 1.0);
+    }
+    let t = vu0::add(0.0, quotient);
+    let rest: [f32; 3] =
+        std::array::from_fn(|lane| vu0::msub(vu0::add(delta[lane], 0.0), dir[lane], quotient));
+    (lanes(product(rest, rest)), t)
+}
+
+/// CCdcSphere::TestIntersection 1BAC10 / CCdcCapsule::TestIntersection
+/// 1BAD10 for a link segment `p1 + t delta` against a sphere centre or a
+/// capsule `origin + s axis`: the squared distance (1E6DE0 / 1E6ED0) within
+/// `reach`^2 (`mul.s`, `c.le.s`); the normal on VU0 (`vaddax` p1 + 0,
+/// `vmaddax` + delta t, `vmsubw`/`vmsubaw` - origin, `vmsubx` - axis s), the
+/// depth `sub.s` reach - `sqrt.s`(squared), and the unit by VRSQRT 1 /
+/// |normal| (`vmulq`). Returns (unit, t, depth).
+pub fn link_contact(
+    origin: [f32; 3],
+    axis: Option<[f32; 3]>,
+    p1: [f32; 3],
+    delta: [f32; 3],
+    reach: f32,
+) -> Option<([f32; 3], f32, f32)> {
+    use crate::{fall_control::ee, vu0};
+    let (squared, s, t) = match axis {
+        Some(axis) => segment_squared_distance(origin, axis, p1, delta),
+        None => {
+            let (squared, t) = point_segment_squared_distance(p1, delta, origin);
+            (squared, 0.0, t)
+        }
+    };
+    if !ee::le(squared, ee::mul(reach, reach)) {
+        return None;
+    }
+    let normal: [f32; 3] = std::array::from_fn(|lane| {
+        let acc = vu0::msub(
+            vu0::madd(vu0::add(p1[lane], 0.0), delta[lane], t),
+            origin[lane],
+            1.0,
+        );
+        match axis {
+            Some(axis) => vu0::msub(acc, axis[lane], s),
+            None => acc,
+        }
+    });
+    let depth = ee::sub(reach, ee::sqrt(squared));
+    let scale = vu0::rsqrt(1.0, vu0::length2(normal));
+    Some((normal.map(|lane| vu0::mul(lane, scale)), t, depth))
+}
+
+/// The (s, t) of [`segment_squared_distance`].
 pub fn segment_parameters(p0: [f32; 3], d0: [f32; 3], p1: [f32; 3], d1: [f32; 3]) -> (f32, f32) {
-    let clamp = |x: f32| x.clamp(0., 1.);
-    let r = sub3(p0, p1);
-    let a = dot3(d0, d0);
-    let b = -dot3(d0, d1);
-    let c = dot3(d1, d1);
-    let d = dot3(r, d0);
-    let e = -dot3(r, d1);
-    if a == 0. {
-        return (0., if c != 0. { clamp(-e / c) } else { 0. });
-    }
-    if c == 0. {
-        return (clamp(-d / a), 0.);
-    }
-    let det = a * c - b * b;
-    if det < PARALLEL_EPSILON {
-        if b > 0. {
-            if d >= 0. {
-                return (0., 0.);
+    let (_, s, t) = segment_squared_distance(p0, d0, p1, d1);
+    (s, t)
+}
+
+/// CSegment::SquaredDistance 1E6ED0 (segment `this` = p0 + s d0, the other
+/// p1 + t d1, s and t in [0, 1]): returns (|squared distance|, s, t).
+///
+/// 1E6EDC..1E6F98 is VU0 (`crate::vu0`): diff = p0 - p1, a00 = d0.d0,
+/// a01 = -(d0.d1), a11 = d1.d1, b0 = diff.d0, c = diff.diff (each `vmul`,
+/// `vadday.x`, `vmaddz.x` by 1), det = |a11 a00 - a01 a01| (`vmula`/`vmsub`,
+/// `vabs`), b1 = diff.(-d1), s = b1 a01 - a11 b0, t = b0 a01 - a00 b1. The
+/// regions after it are COP1 in the instruction order of each arm (`madd.s`
+/// as ACC + product); det below 0x3727C5AC takes the parallel arms
+/// 1E7598..1E7764, where b1 is the COP1 -(diff.d1).
+pub fn segment_squared_distance(
+    p0: [f32; 3],
+    d0: [f32; 3],
+    p1: [f32; 3],
+    d1: [f32; 3],
+) -> (f32, f32, f32) {
+    use crate::fall_control::ee::{add, div, le, lt, mul, neg};
+    use crate::vu0;
+    let lanes = |v: [f32; 3]| vu0::madd(vu0::add(v[0], v[1]), 1.0, v[2]);
+    let product = |a: [f32; 3], b: [f32; 3]| {
+        [
+            vu0::mul(a[0], b[0]),
+            vu0::mul(a[1], b[1]),
+            vu0::mul(a[2], b[2]),
+        ]
+    };
+    let diff = vu0::sub3(p0, p1);
+    let a00 = lanes(product(d0, d0));
+    let a01 = vu0::mul(lanes(product(d0, d1)), -1.0);
+    let a11 = lanes(product(d1, d1));
+    let b0 = lanes(product(diff, d0));
+    let c = lanes(product(diff, diff));
+    let det = vu0::msub(vu0::mul(a11, a00), a01, a01).abs();
+    let madd = |acc: f32, a: f32, b: f32| add(acc, mul(a, b));
+    // Shared arm tails (each written once per arm in retail, same order).
+    // t = 1, s = 0: c + (a11 + 2 b1).
+    let s0_t1 = |b1: f32| add(c, add(a11, mul(2.0, b1)));
+    // s = 1, t = 0: c + (a00 + 2 b0).
+    let s1_t0 = || add(c, add(a00, mul(2.0, b0)));
+    // s = t = 1 (ACC = c + (a00 + a11), + 2 * (b + tmp)).
+    let s1_t1 = |b: f32, tmp: f32| madd(add(c, add(a00, a11)), 2.0, add(b, tmp));
+    if lt(det, f32::from_bits(0x3727_c5ac)) {
+        // 1E7598..1E7764: parallel segments.
+        let dot_d1 = madd(
+            add(mul(diff[0], d1[0]), mul(diff[1], d1[1])),
+            diff[2],
+            d1[2],
+        );
+        if !le(a01, 0.0) {
+            if !lt(b0, 0.0) {
+                return (c.abs(), 0.0, 0.0);
             }
-            if -d <= a {
-                return (-d / a, 0.);
+            if le(neg(b0), a00) {
+                let s = div(neg(b0), a00);
+                return (add(c, mul(b0, s)).abs(), s, 0.0);
             }
-            return (1., clamp(-(a + d) / b));
+            // 1E75F0..1E768C.
+            let tmp = add(a00, b0);
+            let b1 = neg(dot_d1);
+            if !lt(neg(tmp), a01) {
+                return (s1_t1(b1, add(a01, b0)).abs(), 1.0, 1.0);
+            }
+            let t = div(neg(tmp), a01);
+            let inner = madd(mul(a11, t), 2.0, add(a01, b1));
+            let dist = add(add(c, add(a00, mul(2.0, b0))), mul(t, inner));
+            return (dist.abs(), 1.0, t);
         }
-        if -d >= a {
-            return (1., 0.);
+        // 1E7690..1E7764.
+        if !lt(neg(b0), a00) {
+            return (s1_t0().abs(), 1.0, 0.0);
         }
-        if d <= 0. {
-            return (-d / a, 0.);
+        if le(b0, 0.0) {
+            let s = div(neg(b0), a00);
+            return (add(c, mul(b0, s)).abs(), s, 0.0);
         }
-        return (0., if b != 0. { clamp(-d / b) } else { 0. });
+        let below = lt(b0, neg(a01));
+        let b1 = neg(dot_d1);
+        if !below {
+            return (s0_t1(b1).abs(), 0.0, 1.0);
+        }
+        let t = div(neg(b0), a01);
+        let dist = add(c, mul(t, madd(mul(2.0, b1), a11, t)));
+        return (dist.abs(), 0.0, t);
     }
-    let s = (b * e - c * d) / det;
-    let t = (b * d - a * e) / det;
-    if (0. ..=1.).contains(&s) && (0. ..=1.).contains(&t) {
-        return (s, t);
-    }
-    let candidates = [
-        (0., clamp(-e / c)),
-        (1., clamp(-(e + b) / c)),
-        (clamp(-d / a), 0.),
-        (clamp(-(d + b) / a), 1.),
+    let reversed = [
+        vu0::mul(d1[0], -1.0),
+        vu0::mul(d1[1], -1.0),
+        vu0::mul(d1[2], -1.0),
     ];
-    let mut best = candidates[0];
-    let mut best_distance = f32::INFINITY;
-    for (cs, ct) in candidates {
-        let v = [
-            r[0] + cs * d0[0] - ct * d1[0],
-            r[1] + cs * d0[1] - ct * d1[1],
-            r[2] + cs * d0[2] - ct * d1[2],
-        ];
-        let distance = dot3(v, v);
-        if distance < best_distance {
-            best_distance = distance;
-            best = (cs, ct);
+    let b1 = lanes(product(diff, reversed));
+    let s = vu0::msub(vu0::mul(b1, a01), a11, b0);
+    let t = vu0::msub(vu0::mul(b0, a01), a00, b1);
+    // Region "t = 1, s free" (1E7058 / 1E71E0 / 1E7410 shapes).
+    let t1_arm = |tmp: f32| {
+        if !lt(tmp, 0.0) {
+            (s0_t1(b1), 0.0, 1.0)
+        } else if !lt(neg(tmp), a00) {
+            (s1_t1(b1, tmp), 1.0, 1.0)
+        } else {
+            let s = div(neg(tmp), a00);
+            (add(c, madd(add(a11, mul(tmp, s)), 2.0, b1)), s, 1.0)
         }
-    }
-    best
+    };
+    // Region "s = 1, t free" (1E7154 / 1E7248 / 1E7310 shapes).
+    let s1_arm = |tmp: f32| {
+        if !lt(tmp, 0.0) {
+            (s1_t0(), 1.0, 0.0)
+        } else if !lt(neg(tmp), a11) {
+            (s1_t1(b0, tmp), 1.0, 1.0)
+        } else {
+            let t = div(neg(tmp), a11);
+            (add(c, madd(add(a00, mul(tmp, t)), 2.0, b0)), 1.0, t)
+        }
+    };
+    // Region "t = 0, s free" (1E70E0 / 1E72D0 / 1E74E0 shapes).
+    let t0_arm = || {
+        if !lt(b0, 0.0) {
+            (c, 0.0, 0.0)
+        } else if !lt(neg(b0), a00) {
+            (s1_t0(), 1.0, 0.0)
+        } else {
+            let s = div(neg(b0), a00);
+            (add(c, mul(b0, s)), s, 0.0)
+        }
+    };
+    // Region "s = 0, t free" (1E73B0 / 1E7480 / 1E7538 shapes).
+    let s0_arm = || {
+        if !lt(b1, 0.0) {
+            (c, 0.0, 0.0)
+        } else if !lt(neg(b1), a11) {
+            (s0_t1(b1), 0.0, 1.0)
+        } else {
+            let t = div(neg(b1), a11);
+            (add(c, mul(b1, t)), 0.0, t)
+        }
+    };
+    let (dist, s, t) = if lt(s, 0.0) {
+        if lt(t, 0.0) {
+            // 1E74E0: region 6.
+            if lt(b0, 0.0) { t0_arm() } else { s0_arm() }
+        } else if le(t, det) {
+            // 1E73A4: region 5.
+            s0_arm()
+        } else {
+            // 1E7410: region 4.
+            let tmp = add(a01, b0);
+            if lt(tmp, 0.0) { t1_arm(tmp) } else { s0_arm() }
+        }
+    } else if le(s, det) {
+        if lt(t, 0.0) {
+            // 1E70E0: region 7.
+            t0_arm()
+        } else if le(t, det) {
+            // 1E7004..1E7054: region 0, interior.
+            let inverse = div(1.0, det);
+            let t = mul(t, inverse);
+            let s = mul(s, inverse);
+            let first = madd(add(mul(a00, s), mul(a01, t)), 2.0, b0);
+            let second = add(mul(2.0, b1), add(mul(a01, s), mul(a11, t)));
+            (add(c, madd(mul(s, first), t, second)), s, t)
+        } else {
+            // 1E7058: region 3.
+            t1_arm(add(a01, b0))
+        }
+    } else if lt(t, 0.0) {
+        // 1E72D0: region 8.
+        if lt(neg(b0), a00) {
+            t0_arm()
+        } else {
+            s1_arm(add(a01, b1))
+        }
+    } else if le(t, det) {
+        // 1E714C: region 1.
+        s1_arm(add(a01, b1))
+    } else {
+        // 1E71E0: region 2. With -tmp <= a00 known there is no (1, 1) arm:
+        // 1E71F4..1E7240 takes s = 0 or `div.s` -tmp / a00.
+        let tmp = add(a01, b0);
+        if !le(neg(tmp), a00) {
+            s1_arm(add(a01, b1))
+        } else if !lt(tmp, 0.0) {
+            (s0_t1(b1), 0.0, 1.0)
+        } else {
+            let s = div(neg(tmp), a00);
+            (add(c, madd(add(a11, mul(tmp, s)), 2.0, b1)), s, 1.0)
+        }
+    };
+    // 1E7768..1E7770: s and t stored, abs.s of the distance.
+    (dist.abs(), s, t)
 }
 
 // ---------------------------------------------------------------------------
 // The four per-branch primitives, each one engine routine
 // ---------------------------------------------------------------------------
 
+/// CJoint::ExternalForce 1BB208..1BB2B4, all VU0 (`crate::vu0`): ACC =
+/// position (`vaddax` + vf0.x), gravity `vmaddax.y` ACC.y + gvDt.y * dt^2
+/// (`vmul.x` dt*dt), force `vmaddax.xyz` ACC + force * dt, drag `vmul.x`
+/// drag * dt then `vmsubax.xyz` ACC - velocity * that, and the result
+/// `vmaddx.xyz` ACC + velocity * dt.
 pub fn external_force(
     position: [f32; 3],
     velocity: [f32; 3],
@@ -459,27 +689,40 @@ pub fn external_force(
     dt: f32,
     flags: u8,
 ) -> [f32; 3] {
-    let mut position = position;
+    use crate::vu0;
+    let mut acc = position.map(|lane| vu0::add(lane, 0.0));
     if flags & joint_flags::GRAVITY != 0 {
-        position[1] += GRAVITY * (dt * dt);
+        acc[1] = vu0::madd(acc[1], GRAVITY, vu0::mul(dt, dt));
     }
     if flags & joint_flags::FORCE != 0 {
-        for (value, force) in position.iter_mut().zip(force) {
-            *value += force * dt;
+        for (value, force) in acc.iter_mut().zip(force) {
+            *value = vu0::madd(*value, force, dt);
         }
     }
     if flags & joint_flags::DRAG != 0 {
-        let drag = drag * dt;
-        for (value, velocity) in position.iter_mut().zip(velocity) {
-            *value -= velocity * drag;
+        let drag = vu0::mul(drag, dt);
+        for (value, velocity) in acc.iter_mut().zip(velocity) {
+            *value = vu0::msub(*value, velocity, drag);
         }
     }
-    for (value, velocity) in position.iter_mut().zip(velocity) {
-        *value += velocity * dt;
+    for (value, velocity) in acc.iter_mut().zip(velocity) {
+        *value = vu0::madd(*value, velocity, dt);
     }
-    position
+    acc
 }
 
+/// CJoint::InternalForceString 1BB040 (`spring` None) and
+/// InternalForceSpring 1BAEB0 (`spring` = `mul.s` stiffness * dt, link
+/// +0x2C * f12). Both ends fixed returns at once. VU0: delta = target -
+/// source (`vsub.xyz`), (x*x + y*y) + 1*z*z, VSQRT; a fixed source takes
+/// masses (1, 0), else a fixed target (0, 1). error = `sub.s` distance -
+/// rest (+0x28), times the spring factor (`mul.s`); unit = delta * VDIV 1 /
+/// distance. Both masses 0 (`c.eq.s`): each end moves by `mul.s` 0.5 *
+/// error; otherwise share = `div.s` error / (`add.s` source + target mass),
+/// the source moving by target mass * share and the target by source mass *
+/// share: `vmulaw` position * 1, then `vmaddx` / `vmsubx` unit * that. A
+/// zero-length link is not skipped: VDIV gives +Fmax and the zero delta
+/// keeps both ends where they are.
 pub fn internal_force(
     positions: ([f32; 3], [f32; 3]),
     fixed: (bool, bool),
@@ -487,19 +730,13 @@ pub fn internal_force(
     rest: f32,
     spring: Option<f32>,
 ) -> Option<([f32; 3], [f32; 3])> {
+    use crate::{fall_control::ee, vu0};
     if fixed.0 && fixed.1 {
         return None;
     }
-    let (mut source, mut target) = positions;
-    let delta = sub3(target, source);
-    let distance = square_length(delta).sqrt();
-    if distance == 0.0 || !distance.is_finite() {
-        return None;
-    }
-    let mut error = distance - rest;
-    if let Some(scale) = spring {
-        error *= scale;
-    }
+    let (source, target) = positions;
+    let delta = vu0::sub3(target, source);
+    let distance = vu0::length(delta);
     let (mut source_mass, mut target_mass) = masses;
     if fixed.0 {
         source_mass = 1.0;
@@ -508,21 +745,35 @@ pub fn internal_force(
         source_mass = 0.0;
         target_mass = 1.0;
     }
-    let (source_share, target_share) = if source_mass == 0.0 && target_mass == 0.0 {
-        let half = CONSTRAINT_HALF * error;
+    let both_zero = ee::eq(0.0, source_mass) && ee::eq(0.0, target_mass);
+    let reciprocal = vu0::div(1.0, distance);
+    let mut error = ee::sub(distance, rest);
+    if let Some(scale) = spring {
+        error = ee::mul(error, scale);
+    }
+    let unit = delta.map(|lane| vu0::mul(lane, reciprocal));
+    let (source_share, target_share) = if both_zero {
+        let half = ee::mul(CONSTRAINT_HALF, error);
         (half, half)
     } else {
-        let share = error / (source_mass + target_mass);
-        (target_mass * share, source_mass * share)
+        let share = ee::div(error, ee::add(source_mass, target_mass));
+        (ee::mul(target_mass, share), ee::mul(source_mass, share))
     };
-    let direction = scale3(delta, 1.0 / distance);
-    for (lane, direction) in direction.into_iter().enumerate() {
-        source[lane] += direction * source_share;
-        target[lane] -= direction * target_share;
-    }
+    let source = std::array::from_fn(|lane| {
+        vu0::madd(vu0::mul(source[lane], 1.0), unit[lane], source_share)
+    });
+    let target = std::array::from_fn(|lane| {
+        vu0::msub(vu0::mul(target[lane], 1.0), unit[lane], target_share)
+    });
     Some((source, target))
 }
 
+/// CJoint::ConstraintForce 1BA790, VU0: `vmulw.x` depth * gvDt.w (0.5),
+/// `vmulx` the normal by it; both free: ACC = position + 0 then `vmaddw` /
+/// `vmaddx` force * (1 - along) and force * along; one end fixed: ACC =
+/// position * 1 (`vmulaw`) then `vmaddz` force * gvDt.z (100) past the limit
+/// (`c.lt.s` 0x3C23D70A for a fixed source, not `c.le.s` 0x3F7D70A4 for a
+/// fixed target), else `vmaddq` force * VDIV 1 / along.
 pub fn constraint_force(
     positions: ([f32; 3], [f32; 3]),
     fixed: (bool, bool),
@@ -530,64 +781,86 @@ pub fn constraint_force(
     along: f32,
     depth: f32,
 ) -> ([f32; 3], [f32; 3]) {
+    use crate::vu0;
     let (mut source, mut target) = positions;
     if fixed.0 && fixed.1 {
         return (source, target);
     }
-    let force = scale3(normal, depth * CONSTRAINT_HALF);
+    let force = normal.map(|lane| vu0::mul(lane, vu0::mul(depth, CONSTRAINT_HALF)));
     if !fixed.0 && !fixed.1 {
+        let rest = vu0::sub(1.0, along);
         for (lane, force) in force.into_iter().enumerate() {
-            source[lane] += force * (1.0 - along);
-            target[lane] += force * along;
+            source[lane] = vu0::madd(vu0::add(source[lane], 0.0), force, rest);
+            target[lane] = vu0::madd(vu0::add(target[lane], 0.0), force, along);
         }
     } else if fixed.0 {
         let share = if less(along, FIXED_SOURCE_LIMIT) {
             FIXED_END_LIMIT
         } else {
-            1.0 / along
+            vu0::div(1.0, along)
         };
         for (lane, force) in force.into_iter().enumerate() {
-            target[lane] += force * share;
+            target[lane] = vu0::madd(vu0::mul(target[lane], 1.0), force, share);
         }
     } else {
         let share = if !less_equal(along, FIXED_TARGET_LIMIT) {
             FIXED_END_LIMIT
         } else {
-            1.0 / along
+            vu0::div(1.0, along)
         };
         for (lane, force) in force.into_iter().enumerate() {
-            source[lane] += force * share;
+            source[lane] = vu0::madd(vu0::mul(source[lane], 1.0), force, share);
         }
     }
     (source, target)
 }
 
+/// CBoxConstraint::TestIntersection 1BA5C0, the per-lane part
+/// (1BA5FC..1BA6CC): `sub.s` l - r `c.lt.s` `neg.s` extent gives `add.s`
+/// -extent + r; else `add.s` l + r not `c.le.s` extent gives `sub.s`
+/// extent - r. `local` comes from the +0x190 inverse by
+/// [`crate::vu0::transform_rows`]; a hit goes back through +0x150 the same
+/// way (1BA6D8..1BA6FC).
 pub fn box_constraint(local: [f32; 3], radius: f32, extents: [f32; 3]) -> Option<[f32; 3]> {
+    use crate::fall_control::ee;
     let mut corrected = local;
     let mut changed = false;
     for (lane, extent) in extents.into_iter().enumerate() {
-        if less(local[lane] - radius, -extent) {
-            corrected[lane] = -extent + radius;
+        let low = ee::neg(extent);
+        if ee::lt(ee::sub(local[lane], radius), low) {
+            corrected[lane] = ee::add(low, radius);
             changed = true;
-        } else if !less_equal(local[lane] + radius, extent) {
-            corrected[lane] = extent - radius;
+        } else if !ee::le(ee::add(local[lane], radius), extent) {
+            corrected[lane] = ee::sub(extent, radius);
             changed = true;
         }
     }
     if changed { Some(corrected) } else { None }
 }
 
+/// CPlaneConstraint::TestIntersection 1BA710, VU0: `vsub.xyz` point -
+/// origin (+0x230), `vmul.xyz` by the normal (+0x220), `vadday.x`/`vmaddz.x`
+/// by 1, `vsub.x` the radius; `c.le.s` 0, then `vaddax` point + 0 and
+/// `vmsubx.xyz` ACC - normal * distance.
 pub fn plane_constraint(
     point: [f32; 3],
     radius: f32,
     origin: [f32; 3],
     normal: [f32; 3],
 ) -> Option<[f32; 3]> {
-    let distance = dot3(sub3(point, origin), normal) - radius;
-    if !less_equal(distance, 0.0) {
+    use crate::vu0;
+    let delta = vu0::sub3(point, origin);
+    let product: [f32; 3] = std::array::from_fn(|lane| vu0::mul(delta[lane], normal[lane]));
+    let distance = vu0::sub(
+        vu0::madd(vu0::add(product[0], product[1]), 1.0, product[2]),
+        radius,
+    );
+    if !crate::fall_control::ee::le(distance, 0.0) {
         return None;
     }
-    Some(sub3(point, scale3(normal, distance)))
+    Some(std::array::from_fn(|lane| {
+        vu0::msub(vu0::add(point[lane], 0.0), normal[lane], distance)
+    }))
 }
 
 pub fn limited_plane_constraint(
@@ -599,16 +872,54 @@ pub fn limited_plane_constraint(
     limit_x: f32,
     limit_z: f32,
 ) -> Option<[f32; 3]> {
+    // CLimitedPlaneConstraint::TestIntersection 1BA4C0: the plane part as
+    // 1BA710, then (1BA554..1BA5A0) local x against +0x240 and z against
+    // +0x244: `sub.s` l - r `c.lt.s` `neg.s` limit, or `add.s` l + r not
+    // `c.le.s` limit, returns 0.
+    use crate::fall_control::ee;
     let corrected = plane_constraint(point, radius, origin, normal)?;
     for (lane, limit) in [(0usize, limit_x), (2usize, limit_z)] {
-        if less(local[lane] - radius, -limit) {
+        if ee::lt(ee::sub(local[lane], radius), ee::neg(limit)) {
             return None;
         }
-        if !less_equal(local[lane] + radius, limit) {
+        if !ee::le(ee::add(local[lane], radius), limit) {
             return None;
         }
     }
     Some(corrected)
+}
+
+/// The IK turn of StandardIK 1BB570..1BB620 (and Run's collision IK
+/// 1BCBA0..1BCC50), all VU0: both vectors scaled by VRSQRT 1 / sqrt((x*x +
+/// y*y) + 1*z*z) with no zero test (a zero vector stays zero), dot =
+/// (cx dx + cy dy) + cz dz (`vmula.x`, `vmadday.x`, `vmaddz.x` on the
+/// `vmr32` lanes), cross d x c (`vopmula` d, c; `vopmsub` c, d), s = 2 +
+/// dot * 2 (`vaddaw.x` vf30.w = 2, `vmaddw.x`). Only `c.lt.s` dot
+/// 0x3F7FFFFE turns: VSQRT s, w = 1 * Q, Q = VDIV 1 / w, w * 0.5 (`vmulx.w`
+/// by vf29 = 0.5), xyz = cross * Q.
+#[must_use]
+pub fn ik_turn(current: [f32; 3], desired: [f32; 3]) -> Option<[f32; 4]> {
+    use crate::vu0;
+    let c = current.map(|lane| vu0::mul(lane, vu0::rsqrt(1.0, vu0::length2(current))));
+    let d = desired.map(|lane| vu0::mul(lane, vu0::rsqrt(1.0, vu0::length2(desired))));
+    let dot = vu0::madd(vu0::madd(vu0::mul(c[0], d[0]), c[1], d[1]), c[2], d[2]);
+    let cross = [
+        vu0::msub(vu0::mul(d[1], c[2]), c[1], d[2]),
+        vu0::msub(vu0::mul(d[2], c[0]), c[2], d[0]),
+        vu0::msub(vu0::mul(d[0], c[1]), c[0], d[1]),
+    ];
+    let twice = vu0::madd(vu0::add(0.0, 2.0), dot, 2.0);
+    if !crate::fall_control::ee::lt(dot, IK_DOT_LIMIT) {
+        return None;
+    }
+    let w = vu0::mul(1.0, vu0::sqrt(twice));
+    let q = vu0::div(1.0, w);
+    Some([
+        vu0::mul(cross[0], q),
+        vu0::mul(cross[1], q),
+        vu0::mul(cross[2], q),
+        vu0::mul(w, CONSTRAINT_HALF),
+    ])
 }
 
 // ---------------------------------------------------------------------------
@@ -1272,9 +1583,12 @@ impl Rig {
     pub fn move_all_joints(&mut self, delta: [f32; 3]) {
         for state in &self.managers {
             for joint in state.joints.iter() {
+                // 1BB2F8..1BB350: one add.s per lane.
                 for lane in 0..3 {
-                    self.store.position[joint][lane] += delta[lane];
-                    self.store.previous[joint][lane] += delta[lane];
+                    let position = &mut self.store.position[joint][lane];
+                    *position = crate::fall_control::ee::add(*position, delta[lane]);
+                    let previous = &mut self.store.previous[joint][lane];
+                    *previous = crate::fall_control::ee::add(*previous, delta[lane]);
                 }
             }
         }
@@ -1751,6 +2065,31 @@ impl Rig {
         })
     }
 
+    /// CConnectDynamicsManager::Run's force pass (1BBC28..1BBDDC): for every
+    /// joint, every `m_cdForceEmitter` entry in list order adds its
+    /// EmitForce (vtable `+0x84`, at the joint position) times `dt / mass`
+    /// (`dt` for a mass `<= 0`). World, circle and omni winds share it.
+    pub fn advance_with_force_emitters(
+        &mut self,
+        tick: Tick,
+        emitters: &[crate::world::world_wind::ForceEmitter],
+        random: &mut crate::particles::random::ParticleRandom<impl Sized>,
+    ) -> &[NodeOverride] {
+        self.diagnostics
+            .retain(|entry| !matches!(entry, Diagnostic::WindEmittersAbsent { .. }));
+        self.advance_with_force(tick, &mut |mut position, mass, dt| {
+            for emitter in emitters {
+                // CreateObject 0x0024CFC4..C8: the default dynamicsID is 0.
+                let force = emitter.force(position, 0, random);
+                let scale = if mass <= 0. { dt } else { dt / mass };
+                for axis in 0..3 {
+                    position[axis] += force[axis] * scale;
+                }
+            }
+            position
+        })
+    }
+
     fn advance_with_force(
         &mut self,
         tick: Tick,
@@ -1894,11 +2233,11 @@ impl Rig {
             if let Some(inverse_dt) = inverse_dt {
                 let (position, previous) = (self.store.position[joint], self.store.previous[joint]);
 
-                self.store.velocity[joint] = [
-                    (position[0] - previous[0]) * inverse_dt,
-                    (position[1] - previous[1]) * inverse_dt,
-                    (position[2] - previous[2]) * inverse_dt,
-                ];
+                // Run 1BBA84..1BBAC0: `mul.s` 1/dt * (`sub.s` position - previous).
+                use crate::fall_control::ee;
+                self.store.velocity[joint] = std::array::from_fn(|lane| {
+                    ee::mul(inverse_dt, ee::sub(position[lane], previous[lane]))
+                });
             }
             self.store.last[joint] = self.skeleton.node_rotation(node);
         }
@@ -1916,7 +2255,8 @@ impl Rig {
         if dt == 0.0 {
             return;
         }
-        let inverse_dt = 1.0 / dt;
+        // Run 1BB98C..1BB9A8: `c.eq.s` 0 returns; `div.s` 1 / dt.
+        let inverse_dt = crate::fall_control::ee::div(1.0, dt);
         if halted {
             self.snap(state, None);
             return;
@@ -2022,7 +2362,8 @@ impl Rig {
                 spec.joints[link.target as usize].mass,
             );
             let spring = if link.kind == 1 {
-                Some(link.stiffness * dt)
+                // InternalForceSpring 1BAF84..1BAF90: `mul.s` +0x2C * dt.
+                Some(crate::fall_control::ee::mul(link.stiffness, dt))
             } else {
                 None
             };
@@ -2064,13 +2405,42 @@ impl Rig {
             let source = state.joints.start + link.source as usize;
             let target = state.joints.start + link.target as usize;
             let source_node = self.store.node[source] as usize;
-
+            use crate::{fall_control::ee, vu0};
+            // Run 1BC3A8..1BC500: the source node's +0x150 is refreshed from
+            // +0xD0 (its world without the pivot); the offset quad turns by
+            // its rotation (`vmulax`, `vmadday`, `vmaddz`) and is added
+            // (`vadd.xyz`) to both joint positions; delta = `vsub.xyz`.
             let shift = if link.flags & link_flags::OFFSET != 0 {
-                let matrix = self.skeleton.render_world(source_node);
-                transform_direction(&matrix, link.offset)
+                let matrix = self.skeleton.world(source_node);
+                vu0::transform_rows(
+                    &matrix,
+                    [link.offset[0], link.offset[1], link.offset[2], 0.0],
+                )
             } else {
                 [0.; 3]
             };
+            let source_point: [f32; 3] = std::array::from_fn(|lane| {
+                vu0::add(self.store.position[source][lane], shift[lane])
+            });
+            let target_point: [f32; 3] = std::array::from_fn(|lane| {
+                vu0::add(self.store.position[target][lane], shift[lane])
+            });
+            let trimmed = link.flags & link_flags::TRIMMED != 0;
+            // 1BC52C..1BC570: span = `add.s` +0x30 + +0x34; ACC = p1 + 0,
+            // p1 + delta * +0x30 (`vmaddx`); ACC = delta + 0, delta - delta *
+            // span (`vmsubx`).
+            let span = ee::add(link.trim_start, link.trim_end);
+            let mut p1 = source_point;
+            let mut delta = vu0::sub3(target_point, source_point);
+            if trimmed {
+                let whole = delta;
+                p1 = std::array::from_fn(|lane| {
+                    vu0::madd(vu0::add(p1[lane], 0.0), whole[lane], link.trim_start)
+                });
+                delta = std::array::from_fn(|lane| {
+                    vu0::msub(vu0::add(whole[lane], 0.0), whole[lane], span)
+                });
+            }
             for collider_index in 0..self.specs[state.spec].collisions.len() {
                 let collider = self.specs[state.spec].collisions[collider_index];
                 let matrix = self.skeleton.render_world(collider.node as usize);
@@ -2086,33 +2456,16 @@ impl Rig {
                         radius
                     }
                     _ => continue,
-                } + link.radius;
-                let mut p1 = add3(self.store.position[source], shift);
-                let mut delta = sub3(add3(self.store.position[target], shift), p1);
-                let trimmed = link.flags & link_flags::TRIMMED != 0;
-                let span = link.trim_start + link.trim_end;
-                if trimmed {
-                    p1 = add3(p1, scale3(delta, link.trim_start));
-                    delta = sub3(delta, scale3(delta, span));
-                }
-                let (s, t) = segment_parameters(origin, axis, p1, delta);
-                let normal = sub3(
-                    [
-                        p1[0] + t * delta[0],
-                        p1[1] + t * delta[1],
-                        p1[2] + t * delta[2],
-                    ],
-                    [
-                        origin[0] + s * axis[0],
-                        origin[1] + s * axis[1],
-                        origin[2] + s * axis[2],
-                    ],
-                );
-                let squared = square_length(normal);
-                if !less_equal(squared, radius * radius) {
+                };
+                // TestIntersection 1BAC58 / 1BAD5C: `add.s` collider + link radius.
+                let radius = ee::add(radius, link.radius);
+                let capsule = matches!(collider.kind, ColliderKind::Capsule { .. });
+                let Some((unit, t, depth)) =
+                    link_contact(origin, capsule.then_some(axis), p1, delta, radius)
+                else {
                     continue;
-                }
-                if squared == 0.0 {
+                };
+                if unit == [0.0; 3] {
                     note_diagnostic(
                         &mut self.diagnostics,
                         &mut self.diagnostics_dropped,
@@ -2121,23 +2474,15 @@ impl Rig {
                             link: offset as u32,
                         },
                     );
-                    continue;
                 }
-                let distance = squared.sqrt();
-                let unit = scale3(normal, 1.0 / distance);
-                // USA1BC5BC..1BC5EC maps the trimmed segment's parameter back
-                // onto the whole link before ConstraintForce shares the push.
+                // 1BC5BC..1BC5EC: `add.s` +0x30 + t * (`sub.s` 1 - span).
                 let along = if trimmed {
-                    link.trim_start + t * (1.0 - span)
+                    ee::add(link.trim_start, ee::mul(t, ee::sub(1.0, span)))
                 } else {
                     t
                 };
-                self.apply_contact(source, target, unit, along, radius - distance);
-                let half = collider.friction * CONSTRAINT_HALF;
-                self.store.friction[source] += half;
-                self.store.friction[target] += half;
-                self.mark_group(state, source);
-                self.mark_group(state, target);
+                self.apply_contact(source, target, unit, along, depth);
+                self.add_contact_friction(state, source, target, collider.friction);
                 hit = true;
             }
         }
@@ -2157,59 +2502,47 @@ impl Rig {
         offset: usize,
         link: tables::LinkSpec,
     ) -> bool {
+        use crate::{fall_control::ee, vu0};
         let source = state.joints.start + link.source as usize;
         let target = state.joints.start + link.target as usize;
         let source_node = self.store.node[source] as usize;
-        let world = self.skeleton.render_world(source_node);
-        // Inverse 1CE6B0: an orthonormal frame (each axis length within
-        // 1e-6 of 1) takes InverseRotateTransposedMatrix, else the general
-        // InverseMatrixLowError.
-        let orthonormal = (0..3).all(|column| {
-            let length = world[0][column] * world[0][column]
-                + world[1][column] * world[1][column]
-                + world[2][column] * world[2][column];
-            (length - 1.0).abs() < 1.0e-6
-        });
-        let to_local = if orthonormal {
-            Some(inverse_rotate(&world))
-        } else {
-            inverse_affine(&world)
-        };
-        let Some(to_local) = to_local else {
-            note_diagnostic(
-                &mut self.diagnostics,
-                &mut self.diagnostics_dropped,
-                Diagnostic::DegenerateLink {
-                    manager: state.node,
-                    link: offset as u32,
-                },
-            );
-            return false;
-        };
-        // 1BC090..1BC120: the target in the source node's frame, plus the
-        // link quad when the offset bit is set; the start is that quad (or 0).
+        // 1BBFAC..1BC03C: +0x150 refreshed from +0xD0 (the world without the
+        // pivot), then Inverse 1CE6B0, whose orthonormal test reads +0x90
+        // (world x pivot): micro 0xFE lengths, InverseRotateTransposedMatrix
+        // or InverseMatrixLowError; it never refuses.
+        let world = self.skeleton.world(source_node);
+        let to_local = crate::world::battle_geometry::hierarchical_inverse(
+            &self.skeleton.render_world(source_node),
+            &world,
+        );
+        // 1BC090..1BC120: the target through +0x190 (`vmulax` .. `vmaddw` by
+        // 1), plus the link quad (`vadd.xyz`) when the offset bit is set;
+        // the start is that quad, or vf0.
         let shift = if link.flags & link_flags::OFFSET != 0 {
             link.offset
         } else {
             [0.; 3]
         };
-        let target_local = add3(
-            transform_point(&to_local, self.store.position[target]),
-            shift,
+        let target_position = self.store.position[target];
+        let target_local = vu0::transform_rows(
+            &to_local,
+            [
+                target_position[0],
+                target_position[1],
+                target_position[2],
+                1.0,
+            ],
         );
-        // Run's `lq v0, 0x220(sp)` (1BC11C) leaves this vector in the upper
-        // half of v0; TestIntersectionLocal's `qmtc2 v0` after a 64-bit
-        // `mfc1` then carries its z into the scale divisor's z lane, and the
-        // sign-extension word (0 for a positive radius) into its y lane.
-        let carried_z = target_local[2];
+        let target_local: [f32; 3] =
+            std::array::from_fn(|lane| vu0::add(target_local[lane], shift[lane]));
         let trimmed = link.flags & link_flags::TRIMMED != 0;
-        let span = link.trim_start + link.trim_end;
-        // 1BC138..1BC180: unlike the world arm, the trimmed start is
-        // `delta * trim_start` with no start added.
+        // 1BC138..1BC180: rest = `sub.s` 1 - (`add.s` +0x30 + +0x34); start
+        // = local * +0x30, delta = local * rest (`vmulx`); no start added.
+        let rest = ee::sub(1.0, ee::add(link.trim_start, link.trim_end));
         let (start, delta) = if trimmed {
             (
-                scale3(target_local, link.trim_start),
-                scale3(target_local, 1.0 - span),
+                target_local.map(|lane| vu0::mul(lane, link.trim_start)),
+                target_local.map(|lane| vu0::mul(lane, rest)),
             )
         } else {
             (shift, target_local)
@@ -2224,30 +2557,34 @@ impl Rig {
             };
             let matrix = self.skeleton.render_world(collider.node as usize);
             let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
-            let reach = link.radius + collider_radius;
-            let divisor = [
-                link.scale[0] * link.radius + collider_radius,
-                link.scale[1] * link.radius,
-                link.scale[2] * link.radius + carried_z,
-            ];
-            let mut centre = transform_point(&to_local, origin);
-            for (lane, value) in centre.iter_mut().enumerate() {
-                *value *= reach / divisor[lane];
-            }
-            // The capsule's direction is rotated into the frame, not scaled.
-            let axis = length.map_or([0.; 3], |length| {
-                transform_direction(
-                    &to_local,
-                    scale3(transform_direction(&matrix, CAPSULE_AXIS), length),
-                )
+            // CCdcSphere::TestIntersectionLocal 1BA8E0 / CCdcCapsule 1BAA60:
+            // the collider centre through +0x190 (`vmaddw` by 1), a capsule
+            // axis through its rotation (`vmaddz`); numerator = `vadd.x`
+            // link + collider radius; divisor lane = ACC (0 + the collider
+            // radius, broadcast by `vaddax`) + scale lane * link radius
+            // (`vmaddx`); each centre lane times VDIV numerator / divisor.
+            let numerator = vu0::add(link.radius, collider_radius);
+            let centre = vu0::transform_rows(&to_local, [origin[0], origin[1], origin[2], 1.0]);
+            let centre: [f32; 3] = std::array::from_fn(|lane| {
+                let divisor = vu0::madd(
+                    vu0::add(0.0, collider_radius),
+                    link.scale[lane],
+                    link.radius,
+                );
+                vu0::mul(centre[lane], vu0::div(numerator, divisor))
             });
-            let (s, t) = segment_parameters(centre, axis, start, delta);
-            let normal = sub3(add3(start, scale3(delta, t)), add3(centre, scale3(axis, s)));
-            let squared = square_length(normal);
-            if !less_equal(squared, reach * reach) {
+            let axis = length.map(|length| {
+                let axis = scale3(transform_direction(&matrix, CAPSULE_AXIS), length);
+                vu0::transform_rows(&to_local, [axis[0], axis[1], axis[2], 0.0])
+            });
+            // The rest is the TestIntersection tail: 1E6DE0 / 1E6ED0, `add.s`
+            // collider + link radius squared `c.le.s`, the VU0 normal, depth
+            // `sub.s` reach - `sqrt.s`, VRSQRT unit (no zero test).
+            let reach = ee::add(collider_radius, link.radius);
+            let Some((unit, t, depth)) = link_contact(centre, axis, start, delta, reach) else {
                 continue;
-            }
-            if squared == 0.0 {
+            };
+            if unit == [0.0; 3] {
                 note_diagnostic(
                     &mut self.diagnostics,
                     &mut self.diagnostics_dropped,
@@ -2256,28 +2593,38 @@ impl Rig {
                         link: offset as u32,
                     },
                 );
-                continue;
             }
-            let distance = squared.sqrt();
-            let unit = scale3(normal, 1.0 / distance);
-            // 1BC1C4..1BC1D8: the trimmed parameter maps back as
-            // `trim_start + t * (trim_start + trim_end)`.
+            // 1BC1BC..1BC1D8: `add.s` +0x30 + t * (`sub.s` 1 - rest).
             let along = if trimmed {
-                link.trim_start + t * span
+                ee::add(link.trim_start, ee::mul(t, ee::sub(1.0, rest)))
             } else {
                 t
             };
-            // 1BC1DC..1BC204: the local normal returns through +0x150.
-            let world_normal = transform_direction(&world, unit);
-            self.apply_contact(source, target, world_normal, along, reach - distance);
-            let half = collider.friction * CONSTRAINT_HALF;
-            self.store.friction[source] += half;
-            self.store.friction[target] += half;
-            self.mark_group(state, source);
-            self.mark_group(state, target);
+            // 1BC1DC..1BC204: the local normal turns back by the +0x150
+            // rotation (`vmulax`, `vmadday`, `vmaddz`).
+            let world_normal = vu0::transform_rows(&world, [unit[0], unit[1], unit[2], 0.0]);
+            self.apply_contact(source, target, world_normal, along, depth);
+            self.add_contact_friction(state, source, target, collider.friction);
             hit = true;
         }
         hit
+    }
+
+    /// Run 1BC220..1BC268 (and the other arms): half = `mul.s` 0.5 *
+    /// friction (+0x214), `add.s` into both joints +0x1C, then both groups.
+    fn add_contact_friction(
+        &mut self,
+        state: ManagerState,
+        source: usize,
+        target: usize,
+        friction: f32,
+    ) {
+        use crate::fall_control::ee;
+        let half = ee::mul(CONSTRAINT_HALF, friction);
+        self.store.friction[source] = ee::add(self.store.friction[source], half);
+        self.store.friction[target] = ee::add(self.store.friction[target], half);
+        self.mark_group(state, source);
+        self.mark_group(state, target);
     }
 
     /// [`constraint_force`] applied to two joints of the store.
@@ -2334,16 +2681,23 @@ impl Rig {
             };
             let matrix = self.skeleton.render_world(node as usize);
             let position = self.store.position[joint];
+            // The constraint node's +0x190 is CHierarchicalObject::Inverse
+            // 1CE6B0 of its world (`battle_geometry::native_inverse`); the
+            // position's w lane is the 1.0 StandardIK stores (1BB8F0).
             let corrected = match collider.kind {
                 ColliderKind::Box { extents } => {
-                    let Some(inverse) = inverse_affine(&matrix) else {
-                        continue;
-                    };
-                    let local = transform_point(&inverse, position);
+                    let inverse = crate::world::battle_geometry::native_inverse(&matrix);
+                    let local = crate::vu0::transform_rows(
+                        &inverse,
+                        [position[0], position[1], position[2], 1.0],
+                    );
                     let Some(corrected) = box_constraint(local, spec.radius, extents) else {
                         continue;
                     };
-                    transform_point(&matrix, corrected)
+                    crate::vu0::transform_rows(
+                        &matrix,
+                        [corrected[0], corrected[1], corrected[2], 1.0],
+                    )
                 }
 
                 ColliderKind::Plane => {
@@ -2356,12 +2710,13 @@ impl Rig {
                     corrected
                 }
                 ColliderKind::LimitedPlane { limit_x, limit_z } => {
-                    let Some(inverse) = inverse_affine(&matrix) else {
-                        continue;
-                    };
+                    let inverse = crate::world::battle_geometry::native_inverse(&matrix);
                     let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
                     let normal = transform_direction(&matrix, CAPSULE_AXIS);
-                    let local = transform_point(&inverse, position);
+                    let local = crate::vu0::transform_rows(
+                        &inverse,
+                        [position[0], position[1], position[2], 1.0],
+                    );
                     let Some(corrected) = limited_plane_constraint(
                         position,
                         spec.radius,
@@ -2381,7 +2736,9 @@ impl Rig {
                 | ColliderKind::Unsupported { .. } => continue,
             };
             self.store.position[joint] = corrected;
-            self.store.friction[joint] += collider.friction;
+            // Run 1BC7F8..1BC804: `add.s` +0x1C + the constraint +0x214.
+            self.store.friction[joint] =
+                crate::fall_control::ee::add(self.store.friction[joint], collider.friction);
             self.mark_group(state, joint);
             hit = true;
         }
@@ -2414,49 +2771,43 @@ impl Rig {
                 let rest = self.store.rest[source];
                 self.skeleton.set_rotation(source_node, rest);
             }
+            // 1BB4A8..1BB560: InverseRotateMatrix 1EB090 of the parent's
+            // world, transposed (pextlw/pcpyld) and applied by `vmulax` ..
+            // `vmaddw` (x vf0.w = 1) to the tip's world translation and to
+            // the joint position.
             let parent = self.skeleton.world(source_node);
-            let inverse = inverse_rotate(&parent);
+            let inverse = crate::vu0::inverse_rotate(&parent);
             let tip = self.skeleton.world_translation(target_node);
-            let current = transform_point(&inverse, tip);
-            let desired = transform_point(&inverse, self.store.position[target]);
-            let (n0, n1) = (square_length(current).sqrt(), square_length(desired).sqrt());
-            if n0 != 0.0 && n1 != 0.0 {
-                let current = scale3(current, 1.0 / n0);
-                let desired = scale3(desired, 1.0 / n1);
-                let dot = dot3(current, desired);
-                if less(dot, IK_DOT_LIMIT) {
-                    let w2 = (2.0 * (1.0 + dot)).sqrt();
-                    if w2 > 0.0 {
-                        let cross = cross3(desired, current);
-                        let inverse_w2 = 1.0 / w2;
-                        let turn = [
-                            cross[0] * inverse_w2,
-                            cross[1] * inverse_w2,
-                            cross[2] * inverse_w2,
-                            w2 * CONSTRAINT_HALF,
-                        ];
-                        let rotation = self.skeleton.node_rotation(source_node);
-                        self.skeleton
-                            .set_rotation(source_node, quaternion_multiply(turn, rotation));
-                    }
-                }
+            let desired = self.store.position[target];
+            let current = crate::vu0::transform_rows(&inverse, [tip[0], tip[1], tip[2], 1.0]);
+            let desired =
+                crate::vu0::transform_rows(&inverse, [desired[0], desired[1], desired[2], 1.0]);
+            if let Some(turn) = ik_turn(current, desired) {
+                // 1BB624..1BB674: the VU0 product turn (x) posture, then
+                // SetPosture (vt+0x38, a plain store).
+                let rotation = self.skeleton.node_rotation(source_node);
+                self.skeleton
+                    .set_rotation(source_node, crate::vu0::quaternion_product(turn, rotation));
             }
             if collision {
                 continue;
             }
+            use crate::fall_control::ee;
             if spec.flags & joint_flags::REST_BLEND != 0 {
+                // 1BB688..1BB6C4: `mul.s` +0x10 * dt, `min.s` 1, FastSlerp.
                 let from = self.skeleton.node_rotation(source_node);
                 let to = self.store.rest[source];
-                let amount = (spec.rest_rate * dt).min(1.0);
+                let amount = ee::mul(spec.rest_rate, dt).min(1.0);
                 self.skeleton
                     .set_rotation(source_node, fast_slerp(from, to, amount));
             }
-            if !less_equal(blend, RATE_EPSILON)
-                && !less_equal(blend * spec.motion_rate, RATE_EPSILON)
-            {
+            // 1BB6C8..1BB734: blend `c.le.s` eps, `mul.s` blend * +0x20
+            // `c.le.s` eps, `mul.s` that * dt, `min.s` 1, FastSlerp.
+            let rate = ee::mul(blend, spec.motion_rate);
+            if !ee::le(blend, RATE_EPSILON) && !ee::le(rate, RATE_EPSILON) {
                 let from = self.skeleton.node_rotation(source_node);
                 let to = self.store.motion[source];
-                let amount = (blend * spec.motion_rate * dt).min(1.0);
+                let amount = ee::mul(rate, dt).min(1.0);
                 self.skeleton
                     .set_rotation(source_node, fast_slerp(from, to, amount));
             }
@@ -2466,11 +2817,21 @@ impl Rig {
                 continue;
             }
             let node = self.store.node[joint] as usize;
-            let matrix = match self.skeleton.parent(node) {
-                Some(parent) => self.skeleton.world(parent as usize),
-                None => self.skeleton.root,
+            // 1BB7B8..1BB868: with a parent, InverseRotateMatrix of its
+            // GetMatrix and the lane-ordered row dot with the position (w =
+            // the 1.0 stored at 1BB8F0); without one the position is set
+            // as it is.
+            let local = match self.skeleton.parent(node) {
+                Some(parent) => {
+                    let inverse = crate::vu0::inverse_rotate(&self.skeleton.world(parent as usize));
+                    let p = self.store.position[joint];
+                    crate::vu0::row_dot_point(&inverse, [p[0], p[1], p[2], 1.0])
+                }
+                None => transform_point(
+                    &inverse_rotate(&self.skeleton.root),
+                    self.store.position[joint],
+                ),
             };
-            let local = transform_point(&inverse_rotate(&matrix), self.store.position[joint]);
             self.skeleton.set_position(node, local);
         }
         for joint in state.joints.iter() {
@@ -2499,14 +2860,22 @@ impl Rig {
     fn integrate_velocity(&mut self, state: ManagerState, inverse_dt: f32) {
         for joint in state.joints.iter() {
             let (position, previous) = (self.store.position[joint], self.store.previous[joint]);
-            let mut velocity = [0.0f32; 3];
-            for lane in 0..3 {
-                velocity[lane] = position[lane] * inverse_dt - previous[lane] * inverse_dt;
-            }
+            // Run 1BCE78..1BCF04, VU0: ACC = position * 1/dt (`vmulax`),
+            // velocity = ACC - previous * 1/dt (`vmsubx`); a friction not
+            // `c.le.s` 0 scales it by `sub.s` 1 - `min.s`(1.9, friction)
+            // (`vmulx`).
+            use crate::{fall_control::ee, vu0};
+            let mut velocity: [f32; 3] = std::array::from_fn(|lane| {
+                vu0::msub(
+                    vu0::mul(position[lane], inverse_dt),
+                    previous[lane],
+                    inverse_dt,
+                )
+            });
             let friction = self.store.friction[joint];
-            if !less_equal(friction, 0.0) {
-                let scale = 1.0 - friction.min(FRICTION_LIMIT);
-                velocity = scale3(velocity, scale);
+            if !ee::le(friction, 0.0) {
+                let scale = ee::sub(1.0, FRICTION_LIMIT.min(friction));
+                velocity = velocity.map(|lane| vu0::mul(lane, scale));
             }
             self.store.velocity[joint] = velocity;
             let node = self.store.node[joint] as usize;
@@ -2524,42 +2893,6 @@ fn collider_node_type(collider: &ColliderSpec) -> u8 {
         ColliderKind::LimitedPlane { .. } => tables::LIMITED_PLANE_NODE_TYPE,
         ColliderKind::Unsupported { node_type } => node_type,
     }
-}
-
-fn inverse_affine(m: &Matrix) -> Option<Matrix> {
-    let (a, b, c) = (m[0][0], m[0][1], m[0][2]);
-    let (d, e, f) = (m[1][0], m[1][1], m[1][2]);
-    let (g, h, i) = (m[2][0], m[2][1], m[2][2]);
-    let determinant = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-    if determinant == 0.0 || !determinant.is_finite() {
-        return None;
-    }
-    let inverse = 1.0 / determinant;
-    let rows = [
-        [
-            (e * i - f * h) * inverse,
-            (c * h - b * i) * inverse,
-            (b * f - c * e) * inverse,
-        ],
-        [
-            (f * g - d * i) * inverse,
-            (a * i - c * g) * inverse,
-            (c * d - a * f) * inverse,
-        ],
-        [
-            (d * h - e * g) * inverse,
-            (b * g - a * h) * inverse,
-            (a * e - b * d) * inverse,
-        ],
-    ];
-    let mut out = IDENTITY;
-    for (row, source) in out.iter_mut().take(3).zip(rows) {
-        row[..3].copy_from_slice(&source);
-        let mut translation = source[0] * m[0][3] + source[1] * m[1][3];
-        translation += source[2] * m[2][3];
-        row[3] = -translation;
-    }
-    Some(out)
 }
 
 /// Build a rig straight from an FSS tree and its chain segments.

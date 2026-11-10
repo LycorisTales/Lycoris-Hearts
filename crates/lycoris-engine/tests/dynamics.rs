@@ -144,7 +144,11 @@ mod engine_derived {
         let moved = dynamics::external_force([0.; 3], [6., 0., 0.], [0.; 3], 0.5, dt, flags);
         close3(moved, [0.05, 980.0 / 3600.0, 0.0], 1e-6, "external force");
 
-        let expected_x = (0.0f32 - 6.0 * (0.5 * dt)) + 6.0 * dt;
+        // CJoint::ExternalForce 1BB238..1BB298 on VU0: ACC = 0 + 0, `vmsubax`
+        // ACC - 6 * (0.5 * dt), `vmaddx` ACC + 6 * dt.
+        use lycoris_engine::vu0;
+        let drag = vu0::mul(0.5, dt);
+        let expected_x = vu0::madd(vu0::msub(vu0::add(0.0, 0.0), 6.0, drag), 6.0, dt);
         assert_eq!(moved[0], expected_x);
         Ok(())
     }
@@ -194,7 +198,13 @@ mod engine_derived {
         )
         .ok_or_else(|| invalid("no correction"))?;
         assert_eq!(moved.0, [0., 0., 0.], "the fixed source did not move");
-        assert_eq!(moved.1, [10., 0., 0.]);
+        // InternalForceString 1BB040 stepped on the VU0 model: VSQRT 400 =
+        // 20, VDIV 1 / 20 = 0x3D4CCCCC (truncated), unit x = 20 * that =
+        // 0x3F7FFFFF; share = div.s 10 / (1 + 0) = 10; target x = 20 * 1 -
+        // unit * 10, where the product chops to 0x411FFFFF and 20 - it is
+        // exactly 0x41200001.
+        assert_eq!(moved.1[0].to_bits(), 0x4120_0001);
+        assert_eq!(moved.1[1..], [0.0, 0.0]);
         assert!(
             dynamics::internal_force(
                 ([0.; 3], [20., 0., 0.]),
@@ -291,14 +301,22 @@ mod engine_derived {
         // The contact pushed the tip away from the sphere centre, downward.
         let position = joint_position(&rig, 0, 1)?;
         assert!(position[1] < 0.0, "pushed off the sphere: {position:?}");
-        // And the velocity carries the friction scale exactly.
+        // And the velocity carries the friction scale exactly. Run USA
+        // 1BB98C `div.s` 1 / dt, then 1BCE78..1BCF04 on VU0: ACC = position *
+        // 1/dt (`vmulax`), ACC - previous * 1/dt (`vmsubx`), times `sub.s`
+        // 1 - `min.s`(1.9, friction) (`vmulx`).
+        use lycoris_engine::{camera_runtime::r5900, vu0};
         let dt = 1.0f32 / 60.0;
-        let inverse = 1.0f32 / dt;
+        let inverse = r5900::div(1.0, dt);
+        // 1 - 0.25 is exact.
         let scale = 1.0f32 - 0.25f32.min(dynamics::FRICTION_LIMIT);
         let previous = [10.0f32, 0., 0.];
         let mut want = [0.0f32; 3];
         for lane in 0..3 {
-            want[lane] = (position[lane] * inverse - previous[lane] * inverse) * scale;
+            want[lane] = vu0::mul(
+                vu0::msub(vu0::mul(position[lane], inverse), previous[lane], inverse),
+                scale,
+            );
         }
         assert_eq!(joint_velocity(&rig, 0, 1)?, want);
         Ok(())
@@ -627,4 +645,82 @@ fn move_all_joints_carries_every_joint_point() -> io::Result<()> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn segment_squared_distance_follows_csegment_regions() {
+    use lycoris_engine::dynamics::segment_squared_distance;
+    // CSegment::SquaredDistance 1E6ED0 region 0 (1E7004..1E7054): crossing
+    // segments, det 16, s = t = 8 / 16, distance c + (s * -2 + t * -2) = 1.
+    assert_eq!(
+        segment_squared_distance([0.0; 3], [2.0, 0.0, 0.0], [1.0, -1.0, 1.0], [0.0, 2.0, 0.0]),
+        (1.0, 0.5, 0.5)
+    );
+    // Parallel (det 0 < 0x3727C5AC), a01 <= 0 and -b0 >= a00 (1E7690..1E76BC):
+    // s = 1, t = 0, c + (a00 + 2 b0) = 10 + (1 - 6).
+    assert_eq!(
+        segment_squared_distance([0.0; 3], [1.0, 0.0, 0.0], [3.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        (5.0, 1.0, 0.0)
+    );
+}
+
+#[test]
+fn standard_ik_turn_follows_the_vu0_sequence() {
+    use lycoris_engine::vu0;
+    // StandardIK 1BB570..1BB620: unit (1,0,0) and (0,1,0), dot 0, cross
+    // d x c = (0, 0, -1), s = 2 + 0 * 2, VSQRT, VDIV 1 / w, w * 0.5.
+    let turn = dynamics::ik_turn([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]).expect("turns");
+    let w = vu0::mul(1.0, vu0::sqrt(2.0));
+    let q = vu0::div(1.0, w);
+    assert_eq!(turn[..2], [0.0, 0.0]);
+    assert_eq!(turn[2].to_bits(), vu0::mul(-1.0, q).to_bits());
+    assert_eq!(turn[3].to_bits(), vu0::mul(w, 0.5).to_bits());
+    // dot not below 0x3F7FFFFE: no turn. A zero vector is not refused.
+    assert!(dynamics::ik_turn([1.0, 0.0, 0.0], [3.0, 0.0, 0.0]).is_none());
+    assert!(dynamics::ik_turn([0.0; 3], [0.0, 1.0, 0.0]).is_some());
+}
+
+#[test]
+fn internal_force_keeps_a_zero_length_link_and_uses_vu0_lanes() {
+    use lycoris_engine::vu0;
+    // InternalForceString 1BB040: VDIV 1 / 0 is +Fmax, the zero delta keeps
+    // both ends in place instead of skipping the link.
+    let p = [1.0, 2.0, 3.0];
+    assert_eq!(
+        dynamics::internal_force((p, p), (false, false), (1.0, 1.0), 5.0, None),
+        Some((p, p))
+    );
+    // Free ends, masses (1, 3), rest 2, distance 4: share = (4 - 2) / 4,
+    // unit = 4 * VDIV 1 / 4, source + unit * 3 share, target - unit * share.
+    let moved = dynamics::internal_force(
+        ([0.0; 3], [0.0, 4.0, 0.0]),
+        (false, false),
+        (1.0, 3.0),
+        2.0,
+        None,
+    )
+    .expect("moves");
+    let unit = vu0::mul(4.0, vu0::div(1.0, 4.0));
+    assert_eq!(moved.0[1], vu0::madd(0.0, unit, 1.5));
+    assert_eq!(moved.1[1], vu0::msub(4.0, unit, 0.5));
+}
+
+#[test]
+fn fast_slerp_blends_on_vu0_with_the_micro_sines() {
+    use lycoris_engine::vu0;
+    // FastSlerp 1E9EF0: identical unit quaternions take the 0.01 arm
+    // (fast_acosf(1) is below it): ACC = b t, + a (1 - t), micro 0xCE.
+    let a = [0.0, 0.0, 0.0, 1.0];
+    let out = dynamics::fast_slerp(a, a, 0.25);
+    let w = vu0::madd(vu0::mul(1.0, 0.25), 1.0, 0.75);
+    assert_eq!(out, vu0::micro_normalize4([0.0, 0.0, 0.0, w]));
+    // A quarter turn about z takes the sine arm.
+    let b = [
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
+    let half = dynamics::fast_slerp(a, b, 0.5);
+    assert!((half[2] - 0.3826834).abs() < 1e-4, "{half:?}");
 }

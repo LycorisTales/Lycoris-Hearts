@@ -117,7 +117,18 @@ fn backstep_facing_gate_uses_wrapped_live_bearing_and_ignores_stale_rotate_targe
     world.actors.get_mut(owner).unwrap().placement.posture.yaw = 350.0f32.to_radians();
     world.battle_rotation_difference(owner)?;
     let angle = world.battle.plugins[&owner].direction_difference;
-    assert!((angle - 10.0f32.to_radians()).abs() < 1.0e-5);
+    // Stepped through the retail chain: CQuaternion::Euler 1EA830 of the
+    // posture, ToEuler 1EA360 (asinf/fast acos), then GetDirectionDif
+    // 398180's atan2f/fmodf fold. About 10 degrees; the exact word depends on
+    // those EE routines (and on the division rounding model), not on host
+    // trigonometry.
+    let expected = |yaw_degrees: f32| {
+        let quaternion = crate::dynamics::root_quaternion([0.0, yaw_degrees.to_radians(), 0.0]);
+        let yaw = crate::particles::frame::quaternion_to_euler(quaternion)[1];
+        direction_difference([0.0, 0.0], [0.0, 100.0], yaw)
+    };
+    assert_eq!(angle.to_bits(), expected(350.0).to_bits());
+    assert!((angle - 10.0f32.to_radians()).abs() < 1.0e-3);
     let character = world.battle.character_mut(owner).unwrap();
     let parameters = character.action_parameters();
     let effects = character.action.advance_requests_before_colour(
@@ -146,7 +157,8 @@ fn backstep_facing_gate_uses_wrapped_live_bearing_and_ignores_stale_rotate_targe
         .set_chara_posture_smooth(Posture::from_yaw(std::f32::consts::PI));
     world.battle_rotation_difference(owner)?;
     let angle = world.battle.plugins[&owner].direction_difference;
-    assert!((angle - 2.0f32.to_radians()).abs() < 1.0e-5);
+    assert_eq!(angle.to_bits(), expected(358.0).to_bits());
+    assert!((angle - 2.0f32.to_radians()).abs() < 1.0e-3);
     let character = world.battle.character_mut(owner).unwrap();
     let parameters = character.action_parameters();
     let effects = character.action.advance_requests_before_colour(
@@ -314,4 +326,57 @@ fn movement_stop_checks_the_targets_own_grab_instead_of_its_holder() -> io::Resu
         MovementResult::Arrived
     );
     Ok(())
+}
+
+#[test]
+fn battle_camera_angles_use_libm_atan2f_and_ee_adds() {
+    use crate::{fall_control::ee, world::fall_ground::atan2f};
+    let pi = f32::from_bits(0x4049_0fdb);
+    // GetPlayerAngle 3893D8/389408: atan2f(x, z), z == 0 takes y, add.s pi.
+    assert_eq!(
+        battle_camera_player_yaw([1.0, 0.0, 3.0]).to_bits(),
+        ee::add(pi, atan2f(1.0, 3.0)).to_bits()
+    );
+    assert_eq!(
+        battle_camera_player_yaw([1.0, 2.0, 0.0]).to_bits(),
+        ee::add(pi, atan2f(1.0, 2.0)).to_bits()
+    );
+    // GetTargetAngle 38956C: a length below 1 (VSQRT) fails.
+    assert_eq!(battle_camera_target_yaw([0.0; 3], [0.5, 9.0, 0.5]), None);
+    assert_eq!(
+        battle_camera_target_yaw([0.0; 3], [3.0, 9.0, 4.0]).map(f32::to_bits),
+        Some(ee::add(pi, atan2f(3.0, 4.0)).to_bits())
+    );
+}
+
+#[test]
+fn direction_difference_folds_libm_angles_with_ee_arithmetic() {
+    use crate::{
+        fall_control::ee,
+        world::fall_ground::{atan2f, fmodf},
+    };
+    let tau = f32::from_bits(0x40c9_0fdb);
+    // GetDirectionDif 3981EC atan2f(target - own), fmodf by 2pi (398238/39827C),
+    // add.s 2pi below zero, then 2pi - d above pi (398304).
+    let bearing = ee::add(fmodf(atan2f(-1.0, -1.0), tau), tau);
+    let expected = ee::sub(tau, ee::sub(bearing, 0.5));
+    assert_eq!(
+        direction_difference([0.0, 0.0], [-1.0, -1.0], 0.5).to_bits(),
+        expected.to_bits()
+    );
+    assert_eq!(direction_difference([0.0, 0.0], [0.0, 1.0], 0.0), 0.0);
+}
+
+#[test]
+fn look_at_posture_follows_cvector_look_at() {
+    use crate::world::fall_ground::atan2f;
+    // CVector::LookAt 1EAF78..1EAF98: pitch atan2f(-y, horizontal), yaw
+    // atan2f(x, z).
+    let posture = look_at_posture([3.0, 0.0, 4.0]);
+    assert_eq!(posture.yaw.to_bits(), atan2f(3.0, 4.0).to_bits());
+    assert_eq!(posture.pitch.to_bits(), atan2f(-0.0, 5.0).to_bits());
+    // 1EAF2C..1EAF68: x*x and z*z both zero pitch by -pi/2 for y >= 0.
+    let straight = look_at_posture([0.0; 3]);
+    assert_eq!(straight.pitch.to_bits(), 0xbfc9_0fdb);
+    assert_eq!(straight.yaw, 0.0);
 }

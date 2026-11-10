@@ -49,7 +49,31 @@ impl FallQueries for QueryLease<'_> {
 /// The handler's +0x30 rotation: the rotate's facing times body slope
 /// (ReflectCharaDiffer 28B07C..28B0B0). An attached handler keeps it, like
 /// +0x20, relative to its parent (MakeMatrix 1CEB70..1CEB8C).
-fn handler_quaternion(actor: &Actor) -> [f32; 4] {
+/// The handler's +0x30 quaternion as `handler_quaternion` builds it, for the
+/// collision manager (CharacterRun_Field 2A2630 reads +0x30, publishes it
+/// to Collision+0x50 at 2A2CAC) and GetCharaRotate2 28A3E0.
+pub(crate) fn handler_rotation(actor: &Actor) -> [f32; 4] {
+    handler_quaternion(actor)
+}
+
+/// CCharacter::GetCharaRotate2 28A3E0: CQuaternion::ToEuler 1EA360 of the
+/// handler's +0x30 (a null model leaves the caller's stack, not modelled).
+pub(crate) fn chara_rotate2(actor: &Actor) -> [f32; 3] {
+    crate::particles::frame::quaternion_to_euler(handler_quaternion(actor))
+}
+
+/// The handler's +0x90 translation (+0x9C/+0xAC/+0xBC), which
+/// GetMoveCollisionPosition 2A1F40..2A1F60 and CharacterRun_Field 2A25E8 read;
+/// zero without a model (+0x5C null, 2A1F28).
+pub(crate) fn handler_translation(actor: &Actor) -> [f32; 3] {
+    if !actor.data_attached {
+        return [0.0; 3];
+    }
+    let matrix = actor.world_matrix();
+    [matrix[0][3], matrix[1][3], matrix[2][3]]
+}
+
+pub(super) fn handler_quaternion(actor: &Actor) -> [f32; 4] {
     if actor.attachment.is_none() {
         return actor.world_quaternion();
     }

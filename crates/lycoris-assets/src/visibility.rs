@@ -23,27 +23,11 @@ impl VisibilityNode {
     }
 }
 
-pub fn load_plain_hierarchy(
-    nodes: &mut [VisibilityNode],
-    index: usize,
-    authored: &lycoris_formats::ssf::Node<'_>,
-    handler: &[Option<usize>],
-    mode: crate::transform::ScaleFlagMode,
-    max_depth: usize,
-) -> io::Result<()> {
-    load_fss_visibility(
-        nodes,
-        index,
-        authored,
-        handler,
-        mode,
-        max_depth,
-        FssVisibilityKind::Plain,
-    )
-}
-
-/// Ordinary SPF branch only, excluding projected/volume shadow classes.
-/// This models visibility fields, not full polygon/texture/task initialization.
+/// Type-1 SPF object, any shadow class: CreateTree's volume (USA 23AB44) and
+/// projected (23AC98) branches rejoin the ordinary one at 23ADC0, so their
+/// visibility fields load the same way. This models visibility fields, not
+/// full polygon/texture/task initialization. Type 1 never reads the emitter
+/// payload byte.
 pub fn load_spf_visibility(
     nodes: &mut [VisibilityNode],
     index: usize,
@@ -52,22 +36,7 @@ pub fn load_spf_visibility(
     mode: crate::transform::ScaleFlagMode,
     max_depth: usize,
 ) -> io::Result<()> {
-    load_fss_visibility(
-        nodes,
-        index,
-        authored,
-        handler,
-        mode,
-        max_depth,
-        FssVisibilityKind::Spf,
-    )
-}
-
-#[derive(Clone, Copy)]
-enum FssVisibilityKind {
-    Plain,
-    Spf,
-    Volume,
+    load_object_visibility(nodes, index, authored, handler, mode, max_depth, 0)
 }
 
 /// Caller has resolved the volume class through loader state, not flags alone.
@@ -85,45 +54,127 @@ pub fn load_volume_visibility(
             "missing volume shadow parameters",
         ));
     }
-    load_fss_visibility(
-        nodes,
-        index,
-        authored,
-        handler,
-        mode,
-        max_depth,
-        FssVisibilityKind::Volume,
-    )
+    load_object_visibility(nodes, index, authored, handler, mode, max_depth, 0)
 }
 
-fn load_fss_visibility(
+/// The visibility-relevant writes of each object class CSsfHandler::CreateTree
+/// (USA 23A480) builds from an FSS record. Constructor state is
+/// CHierarchicalObject's (1CEFF0): `+0x6c` 0x10, `+0x200` 1.0, `+0x20c`
+/// 0x1ff, no parent; CParticleEmitter's constructor (1FF570) keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FssVisibilityBranch {
+    /// Parent `+0x208` and hierarchy flags `+0x20c` only, through
+    /// SetStandardParameter (2328A0): category 1 type 4 (23A7CC), the
+    /// CLodGroup category 1 type 7 (23A854) and the deflector type 12
+    /// (23C6C8). Type 5 (23BF40..23BFD0) writes the same two fields directly.
+    /// No SetVisibility, so `+0x200` and `+0x6c` keep constructor values.
+    Standard,
+    /// Types 6/9 (23BFF8): `+0x6c |= 0x20` for attribute 8 (23C044), then
+    /// SetStandardParameter (23C080) and SetVisibility(+0x20) (23C094).
+    Plain,
+    /// Type 1 (23AB20): every branch joins 23ADC0; `+0x6c` is replaced from
+    /// the attributes (23B000..23B218), and SetVisibility (23B354) runs
+    /// before SetStandardParameter (23B36C) installs the parent.
+    Mesh,
+    /// Type 8 CLodGroup member (23B3A8): the same `+0x6c` replacement
+    /// (23B478..23B694), but SetStandardParameter (23B868) runs before
+    /// SetVisibility (23B874), so the new parent is inherited.
+    LodMember,
+    /// Type 10 CParticleEmitter (23C0C8): SetStandardParameter (23C124),
+    /// then `+0x6c |= 0x80/0x100/0x200/0x20` for attributes
+    /// 0x10/0x20/0x40/8 (23C12C..23C20C). No SetVisibility: `+0x200` stays
+    /// 1.0 and bit 0x40 is not computed at load.
+    ParticleEmitter,
+}
+
+fn fss_visibility_branch(category: u8, node_type: u8) -> Option<FssVisibilityBranch> {
+    use FssVisibilityBranch::*;
+    Some(match (category, node_type) {
+        (1, 4 | 7) | (0 | 2, 5 | 12) => Standard,
+        (0 | 2, 6 | 9) => Plain,
+        (0 | 2, 1) => Mesh,
+        (0 | 2, 8) => LodMember,
+        (0 | 2, 10) => ParticleEmitter,
+        _ => return None,
+    })
+}
+
+/// CreateTree's particle-emitter `+0x6c` additions (USA 23C12C..23C20C).
+const EMITTER_OBJECT_FLAGS: [(u32, u16); 4] =
+    [(0x10, 0x80), (0x20, 0x100), (0x40, 0x200), (8, 0x20)];
+
+/// CreateTree's `+0x6c` replacement for SPF mesh objects (type 1 USA
+/// 23B000..23B218, type 8 23B478..23B694).
+fn mesh_object_flags(authored_flags: u32) -> u16 {
+    let mut flags = 0;
+    for (source, destination) in [
+        (1, 2),
+        (0x800, 0x800),
+        (0x8000, 0x4000),
+        (0x1000, 0x1000),
+        (2, 4),
+        (0x10, 0x80),
+        (0x20, 0x100),
+        (0x40, 0x200),
+        (8, 0x20),
+    ] {
+        if authored_flags & source != 0 {
+            flags |= destination;
+        }
+    }
+    flags
+}
+
+/// The byte CreateTree's particle-emitter arm tests at USA 23C210: `+0x2c`
+/// of the payload at package base + record `+0x08` + 0x10 (23C0EC..23C0F8,
+/// the chain header skipped). Retail reads that address directly, so this
+/// finds the byte by package offset in whichever segment holds it; an
+/// address outside every segment reads as zero (the bit stays clear).
+#[must_use]
+pub fn emitter_payload_byte(
+    authored: &lycoris_formats::ssf::Node<'_>,
+    segments: &[lycoris_formats::chain::Segment<'_>],
+) -> u8 {
+    let Ok(offset) = authored.segment_offset() else {
+        return 0;
+    };
+    let Some(target) = (offset as usize).checked_add(0x10 + 0x2c) else {
+        return 0;
+    };
+    segments
+        .iter()
+        .find_map(|segment| {
+            target
+                .checked_sub(segment.offset)
+                .and_then(|relative| segment.data.get(relative))
+                .copied()
+        })
+        .unwrap_or(0)
+}
+
+/// Load one FSS object's visibility fields the way CreateTree's branch for
+/// its class does. A class CreateTree builds no hierarchical object for is
+/// refused; callers degrade. `emitter_payload` is
+/// [`emitter_payload_byte`] for the record (read only by type 10).
+pub fn load_object_visibility(
     nodes: &mut [VisibilityNode],
     index: usize,
     authored: &lycoris_formats::ssf::Node<'_>,
     handler: &[Option<usize>],
     mode: crate::transform::ScaleFlagMode,
     max_depth: usize,
-    kind: FssVisibilityKind,
+    emitter_payload: u8,
 ) -> io::Result<()> {
-    let spf = !matches!(kind, FssVisibilityKind::Plain);
+    use FssVisibilityBranch::*;
     let reader = lycoris_formats::reader::Reader::new(authored.data);
     let header = reader.bytes(0, 0x24).map_err(io::Error::other)?;
     let authored_flags = reader.u32(0x1c).map_err(io::Error::other)?;
-    let category_one_hierarchy = !spf && header[14] == 1 && header[15] == 4;
-    if !category_one_hierarchy
-        && (!matches!(header[14], 0 | 2)
-            || if spf {
-                header[15] != 1
-                    || (matches!(kind, FssVisibilityKind::Spf) && authored_flags & 0x4080 != 0)
-            } else {
-                !matches!(header[15], 6 | 9)
-            })
-    {
+    let Some(branch) = fss_visibility_branch(header[14], header[15]) else {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "unsupported FSS visibility branch",
         ));
-    }
+    };
     let original = *nodes.get(index).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -131,26 +182,25 @@ fn load_fss_visibility(
         )
     })?;
     let mut loaded = original;
-    if spf {
-        loaded.object_flags = 0;
-        for (source, destination) in [
-            (1, 2),
-            (0x800, 0x800),
-            (0x8000, 0x4000),
-            (0x1000, 0x1000),
-            (2, 4),
-            (0x10, 0x80),
-            (0x20, 0x100),
-            (0x40, 0x200),
-        ] {
-            if authored_flags & source != 0 {
-                loaded.object_flags |= destination;
+    match branch {
+        Standard => {}
+        Plain => {
+            if authored_flags & 8 != 0 {
+                loaded.object_flags |= 0x20;
             }
         }
-    }
-
-    if !category_one_hierarchy && authored_flags & 8 != 0 {
-        loaded.object_flags |= 0x20;
+        Mesh | LodMember => loaded.object_flags = mesh_object_flags(authored_flags),
+        ParticleEmitter => {
+            for (source, destination) in EMITTER_OBJECT_FLAGS {
+                if authored_flags & source != 0 {
+                    loaded.object_flags |= destination;
+                }
+            }
+            // 23C210..23C230: payload byte +0x2c non-zero sets bit 4.
+            if emitter_payload != 0 {
+                loaded.object_flags |= 4;
+            }
+        }
     }
     let parent = authored.parent()?;
     if parent >= 0 {
@@ -172,13 +222,14 @@ fn load_fss_visibility(
         loaded.hierarchy_flags |= 0x1c0;
     }
 
-    if category_one_hierarchy {
+    if matches!(branch, Standard | ParticleEmitter) {
         nodes[index] = loaded;
         return Ok(());
     }
     let local = authored.floats::<1>(0x20)?[0];
 
-    nodes[index] = if spf {
+    let mesh = branch == Mesh;
+    nodes[index] = if mesh {
         VisibilityNode {
             object_flags: loaded.object_flags,
             ..original
@@ -190,7 +241,7 @@ fn load_fss_visibility(
         nodes[index] = original;
         return Err(error);
     }
-    if spf {
+    if mesh {
         nodes[index].parent = loaded.parent;
         nodes[index].hierarchy_flags = loaded.hierarchy_flags;
     }

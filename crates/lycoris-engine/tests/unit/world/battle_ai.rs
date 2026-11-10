@@ -386,3 +386,24 @@ fn native_script_shot_deletion_retires_battle_shell_before_next_ai_scan_and_repl
     }
     Ok(())
 }
+
+/// Process3A1750..3A1784 drops DoGetUp39AE50's answer: a refused get-up
+/// (WouldBlock from the action owner) carries on with the character still
+/// down, while a port-owned invariant failure is still returned.
+#[test]
+fn absent_engine_get_up_refusal_carries_on_like_process_3a1750() {
+    assert_eq!(native_refusal(Ok(())).unwrap(), 0);
+    let refused = io::Error::new(io::ErrorKind::WouldBlock, "get up cannot interrupt");
+    assert_eq!(native_refusal(Err(refused)).unwrap(), -1);
+    assert!(native_refusal(Err(invalid("action actor absent"))).is_err());
+}
+
+#[test]
+fn escape_direction_is_folded_degrees_truncated_by_cvt_w_s() {
+    // 3DBD74..3DBDDC: 26.57 degrees truncates to 26; -26.57 folds by 2pi to
+    // 333.43 and truncates to 333; just under 360 gives 359.
+    assert_eq!(escape_direction_degrees([1.0, 0.0, 2.0]), 26);
+    assert_eq!(escape_direction_degrees([-1.0, 0.0, 2.0]), 333);
+    assert_eq!(escape_direction_degrees([0.0, 0.0, 1.0]), 0);
+    assert_eq!(escape_direction_degrees([-0.001, 0.0, 1.0]), 359);
+}

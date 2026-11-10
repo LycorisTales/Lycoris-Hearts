@@ -74,3 +74,39 @@ fn training_uses_progress_flags_locks_and_native_result_indices() {
     complete.run(1.0, None);
     assert!(complete.accepting_input());
 }
+
+#[test]
+fn training_reads_the_pad_words_as_ccamp_cursor_does() {
+    use crate::pad::{CROSS, DOWN, UP};
+    let mut window = TrainingWindow::new(1, [0; LESSONS]);
+    window.send(11);
+    window.run(0.0, None);
+    window.run(9.0, None);
+    assert!(window.accepting_input());
+    // A new Cross drops the same-Run direction (USA31EF60..31EF78).
+    assert_eq!(
+        window.run_with_pad(
+            1.0,
+            Some(WindowInput::Confirm),
+            (CROSS | DOWN, CROSS | DOWN)
+        ),
+        vec![TrainingSound::Error]
+    );
+    assert_eq!(window.cursor, 0);
+    // Repeat pulses alone move the cursor, one row each.
+    for row in 1..=3 {
+        assert_eq!(
+            window.run_with_pad(1.0, Some(WindowInput::Down), (0, DOWN)),
+            vec![TrainingSound::Move]
+        );
+        assert_eq!(window.cursor, row);
+    }
+    // Live words decide: a stale semantic Up does not act as well.
+    window.run_with_pad(1.0, Some(WindowInput::Up), (DOWN, DOWN));
+    assert_eq!(window.cursor, 4);
+    // Idle words: the queued or policy input acts.
+    window.run_with_pad(1.0, Some(WindowInput::Up), (0, 0));
+    assert_eq!(window.cursor, 3);
+    window.run_with_pad(1.0, None, (UP, UP));
+    assert_eq!(window.cursor, 2);
+}

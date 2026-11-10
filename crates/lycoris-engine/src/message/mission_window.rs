@@ -107,6 +107,13 @@ pub struct MissionWindow {
     outgoing_mission: Option<u8>,
     outgoing_yes: bool,
     pending_sounds: Vec<u16>,
+    /// The list's answer (CMissionSelectList +0x100): set by its Work
+    /// (38E5D4 result 1, 38E714 result 2) in the element pass of the Run the
+    /// ask stops, and published as the window's result by the next Run's
+    /// CMissionManager::winRun (38F5BC..38F5E8), which runs before the
+    /// elements.
+    #[serde(default)]
+    pending_result: Option<i32>,
 }
 impl Default for MissionWindow {
     fn default() -> Self {
@@ -133,6 +140,7 @@ impl Default for MissionWindow {
             outgoing_mission: None,
             outgoing_yes: true,
             pending_sounds: Vec::new(),
+            pending_result: None,
         }
     }
 }
@@ -160,6 +168,7 @@ impl MissionWindow {
                 self.clock_bits = 0;
                 self.focus_clock_bits = 0;
                 self.result = 0;
+                self.pending_result = None;
                 self.cursor = 0;
                 self.first = 0;
                 self.yes = true;
@@ -228,7 +237,13 @@ impl MissionWindow {
             Some(WindowInput::Up | WindowInput::Down) if page.is_some() => (false, true),
             Some(WindowInput::Up) => {
                 let old = self.cursor;
-                self.cursor = self.cursor.saturating_sub(1);
+                // SetCursorPoints 38EC60..38EC84: up to ten rows link the
+                // last point back to the first, so the cursor wraps.
+                self.cursor = if !bound && self.cursor == 0 {
+                    self.rows.len().saturating_sub(1)
+                } else {
+                    self.cursor.saturating_sub(1)
+                };
                 self.keep_visible(true);
                 if self.cursor != old {
                     self.pending_sounds.push(0);
@@ -237,7 +252,11 @@ impl MissionWindow {
             }
             Some(WindowInput::Down) => {
                 let old = self.cursor;
-                self.cursor = (self.cursor + 1).min(self.rows.len().saturating_sub(1));
+                self.cursor = if !bound && self.cursor + 1 >= self.rows.len() {
+                    0
+                } else {
+                    (self.cursor + 1).min(self.rows.len().saturating_sub(1))
+                };
                 self.keep_visible(true);
                 if self.cursor != old {
                     self.pending_sounds.push(0);
@@ -286,11 +305,39 @@ impl MissionWindow {
         self.run_with_pad(sync, input, (0, 0));
     }
 
-    /// `pad` is the cursor's (new-press, repeat) pair; L2/R2 page from it.
+    /// What this Run's real pad words do, tested the way retail tests them.
+    /// The detail reads only new-press Cross (CMissionManager::winRun
+    /// USA38F658..38F65C). The list and the ask windows go through
+    /// CCampCursor::Run (31EF3C/31EF4C: repeat and new-press; 31EF60..31EF78:
+    /// a new button in 0xFF0F drops the directions), whose OnPush chains
+    /// test new-press Cross before Circle (CMissionSelectList::OnPush
+    /// 38E850/38EA20, CTakeAskWindow::OnPush 38DF18/38DF70,
+    /// CEndAskWindow::OnPush 38DBD8/38DC30); the cursor then moves on repeat
+    /// Up, else Down (31F368/31F3E8). L2/R2 stay with `pad` itself.
+    #[must_use]
+    pub fn pad_input(&self, (pressed, repeated): (u16, u16)) -> Option<WindowInput> {
+        if self.focus == MissionFocus::CurrentDetail {
+            (pressed & crate::pad::CROSS != 0).then_some(WindowInput::Confirm)
+        } else {
+            crate::world::pad::window_input_from_words(pressed, repeated, None)
+        }
+    }
+
+    /// `pad` is the Run's (new-press, repeat) pair, Radi+0x54E and +0x54C,
+    /// which the window reads itself and never consumes (L2/R2 page from it
+    /// too). When the words are not both zero they alone decide, so the
+    /// semantic input the session derived from the same press cannot act a
+    /// second time; `input` is the queued or policy press, used only when
+    /// the words are idle.
     pub fn run_with_pad(&mut self, sync: f32, input: Option<WindowInput>, pad: (u16, u16)) {
         if self.suspended {
             return;
         }
+        let input = if pad == (0, 0) {
+            input
+        } else {
+            self.pad_input(pad)
+        };
         let (input, pad) = super::list_navigation::tab_as_page(input, pad);
         let sync = sync.max(0.0);
         match self.phase {
@@ -314,6 +361,10 @@ impl MissionWindow {
                 }
             }
             MissionPhase::Active => {
+                if let Some(result) = self.pending_result.take() {
+                    self.result = result;
+                    return;
+                }
                 if self.result != 0 {
                     return;
                 }
@@ -377,10 +428,10 @@ impl MissionWindow {
                                 if self.focus == MissionFocus::TakeAsk {
                                     if let Some(row) = self.rows.get(self.cursor) {
                                         self.pending_mission = Some(u32::from(row.mission));
-                                        self.result = 1;
+                                        self.pending_result = Some(1);
                                     }
                                 } else {
-                                    self.result = 2;
+                                    self.pending_result = Some(2);
                                 }
                             } else {
                                 self.open_focus(MissionFocus::List);
@@ -414,6 +465,7 @@ impl MissionWindow {
     pub fn accepting_input(&self) -> bool {
         !self.suspended
             && self.result == 0
+            && self.pending_result.is_none()
             && self.phase == MissionPhase::Active
             && self.scroll_from.is_none()
             && (self.focus == MissionFocus::List
@@ -442,3 +494,7 @@ impl MissionWindow {
             })
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/message/mission_window/tests.rs"]
+mod tests;

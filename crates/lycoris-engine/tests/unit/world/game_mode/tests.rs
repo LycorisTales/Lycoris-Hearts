@@ -342,3 +342,59 @@ fn last_ask_yes_blocks_the_triangle_exit_until_the_action_child_is_deleted() {
     assert!(menu.start(3));
     assert!(!menu.no_exit_shortcut);
 }
+
+/// CRadiPointCursor::Init USA4150C8..415290: the arrow (object 2) is hidden
+/// when the record's arrow byte is zero and when GetCharaSlot(current, 0)
+/// finds no character (415268); otherwise it is rotated.
+#[test]
+fn point_cursor_arrow_hides_without_the_current_character() {
+    let point = crate::message::warp::WarpPoint {
+        id: 1,
+        map: 7,
+        x: 10,
+        y: 20,
+        radius: 8,
+        kind: 0,
+        bearing: 0,
+        floor: 0,
+        arrow: 1,
+        cover: 0,
+    };
+    let region = crate::message::warp::WarpRegion {
+        points: vec![point],
+        name_rmf: std::sync::Arc::from(Vec::new()),
+    };
+    let mut map = MapCamp::new(7);
+    map.attach_source(&region, 0, None, [0; 4], |_| false);
+    assert_eq!(map.marker.unwrap().arrow_bits, None);
+    let mut map = MapCamp::new(7);
+    map.attach_source(&region, 0, Some(0.0), [0; 4], |_| false);
+    assert_eq!(map.marker.unwrap().arrow(), Some(0.0));
+}
+
+/// CRadiWorldMapDisp::SetSpriteStatus USA416110..416224: each flagged kind-1
+/// record makes its own warp icon in record order, so two records with the
+/// same id give two icons at their own positions.
+#[test]
+fn world_map_warp_icons_follow_the_records() {
+    let warp = |id, x| crate::message::warp::WarpPoint {
+        id,
+        map: 900,
+        x,
+        y: 5,
+        radius: 1,
+        kind: 1,
+        bearing: 0,
+        floor: 0,
+        arrow: 0,
+        cover: 0,
+    };
+    let region = crate::message::warp::WarpRegion {
+        points: vec![warp(3, 10), warp(26, 20), warp(3, 30), warp(4, 40)],
+        name_rmf: std::sync::Arc::from(Vec::new()),
+    };
+    let mut map = MapCamp::new(7);
+    assert_eq!(map.region, Some(1));
+    map.attach_source(&region, 0, None, [0; 4], |flag| flag == 0x63F + 3);
+    assert_eq!(&map.warp_icons[..3], &[Some([10, 5]), Some([30, 5]), None]);
+}

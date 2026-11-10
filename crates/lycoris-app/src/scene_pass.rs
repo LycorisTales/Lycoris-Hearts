@@ -46,6 +46,10 @@ mod tails;
 pub(crate) mod draw_tests;
 
 #[cfg(test)]
+#[path = "../tests/unit/scene_projector_tests.rs"]
+mod projector_tests;
+
+#[cfg(test)]
 #[path = "../tests/unit/scene_interpolation_tests.rs"]
 mod interpolation_tests;
 
@@ -212,6 +216,9 @@ fn pipeline_keys() -> impl Iterator<Item = PipelineKey> {
                     depth_write,
                     cull,
                     textured,
+                    // Only flag-0x400 mesh nodes test it; their pipelines are
+                    // built when such a node is first prepared.
+                    destination_alpha: false,
                 })
             })
         })
@@ -251,6 +258,42 @@ const FLAG_FRAMEBUFFER_ALPHA: u32 = 256;
 // `_$Vu1ScreenUVShader` over CFilterTexture: the texel is the bucket-8
 // capture's pixel under the fragment.
 const FLAG_SCREEN_CAPTURE: u32 = 512;
+/// TEST_1 DATE=1, DATM=1: draw only where the destination alpha's bit 7 is
+/// set. `CPolygonObject::ChangeParameter` (USA 20E89C..20E8F4) ORs 0x4000
+/// when object `+0x59C != 0` and 0x8000 when it is 2; `CSsfHandler::CreateTree`
+/// stores 2 for node `+0x1C` bit 0x400 (USA 23B2A8..23B2BC type 1, 23B720..
+/// 23B734 type 8). No writer stores 1, so DATM=0 never occurs.
+const FLAG_DESTINATION_ALPHA_TEST: u32 = 1024;
+/// GS POINT (program 3): vs_main covers one native raster pixel.
+const FLAG_PARTICLE_POINT: u32 = 128;
+/// GS LINESTRIP segment (program 4, `vu1_lineparticle_renderer`): the vertex
+/// carries the segment's other end in its normal lanes and its side in `u`;
+/// vs_main widens it to one native pixel after projection.
+const FLAG_PARTICLE_LINE: u32 = 2048;
+/// Filter sprite (program 8, `vu1_filterspriteparticle_renderer`): the texel is
+/// the FilterTexture capture at the fragment's clip position scaled about the
+/// view axis by the per-vertex normal lanes `uv_scale * (Sx, Sy)`.
+const FLAG_PARTICLE_FILTER: u32 = 4096;
+/// The projector pass (`_$Vu1ProjectionShader`, DEBUG `.vudata` 39C348): the
+/// normal lanes carry the shader's `itof12` (s, t, q); vs_main multiplies them
+/// by `1/w` as the standard polygonizer does (39AB48 `mulq`) and the fragment
+/// divides S and T by Q, as the GS does.
+const FLAG_PROJECTOR: u32 = 8192;
+/// FSS node `+0x1C` (`ssf::Node::attributes`) bit that selects the test.
+const NODE_DESTINATION_ALPHA_TEST: u32 = 0x400;
+
+/// Whether a mesh node's records draw under DATE=1, DATM=1. Only the
+/// renderer objects of the type 1 and type 8 CreateTree lanes test the bit
+/// (USA 23B2AC, 23B724); a particle node (type 10) carrying it keeps
+/// `+0x59C = 0`, since no other code stores to `+0x59C`.
+fn node_destination_alpha_test(node: Option<&lycoris_formats::ssf::Node<'_>>) -> bool {
+    node.is_some_and(|node| {
+        node.is_mesh()
+            && node
+                .attributes()
+                .is_ok_and(|attributes| attributes & NODE_DESTINATION_ALPHA_TEST != 0)
+    })
+}
 
 fn framebuffer_alpha_flag(persistence_flags: Option<u8>) -> u32 {
     // Ordinary MainLoop sets global37F130=1 at USA2B5AF0. The renderer
@@ -434,6 +477,10 @@ pub struct PipelineKey {
     /// `PRIM.TME`. Kept in the key because the colour scale differs: a textured
     /// record modulates on the 128 = 1.0 scale, an untextured one is on 0..255.
     pub textured: bool,
+    /// TEST_1 DATE=1, DATM=1 from object `+0x59C == 2` (see
+    /// `FLAG_DESTINATION_ALPHA_TEST`). The fragment stage reads the
+    /// destination snapshot, so these records always take a fresh capture.
+    pub destination_alpha: bool,
 }
 
 impl PipelineKey {
@@ -454,6 +501,7 @@ impl PipelineKey {
                 (false, BackfacePolicy::CullBackFaces) => Cull::Back,
             },
             textured: item.textured,
+            destination_alpha: false,
         }
     }
 
@@ -477,6 +525,9 @@ impl PipelineKey {
         }
         if alpha_test == AlphaTestPolicy::DominantGreaterZero {
             flags |= FLAG_ALPHA_TEST;
+        }
+        if self.destination_alpha {
+            flags |= FLAG_DESTINATION_ALPHA_TEST;
         }
         flags
     }
@@ -512,7 +563,10 @@ impl PipelineKey {
 
     fn fragment_entry(self) -> &'static str {
         if self.blend == BlendMode::Alpha {
+            // Already reads the destination; it applies the DATE test too.
             "fs_feedback"
+        } else if self.destination_alpha {
+            "fs_destination_alpha"
         } else {
             "fs_main"
         }
@@ -1111,9 +1165,13 @@ fn build_particle_content(
             inherits_state: false,
             textured: draw.textured,
             two_sided: state.two_sided,
-            // `SpriteState::zmsk` is `ZBUF_1.ZMSK`, set for every blended
-            // sprite. Stating it is the point: an unknown `ZMSK` writes depth.
-            zmsk: Some(state.zmsk),
+            // `ZBUF_1.ZMSK`: every particle renderer's first chunk sends the
+            // camera's ZMSK 1 pair when packet +0x104 | state +0x2C is set
+            // (`particle_draw::depth_write_masked`, PrepareForRendering USA
+            // 201FC8..2020D4, SetAttribute 200524..200530). Only an engine
+            // whose bytes did not resolve keeps `SpriteState`'s blended rule.
+            // Stating it is the point: an unknown `ZMSK` writes depth.
+            zmsk: Some(draw.zmsk.unwrap_or(state.zmsk)),
             lit: false,
             second_pass: false,
             sphere_map: false,
@@ -1128,8 +1186,17 @@ fn build_particle_content(
         let key = PipelineKey::from_item(&paint, options.backface);
         let mut flags = key.shader_flags(options.alpha_test)
             | framebuffer_alpha_flag(particles.sources[source_index].persistence_flags_59d);
-        if draw.shape == particle_draw::ElementShape::Point {
-            flags |= 128; // FLAG_PARTICLE_POINT: a GS raster pixel, after projection.
+        match draw.shape {
+            // A GS raster pixel, after projection.
+            particle_draw::ElementShape::Point => flags |= FLAG_PARTICLE_POINT,
+            particle_draw::ElementShape::LineStrip => flags |= FLAG_PARTICLE_LINE,
+            // The capture under the fragment, as `_$Vu1ScreenUVShader`, with
+            // the filter's own scale (SetAttribute arm 5, USA 200690..2006CC:
+            // TRISTRIP | TME).
+            particle_draw::ElementShape::FilterSprite { .. } => {
+                flags |= FLAG_SCREEN_CAPTURE | FLAG_PARTICLE_FILTER;
+            }
+            _ => {}
         }
         let vertex_base = build.positions.len();
         let count = draw
@@ -1202,11 +1269,71 @@ fn build_particle_content(
 /// stage are already applied, and the VU's `ftoi0` truncation is reproduced.
 /// `locked` is the SubCamera's billboard basis: an engine that takes its
 /// owner's specified camera faces that camera, not the game camera.
+/// The retail clip judgement `vu1_lineparticle_renderer` makes per stream
+/// vertex: `CLIPw.xyz` of the position through VU 0x55..0x58, which
+/// `_$Vu1StandardInitMatrix` (DEBUG 391FF0, slots 111..123) stores as the
+/// camera's ClipMatrix (VU 0x38, `CCamera+0x340` built by CMatrix::ClipMatrix
+/// USA 1EB970 in MakeCameraMatrix 1B5148) times the object's view matrix. A
+/// vertex is inside when every lane of `clip.xyz` lies in `[-|w|, +|w|]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ParticleClip {
+    /// World to retail view (z forward), [`GameCamera::clip_rows`] of the
+    /// identity model.
+    view: [[f32; 4]; 3],
+    /// [`GameCamera::clip_matrix`], the ported ClipMatrix.
+    clip: [[f32; 4]; 4],
+}
+
+impl ParticleClip {
+    pub(crate) fn from_camera(camera: &GameCamera) -> io::Result<Self> {
+        const IDENTITY: [[f32; 4]; 4] = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        Ok(Self {
+            view: camera.clip_rows(&IDENTITY),
+            clip: camera.clip_matrix()?,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_rows(view: [[f32; 4]; 3], clip: [[f32; 4]; 4]) -> Self {
+        Self { view, clip }
+    }
+
+    /// No clip flag: the vertex is within the ClipMatrix box.
+    pub(crate) fn inside(&self, point: [f32; 3]) -> bool {
+        let row = |r: [f32; 4]| r[0] * point[0] + r[1] * point[1] + r[2] * point[2] + r[3];
+        let view = [row(self.view[0]), row(self.view[1]), row(self.view[2]), 1.0];
+        let clip: [f32; 4] = std::array::from_fn(|lane| {
+            let r = self.clip[lane];
+            r[0] * view[0] + r[1] * view[1] + r[2] * view[2] + r[3] * view[3]
+        });
+        let w = clip[3].abs();
+        clip[..3].iter().all(|lane| (-w..=w).contains(lane))
+    }
+}
+
+/// Per-camera inputs of the particle corner stream beyond the billboard.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct ParticleFrame {
+    /// The game camera's clip judgement; `None` (inspection camera, or a
+    /// degenerate clip window) leaves every segment to host clipping.
+    pub clip: Option<ParticleClip>,
+    /// The SubCamera's, for engines that take their owner's camera.
+    pub locked_clip: Option<ParticleClip>,
+    /// `CFilterTexture::m_ucLatestFilterMode`, the capture mode.
+    pub capture_mode: u8,
+}
+
 fn expand_particle_corners(
     build: &ParticleBuild,
     right: [f32; 3],
     up: [f32; 3],
     locked: Option<([f32; 3], [f32; 3])>,
+    frame: ParticleFrame,
     out: &mut Vec<u8>,
 ) -> io::Result<()> {
     out.clear();
@@ -1217,9 +1344,48 @@ fn expand_particle_corners(
         .zip(&build.flags);
     for (draw, &flags) in &mut submitting {
         let (right, up) = locked.filter(|_| draw.screen_locked).unwrap_or((right, up));
+        let clip = if draw.screen_locked && locked.is_some() {
+            frame.locked_clip
+        } else {
+            frame.clip
+        };
         for element in &draw.elements {
-            let quad = element.quad_for(draw.shape, right, up);
-            append_particle_quad(&quad, flags, out);
+            let mut quad = element.quad_for(draw.shape, right, up);
+            match draw.shape {
+                // `fcand 0xFFF` after each CLIPw (DEBUG 392758, 392898): a
+                // vertex is stored with ADC when either end of its segment
+                // has a clip flag, so the segment draws nothing. Unwidened,
+                // the host quad has no area.
+                particle_draw::ElementShape::LineStrip => {
+                    let tail = element.tail.unwrap_or(element.centre);
+                    let dropped =
+                        clip.is_some_and(|clip| !clip.inside(element.centre) || !clip.inside(tail));
+                    if dropped {
+                        quad.uvs = [[0.0; 2]; 4];
+                    }
+                }
+                // ST/Q adds VU 0x27's engine offset (+0xA78/+0xA7C) to the
+                // screen mapping; carried in native GS pixels in `uv`.
+                particle_draw::ElementShape::FilterSprite { uv_offset, .. } => {
+                    quad.uvs =
+                        [particle_draw::filter_uv_offset_pixels(uv_offset, frame.capture_mode); 4];
+                }
+                _ => {}
+            }
+            // The normal lanes carry what vs_main and the fragment stage need
+            // beyond the corner: a segment's other end, or a filter sprite's
+            // UV scale.
+            let normals = match draw.shape {
+                particle_draw::ElementShape::LineStrip => {
+                    Some(std::array::from_fn(|corner| quad.corners[corner ^ 2]))
+                }
+                particle_draw::ElementShape::FilterSprite { uv_scale, .. } => {
+                    let [x, y] = particle_draw::filter_uv_scale(uv_scale, element.rotation);
+                    Some([[x, y, 0.0]; 4])
+                }
+                _ => None,
+            };
+            append_particle_quad(&quad, flags, normals, out);
         }
     }
     out.extend_from_slice(&build.tail_vertex_bytes);
@@ -1231,7 +1397,12 @@ fn expand_particle_corners(
     Ok(())
 }
 
-fn append_particle_quad(quad: &lycoris_render::sprites::SpriteQuad, flags: u32, out: &mut Vec<u8>) {
+fn append_particle_quad(
+    quad: &lycoris_render::sprites::SpriteQuad,
+    flags: u32,
+    normals: Option<[[f32; 3]; 4]>,
+    out: &mut Vec<u8>,
+) {
     for corner in 0..4 {
         let colour: [u8; 4] =
             std::array::from_fn(|lane| quad.colours[corner][lane].clamp(0.0, 255.0) as u8);
@@ -1246,11 +1417,15 @@ fn append_particle_quad(quad: &lycoris_render::sprites::SpriteQuad, flags: u32, 
         }
         word[20..24].copy_from_slice(&colour);
         word[24..28].copy_from_slice(&flags.to_le_bytes());
-        if flags & 128 != 0 {
+        if flags & FLAG_PARTICLE_POINT != 0 {
             // Native POINT has no world-space width. Its four host vertices
             // share one position and encode raster-pixel corners for vs_main.
             word[28..32].copy_from_slice(&((corner & 1) as f32).to_le_bytes());
             word[32..36].copy_from_slice(&((corner >> 1) as f32).to_le_bytes());
+        } else if let Some(normals) = normals {
+            for (lane, value) in normals[corner].iter().enumerate() {
+                word[28 + lane * 4..32 + lane * 4].copy_from_slice(&value.to_le_bytes());
+            }
         }
         out.extend_from_slice(&word);
     }
@@ -1279,16 +1454,21 @@ fn resolve_particle_materials(
             ));
         }
     }
-    for ((item, image), owner) in build
+    for (((item, image), owner), flags) in build
         .items
         .iter_mut()
         .zip(&build.images)
         .zip(&build.item_sources)
+        .zip(&build.flags)
     {
         let pack = sources.get(*owner).ok_or_else(|| {
             other("particle content names images but its source pack is not pinned")
         })?;
         item.material = match image {
+            // CParticleEngine::InitFilterTexturePage (USA 1FFAA0) looks up
+            // the FilterTexture name (0x4674404C) and binds CFilterTexture's
+            // capture, the frame painted before bucket 8.
+            None if flags & FLAG_PARTICLE_FILTER != 0 => library.filter_texture_material()?,
             Some(image) => library.resolve_particle(
                 device,
                 queue,
@@ -2219,9 +2399,10 @@ fn particle_triangle_coverage(
             .checked_mul(VERTEX_STRIDE_BYTES)?;
         let vertex = uploaded.get(start..start.checked_add(VERTEX_STRIDE_BYTES)?)?;
         let flags = u32::from_le_bytes(vertex[24..28].try_into().ok()?);
-        // POINT corners are generated in clip space by vs_main, so their
-        // stored world position alone cannot bound their raster coverage.
-        if flags & 128 != 0 {
+        // POINT corners and LINE widths are generated in clip space by
+        // vs_main, so their stored world position alone cannot bound their
+        // raster coverage.
+        if flags & (FLAG_PARTICLE_POINT | FLAG_PARTICLE_LINE) != 0 {
             return None;
         }
         for (axis, value) in position.iter_mut().enumerate() {
@@ -2366,6 +2547,12 @@ pub struct ScenePass {
     /// local: no package's vertex base, item base or triangle indices move.
     particles: ParticleBuild,
     particle_offset: PackageOffsets,
+    /// Each receiving mesh's last projector (CPolygonObject `+0x780`).
+    projector_memory: crate::projector_pass::ReceiverMemory,
+    /// The flat buffers hold a projector block (between the packages and the
+    /// particles). Only then, or while the map publishes projectors, does a
+    /// rewrite relay the scene out; with no projector this stays `false`.
+    projector_block: bool,
     /// Every owner's package the uploaded particle images were decoded out of,
     /// in the same order [`ParticleBuild::item_sources`] indexes.
     particle_sources: Vec<Arc<lycoris_engine::world::MapParticlePack>>,
@@ -3019,7 +3206,7 @@ impl ScenePass {
             library.mip_texels(),
         ));
         let package_time = probe.mark();
-        let assembled = assemble(&builds, packages, &particles)?;
+        let assembled = assemble(&builds, packages, &particles, &ProjectorBuild::default())?;
         let assemble_time = probe.mark();
 
         let vertices = device.create_buffer(&wgpu::BufferDescriptor {
@@ -3215,6 +3402,8 @@ impl ScenePass {
             offsets: assembled.offsets,
             particles,
             particle_offset: assembled.particle_offset,
+            projector_memory: crate::projector_pass::ReceiverMemory::default(),
+            projector_block: false,
             particle_sources,
             particle_axes: Cell::new(None),
             particle_scratch: RefCell::new(Vec::new()),
@@ -3434,7 +3623,21 @@ impl ScenePass {
             &mut particles,
         )?;
         let package_time = probe.mark();
-        let assembled = assemble(&builds, packages, &particles)?;
+        // The map's projectors, as `rewrite_content` builds them; none on
+        // every map without one, which leaves this assembly as it was.
+        let projector_build = match prepared.projectors.as_ref().filter(|p| !p.is_empty()) {
+            Some(presentation) => build_projector_passes(
+                device,
+                queue,
+                &mut library,
+                presentation,
+                &mut self.projector_memory,
+                &builds,
+                packages,
+            ),
+            None => ProjectorBuild::default(),
+        };
+        let assembled = assemble(&builds, packages, &particles, &projector_build)?;
         let assemble_time = probe.mark();
         let mut added_pipelines = BTreeMap::new();
         for item in &assembled.items {
@@ -3487,6 +3690,7 @@ impl ScenePass {
         self.offsets = assembled.offsets;
         self.particles = particles;
         self.particle_offset = assembled.particle_offset;
+        self.projector_block = !projector_build.items.is_empty();
         self.particle_sources = particle_sources;
         self.particle_axes.set(None);
         if incoming_multipass == retained_multipass {
@@ -3802,7 +4006,20 @@ impl ScenePass {
         rewrite.particles_rewritten = particles_changed;
         rewrite.particle_engines = self.particles.engines;
         rewrite.particle_quads = self.particles.quads;
-        if changed.is_empty() && !particles_changed {
+        // The map's projectors (CProjectorManager, published per picture).
+        // A projector moves every tick and GetProjector chooses per receiver,
+        // so while any exists, or the buffers still hold a projector block,
+        // the scene is laid out again. With none, both are false and this
+        // rewrite takes exactly the paths it took before projectors existed.
+        let projectors = prepared
+            .and_then(|content| content.projectors.as_ref())
+            .filter(|presentation| !presentation.is_empty())
+            .map(Arc::clone);
+        let projectors_relayout = projectors.is_some() || self.projector_block;
+        if projectors_relayout {
+            relayout = true;
+        }
+        if changed.is_empty() && !particles_changed && !projectors_relayout {
             for (target, camera) in self.multipass.iter_mut().zip(multipass_cameras) {
                 target.camera = camera;
             }
@@ -3821,7 +4038,20 @@ impl ScenePass {
             // it: the scene is concatenated again from the retained per-package
             // content and written whole. Only the buffers grow; the pipelines,
             // the shader module and the material library do not.
-            let assembled = assemble(&self.builds, packages, &self.particles)?;
+            let projector_build = match &projectors {
+                Some(presentation) => build_projector_passes(
+                    device,
+                    queue,
+                    &mut self.materials,
+                    presentation,
+                    &mut self.projector_memory,
+                    &self.builds,
+                    packages,
+                ),
+                None => ProjectorBuild::default(),
+            };
+            let assembled = assemble(&self.builds, packages, &self.particles, &projector_build)?;
+            self.projector_block = !projector_build.items.is_empty();
             if assembled.vertex_bytes.len() > self.vertex_capacity {
                 self.vertices = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("scene vertices"),
@@ -4001,6 +4231,7 @@ impl ScenePass {
         queue: &wgpu::Queue,
         view_rows: &[[f32; 4]; 4],
         sub_view: Option<&[[f32; 4]; 4]>,
+        camera: Option<&GameCamera>,
     ) -> io::Result<()> {
         let probe = particle_probe()
             .then(|| PARTICLE_PROBE_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
@@ -4025,10 +4256,36 @@ impl ScenePass {
             6..9 => locked_right[lane - 6].to_bits(),
             _ => locked_up[lane - 9].to_bits(),
         });
-        let unchanged = self.particle_axes.get() == Some(axes);
+        let lines = self
+            .particles
+            .draws
+            .iter()
+            .any(|draw| draw.shape == particle_draw::ElementShape::LineStrip);
+        let filters = self
+            .particles
+            .draws
+            .iter()
+            .any(|draw| matches!(draw.shape, particle_draw::ElementShape::FilterSprite { .. }));
+        // A line strip's clip judgement follows the whole camera, not only
+        // its rotation, so a picture with one is always rewritten.
+        let unchanged = !lines && self.particle_axes.get() == Some(axes);
         let mut scratch = self.particle_scratch.borrow_mut();
         if !unchanged {
-            expand_particle_corners(&self.particles, right, up, locked, &mut scratch)?;
+            // A degenerate clip window has no judgement to make; those
+            // segments keep host clipping rather than stopping the picture.
+            let frame = ParticleFrame {
+                clip: camera.and_then(|camera| ParticleClip::from_camera(camera).ok()),
+                locked_clip: self
+                    .sub_camera
+                    .as_ref()
+                    .and_then(|camera| ParticleClip::from_camera(camera).ok()),
+                capture_mode: if filters {
+                    self.filter_capture_mode()?
+                } else {
+                    0
+                },
+            };
+            expand_particle_corners(&self.particles, right, up, locked, frame, &mut scratch)?;
             queue.write_buffer(
                 &self.vertices,
                 self.particle_offset.vertex_base as u64 * VERTEX_STRIDE,
@@ -4441,7 +4698,7 @@ impl ScenePass {
                 chunk.copy_from_slice(&value.to_le_bytes());
             }
             queue.write_buffer(&target.camera_buffer, 0, &bytes);
-            self.expand_particles(queue, view, None)?;
+            self.expand_particles(queue, view, None, Some(&target.camera))?;
             self.prepare_indices_into(
                 queue,
                 view,
@@ -4725,7 +4982,7 @@ impl ScenePass {
             queue.write_buffer(&self.sub_camera_buffer, 0, &bytes);
         }
         let sub_view = self.sub_camera.as_ref().map(GameCamera::view);
-        self.expand_particles(queue, view_rows, sub_view)?;
+        self.expand_particles(queue, view_rows, sub_view, camera)?;
         if let Some(cost) = cost.as_deref_mut() {
             cost.uniform = preparation_mark(&mut phase);
         }
@@ -4940,10 +5197,7 @@ impl ScenePass {
                 .items
                 .get(item)
                 .ok_or_else(|| other("submission names no scene item"))?;
-            Ok(count != 0
-                && !item.shadow
-                && item.key.blend == BlendMode::Alpha
-                && self.fetch_pipelines.is_none())
+            Ok(count != 0 && self.reads_destination_snapshot(item))
         };
         let mut result = Vec::new();
         let mut feedback = Vec::new();
@@ -5080,6 +5334,18 @@ impl ScenePass {
             result.push(mapped);
         }
         Ok(())
+    }
+
+    /// Whether this record's fragments read a destination snapshot captured
+    /// just before its layer: integer GS Alpha without framebuffer fetch, and
+    /// every DATE record (TEST_1 from `+0x59C`, USA 20E89C..20E8F4), whose
+    /// test reads the destination alpha in any blend mode. A DATE record's
+    /// triangles are layered like Alpha ones, so each sees the alpha the
+    /// records before it wrote, as the GS tests pixel by pixel.
+    fn reads_destination_snapshot(&self, item: &SceneItem) -> bool {
+        !item.shadow
+            && (item.key.destination_alpha
+                || (item.key.blend == BlendMode::Alpha && self.fetch_pipelines.is_none()))
     }
 
     fn alpha_test_discards_triangle(&self, state: &ClipState, item: usize, triangle: u32) -> bool {
@@ -5323,12 +5589,11 @@ impl ScenePass {
                     );
                 }
             }
-            let feedback = self.fetch_pipelines.is_none()
-                && group.first().is_some_and(|range| range.indices.is_some())
+            let feedback = group.first().is_some_and(|range| range.indices.is_some())
                 && selected.first().is_some_and(|&(item, _, _)| {
                     self.items
                         .get(item)
-                        .is_some_and(|item| !item.shadow && item.key.blend == BlendMode::Alpha)
+                        .is_some_and(|item| self.reads_destination_snapshot(item))
                 });
             // The preceding pass has ended. Rotate only here, before the
             // complete snapshot capture + colour draw dependency pair.
@@ -5789,7 +6054,9 @@ impl ScenePass {
                 let fetched = self
                     .fetch_pipelines
                     .as_ref()
-                    .filter(|_| item.key.blend == BlendMode::Alpha);
+                    // A DATE record keeps the snapshot pipeline: its layers
+                    // were captured for it like the non-fetch Alpha path.
+                    .filter(|_| item.key.blend == BlendMode::Alpha && !item.key.destination_alpha);
                 pass.set_pipeline(
                     fetched
                         .unwrap_or(&self.pipelines)
@@ -7256,6 +7523,9 @@ pub struct PreparedSceneContent {
     particle_sources: Vec<Arc<lycoris_engine::world::MapParticlePack>>,
     pub(crate) pins: Vec<crate::playback::ScenePlacement>,
     pub(crate) map_pin: Option<crate::playback::MapPlacement>,
+    /// The map's published projectors for this picture (`MapPresentation::
+    /// projectors`); `None` when it has none.
+    pub(crate) projectors: Option<Arc<lycoris_engine::projector::ProjectorPresentation>>,
     pub(crate) diagnostics: Vec<String>,
     /// Unported engine behaviour met while preparing this picture. What
     /// raised it was left out like any other unpreparable package; the
@@ -7898,6 +8168,7 @@ fn assemble(
     builds: &[PackageBuild],
     packages: &[ScenePackage<'_>],
     particles: &ParticleBuild,
+    projectors: &ProjectorBuild,
 ) -> io::Result<Assembled> {
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut vertex_bytes: Vec<u8> = Vec::new();
@@ -7957,6 +8228,16 @@ fn assemble(
         sphere_centers.extend_from_slice(&build.sphere_centers);
         stats.accumulate(&build.stats);
     }
+    // The projector passes, after every package and before the particles. An
+    // empty block appends nothing, so every offset is what it was without it.
+    append_projector_passes(
+        projectors,
+        &mut positions,
+        &mut vertex_bytes,
+        &mut items,
+        &mut list,
+        &mut stats,
+    )?;
     // A scene whose valid packages currently submit nothing is also a clear
     // picture. Keep malformed/incomplete builds refused; only completed empty
     // plans qualify. This drops the previous frame's geometry while hidden.
@@ -8059,6 +8340,432 @@ fn append_particles(
     stats.items += particles.items.len();
     stats.triangles += particles.quads * 2;
     Ok(())
+}
+
+/// The projector passes of one picture: their own vertices, submissions and
+/// paint items, kept apart from every package's retained content so no
+/// package range, plan or item index moves.
+#[derive(Default)]
+struct ProjectorBuild {
+    positions: Vec<[f32; 3]>,
+    vertex_bytes: Vec<u8>,
+    items: Vec<SceneItem>,
+    paint: Vec<DrawItem>,
+}
+
+fn append_projector_passes(
+    projectors: &ProjectorBuild,
+    positions: &mut Vec<[f32; 3]>,
+    vertex_bytes: &mut Vec<u8>,
+    items: &mut Vec<SceneItem>,
+    list: &mut PaintList,
+    stats: &mut SceneStats,
+) -> io::Result<()> {
+    if projectors.items.is_empty() {
+        return Ok(());
+    }
+    if projectors.paint.len() != projectors.items.len() {
+        return Err(other(
+            "projector content has a different number of submissions and paint items",
+        ));
+    }
+    let base = positions.len();
+    positions
+        .try_reserve(projectors.positions.len())
+        .map_err(other)?;
+    positions.extend_from_slice(&projectors.positions);
+    vertex_bytes
+        .try_reserve(projectors.vertex_bytes.len())
+        .map_err(other)?;
+    vertex_bytes.extend_from_slice(&projectors.vertex_bytes);
+    items.try_reserve(projectors.items.len()).map_err(other)?;
+    for item in &projectors.items {
+        items.push(rebase_item(item, base)?);
+    }
+    list.items
+        .try_reserve(projectors.paint.len())
+        .map_err(other)?;
+    list.items.extend(projectors.paint.iter().cloned());
+    stats.items += projectors.items.len();
+    stats.second_passes += projectors.items.len();
+    Ok(())
+}
+
+fn report_projector_fault(message: &str) {
+    crate::fault_log::report(
+        "picture.projector-pass",
+        &format!("picture.projector-pass: {message}; the projection is left out of this picture"),
+    );
+}
+
+/// One receiving record's inputs to the projector pass, read from its
+/// retained package content.
+struct ProjectorReceiverRecord<'a> {
+    words: &'a [[u8; VERTEX_STRIDE_BYTES]],
+    mask: u32,
+    sphere: [f32; 4],
+    header_tag_upper: u32,
+}
+
+/// The vertex words of a projector pass: the receiving record's words with
+/// the pass colour, the projector flag word and the (s, t, q) in the normal
+/// lanes. Position and UV lanes are the record's own.
+fn projector_pass_words(
+    words: &[[u8; VERTEX_STRIDE_BYTES]],
+    pass: &crate::projector_pass::ProjectorPass,
+    flags: u32,
+) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(words.len() * VERTEX_STRIDE_BYTES);
+    for (word, vertex) in words.iter().zip(&pass.vertices) {
+        let mut out = *word;
+        out[COLOUR_LANE_OFFSET..COLOUR_LANE_OFFSET + 4].copy_from_slice(&vertex.colour);
+        out[24..28].copy_from_slice(&flags.to_le_bytes());
+        for (slot, value) in out[28..40]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(vertex.stq)
+        {
+            *slot = value.to_le_bytes();
+        }
+        bytes.extend_from_slice(&out);
+    }
+    bytes
+}
+
+/// The flag word of a projector pass: the pass key's own flags, the record's
+/// alpha-test, fog and framebuffer-alpha bits, and [`FLAG_PROJECTOR`].
+fn projector_pass_flags(key: PipelineKey, record_flags: u32) -> u32 {
+    key.shader_flags(AlphaTestPolicy::Off)
+        | (record_flags & (FLAG_ALPHA_TEST | FLAG_FOGGED | FLAG_FRAMEBUFFER_ALPHA))
+        | FLAG_PROJECTOR
+}
+
+/// `CPolygonObject::SpecialTextureProcess` (USA 20E430) for one package's
+/// receiving records: which records receive and what GetProjector is given.
+/// A receiving record is a first-pass record of an FPS whose header `+0x54`
+/// has bit 1 and whose packet header quad `0x14 .x` (FPS record `+0x120`, by
+/// the `blend.rs` quad mapping) is set; GetProjector takes the node `+0x10`
+/// mask (CreateTree 23B35C stores it at `+0x590`) and the record's placed
+/// sphere (`+0x7B0`, GetBoundingSphere 20AF40). The first record's GIFtag
+/// upper word is InitProjectorTexture's `+0x114` source (209FD4).
+fn projector_receivers<'a>(
+    package: &ScenePackage<'_>,
+    build: &'a PackageBuild,
+) -> Vec<(usize, ProjectorReceiverRecord<'a>)> {
+    let mut out = Vec::new();
+    let Some(plan) = &build.plan else {
+        return out;
+    };
+    let Ok(segments) = chain::segments(package.bytes, 65536) else {
+        return out;
+    };
+    if !segments.iter().any(|segment| {
+        segment.magic == *b"FPS\0" && crate::projector_pass::receives_projection(segment)
+    }) {
+        return out;
+    }
+    let trees: Vec<_> = segments
+        .iter()
+        .filter(|segment| segment.magic == *b"FSS\0")
+        .map(|segment| lycoris_formats::ssf::parse(segment, 65536, 65536).ok())
+        .collect();
+    for (local, (draw, item)) in plan.items.iter().zip(&build.items).enumerate() {
+        if draw.second_pass || item.shadow {
+            continue;
+        }
+        let (Some(submission), Some(&(_, record_index))) =
+            (plan.submissions.get(local), plan.sources.get(local))
+        else {
+            continue;
+        };
+        let Some(segment) = segments.get(submission.segment_index) else {
+            continue;
+        };
+        if !crate::projector_pass::receives_projection(segment) {
+            continue;
+        }
+        let Ok(records) = fps::records(segment, 65536) else {
+            report_projector_fault("a receiving mesh's FPS records do not read");
+            continue;
+        };
+        let word = |record: usize, offset: usize| {
+            records
+                .get(record)
+                .and_then(|record| record.offset.checked_add(offset))
+                .and_then(|at| segment.data.get(at..at.checked_add(4)?))
+                .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        };
+        // `ilw.x vi2, 0x14(vi14)` (39C348) gates the shader per packet.
+        if word(record_index, 0x120).is_none_or(|flag| flag == 0) {
+            continue;
+        }
+        let Some(header_tag_upper) = word(0, 0xa4) else {
+            report_projector_fault("a receiving mesh has no first record GIFtag");
+            continue;
+        };
+        let Some((tree, node)) = item.node else {
+            continue;
+        };
+        let Some(mask) = trees
+            .get(tree)
+            .and_then(Option::as_ref)
+            .and_then(|tree| tree.nodes.get(node as usize))
+            .and_then(|node| node.light_mask().ok())
+        else {
+            continue;
+        };
+        let Some(sphere) = build.sort_spheres.get(local).copied().flatten() else {
+            continue;
+        };
+        let begin = item.vertex_base * VERTEX_STRIDE_BYTES;
+        let Some(words) = begin
+            .checked_add(item.vertex_count * VERTEX_STRIDE_BYTES)
+            .and_then(|end| build.vertex_bytes.get(begin..end))
+        else {
+            report_projector_fault("a receiving record's vertices are outside its package");
+            continue;
+        };
+        out.push((
+            local,
+            ProjectorReceiverRecord {
+                words: words.as_chunks::<VERTEX_STRIDE_BYTES>().0,
+                mask,
+                sphere: [
+                    sphere.center[0],
+                    sphere.center[1],
+                    sphere.center[2],
+                    sphere.radius,
+                ],
+                header_tag_upper,
+            },
+        ));
+    }
+    out
+}
+
+/// One projector pass's submission, paint item and vertex words, given the
+/// pass and the material it samples. `None` when the record's triangles do
+/// not index its own vertices.
+#[allow(clippy::too_many_arguments)]
+fn projector_pass_submission(
+    draw: &DrawItem,
+    item: &SceneItem,
+    placed_sphere: Option<lycoris_render::paint::BoundingSphere>,
+    receiver: &ProjectorReceiverRecord<'_>,
+    pass: &crate::projector_pass::ProjectorPass,
+    material: usize,
+    multipass_target: Option<u8>,
+    vertex_base: usize,
+) -> Option<(SceneItem, DrawItem, Vec<u8>)> {
+    let key = PipelineKey {
+        blend: pass.state.blend,
+        textured: true,
+        ..item.key
+    };
+    let record_flags = receiver.words.first().map_or(0, |word| {
+        u32::from_le_bytes([word[24], word[25], word[26], word[27]])
+    });
+    let flags = projector_pass_flags(key, record_flags);
+    let delta = u32::try_from(vertex_base).ok()?;
+    let original = u32::try_from(item.vertex_base).ok()?;
+    let triangles: Vec<[u32; 3]> = item
+        .triangles
+        .iter()
+        .map(|triangle| {
+            let mut mapped = [0u32; 3];
+            for (out, index) in mapped.iter_mut().zip(triangle) {
+                let local = index.checked_sub(original)?;
+                if local as usize >= receiver.words.len() {
+                    return None;
+                }
+                *out = local.checked_add(delta)?;
+            }
+            Some(mapped)
+        })
+        .collect::<Option<_>>()?;
+    let submission = SceneItem {
+        node: item.node,
+        key,
+        material,
+        tex1_1: item.tex1_1.clone(),
+        sphere_map: false,
+        multipass_target,
+        shadow: false,
+        vertex_base,
+        vertex_count: receiver.words.len(),
+        triangles,
+        bustup: item.bustup,
+    };
+    let mut paint = draw.clone();
+    if placed_sphere.is_some() {
+        paint.sphere = placed_sphere;
+    }
+    paint.blend = pass.state.blend;
+    paint.textured = true;
+    paint.second_pass = true;
+    paint.sphere_map = false;
+    paint.name = paint.name.map(|name| format!("{name}p"));
+    Some((
+        submission,
+        paint,
+        projector_pass_words(receiver.words, pass, flags),
+    ))
+}
+
+/// SpecialTextureProcess and the projector pass for every receiving record
+/// of the picture. Every fault is reported through `fault_log` and leaves
+/// that pass out; this never fails the picture.
+#[allow(clippy::too_many_arguments)]
+fn build_projector_passes(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    library: &mut MaterialLibrary,
+    presentation: &lycoris_engine::projector::ProjectorPresentation,
+    memory: &mut crate::projector_pass::ReceiverMemory,
+    builds: &[PackageBuild],
+    packages: &[ScenePackage<'_>],
+) -> ProjectorBuild {
+    let mut out = ProjectorBuild::default();
+    let mut presentation = presentation.clone();
+    // The map is package 0 (`presentation::compose_scene`); its first FSS
+    // tree is the one the projector nodes belong to.
+    let owner = packages
+        .first()
+        .zip(builds.first())
+        .and_then(|(package, build)| {
+            let segments = chain::segments(package.bytes, 65536).ok()?;
+            let tree_segment = segments.iter().find(|segment| segment.magic == *b"FSS\0")?;
+            let tree = lycoris_formats::ssf::parse(tree_segment, 65536, 65536).ok()?;
+            presentation
+                .manager
+                .projectors
+                .iter()
+                .all(|projector| {
+                    tree.nodes
+                        .get(projector.node)
+                        .is_some_and(lycoris_formats::ssf::Node::is_projector)
+                })
+                .then_some((package.bytes, build.package_id?))
+        });
+    if owner.is_none() {
+        report_projector_fault("the projectors' tree is not the first package's");
+    }
+    for (package_index, (package, build)) in packages.iter().zip(builds).enumerate() {
+        let Some(plan) = &build.plan else {
+            continue;
+        };
+        for (local, receiver) in projector_receivers(package, build) {
+            let (Some(draw), Some(item)) = (plan.items.get(local), build.items.get(local)) else {
+                continue;
+            };
+            let Some((tree, node)) = item.node else {
+                continue;
+            };
+            let points: Vec<[f32; 3]> = receiver
+                .words
+                .iter()
+                .map(|word| std::array::from_fn(|axis| lane_f32(word, axis * 4)))
+                .collect();
+            let normals: Vec<[f32; 3]> = receiver
+                .words
+                .iter()
+                .map(|word| std::array::from_fn(|axis| lane_f32(word, 28 + axis * 4)))
+                .collect();
+            let colours: Vec<[u8; 4]> = receiver
+                .words
+                .iter()
+                .map(|word| std::array::from_fn(|lane| word[COLOUR_LANE_OFFSET + lane]))
+                .collect();
+            let pass = match crate::projector_pass::build_pass(
+                &mut presentation,
+                memory,
+                (package_index * 65536 + tree, node),
+                receiver.mask,
+                receiver.sphere,
+                receiver.header_tag_upper,
+                &points,
+                &normals,
+                &colours,
+            ) {
+                Ok(Some(pass)) => pass,
+                Ok(None) => continue,
+                Err(message) => {
+                    report_projector_fault(&message);
+                    continue;
+                }
+            };
+            let Some(projector) = presentation.manager.projectors.get(pass.projector) else {
+                continue;
+            };
+            let address = match pass.state.address {
+                lycoris_render::projector_draw::ProjectionAddress::Clamp => {
+                    materials::AddressMode::Clamp
+                }
+                lycoris_render::projector_draw::ProjectionAddress::Repeat => {
+                    materials::AddressMode::Repeat
+                }
+            };
+            let (material, multipass_target) = if projector.multipass_2c2 != 0 {
+                match library.multipass_bind(u32::from(projector.multipass_2c2), address) {
+                    Some(index) => (index, Some(projector.multipass_2c2)),
+                    None => {
+                        report_projector_fault(
+                            "the projector's multipass texture is not registered",
+                        );
+                        continue;
+                    }
+                }
+            } else {
+                let Some((bytes, owner)) = owner else {
+                    continue;
+                };
+                let Some(pointer) = projector.texture_pointer_260 else {
+                    report_projector_fault("the projector has no texture the port can find");
+                    continue;
+                };
+                match library.resolve_projector(
+                    device,
+                    queue,
+                    bytes,
+                    owner,
+                    pointer,
+                    projector.clut_offset_2c1,
+                    address,
+                ) {
+                    Ok(index) => (index, None),
+                    Err(error) => {
+                        report_projector_fault(&format!(
+                            "the projector texture does not decode: {error}"
+                        ));
+                        continue;
+                    }
+                }
+            };
+            let Some((submission, paint, bytes)) = projector_pass_submission(
+                draw,
+                item,
+                build.sort_spheres.get(local).copied().flatten(),
+                &receiver,
+                &pass,
+                material,
+                multipass_target,
+                out.positions.len(),
+            ) else {
+                report_projector_fault("a receiving record's triangles are outside its vertices");
+                continue;
+            };
+            out.positions.extend_from_slice(&points);
+            out.vertex_bytes.extend_from_slice(&bytes);
+            out.items.push(submission);
+            out.paint.push(paint);
+        }
+    }
+    out
+}
+
+fn lane_f32(word: &[u8; VERTEX_STRIDE_BYTES], at: usize) -> f32 {
+    f32::from_le_bytes([word[at], word[at + 1], word[at + 2], word[at + 3]])
 }
 
 /// The flat buffers a splice writes into, borrowed field by field.
@@ -8573,6 +9280,11 @@ fn build_plan(
             };
         let mut key = PipelineKey::from_item(item, options.backface);
         key.textured = textured;
+        // USA 23B2A8..23B2BC / 23B720..23B734: node flag 0x400 makes the object
+        // +0x59C = 2, and ChangeParameter 20E89C..20E8F4 turns that into DATE=1,
+        // DATM=1 for every record of the packet, second passes included.
+        // Projected shadow objects keep their own destination-alpha passes.
+        key.destination_alpha = !item.shadow && node_destination_alpha_test(node);
         let flags = submission_shader_flags(key, options.alpha_test, item.sphere_map)
             | if screen_capture {
                 FLAG_SCREEN_CAPTURE
@@ -11065,6 +11777,7 @@ pub(crate) fn check_colour_arithmetic_on(
                     depth_write: false,
                     cull: Cull::None,
                     textured: false,
+                    destination_alpha: false,
                 }
                 .shader_flags(AlphaTestPolicy::Off),
             ),
@@ -11075,6 +11788,7 @@ pub(crate) fn check_colour_arithmetic_on(
                     depth_write: false,
                     cull: Cull::None,
                     textured: bind.is_some(),
+                    destination_alpha: false,
                 }
                 .shader_flags(AlphaTestPolicy::Off)
                     | if fog.is_some() { FLAG_FOGGED } else { 0 }
@@ -11106,12 +11820,14 @@ pub(crate) fn check_colour_arithmetic_on(
             depth_write: false,
             cull: Cull::None,
             textured: false,
+            destination_alpha: false,
         };
         let key = PipelineKey {
             blend,
             depth_write: false,
             cull: Cull::None,
             textured: bind.is_some(),
+            destination_alpha: false,
         };
         for wanted in [opaque, key] {
             pipelines.entry(wanted).or_insert_with(|| make(wanted));

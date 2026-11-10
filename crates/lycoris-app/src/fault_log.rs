@@ -20,7 +20,7 @@ pub(crate) struct FaultLog {
 }
 
 impl FaultLog {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             counts: BTreeMap::new(),
         }
@@ -32,6 +32,15 @@ impl FaultLog {
     /// the same fault on another tick counts as the same fault, and a
     /// different cause under one code still prints its own first line.
     pub(crate) fn record(&mut self, code: &str, message: &str) -> Option<String> {
+        match self.count(code, message)? {
+            1 => Some(format!("presenter: {message}")),
+            count => Some(format!("presenter: {message} [{code} x{count}]")),
+        }
+    }
+
+    /// Count one occurrence, keyed as [`Self::record`] keys it, and return the
+    /// count when this one prints: the first, then each power of two.
+    pub(crate) fn count(&mut self, code: &str, message: &str) -> Option<u64> {
         let mut key = format!("{code}|");
         let digitless = message.chars().filter(|c| !c.is_ascii_digit());
         key.extend(digitless.take(KEY_CHARS));
@@ -41,13 +50,7 @@ impl FaultLog {
         let count = self.counts.entry(key).or_insert(0);
         *count = count.saturating_add(1);
         let count = *count;
-        if count == 1 {
-            Some(format!("presenter: {message}"))
-        } else if count.is_power_of_two() {
-            Some(format!("presenter: {message} [{code} x{count}]"))
-        } else {
-            None
-        }
+        count.is_power_of_two().then_some(count)
     }
 }
 

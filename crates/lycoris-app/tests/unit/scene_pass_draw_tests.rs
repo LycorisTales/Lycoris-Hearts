@@ -21,6 +21,7 @@ fn key() -> PipelineKey {
         depth_write: false,
         cull: Cull::None,
         textured: true,
+        destination_alpha: false,
     }
 }
 
@@ -147,6 +148,7 @@ fn engine_draw(node_index: u32, centres: &[[f32; 3]]) -> EngineDraw {
         screen_locked: false,
         bucket: lycoris_render::sprites::PARTICLE_BUCKET,
         blend: BlendMode::Add,
+        zmsk: None,
         textured: true,
         // Foreign in-flight field worked around (not this task's file): this
         // fixture is the camera-facing quad `vu1_spriteparticle_renderer`
@@ -266,6 +268,182 @@ fn two_owners_engines_both_submit_and_each_names_its_own_source() -> io::Result<
     // And the tail is one flat vertex space whichever owner contributed it.
     assert_eq!(build.positions.len(), 12);
     assert_eq!(build.items[1].vertex_base, 4);
+    Ok(())
+}
+
+/// Packet +0x104 | state +0x2C picks the camera's ZMSK pair (particle
+/// renderer first chunk): an Add engine whose bytes are all clear writes
+/// depth, and only an unresolved reading falls back to the blended rule.
+#[test]
+fn particle_depth_writes_follow_the_engine_reading_not_the_equation() -> io::Result<()> {
+    let zmsk_for = |zmsk: Option<bool>| -> io::Result<Option<bool>> {
+        let mut draw = engine_draw(37, &[[0.0, 0.0, 30.0]]);
+        draw.zmsk = zmsk;
+        let mut build = ParticleBuild::default();
+        build_particle_content(
+            &particles(vec![draw]),
+            SceneOptions::default(),
+            None,
+            &mut Vec::new(),
+            &mut build,
+        )?;
+        Ok(build.paint[0].zmsk)
+    };
+    assert_eq!(zmsk_for(Some(false))?, Some(false));
+    assert_eq!(zmsk_for(Some(true))?, Some(true));
+    assert_eq!(zmsk_for(None)?, Some(true));
+    Ok(())
+}
+
+/// Renderer 1 submits a LINE segment whose vertices carry the other end and
+/// their side; renderer 5 a capture-sampling quad carrying `uv_scale * (Sx,
+/// Sy)` in its normal lanes.
+#[test]
+fn line_and_filter_particles_carry_their_shader_lanes() -> io::Result<()> {
+    let mut line = engine_draw(37, &[]);
+    line.shape = lycoris_render::particle_draw::ElementShape::LineStrip;
+    line.textured = false;
+    line.image = None;
+    let mut segment = particle_element([1.0, 2.0, 3.0]);
+    segment.tail = Some([4.0, 5.0, 6.0]);
+    line.elements = vec![segment];
+    let mut filter = engine_draw(38, &[[0.0, 0.0, 30.0]]);
+    filter.shape = lycoris_render::particle_draw::ElementShape::FilterSprite {
+        uv_scale: 0.5,
+        uv_offset: [0.25, -0.125],
+    };
+    filter.image = None;
+    filter.elements[0].rotation = [0.0, 2.0, 3.0];
+    let mut build = ParticleBuild::default();
+    build_particle_content(
+        &particles(vec![line, filter]),
+        SceneOptions::default(),
+        None,
+        &mut Vec::new(),
+        &mut build,
+    )?;
+    assert_ne!(build.flags[0] & FLAG_PARTICLE_LINE, 0);
+    assert_eq!(build.flags[0] & FLAG_PARTICLE_POINT, 0);
+    assert_eq!(
+        build.flags[1] & (FLAG_PARTICLE_FILTER | FLAG_SCREEN_CAPTURE),
+        FLAG_PARTICLE_FILTER | FLAG_SCREEN_CAPTURE
+    );
+    let mut bytes = Vec::new();
+    let frame = ParticleFrame {
+        capture_mode: 0,
+        ..ParticleFrame::default()
+    };
+    expand_particle_corners(
+        &build,
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        None,
+        frame,
+        &mut bytes,
+    )?;
+    fn lane_of(bytes: &[u8], vertex: usize, offset: usize) -> f32 {
+        let at = vertex * VERTEX_STRIDE_BYTES + offset;
+        f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    }
+    {
+        let lane = |vertex: usize, offset: usize| lane_of(&bytes, vertex, offset);
+        // Vertex 0 sits on the head and names the tail; vertex 2 the reverse.
+        assert_eq!([lane(0, 28), lane(0, 32), lane(0, 36)], [4.0, 5.0, 6.0]);
+        assert_eq!([lane(2, 28), lane(2, 32), lane(2, 36)], [1.0, 2.0, 3.0]);
+        assert_eq!(
+            [lane(0, 12), lane(1, 12), lane(2, 12), lane(3, 12)],
+            [1.0, -1.0, -1.0, 1.0]
+        );
+        // The filter quad's four vertices all carry (0.5 * 2, 0.5 * 3), and in
+        // capture mode 0 the offset at 1024 GS pixels per UV unit.
+        for vertex in 4..8 {
+            assert_eq!([lane(vertex, 28), lane(vertex, 32)], [1.0, 1.5]);
+            assert_eq!([lane(vertex, 12), lane(vertex, 16)], [256.0, -128.0]);
+        }
+    }
+    // Any other mode keeps the 576 x 416 screen as one UV unit.
+    let frame = ParticleFrame {
+        capture_mode: 1,
+        ..ParticleFrame::default()
+    };
+    expand_particle_corners(
+        &build,
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        None,
+        frame,
+        &mut bytes,
+    )?;
+    assert_eq!(
+        [lane_of(&bytes, 4, 12), lane_of(&bytes, 4, 16)],
+        [144.0, -52.0]
+    );
+    Ok(())
+}
+
+/// `fcand 0xFFF` after CLIPw (DEBUG 392758): a segment with either end
+/// outside the ClipMatrix box is stored with ADC, so its host quad keeps no
+/// width; one with both ends inside is widened as usual.
+#[test]
+fn a_line_segment_with_an_end_outside_the_clip_box_is_left_out() -> io::Result<()> {
+    // View = world with z forward; the clip box is |x|, |y| <= z and the depth
+    // lane z_c = 2z - 10 within [-z, z] (near 3.33, far 10).
+    let clip = ParticleClip::from_rows(
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 2.0, -10.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
+    );
+    assert!(clip.inside([1.0, -1.0, 5.0]));
+    assert!(!clip.inside([6.0, 0.0, 5.0]));
+    assert!(!clip.inside([0.0, 0.0, 2.0]));
+    assert!(!clip.inside([0.0, 0.0, -5.0]));
+    let line = |tail: [f32; 3]| {
+        let mut draw = engine_draw(37, &[]);
+        draw.shape = lycoris_render::particle_draw::ElementShape::LineStrip;
+        draw.textured = false;
+        draw.image = None;
+        let mut segment = particle_element([0.0, 0.0, 5.0]);
+        segment.tail = Some(tail);
+        draw.elements = vec![segment];
+        draw
+    };
+    let sides = |tail: [f32; 3]| -> io::Result<[f32; 4]> {
+        let mut build = ParticleBuild::default();
+        build_particle_content(
+            &particles(vec![line(tail)]),
+            SceneOptions::default(),
+            None,
+            &mut Vec::new(),
+            &mut build,
+        )?;
+        let frame = ParticleFrame {
+            clip: Some(clip),
+            ..ParticleFrame::default()
+        };
+        let mut bytes = Vec::new();
+        expand_particle_corners(
+            &build,
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            None,
+            frame,
+            &mut bytes,
+        )?;
+        Ok(std::array::from_fn(|vertex| {
+            let at = vertex * VERTEX_STRIDE_BYTES + 12;
+            f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+        }))
+    };
+    assert_eq!(sides([2.0, 1.0, 6.0])?, [1.0, -1.0, -1.0, 1.0]);
+    assert_eq!(sides([9.0, 0.0, 6.0])?, [0.0; 4]);
     Ok(())
 }
 

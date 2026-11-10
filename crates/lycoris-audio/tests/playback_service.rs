@@ -472,6 +472,114 @@ fn a_stalled_producer_is_an_underrun_and_not_a_late_event() -> io::Result<()> {
     Ok(())
 }
 
+/// A device whose consumed position and missing-frame count the test sets.
+#[derive(Clone, Default)]
+struct HandDevice {
+    cursor: Arc<AtomicU64>,
+    consumed: Arc<AtomicU64>,
+    missing: Arc<AtomicU64>,
+}
+
+impl BlockSink for HandDevice {
+    fn generation(&self) -> u64 {
+        1
+    }
+    fn cursor(&self) -> u64 {
+        self.cursor.load(Ordering::Acquire)
+    }
+    fn consumed_timeline_sample(&self) -> u64 {
+        self.consumed.load(Ordering::Acquire)
+    }
+    fn submit(&mut self, generation: u64, block: &[StereoFrame]) -> io::Result<SinkSubmit> {
+        if generation != 1 {
+            return Err(other("the hand-driven device has one generation"));
+        }
+        self.cursor.fetch_add(block.len() as u64, Ordering::AcqRel);
+        Ok(SinkSubmit {
+            timeline_frames: block.len(),
+            device_frames: block.len(),
+            clipped: 0,
+        })
+    }
+    fn start(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn pause(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn poll_loss(&mut self) -> Option<LossCause> {
+        None
+    }
+    fn recover(&mut self, _cause: LossCause) -> io::Result<SinkGap> {
+        Err(other("the hand-driven device is never lost"))
+    }
+    fn reprime_at(&mut self, _timeline_sample: u64) -> io::Result<SinkGap> {
+        Err(other("the hand-driven device is never re-primed"))
+    }
+    fn totals(&self) -> SinkTotals {
+        SinkTotals {
+            missing_frames: self.missing.load(Ordering::Acquire),
+            ..SinkTotals::default()
+        }
+    }
+    fn device_rate(&self) -> u32 {
+        48_000
+    }
+    fn playback_delay_micros(&self) -> u64 {
+        0
+    }
+    fn describe(&self) -> String {
+        "hand-driven test device".to_owned()
+    }
+}
+
+/// A lean queue is not a producer stall; a wait that cost the device frames is.
+///
+/// After a load or a field entry the queue settles at the live host-hold
+/// reserve, so between two on-time publications it routinely holds under one
+/// block. The counter used to rise on every such tick with no underrun.
+#[test]
+fn a_lean_queue_is_not_a_producer_stall_but_a_starved_wait_is() -> io::Result<()> {
+    let device = HandDevice::default();
+    let (sender, source) = channel_source();
+    let service = AudioPlaybackService::start(
+        fast_config(800),
+        AudioAssets::default(),
+        source,
+        device.clone(),
+    )?;
+    // Four blocks prime and start the device.
+    for tick in 0..4 {
+        sender.send(TickAudioRequests::empty(tick, 1))?;
+    }
+    wait_for("the prime", || service.diagnostics().blocks_submitted == 4)?;
+    wait_for("the device start", || {
+        matches!(service.state(), ServiceState::Running)
+    })?;
+
+    // 600 of 3,200 frames left: under one block while tick 4 is unpublished.
+    device.consumed.store(2_600, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(50));
+    sender.send(TickAudioRequests::empty(4, 1))?;
+    wait_for("tick 4", || service.diagnostics().blocks_submitted == 5)?;
+    assert_eq!(service.diagnostics().producer_stalls, 0);
+
+    // The queue runs dry and the device misses one 480-frame callback before
+    // tick 5 arrives.
+    device.consumed.store(4_000, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(50));
+    device.missing.store(480, Ordering::Release);
+    sender.send(TickAudioRequests::empty(5, 1))?;
+    wait_for("tick 5", || service.diagnostics().blocks_submitted == 6)?;
+    assert_eq!(service.diagnostics().producer_stalls, 1);
+
+    service.stop()?;
+    let report = service.join()?;
+    assert_eq!(report.diagnostics.producer_stalls, 1);
+    drop(sender);
+    Ok(())
+}
+
 /// A clamped queue is backpressure, not loss: the block is retained and
 /// submitted intact once room appears, so every tick still reaches the sink.
 #[test]

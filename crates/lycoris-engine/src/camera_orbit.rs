@@ -10,9 +10,15 @@ const STICK_TURN: f32 = f32::from_bits(0x3b8efa35);
 const STICK_DOLLY: f32 = 20.0;
 /// 2C0C14/2C0C78/2C0CB8: the stick word's divisor.
 const STICK_RANGE: f32 = 128.0;
+/// fmodf 1216A8 (__ieee754_fmodf 11F4F0) by 2pi, then `c.lt.s 0` and add.s
+/// 2pi, as CRLHCamera's angle wraps do.
 pub fn wrap(value: f32) -> f32 {
-    let value = value % TAU;
-    if value < 0.0 { add(value, TAU) } else { value }
+    let value = crate::world::fall_ground::fmodf(value, TAU);
+    if crate::fall_control::ee::lt(value, 0.0) {
+        add(value, TAU)
+    } else {
+        value
+    }
 }
 fn arc(from: f32, to: f32) -> f32 {
     let delta = sub(wrap(to), wrap(from));
@@ -27,8 +33,17 @@ fn arc(from: f32, to: f32) -> f32 {
     }
 }
 
+/// `sqrt.s` (SetParamFromCamera 2C0A20, Run 2C0F44, Command_52 2D72D4): the
+/// root of |x| rounded to nearest, the dumps' `sqrt.s` mode
+/// (docs/development/audit/findings/ee-division-rounding.md case C).
 fn sqrt(value: f32) -> f32 {
-    value.sqrt()
+    crate::fall_control::ee::sqrt(value)
+}
+
+/// VU0 VSQRT (Run 2C14E0): the root of |x| truncated (VU0 is not covered by
+/// the dumps and keeps the truncating model).
+fn vsqrt(value: f32) -> f32 {
+    crate::fall_control::ee::vsqrt(value)
 }
 
 /// `sub.s` on COP1 words: `add.s` with the second operand's sign bit flipped.
@@ -117,9 +132,16 @@ impl OrbitCamera {
         } else {
             sub(eye[1], target[1])
         };
-        // 3*pi/2 - atan2(look.z, look.x), then fmod, not atan2(dx,dz):
-        // retaining this order matters for the accumulated pan angle.
-        self.yaw = wrap(sub(f32::from_bits(0x4096cbe4), (-dz).atan2(-dx)));
+        // SetParamFromCamera 2C0A38..2C0AEC: MakeCameraMatrix 1B4E20 and
+        // GetCameraLookAt 1B47C0 (column 2, the normalised eye-to-target
+        // direction), atan2f 121678 of (look.z, look.x), sub.s from 3pi/2,
+        // then the fmodf/add.s wrap twice.
+        let [look_x, look_z] = match crate::camera_runtime::look_at_world(eye, target, 0.0) {
+            Ok(matrix) => [matrix[0][2], matrix[2][2]],
+            Err(_) => [sub(target[0], eye[0]), sub(target[2], eye[2])],
+        };
+        let heading = crate::world::fall_ground::atan2f(look_z, look_x);
+        self.yaw = wrap(wrap(sub(f32::from_bits(0x4096cbe4), heading)));
         self.target = NO_TARGET;
         self.velocity = 0.0;
     }
@@ -366,12 +388,24 @@ impl OrbitCamera {
             if let Some(hit) = cross {
                 eye[0] = hit[0];
                 eye[2] = hit[2];
-                let dx = sub(target[0], hit[0]);
-                let dz = sub(target[2], hit[2]);
+                // 2C13AC..2C1468: sp+0xA0 is the target (+0x9C/+0xAC/+0xBC of
+                // the +0x14 object) and sp+0x90 the eye probe, which
+                // SearchCrossLine 2B3430 overwrites with the cross point (its
+                // t1 output is sp+0x90 itself). 2C14A8..2C14EC: sub.s all
+                // three lanes, VU0 length (vmul.xyz, vadday.x, vmaddz.x) and
+                // VSQRT, so the cross point's Y counts.
+                let delta = [
+                    sub(target[0], hit[0]),
+                    sub(target[1], hit[1]),
+                    sub(target[2], hit[2]),
+                ];
+                let length = vsqrt(crate::fall_control::ee::length2([
+                    delta[0], delta[1], delta[2], 0.0,
+                ]));
                 // CRLHCamera::Run USA2C150C is a bare div.s length/radius
                 // (+0x20): a zero radius gives +/-Fmax, which sub.s/mul.s
                 // 2C1510..2C151C carry into the height as COP1 words.
-                let fraction = div_register(sqrt(add(mul(dx, dx), mul(dz, dz))), self.radius);
+                let fraction = div_register(length, self.radius);
                 let slack = sub_register(1.0, fraction);
                 let scale = sub_register(1.0, mul_register(self.collision_height, slack));
                 height = mul_register(height, scale);

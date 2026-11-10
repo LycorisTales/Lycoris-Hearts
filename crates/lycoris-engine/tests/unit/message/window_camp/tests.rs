@@ -105,7 +105,7 @@ fn map_name_plate(window: &MapNameWindow) -> (i32, [u8; 2], f32, u8) {
 }
 
 /// USA CFieldMapNameDispWindow::Show 3906A0 and CNameWindowPrimitive::Process
-/// 2F4A70 at gfSyncCount 1, every value in the EE's truncating arithmetic.
+/// 2F4A70 at gfSyncCount 1, every value in the EE's arithmetic (mul.s truncates, div.s rounds to nearest).
 #[test]
 fn the_map_name_plate_wipes_holds_and_fades() {
     let mut window = map_name_window_shown(false, false);
@@ -137,15 +137,15 @@ fn the_map_name_plate_wipes_holds_and_fades() {
         window.run();
     }
     assert_eq!(map_name_plate(&window), (256, [120, 24], 21.0, 8));
-    // Run 32: the text ramp reaches 24. (128 / 24) * 24 truncates to 127 on
-    // the EE; the same Run makes the state 3.
+    // Run 32: the text ramp reaches 24. 128 / 24 rounds to 0x40AAAAAB and
+    // times 24 chops to exactly 128; the same Run makes the state 3.
     for _ in 12..31 {
         window.run();
     }
     assert_eq!(window.phase, NamePlatePhase::Entering);
     window.run();
     assert_eq!(window.phase, NamePlatePhase::Holding);
-    assert_eq!(map_name_plate(&window), (256, [120, 24], 127.0, 50));
+    assert_eq!(map_name_plate(&window), (256, [120, 24], 128.0, 51));
     assert_eq!(window.window_status(), 1, "SetShow(true) at 2F52A0");
     // The hold is the parameter's 120 units: Disappear on Run 152.
     for _ in 32..151 {
@@ -157,7 +157,7 @@ fn the_map_name_plate_wipes_holds_and_fades() {
     // Three more calls only count the delay down.
     for _ in 0..3 {
         assert_eq!(window.run(), 0);
-        assert_eq!(map_name_plate(&window), (256, [120, 24], 127.0, 50));
+        assert_eq!(map_name_plate(&window), (256, [120, 24], 128.0, 51));
     }
     // Run 156 arms both ramps at 60 and takes their first step: left
     // 59 * (120 / 60), right 59 * (24 / 60), text (128 / 60) * 59.
@@ -167,7 +167,7 @@ fn the_map_name_plate_wipes_holds_and_fades() {
     for _ in 156..185 {
         window.run();
     }
-    assert_eq!(map_name_plate(&window), (256, [60, 11], 63.0, 25));
+    assert_eq!(map_name_plate(&window), (256, [60, 12], 64.0, 25));
     // Run 215: the ramp reads 0 and the plate is still live (2F4BFC is a
     // strict less-than); Run 216 clears it and answers 1.
     for _ in 185..215 {
@@ -246,7 +246,7 @@ fn the_map_name_plate_hides_through_the_exit_ramp_and_zero_frames_hold() {
     for _ in 0..3 {
         window.run();
     }
-    assert_eq!(map_name_plate(&window), (256, [120, 24], 127.0, 50));
+    assert_eq!(map_name_plate(&window), (256, [120, 24], 128.0, 51));
     window.run();
     assert_eq!(map_name_plate(&window), (256, [118, 23], 125.0, 50));
     for _ in 0..59 {
@@ -524,14 +524,14 @@ fn warp_accepted_selection_closes_input_and_emits_native_sound_once() {
         window.warp_cursor = if selected >= 0 { 0 } else { u8::MAX };
         window.warp_ring_active = selected >= 0;
         let mut se = Vec::new();
-        window.run_warp(1.0, Some(input), &mut se);
+        window.run_warp(1.0, Some(input), (0, 0), &mut se);
         assert_eq!(window.result, result);
         assert_eq!(
             se.iter().map(|s| (s.bank, s.id)).collect::<Vec<_>>(),
             [(0, sound)]
         );
         if result != CAMP_RESULT_RUNNING {
-            window.run_warp(1.0, Some(input), &mut se);
+            window.run_warp(1.0, Some(input), (0, 0), &mut se);
             assert_eq!(se.len(), 1, "USA OnPush clears display working byte+D8");
         }
     }
@@ -585,10 +585,17 @@ fn event_item_queue_splits_equipment_and_preserves_all_refusals() {
         assert!(window.take_event_item_grant().is_some());
         window.resolve_event_item_grant(false);
     }
+    se.clear();
     window.win_run(1.0, None, &mut se);
     assert_eq!(window.event_items_len, 5);
     assert_eq!(window.event_items_cursor, 0);
     assert!(window.event_item_refused);
+    // CEvItemGetWindowManager::winRun USA3977A0..3977B8: CreateListWindow
+    // with PlayWinMoveSound.
+    assert_eq!(
+        se.iter().map(|s| (s.bank, s.id)).collect::<Vec<_>>(),
+        [(0, 15)]
+    );
 }
 
 #[test]
@@ -654,7 +661,7 @@ fn castle_warp_base_steps_floors_and_slides_the_number() {
     base.floor_number = Some(crate::world::game_mode::FloorNumber::new(1));
     window.warp_base = Some(base);
     let mut se = Vec::new();
-    window.run_warp(1.0, Some(WindowInput::Up), &mut se);
+    window.run_warp(1.0, Some(WindowInput::Up), (0, 0), &mut se);
     assert_eq!(
         se.iter().map(|s| (s.bank, s.id)).collect::<Vec<_>>(),
         [(0, 15)],
@@ -676,7 +683,7 @@ fn castle_warp_base_steps_floors_and_slides_the_number() {
     base.region = Some(0);
     window.warp_base = Some(base);
     let mut se = Vec::new();
-    window.run_warp(1.0, Some(WindowInput::Up), &mut se);
+    window.run_warp(1.0, Some(WindowInput::Up), (0, 0), &mut se);
     assert!(se.is_empty());
     assert_eq!(window.warp_base.unwrap().floor, 0);
 }
@@ -828,4 +835,312 @@ fn money_card_snaps_its_roll_on_new_press_cross() {
         (window.money_status, window.money_shown),
         (money_status::DONE, 5000)
     );
+}
+
+/// CRadiCastleMapDisp::OnPush USA3A5CF4..3A5D2C: while the floor number's
+/// slide plays, the castle takes no push (no floor step, no Circle).
+#[test]
+fn the_castle_takes_no_push_while_the_floor_number_slides() {
+    use crate::world::game_mode::{FLOOR_SLIDE_FRAMES, FloorNumber, MapCamp};
+    let mut window = CampStyleWindow::for_window(18);
+    window.frame = camp_state::ON;
+    window.result = CAMP_RESULT_RUNNING;
+    window.warp_region = Some(2);
+    let mut base = MapCamp::new(0);
+    base.region = Some(2);
+    base.floor = 1;
+    base.floor_number = Some(FloorNumber::new(1));
+    window.warp_base = Some(base);
+    let mut se = Vec::new();
+    window.run_warp(1.0, Some(WindowInput::Up), (0, 0), &mut se);
+    assert_eq!(window.warp_base.unwrap().floor, 2);
+    // The exit slide (7 frames, 0x2A4) is still moving: Up and Circle are
+    // both refused.
+    window.warp_base.as_mut().unwrap().run_floor_number(1.0);
+    se.clear();
+    window.run_warp(1.0, Some(WindowInput::Up), (0, 0), &mut se);
+    window.run_warp(1.0, Some(WindowInput::Cancel), (0, 0), &mut se);
+    assert!(se.is_empty());
+    assert_eq!(window.warp_base.unwrap().floor, 2);
+    assert_eq!(window.result, CAMP_RESULT_RUNNING);
+    // Once the slide has run its frames the next push is taken.
+    for _ in 1..FLOOR_SLIDE_FRAMES as usize {
+        window.warp_base.as_mut().unwrap().run_floor_number(1.0);
+    }
+    window.run_warp(1.0, Some(WindowInput::Up), (0, 0), &mut se);
+    assert_eq!(window.warp_base.unwrap().floor, 3);
+    assert_eq!(
+        se.iter().map(|s| (s.bank, s.id)).collect::<Vec<_>>(),
+        [(0, 15)]
+    );
+}
+
+/// CPartyDropAskWindow::OnPush USA39D738..39D7DC with +0xE8 set
+/// (CEventChrInOutWindowManager::IsChrInOutWindow 3A2BD0 answers 1): Cross
+/// on Yes is silent, Cross on No plays OK, Circle plays Cancel.
+#[test]
+fn the_event_party_drop_ask_is_silent_on_yes() {
+    use super::super::event_party::Phase;
+    let ask = |cursor: u8, input: WindowInput| {
+        let mut window = CampStyleWindow::for_window(20);
+        window.set_session(&[1, 2, 3, 4, 0], 0);
+        window.selected_party = [1, 2, 3, 4];
+        window.party_len = 4;
+        window.send(11);
+        let mut se = Vec::new();
+        for _ in 0..3 {
+            window.run(1.0, false, &mut se);
+        }
+        window.event_party.phase = Phase::Confirm;
+        window.variant = super::super::camp_windows::PARTY_LIST_VARIANT;
+        window.party_confirm_cursor = cursor;
+        se.clear();
+        window.run_input(1.0, Some(input), &mut se);
+        assert!(window.party_confirm_exiting);
+        se.iter().map(|s| s.id).collect::<Vec<_>>()
+    };
+    assert!(ask(0, WindowInput::Confirm).is_empty());
+    assert_eq!(ask(1, WindowInput::Confirm), [1]);
+    assert_eq!(ask(0, WindowInput::Cancel), [2]);
+}
+
+/// CEventChrInOutWindowManager::winFrameIn's select arm (USA3A0140..3A055C)
+/// adds the prompt (CEventChrInOutCmt(0, 0)), both CPartyChrParamWindow
+/// cards and the CPartyArrow beside the list; the list starts on point id 2
+/// (CPartyNowListWindow::Init 39F318) and SwitchChrParam 39E700 follows the
+/// cursor. state_select (3A0AE0..3A0B68) deletes them together.
+#[test]
+fn the_event_party_select_arm_publishes_its_children() {
+    use super::super::camp_windows::{
+        CHR_SELECT_ARROW_VARIANT, CHR_SELECT_JOINER_INFO_VARIANT, CHR_SELECT_MEMBER_INFO_VARIANT,
+        CHR_SELECT_PROMPT_VARIANT, PARTY_LIST_VARIANT, PARTY_SELECT_CONFIRM_VARIANT, PartyPanel,
+    };
+    use super::super::event_party::Phase;
+    let mut window = CampStyleWindow::for_window(20);
+    window.set_session(&[1, 2, 3, 4, 0], 0);
+    window.set_parameter(Some(&super::super::window::WindowParam::EventChrInOut {
+        character: 9,
+        flags: [false; 3],
+    }));
+    for variant in [
+        CHR_SELECT_PROMPT_VARIANT,
+        CHR_SELECT_MEMBER_INFO_VARIANT,
+        CHR_SELECT_JOINER_INFO_VARIANT,
+    ] {
+        window.paf_durations[usize::from(variant)] = Some(CampPafDuration { entry: 9, exit: 9 });
+    }
+    window.paf_durations[usize::from(PARTY_SELECT_CONFIRM_VARIANT)] = Some(CampPafDuration {
+        entry: 11,
+        exit: 11,
+    });
+    window.send(11);
+    let mut se = Vec::new();
+    for _ in 0..3 {
+        window.run(1.0, false, &mut se);
+    }
+    assert_eq!(window.event_party.phase, Phase::Select);
+    assert_eq!(window.party_cursor, 1);
+    let cards = window.camp_cards();
+    let variants: Vec<_> = cards
+        .iter()
+        .map(|card| card.map(|card| card.variant))
+        .collect();
+    assert_eq!(
+        variants,
+        [
+            Some(PARTY_LIST_VARIANT),
+            Some(PARTY_SELECT_CONFIRM_VARIANT),
+            Some(CHR_SELECT_PROMPT_VARIANT),
+            Some(CHR_SELECT_MEMBER_INFO_VARIANT),
+            Some(CHR_SELECT_JOINER_INFO_VARIANT),
+            Some(CHR_SELECT_ARROW_VARIANT),
+        ]
+    );
+    let member = cards[3].unwrap();
+    assert_eq!(
+        (member.character, member.party_panel),
+        (2, Some(PartyPanel::Info))
+    );
+    assert_eq!(cards[4].unwrap().character, 9);
+    assert!(
+        cards[2..]
+            .iter()
+            .all(|card| card.is_some_and(|card| card.visible && !card.exiting))
+    );
+    // The member card follows the list cursor.
+    window.run_input(1.0, Some(WindowInput::Down), &mut se);
+    assert_eq!(window.camp_cards()[3].unwrap().character, 3);
+    // Yes on the drop ask: once its 11-frame exit has played the children
+    // are deleted together; the arrow is hidden at once.
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    for _ in 0..11 {
+        window.run_input(1.0, None, &mut se);
+    }
+    assert_eq!(window.event_party.phase, Phase::Out);
+    let cards = window.camp_cards();
+    assert!(cards[5].is_none());
+    assert!(
+        cards[2..5]
+            .iter()
+            .all(|card| card.is_some_and(|card| card.exiting))
+    );
+    for _ in 0..9 {
+        window.run_input(1.0, None, &mut se);
+    }
+    assert!(window.chr_select_children.is_none());
+    assert!(window.camp_cards()[2..].iter().all(Option::is_none));
+}
+
+/// The select arm's four children are manager elements (CCampWindowManager::
+/// Add 38D550) until CCampWindow::Run 320A90..320BC8 destroys them after
+/// their exits; the arrow, with no exit, goes in the Run it is deleted. The
+/// member card's +0xF0 (Update 39DE80..39DE9C) counts down in its Run
+/// (39DA7C..39DAB4).
+#[test]
+fn the_event_party_select_children_are_manager_elements() {
+    use super::super::camp_windows::{
+        CHR_SELECT_JOINER_INFO_VARIANT, CHR_SELECT_MEMBER_INFO_VARIANT, CHR_SELECT_PROMPT_VARIANT,
+        PARTY_SELECT_CONFIRM_VARIANT,
+    };
+    let mut window = CampStyleWindow::for_window(20);
+    window.set_session(&[1, 2, 3, 4, 0], 0);
+    window.set_parameter(Some(&super::super::window::WindowParam::EventChrInOut {
+        character: 9,
+        flags: [false; 3],
+    }));
+    window.paf_durations[usize::from(CHR_SELECT_PROMPT_VARIANT)] =
+        Some(CampPafDuration { entry: 9, exit: 5 });
+    window.paf_durations[usize::from(CHR_SELECT_MEMBER_INFO_VARIANT)] =
+        Some(CampPafDuration { entry: 9, exit: 9 });
+    window.paf_durations[usize::from(CHR_SELECT_JOINER_INFO_VARIANT)] =
+        Some(CampPafDuration { entry: 9, exit: 9 });
+    window.paf_durations[usize::from(PARTY_SELECT_CONFIRM_VARIANT)] = Some(CampPafDuration {
+        entry: 11,
+        exit: 11,
+    });
+    window.send(11);
+    let mut se = Vec::new();
+    for _ in 0..3 {
+        window.run(1.0, false, &mut se);
+    }
+    // The list card and the four children.
+    assert_eq!(window.manager_elements, 5);
+    assert_eq!(window.chr_select_children.unwrap().member_face_delay, 1);
+    window.run(1.0, false, &mut se);
+    assert_eq!(window.chr_select_children.unwrap().member_face_delay, 0);
+    window.run_input(1.0, Some(WindowInput::Down), &mut se);
+    assert_eq!(window.chr_select_children.unwrap().member_face_delay, 1);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    for _ in 0..11 {
+        window.run_input(1.0, None, &mut se);
+    }
+    // The Run of the Yes: the arrow is gone at once.
+    assert_eq!(window.manager_elements, 4);
+    for _ in 0..4 {
+        window.run_input(1.0, None, &mut se);
+    }
+    // Exit clock 5: the prompt's 5-frame exit has ended.
+    assert_eq!(window.manager_elements, 3);
+    for _ in 0..4 {
+        window.run_input(1.0, None, &mut se);
+    }
+    assert_eq!(window.manager_elements, 1);
+    assert!(window.chr_select_children.is_none());
+}
+
+/// CPartyNowListWindow::SetCursorPoints USA39EE48..39EE98 links the slots
+/// without a wrap: Up on the first slot has no neighbour, so nothing moves
+/// and neither SwitchChrParam nor the cursor sound runs.
+#[test]
+fn event_party_select_up_at_the_top_does_not_move() {
+    let mut window = CampStyleWindow::for_window(13);
+    window.frame = camp_state::ON;
+    window.event_party.phase = super::super::event_party::Phase::Select;
+    window.party_len = 4;
+    window.party_cursor = 0;
+    let mut se = Vec::new();
+    window.run_event_party(1.0, Some(WindowInput::Up), &mut se);
+    assert_eq!(window.party_cursor, 0);
+    assert!(se.is_empty());
+}
+
+/// CEventChrInOutWindowManager::winFrameIn 3A0150..3A02F4: InitFaceIcon(0xC0,
+/// 0x40), the joiner's DrawFaceIcon (the sheet's first: it only starts the
+/// face file's load, 3168DC..31692C), each member's, then UpdateIcon. The
+/// member card's SetFaceIcon (39E01C) finds its member's entry, already
+/// coloured, so the face shows from the frame-in Run; the joiner card finds
+/// none (325984) and shows no face for the window's life (UpdateIcon runs
+/// only here, AttatchFaceIcon 39FC80 is empty). A member on the sheet shows
+/// at once when the cursor reaches it.
+#[test]
+fn the_event_party_cards_show_what_the_face_sheet_holds() {
+    use super::super::camp_windows::{
+        CHR_SELECT_JOINER_INFO_VARIANT, CHR_SELECT_MEMBER_INFO_VARIANT, CHR_SELECT_PROMPT_VARIANT,
+        PARTY_SELECT_CONFIRM_VARIANT,
+    };
+    let mut window = CampStyleWindow::for_window(20);
+    window.set_session(&[1, 2, 3, 4, 0], 0);
+    window.set_parameter(Some(&super::super::window::WindowParam::EventChrInOut {
+        character: 9,
+        flags: [false; 3],
+    }));
+    for variant in [
+        CHR_SELECT_PROMPT_VARIANT,
+        CHR_SELECT_MEMBER_INFO_VARIANT,
+        CHR_SELECT_JOINER_INFO_VARIANT,
+        PARTY_SELECT_CONFIRM_VARIANT,
+    ] {
+        window.paf_durations[usize::from(variant)] = Some(CampPafDuration { entry: 9, exit: 9 });
+    }
+    window.send(11);
+    let mut se = Vec::new();
+    for _ in 0..3 {
+        window.run(1.0, false, &mut se);
+    }
+    let occupied: Vec<_> = window
+        .face_sheet
+        .slots()
+        .iter()
+        .map(|slot| slot.occupied.then_some(slot.character))
+        .collect();
+    assert_eq!(occupied, [Some(1), Some(2), Some(3), Some(4), None, None]);
+    let cards = window.camp_cards();
+    let (member, joiner) = (cards[3].unwrap(), cards[4].unwrap());
+    assert!(member.face_from_sheet && joiner.face_from_sheet);
+    assert_eq!(member.face, Some((2, 0)));
+    assert_eq!(joiner.face, None);
+    window.run_input(1.0, Some(WindowInput::Down), &mut se);
+    assert_eq!(window.camp_cards()[3].unwrap().face, Some((3, 0)));
+}
+
+/// Window 13's info card: Init's CreateFaceIcon (3A1820) starts the face
+/// file's load, the Update SetSelect reaches (UpdateFaceIcon 3A1750) draws the
+/// member and stores +0xF0 = 2 (39DE94); the card's Run counts it down after
+/// the cursor's (39DA7C..39DAB4) and at 0 AttatchFaceIcon runs UpdateIcon
+/// (3A1730). So a face not yet on the sheet first shows in the Run after its
+/// Update, the Update's own Run having counted 2 -> 1.
+#[test]
+fn the_party_info_card_shows_a_new_face_from_the_run_after_its_update() {
+    let mut window = CampStyleWindow::for_window(13);
+    window.set_session(&[1, 2, 3, 0, 0], 0);
+    window.flags = 1;
+    window.send(11);
+    assert_eq!(window.selected_info_character(), 2);
+    let shown = |window: &CampStyleWindow| window.party_info_face.shown(&window.face_sheet);
+    assert_eq!(shown(&window), None, "drawn, its colours not yet copied");
+    window.run_party_info_face();
+    assert_eq!(shown(&window), None, "+0xF0 2 -> 1");
+    window.run_party_info_face();
+    assert_eq!(shown(&window), Some((2, 0)), "+0xF0 1 -> 0: UpdateIcon");
+
+    window.state = BaseState::Run;
+    window.frame = camp_state::ON;
+    let mut se = Vec::new();
+    window.run_input(1.0, Some(WindowInput::Down), &mut se);
+    assert_eq!(window.selected_info_character(), 3);
+    assert_eq!(shown(&window), None, "the switch's Run: 2 -> 1");
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(shown(&window), Some((3, 0)), "1 -> 0: UpdateIcon");
 }

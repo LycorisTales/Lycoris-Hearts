@@ -317,13 +317,14 @@ impl World {
                         source: &mut source,
                         screen: camera::DEFAULT_SCREEN,
                     };
-                    let _ = self.camera_system.apply(
+                    let outcome = self.camera_system.apply(
                         crate::camera_runtime::CameraRequest::SelectCamera {
                             selector: 0,
                             cut: 0,
                         },
                         &mut scene,
                     );
+                    self.note_select_camera_outcome(outcome, "application reset");
                 }
                 // 2C443C..2C4478: camera system +0/+2 cleared, both scene
                 // objects released.
@@ -580,6 +581,40 @@ impl World {
         }
         self.application.reset = Some(reset);
         Ok(sound_step)
+    }
+
+    /// SelectCamera 27A180 has no refusing arm. GetCameraObject 27A850
+    /// answers the system's own +0x100 when no background is attached
+    /// (BG+0x06 == 0x2000 or a null +0x0C, 27A88C..27A8A0), for cut 0
+    /// (27A8A4) and when SearchCamera finds no node (27A8F0..27A8F8), and
+    /// 27A1EC..27A2A8 then select it. The session handler takes the same
+    /// object in each of those cases, so `Applied` is the console's result;
+    /// a named node the session could not place, or a request the handler
+    /// did not apply, is the port's own path and is stated here.
+    pub(super) fn note_select_camera_outcome(
+        &mut self,
+        outcome: camera::CameraOutcome,
+        caller: &'static str,
+    ) {
+        let message = match outcome {
+            camera::CameraOutcome::Applied => return,
+            camera::CameraOutcome::SceneUnresolved(name) => format!(
+                "{caller} select camera selector {} cut {} names a scene node the session could not place; the system's +0x100 was selected as get camera object's no-node arm does",
+                name.selector, name.cut
+            ),
+            camera::CameraOutcome::Reported(diagnostic) => format!(
+                "{caller} select camera was not applied ({diagnostic:?}); select camera 27A180 has no such refusal"
+            ),
+            camera::CameraOutcome::Unowned(reason) => format!(
+                "{caller} select camera was not applied: {reason}; select camera 27A180 has no such refusal"
+            ),
+        };
+        self.note_once_dynamic(
+            format!("session.camera.select_outcome:{caller}"),
+            "session.camera.select_outcome",
+            message,
+            None,
+        );
     }
 }
 

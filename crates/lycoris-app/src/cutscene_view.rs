@@ -298,6 +298,7 @@ impl PlaybackRuntime {
             timeline,
             simulation.status_handle(),
             simulation.accuracy_fault_sender(),
+            simulation.lens_flare_coverage_sender(),
         );
         Self {
             request,

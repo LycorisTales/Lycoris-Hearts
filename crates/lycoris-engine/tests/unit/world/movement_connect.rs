@@ -429,6 +429,10 @@ fn authored_flee_camera_connection_keeps_target_and_follows_current_camera() -> 
     assert_eq!(connection.capture_offset, [0.0, 0.0, 400.0, 0.0]);
     assert!(connection.capture_local);
     run_connect(&mut world, &mut Assets::default(), subject, 1.0)?;
+    // MakeLookAtMatrix 1E89D0 normalises (0, 0, 1000) by Normalize3 1EB6A0:
+    // rsqrt.s 1/sqrt(1e6) chops to 0x3A83126E and mul.s 1000 by it chops to
+    // 0x3F7FFFFE, so the camera's forward lane is two ulps short of 1 and
+    // 30 + 400 * it lands on 0x43D6FFFE.
     assert_eq!(
         world
             .actors
@@ -436,7 +440,7 @@ fn authored_flee_camera_connection_keeps_target_and_follows_current_camera() -> 
             .unwrap()
             .local_position()
             .as_array(),
-        [10.0, 20.0, 430.0]
+        [10.0, 20.0, f32::from_bits(0x43d6_fffe)]
     );
     let saved = WorldState::capture(&world);
     // A current camera move/turn must be seen before the next camera publication.
@@ -456,7 +460,8 @@ fn authored_flee_camera_connection_keeps_target_and_follows_current_camera() -> 
             .unwrap()
             .local_position()
             .as_array(),
-        [500.0, 30.0, 50.0]
+        // The same 0x3F7FFFFE forward lane, now along X.
+        [f32::from_bits(0x43f9_fffe), 30.0, 50.0]
     );
     assert_eq!(
         world

@@ -245,6 +245,12 @@ pub struct Bustup {
 pub const FLAG_VISIBLE: u8 = 0x01;
 
 pub const FLAG_ERASE_MASK: u8 = 0x06;
+/// `+0x10` bits 1-2 as `CTalkBustup::Init` leaves a new bust-up (USA
+/// 2F0460..2F0490: `(flags & ~6) | 4`). `SetDefaultCloneParam`'s
+/// `SetVisiblity(1)` (2F0318) then finds them set and keeps the clone
+/// unrendered (2EF7F8..2EF840); `Process` counts them down (2EFCE0..2EFD00)
+/// and its call that reaches 0 renders the clone (2EFD10..2EFD1C).
+pub const INIT_ERASE_COUNT: u8 = 2;
 /// `+0x10` bit 3.
 pub const FLAG_FADING: u8 = 0x08;
 
@@ -446,6 +452,11 @@ impl BustupCamera {
 pub struct CloneAttachment {
     pub actor: crate::actors::ActorId,
     pub offsets: Option<BustupOffsets>,
+    /// The clone's `+0x0A` bit 0 (its no-render flag: CheckChildCharacter1
+    /// copies it and hands it to SetNoRenderFlag, USA2EFB60..2EFBA0), which
+    /// `CTalkBustup::Init` copies into `+0x10` bit 0 for a clone with a model
+    /// (`[clone+0x58]`, 2F0434..2F0454).
+    pub no_render: bool,
 }
 
 /// One request the port applied or refused, for the report.
@@ -484,6 +495,11 @@ pub struct BustupRuntime {
     /// Clones a visible SetVisiblity call reached, in call order, for the
     /// world to apply SetVisibilityWithChild(0.0, "SHADOW") to.
     shadow_hides: Vec<crate::actors::ActorId>,
+    /// Clones whose `CTalkBustup::SetPosition` (USA2EF650) ran, in call
+    /// order, for the world to move their anchors: SetDefaultCloneParam's
+    /// call (2F0378) from Init and from a slot move's ReInit (2EFFCC), and
+    /// Process's (2EFDE8) once no erase delay holds it.
+    set_positions: Vec<crate::actors::ActorId>,
 }
 
 impl BustupRuntime {
@@ -505,6 +521,28 @@ impl BustupRuntime {
     /// Drain the clones whose "SHADOW" objects a SetVisiblity call hid.
     pub fn take_shadow_hides(&mut self) -> Vec<crate::actors::ActorId> {
         std::mem::take(&mut self.shadow_hides)
+    }
+
+    /// Drain the clones a `SetPosition` call reached, in call order.
+    pub fn take_set_positions(&mut self) -> Vec<crate::actors::ActorId> {
+        std::mem::take(&mut self.set_positions)
+    }
+
+    /// `CTalkBustup::SetDefaultCloneParam` USA2F02B0: `SetVisiblity(1)`
+    /// (2F0318), then `SetPosition` (2F0378).
+    fn set_default_clone_param(&mut self, index: usize) {
+        if let Some(bustup) = self.slots.get_mut(index).and_then(Option::as_mut) {
+            bustup.flags |= FLAG_VISIBLE;
+        }
+        self.set_visiblity_call(index);
+        if let Some(clone) = self
+            .slots
+            .get(index)
+            .and_then(Option::as_ref)
+            .and_then(|bustup| bustup.clone)
+        {
+            self.set_positions.push(clone);
+        }
     }
 
     #[must_use]
@@ -631,10 +669,18 @@ impl BustupRuntime {
                     self.refuse(BustupRefusal::OffsetTableUnowned);
                 }
 
+                // CTalkBustup::Init 2F0418..2F0490: bit 3 clear, bit 0 from
+                // the clone (`[clone+0x58] ? [clone+0x0A] & 1 : 1`,
+                // 2F0434..2F0454) and the erase count 2 in bits 1-2, which
+                // ReInit (2EFEF0) leaves alone. ReInit's SetDefaultCloneParam
+                // then sets bit 0 (2F0318). A port clone always has its model
+                // (create_clone refuses a source without one); with no clone
+                // the console's Init fails, and the port keeps bit 0 set.
+                let init_bit = clone.is_none_or(|clone| clone.no_render);
                 let mut bustup = Bustup {
                     character,
 
-                    flags: FLAG_VISIBLE,
+                    flags: u8::from(init_bit) | (INIT_ERASE_COUNT << 1),
                     pose_flags: 0,
                     erase_delay: 0.0,
                     erase_fade: 0.0,
@@ -647,13 +693,15 @@ impl BustupRuntime {
                     clone: clone.map(|clone| clone.actor),
                 };
                 bustup.reinit(slot, variant);
-                bustup.flags |= FLAG_VISIBLE;
                 if self.slots[slot_index].is_some() {
                     self.retire(slot_index);
                 }
                 self.slots[slot_index] = Some(bustup);
-                // SetDefaultCloneParam 2F0318, then Create 2EED7C.
-                self.set_visiblity_call(slot_index);
+                // ReInit 2EFFCC -> SetDefaultCloneParam: SetVisiblity(1)
+                // (2F0318) finds the erase count set, so it takes the
+                // unrendered arm (2EF838) and hides no shadow; SetPosition
+                // (2F0378) places the clone inside this call.
+                self.set_default_clone_param(slot_index);
                 self.created = self.created.saturating_add(1);
                 true
             }
@@ -678,8 +726,12 @@ impl BustupRuntime {
                         self.retire(slot_index);
                     }
                     self.slots[slot_index] = Some(bustup);
-                    // Create 2EED7C.
+                    // Create 2EED7C: SetVisiblity(1), then ReInit 2EED8C,
+                    // whose SetDefaultCloneParam (2EFFCC) calls SetVisiblity(1)
+                    // again and SetPosition: the moved clone is placed inside
+                    // this call, not at the next Process.
                     self.set_visiblity_call(slot_index);
+                    self.set_default_clone_param(slot_index);
                     self.reinitialised = self.reinitialised.saturating_add(1);
                 }
                 true
@@ -738,7 +790,8 @@ impl BustupRuntime {
 
             let erase = (bustup.flags & FLAG_ERASE_MASK) >> 1;
             if erase != 0 {
-                let next = (erase + 0xFF) & 3;
+                // 2EFCE8..2EFCF0: `addiu v1, v0, 0xff; andi v1, v1, 3`.
+                let next = erase.wrapping_add(0xFF) & 3;
                 bustup.flags = (bustup.flags & !FLAG_ERASE_MASK) | (next << 1);
                 // Process 2EFD10..2EFD1C: the count reaching 0 calls
                 // SetVisiblity(+0x10 bit 0).
@@ -750,6 +803,11 @@ impl BustupRuntime {
                 }
             }
             let mut delete = false;
+            // Process 2EFD28..2EFD80: while the erase delay runs the call
+            // returns before the child checks and SetPosition, also in the
+            // call that starts the fade. A fade still working (2EFD88..2EFDC4)
+            // and a settled bust-up go on to them (2EFDD0..2EFDE8).
+            let mut position = false;
             if bustup.erase_delay > 0.0 {
                 bustup.erase_delay -= sync;
                 if bustup.erase_delay <= 0.0 {
@@ -765,10 +823,18 @@ impl BustupRuntime {
                 bustup.fade_clock += sync;
                 if bustup.fade_clock >= bustup.erase_fade {
                     delete = true;
+                } else {
+                    position = true;
                 }
+            } else {
+                position = true;
             }
+            let clone = bustup.clone;
             if delete {
                 self.retire(index);
+            } else if position && let Some(clone) = clone {
+                // SetPosition 2EFDE8.
+                self.set_positions.push(clone);
             }
         }
         if fading_seen {
@@ -785,6 +851,7 @@ impl BustupRuntime {
             }
         }
         self.slots = [None, None];
+        self.set_positions.clear();
     }
 
     /// The publication.

@@ -65,6 +65,7 @@ fn row(item: u16, kind: u8) -> ItemSelectRow {
         owned: 0,
         owned_marker: false,
         enabled: true,
+        purchasable: true,
     }
 }
 
@@ -320,4 +321,173 @@ fn present_list_square_opens_a_silent_closing_detail() {
     gramophone.run_with_pads(1.0, None, SQUARE, SQUARE);
     // Subtype 6 lists an empty first row, so the first item is row 1.
     assert_eq!(gramophone.detail.map(|detail| detail.item), Some(42));
+}
+
+/// CPresentItemList::OnPush USA39A490: IsCanReceive false opens
+/// CPresentWarningWindow with the Warning sound and holds the cursor
+/// (39A570..39A5EC); the next fresh button but R3 closes it silently
+/// (39A958..39A98C). Cross on an empty list warns (39A610..39A618).
+#[test]
+fn present_list_warning_window_holds_the_cursor_until_the_next_press() {
+    use crate::pad::{CROSS, DOWN, R3};
+    let open = |rows: &[ItemSelectRow]| {
+        let mut window = ItemSelectWindow::default();
+        window.set_parameter(Some(&WindowParam::ItemSelect {
+            character_a: 1,
+            character_b: 48,
+            field_08: 7,
+            field_09: 0,
+        }));
+        window.set_session(rows, 0);
+        window.send(11);
+        window.run(COMMON_TRANSITION_FRAMES, None);
+        window.take_sounds();
+        window
+    };
+    let refused = ItemSelectRow {
+        enabled: false,
+        ..row(42, 5)
+    };
+    let mut window = open(&[refused, row(43, 5)]);
+    window.run_with_pads(1.0, Some(WindowInput::Confirm), CROSS, CROSS);
+    assert_eq!(window.take_sounds(), vec![ItemSelectSound::Warning]);
+    assert_eq!(window.publish().warning(), Some((42, 0.0, false)));
+    assert_eq!(window.focus, ItemSelectFocus::List);
+    // R3 alone leaves it; Down closes it without moving the cursor.
+    window.run_with_pads(1.0, None, R3, R3);
+    assert_eq!(window.publish().warning(), Some((42, 1.0, false)));
+    window.run_with_pads(1.0, Some(WindowInput::Down), DOWN, DOWN);
+    assert_eq!(window.cursor, 0);
+    assert_eq!(window.publish().warning(), Some((42, 0.0, true)));
+    assert!(window.take_sounds().is_empty());
+
+    let mut empty = open(&[]);
+    empty.run_with_pads(1.0, Some(WindowInput::Confirm), CROSS, CROSS);
+    assert_eq!(empty.take_sounds(), vec![ItemSelectSound::Warning]);
+    assert_eq!(empty.publish().warning(), None);
+}
+
+/// CShopItemList::OnPush USA2F86A0: Cross on an empty list warns (row 0 of
+/// the cleared table, 2F87D4..2F87F0); a buy row that cannot be received
+/// opens CPresentWarningWindow with packet 43 when IsPurchase (2FA0D0) is
+/// false (2F8870..2F8924), holds the cursor, and only a Cross closes it,
+/// silently (2F8DC8..2F8E14).
+#[test]
+fn shop_warning_window_takes_packet_43_and_closes_on_cross_only() {
+    use crate::pad::{CIRCLE, CROSS, DOWN};
+    let open = |rows: &[ItemSelectRow]| {
+        let mut window = ItemSelectWindow::default();
+        window.set_parameter(Some(&WindowParam::ItemSelect {
+            character_a: 264,
+            character_b: 1,
+            field_08: 8,
+            field_09: 0,
+        }));
+        window.set_session(rows, 10);
+        window.send(11);
+        window.run(COMMON_TRANSITION_FRAMES, None);
+        window.take_sounds();
+        window
+    };
+    let mut empty = open(&[]);
+    empty.run_with_pads(1.0, Some(WindowInput::Confirm), CROSS, CROSS);
+    assert_eq!(empty.take_sounds(), vec![ItemSelectSound::Warning]);
+    let poor = ItemSelectRow {
+        enabled: false,
+        purchasable: false,
+        ..row(42, 2)
+    };
+    let mut window = open(&[poor, row(43, 2)]);
+    window.run_with_pads(1.0, Some(WindowInput::Confirm), CROSS, CROSS);
+    assert_eq!(window.take_sounds(), vec![ItemSelectSound::Warning]);
+    assert_eq!(window.publish().warning(), Some((43, 0.0, false)));
+    window.run_with_pads(1.0, Some(WindowInput::Down), DOWN, DOWN);
+    window.run_with_pads(1.0, Some(WindowInput::Cancel), CIRCLE, CIRCLE);
+    assert_eq!(window.cursor, 0);
+    assert!(
+        window
+            .publish()
+            .warning()
+            .is_some_and(|(_, _, exiting)| !exiting)
+    );
+    window.run_with_pads(1.0, Some(WindowInput::Confirm), CROSS, CROSS);
+    assert!(
+        window
+            .publish()
+            .warning()
+            .is_some_and(|(_, _, exiting)| exiting)
+    );
+    assert!(window.take_sounds().is_empty());
+    assert_eq!(window.focus, ItemSelectFocus::List);
+}
+
+/// CShopWindowBase::ShowSInfoIcon 2F9FB0: CreateShopWindow 2FB500 makes the
+/// switch window at frame-in; OnPush 2F8AE4 drops it when the count window
+/// opens; Work 2F85A0 brings it back when the count window ends without a
+/// purchase; after a purchase winRun state 2 (2FB9B4) brings it back only
+/// once the money window reads status 1 (Cross snap 38CEAC).
+#[test]
+fn shop_sinfo_switch_follows_show_sinfo_icon() {
+    let live = |window: &ItemSelectWindow| window.publish().sinfo_switch().map(|(_, e)| !e);
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 264,
+        character_b: 1,
+        field_08: 8,
+        field_09: 0,
+    }));
+    window.set_session(&[row(11, 3)], 100);
+    window.send(11);
+    assert_eq!(live(&window), Some(true));
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    window.run(1.0, Some(WindowInput::Confirm));
+    assert_eq!(window.focus, ItemSelectFocus::Quantity);
+    assert_eq!(live(&window), Some(false));
+    window.run(1.0, Some(WindowInput::Cancel));
+    assert_eq!(live(&window), Some(true));
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(1.0, Some(WindowInput::Confirm));
+    assert_eq!(window.focus, ItemSelectFocus::Confirm);
+    window.run(1.0, Some(WindowInput::Confirm));
+    assert!(window.take_action().is_some());
+    assert_eq!(live(&window), Some(false));
+    window.set_session(&[row(11, 3)], 75);
+    window.run(1.0, None);
+    assert_eq!(live(&window), Some(false), "the money window still rolls");
+    assert!(!window.accepting_input());
+    window.run(1.0, Some(WindowInput::Confirm));
+    assert_eq!(live(&window), Some(true));
+    assert_eq!(window.money_shown, 75);
+    assert!(window.accepting_input());
+}
+
+/// CShopItemList::OnPush USA2F8B48..2F8C58: Square opens a detail for the
+/// row's item even when it is 0 (an empty list), and only while fewer than
+/// two detail elements (GetSingleID 2FCD30 answers 1) are still live.
+#[test]
+fn shop_square_opens_item_zero_and_stops_at_two_live_details() {
+    use crate::pad::{CROSS, SQUARE};
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 264,
+        character_b: 1,
+        field_08: 8,
+        field_09: 0,
+    }));
+    window.set_session(&[], 10);
+    window.send(11);
+    window.run(COMMON_TRANSITION_FRAMES, None);
+    window.run_with_pads(1.0, None, SQUARE, SQUARE);
+    assert_eq!(window.detail.map(|detail| detail.item), Some(0));
+    // Close it, open and close a second: two exits are live.
+    window.run_with_pads(1.0, None, CROSS, CROSS);
+    window.run_with_pads(1.0, None, SQUARE, SQUARE);
+    assert!(window.detail.is_some());
+    window.run_with_pads(1.0, None, CROSS, CROSS);
+    assert!(window.detail_exit.is_some() && window.detail_exit_older.is_some());
+    window.run_with_pads(1.0, None, SQUARE, SQUARE);
+    assert!(window.detail.is_none(), "a third waits for an exit to end");
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    window.run_with_pads(1.0, None, SQUARE, SQUARE);
+    assert!(window.detail.is_some());
 }

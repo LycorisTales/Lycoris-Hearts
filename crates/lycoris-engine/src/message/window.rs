@@ -918,6 +918,11 @@ pub struct MessageBoxWindow {
     /// Live config bit 1 (`[Radi+0x164]`), kept current by
     /// `WindowRuntime::set_display_mode`; the build stage reads it.
     pub widescreen: bool,
+    /// `RmfStartSimple` answered -1 for the question or the options (no
+    /// text slot): `Run`'s stage 1 frees the capture list and answers 1
+    /// (USA2FE69C..2FE6B0, 2FECA4..2FECB8), so the box is deleted.
+    #[serde(default)]
+    pub text_refused: bool,
 }
 
 impl Default for MessageBoxWindow {
@@ -962,7 +967,16 @@ impl MessageBoxWindow {
             idle_runs: 0,
             frame_clock_bits: 0,
             widescreen: false,
+            text_refused: false,
         }
+    }
+
+    /// Whether this Run is stage 1 with no text slot: `Run` answers 1
+    /// before anything else of the stage (USA2FE69C..2FE6B0,
+    /// 2FECA4..2FECB8).
+    #[must_use]
+    pub const fn refuses_build(&self) -> bool {
+        self.stage == box_stage::BUILD && self.text_refused && !self.suspended()
     }
 
     #[must_use]
@@ -1571,6 +1585,22 @@ pub struct NamePlatePrimitive {
     exit_bits: u32,
     /// `+0x1AC`, the hold countdown.
     hold_bits: u32,
+    /// `+0x188`, the template id the plate's text carries: Show passes
+    /// `record + 0xD` for window 6 (2F45B8, 2F4698 -> Init 2F6244).
+    pub text_id: u8,
+    /// `+0x08`, the text's `CTextMessage` slot; 0 for none (the pool never
+    /// hands out slot 0, the template).
+    pub text_slot: i32,
+    /// Disp's SetText* (2F6560..2F65A0) has not been laid on the pool yet;
+    /// the world does it after the windows ran (it holds the pool).
+    pub text_wanted: bool,
+    /// Clear 2F65D0's releases not applied yet: the slot (`Clear`, 2F6618,
+    /// 0 for none) and the id (`ClearByID` / `ClearTextCache`, 2F6630 /
+    /// 2F6640, 0 for none).
+    pub text_release: Option<(i32, u8)>,
+    /// The name's glyphs that found no cell (bit = glyph index), or every
+    /// glyph when the text has no message.
+    pub dropped_glyphs: u32,
 }
 
 /// One ramp of USA `CNameWindowPrimitive::Process` (the plate's at 2F4BA0, the
@@ -1603,6 +1633,17 @@ impl NamePlatePrimitive {
     /// USA `CNameWindowPrimitive::Clear` 2F65D0: the helper and the text are
     /// released and the state word returns to 0.
     fn clear(&mut self) {
+        // 2F6608..2F6644: the slot and the id's messages and cells go.
+        if self.text_slot > 0 || self.text_id != 0 {
+            let slot = match self.text_release {
+                Some((older, _)) if self.text_slot <= 0 => older,
+                _ => self.text_slot,
+            };
+            self.text_release = Some((slot, self.text_id));
+        }
+        self.text_slot = 0;
+        self.text_wanted = false;
+        self.dropped_glyphs = 0;
         self.shown = false;
         self.x = 0;
         self.y = 0;
@@ -1610,6 +1651,12 @@ impl NamePlatePrimitive {
         self.text_target_bits = 0f32.to_bits();
         self.state = name_disp::state::DEAD;
         self.exit_delay = 0;
+    }
+
+    /// `Clear` 2F65D0 called by SetTextSimple (2F5D90, no slot) or
+    /// SetTextCharaName (2F6008, no record or an empty name).
+    pub fn clear_text(&mut self) {
+        self.clear();
     }
 
     /// USA `CNameWindowPrimitive::Init` 2F6180.
@@ -1631,8 +1678,11 @@ impl NamePlatePrimitive {
     }
 
     /// USA `CNameWindowPrimitive::Disp` 2F64D0.
-    fn disp(&mut self, param: &NameDispParam, text_end: f32, exit: f32) {
+    fn disp(&mut self, param: &NameDispParam, text_end: f32, exit: f32, text_id: u8) {
         self.init(param.mirror, param.frames as f32);
+        // Init 2F6244 keeps the id; Disp's SetText* then asks for the text.
+        self.text_id = text_id;
+        self.text_wanted = true;
         self.text_end_bits = text_end.to_bits();
         self.exit_bits = exit.to_bits();
         // SetPosition 2F5870.
@@ -1765,6 +1815,7 @@ impl NamePlatePrimitive {
             text_alpha: self.text_alpha,
             shadow_alpha: self.shadow_alpha,
             text: self.text,
+            dropped_glyphs: self.dropped_glyphs,
         })
     }
 }
@@ -1788,6 +1839,8 @@ pub struct NamePlateSnapshot {
     pub shadow_alpha: u8,
     /// What the plate's text was drawn from.
     pub text: NameDispParam,
+    /// Glyphs with no `CTextMessage` cell, left out by the drawing.
+    pub dropped_glyphs: u32,
 }
 
 /// Window 6's two plates. A new name appears on the other record while the
@@ -1920,7 +1973,13 @@ impl NameDispWindow {
         self.plates[live].disappear();
         self.record = (self.record + 1) & 1;
         let live = self.live();
-        self.plates[live].disp(param, name_disp::TEXT_RAMP_END, name_disp::EXIT_UNITS);
+        // 2F45B8: the plate's text id is the record plus 0xD.
+        self.plates[live].disp(
+            param,
+            name_disp::TEXT_RAMP_END,
+            name_disp::EXIT_UNITS,
+            live as u8 + 0xD,
+        );
     }
 
     /// USA `CCharaNameDispWindow::Hide` 2F4470.
@@ -2149,6 +2208,9 @@ pub struct WindowCursor {
     pub cursor: crate::cursor_orbit::CampCursor,
 
     pub held_list_line: Option<HeldListLine>,
+    /// The cursor has a current point and stands off the screen, so
+    /// CCampCursor::Run drops a new Cross from both words (USA31EF7C..31F010).
+    pub offscreen: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -2235,6 +2297,13 @@ pub struct WindowsSnapshot {
     /// Whether a talk name command has reached window 6 through the manager
     /// this session, so the overlay draws talk plates from `name_disp` alone.
     pub name_disp_routed: bool,
+    /// The field camp-style windows' text-pool answers (slots and dropped
+    /// glyphs per message object).
+    #[serde(default)]
+    pub field_text: super::window_manager::field_text::FieldTextSnapshot,
+    /// Window 13's `CPartySelectSortTypeWindow`.
+    #[serde(default)]
+    pub party_sort_type: Option<super::camp_windows::PartySortTypeSnapshot>,
 }
 
 impl WindowsSnapshot {

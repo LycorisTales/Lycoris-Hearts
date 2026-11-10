@@ -127,3 +127,36 @@ fn rearming_the_capture_keeps_its_position_and_takes_the_new_matrix() -> io::Res
     near(frame.target, [111.0, 20.0, 230.0], "re-armed target")?;
     Ok(())
 }
+
+/// Capture 2919C0..2919DC: when Capture_sub finds no character (returns -1)
+/// +0x50 becomes the unit matrix and +0x10/+0x30 are zeroed (+0x3C = 1.0);
+/// Calculate 291600 then still adds the offset lanes to the unit matrix's
+/// zero translation, and the life still counts down (2919E8..291A08).
+/// CharaPos therefore puts the camera on the bare offset with a unit posture.
+#[test]
+fn chara_pos_without_a_character_stands_on_the_bare_offset() -> io::Result<()> {
+    let mut system = CameraSystem::new();
+    system.arm_capture(2.0);
+    system.set_capture_offset([10.0, 20.0, 30.0], false);
+    system.set_character_position_mode();
+    let first = system.run(&TickInput {
+        sync_count: 1.0,
+        ..captured(quarter_turn([100.0, 0.0, 200.0]))
+    })?;
+    assert_eq!(first.eye, [110.0, 20.0, 230.0]);
+
+    let missing = TickInput {
+        sync_count: 1.0,
+        capture_source: None,
+        ..TickInput::default()
+    };
+    let second = system.run(&missing)?;
+    assert_eq!(second.eye, [10.0, 20.0, 30.0]);
+    assert_eq!(second.target, [10.0, 20.0, 31.0]);
+    assert_eq!(system.capture().matrix_50, crate::dynamics::IDENTITY);
+    assert_eq!(system.capture().posture_30, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(system.capture().life_0c, 0.0);
+    assert_eq!(system.capture().flags_05 & 0x10, 0);
+    assert_eq!(system.camera().posture, Some([0.0, 0.0, 0.0, 1.0]));
+    Ok(())
+}

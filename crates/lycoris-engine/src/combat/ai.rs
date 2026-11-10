@@ -305,6 +305,12 @@ impl ComThinkEngine {
     pub fn cure_target(&self) -> Option<u32> {
         self.cure_target
     }
+    /// Test fixture access to the native cure-target handle (+?, set in
+    /// play by Command_SetCureTarget 3DE7E0).
+    #[cfg(test)]
+    pub(crate) fn set_cure_target(&mut self, handle: Option<u32>) {
+        self.cure_target = handle;
+    }
     pub fn decoy_time(&self) -> Option<f32> {
         (self.decoy_countdown > 0).then_some(self.decoy_time)
     }

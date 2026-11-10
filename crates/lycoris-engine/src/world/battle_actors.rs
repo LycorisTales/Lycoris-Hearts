@@ -506,6 +506,53 @@ fn absent(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+/// DeleteBtlCharacter 390DE8..390E14: CharacterDeleted goes to every other
+/// slot of the character array (manager+20), ascending; `beq s2, s5` skips
+/// the deleted slot.
+fn deletion_notification_order(characters: &[BattleCharacter], deleted: ActorId) -> Vec<ActorId> {
+    let mut others: Vec<ActorId> = characters
+        .iter()
+        .map(|character| character.actor)
+        .filter(|actor| *actor != deleted)
+        .collect();
+    others.sort_by_key(|actor| actor.index);
+    others
+}
+
+/// The shared Random for deletion callbacks: the caller's stream, else the
+/// session interpreter's.
+fn deletion_stream<'a>(
+    random: &'a mut Option<&mut EngineRandom>,
+    interpreter: &'a mut Option<&mut Interpreter>,
+) -> Option<&'a mut EngineRandom> {
+    if let Some(random) = random.as_deref_mut() {
+        return Some(random);
+    }
+    interpreter
+        .as_deref_mut()
+        .map(|interpreter| &mut interpreter.random)
+}
+
+/// SuckStart 3949D4..394A1C: atan2f of the own - target deltas,
+/// fast_sincosf 1E8E60, and (0, _, radius) turned by `mula.s`/`madd.s`.
+fn suck_goal_plane(start: [f32; 3], radius: f32) -> [f32; 3] {
+    use crate::fall_control::ee;
+    let yaw = crate::world::fall_ground::atan2f(start[0], start[2]);
+    let [cos, sin] = crate::particles::math::fast_sincos(yaw);
+    [
+        ee::add(ee::mul(0.0, cos), ee::mul(radius, sin)),
+        0.0,
+        ee::add(ee::mul(0.0, ee::neg(sin)), ee::mul(radius, cos)),
+    ]
+}
+
+fn missing_deletion_stream() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "battle deletion callbacks need the shared RNG",
+    )
+}
+
 impl World {
     pub(crate) fn battle_make_character(
         &mut self,
@@ -3615,6 +3662,10 @@ impl World {
                 grabbed_victim_struggle: victim
                     .and_then(|victim| self.battle.plugins.get(&victim.actor))
                     .map_or(0.0, |plugin| plugin.struggle),
+                // USA 0x398A88: GetProcessTask(4)+0x1C; the port's battle
+                // managers (CreateBattleManagers) include the conversation
+                // manager.
+                conversation_manager: self.battle.managers_present,
             };
             let catalog = plugin.action_catalog();
             let parameters = character.action_parameters();
@@ -3863,18 +3914,19 @@ impl World {
             };
             // USA394ABC..394AE8 is OWN minus TARGET. Both knots are
             // directions in the target handler's frame, not world positions.
-            let start = std::array::from_fn(|lane| own[lane] - destination[lane]);
-            let radius = actor.camera_walk.map_or(0.0, |walk| walk.radius)
-                + other.camera_walk.map_or(0.0, |walk| walk.radius);
-            let yaw = start[0].atan2(start[2]);
-            let [cos, sin] = crate::head_look::precious_sincos(yaw)?;
+            use crate::fall_control::ee;
+            let start: [f32; 3] = std::array::from_fn(|lane| ee::sub(own[lane], destination[lane]));
+            // SuckStart 3949B8..394A1C: `add.s` radii, atan2f of the `sub.s`
+            // deltas, fast_sincosf 1E8E60, and (0, y, radius) turned by
+            // `mula.s`/`madd.s`.
+            let radius = ee::add(
+                actor.camera_walk.map_or(0.0, |walk| walk.radius),
+                other.camera_walk.map_or(0.0, |walk| walk.radius),
+            );
             let height_difference = other.camera_walk.map_or(0.0, |walk| walk.height)
                 - actor.camera_walk.map_or(0.0, |walk| walk.height);
-            let goal = [
-                radius * sin,
-                start[1].max(-height_difference).min(0.0),
-                radius * cos,
-            ];
+            let [x, _, z] = suck_goal_plane(start, radius);
+            let goal = [x, start[1].max(-height_difference).min(0.0), z];
             let inverse = crate::dynamics::inverse_rotate(&other.hierarchy_root());
             let start = crate::dynamics::transform_direction(&inverse, start);
             let goal = crate::dynamics::transform_direction(&inverse, goal);
@@ -4086,7 +4138,11 @@ impl World {
                 .placement
                 .position
                 .as_array();
-            let yaw = (own[0] - target[0]).atan2(own[2] - target[2]);
+            // SuckEnd 3947B0..3947C8: atan2f of the `sub.s` deltas own - target.
+            let yaw = crate::world::fall_ground::atan2f(
+                crate::fall_control::ee::sub(own[0], target[0]),
+                crate::fall_control::ee::sub(own[2], target[2]),
+            );
             self.battle_damage_motion_only(
                 assets,
                 id,
@@ -4866,9 +4922,82 @@ impl World {
             ));
         }
         self.battle_sync_parameter_aliases()?;
-        // CBtlCharacter destructor38AAE0..38AB28 selects every base plugin
-        // even when activation was locked. Release Escape's Character+0C
-        // flag before retaining the field actor after a successful battle.
+        // USA DeleteBtlCharacter 390DA0, in its order:
+        // (A) 390DE8..390E14: CBtlCharacter::CharacterDeleted 38A320 on every
+        //     other slot, ascending; each runs plugin groups 1..6 (vt+1C),
+        //     then relinks its creator (+A8).
+        for other in deletion_notification_order(&self.battle.characters, id) {
+            // Group 1, control: ComThink 3A1530 (may draw Random) and its
+            // Sefaid navigator; Formation104's navigator callback 3A21A0.
+            // Effect retirement needs this even without an RNG owner.
+            let stream = deletion_stream(&mut random, &mut interpreter);
+            self.battle_ai_character_deleted_for(assets, other, id, stream)?;
+            if self
+                .battle
+                .plugins
+                .get(&other)
+                .is_some_and(|plugin| plugin.ids[0] == 0x104)
+                && let Some(navigation) = self.battle.progression.navigators.get_mut(&other)
+            {
+                navigation.character_deleted(id);
+            }
+            // Group 3, ActionStandard::CharacterDeleted 399AA0: SuckEnd(true)
+            // when this slot holds the deleted one (399AF0..399AFC), then its
+            // formation manager's CharacterDeleted (399B78..399B94).
+            if needs_random {
+                let holds = self
+                    .battle
+                    .character(other)
+                    .and_then(|c| c.action.grab)
+                    .is_some_and(|grab| grab.victim == id);
+                if holds {
+                    let stream = deletion_stream(&mut random, &mut interpreter)
+                        .ok_or_else(missing_deletion_stream)?;
+                    self.battle_suck_end(assets, other, true, stream)?;
+                }
+                let stream = deletion_stream(&mut random, &mut interpreter)
+                    .ok_or_else(missing_deletion_stream)?;
+                self.battle_formation_character_deleted_for(assets, other, id, stream)?;
+            }
+            if let Some(character_other) = self.battle.character_mut(other) {
+                character_other.character_deleted(id, character.owner);
+            }
+            // Group 4, Shot CharacterDeleted 3ACE20 only clears its target
+            // (+54). Its captured status (+1C) and Volty reference (+20)
+            // remain alive by reference count after the creating actor
+            // retires.
+            if let Some(plugin) = self.battle.plugins.get_mut(&other)
+                && plugin.item_target == Some(id)
+            {
+                plugin.item_target = None;
+            }
+        }
+        // (B) 390E34: CBtlConversationManager::CharacterDeleted 3BE140.
+        self.battle_conversation_character_deleted(assets, interpreter.as_deref_mut(), id)?;
+        // (C) 390E5C: CBtlAcquisition::CharacterDeleted 3830B0 (drop roll).
+        // Retail runs the effects of (A) at once; the port's queued ones
+        // are flushed before the roll.
+        if needs_random {
+            let stream = deletion_stream(&mut random, &mut interpreter)
+                .ok_or_else(missing_deletion_stream)?;
+            self.battle_flush_effects(assets, stream)?;
+            if self.battle.parameters.contains_key(&id) {
+                self.battle_collect_deleted_reward(id, stream)?;
+            }
+        }
+        // (D) 390E68..390E9C: +330[team] counts up unless team 15 or -1.
+        if character.team != 0xf
+            && self.battle.deleted_by_team[usize::from(character.team)] != u32::MAX
+        {
+            self.battle.deleted_by_team[usize::from(character.team)] =
+                self.battle.deleted_by_team[usize::from(character.team)].wrapping_add(1);
+        }
+        // (E) 390EA8 clears the array slot. The port keeps the row until
+        // the end because the destructor below still reads its own state.
+        // (F) 390ECC: the destructor 38AA90 returns every plugin group to
+        // its base plugin (38AAE0..38AB28), even when activation was locked.
+        // Group 1 first: release Escape's Character+0C flag before
+        // retaining the field actor after a successful battle.
         if self
             .battle
             .plugins
@@ -4877,108 +5006,30 @@ impl World {
         {
             self.battle_deactivate_plugin(assets, interpreter.as_deref_mut(), id, 0x103)?;
         }
-        // ActionStandard destructor39DD08 calls its manager DeleteThis(true)
-        // while the leader's parameter and all member slots still exist.
+        // Group 3, ActionStandard destructor: 39DD08 its manager
+        // DeleteThis(true), 39DD28 the sign aura, then 39DD48 the suck
+        // controller.
         if owns_formation {
             if let Some(live) = interpreter.as_deref_mut() {
                 self.battle_end_formation_with_scripts(assets, id, true, live)?;
             } else {
-                let stream = random.as_deref_mut().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "battle deletion callbacks need the shared RNG",
-                    )
-                })?;
+                let stream = random.as_deref_mut().ok_or_else(missing_deletion_stream)?;
                 self.battle_end_formation(assets, id, true, stream)?;
             }
         }
-        // USA ActionStandard destructor39DD28 releases its sign aura after
-        // the formation manager and before the suck controller.
         self.battle_end_full_volty_aura_with_scripts(assets, interpreter.as_deref_mut(), id)?;
+        self.battle_release_deleted_grab(id)?;
+        // The other plugin destructors (tactics, Param lists, 3AFEE0 on the
+        // other slots' lists) are port bookkeeping here; this runs after the
+        // destructor so state it re-creates for the deleted one is dropped,
+        // and its effect flush covers what the destructor queued.
         if needs_random {
-            let stream = if let Some(random) = random.as_deref_mut() {
-                random
-            } else {
-                &mut interpreter
-                    .as_deref_mut()
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::Unsupported,
-                            "battle deletion callbacks need the shared RNG",
-                        )
-                    })?
-                    .random
-            };
-            let holders = self
-                .battle
-                .characters
-                .iter()
-                .filter(|c| c.actor == id || c.action.grab.is_some_and(|grab| grab.victim == id))
-                .filter(|c| c.action.grab.is_some())
-                .map(|c| c.actor)
-                .collect::<Vec<_>>();
-            for holder in holders {
-                self.battle_suck_end(assets, holder, holder != id, stream)?;
-            }
-            self.battle_ai_character_deleted_with_random(assets, id, stream)?;
-        }
-        for other in self
-            .battle
-            .characters
-            .iter_mut()
-            .filter(|other| other.actor != id)
-        {
-            // CharacterDeleted38A320 calls each selected plugin, including
-            // Formation104's navigator callback3A21A0. Effect retirement
-            // needs this notification even without a parameter/RNG owner.
-            if self
-                .battle
-                .plugins
-                .get(&other.actor)
-                .is_some_and(|plugin| plugin.ids[0] == 0x104)
-                && let Some(navigation) = self.battle.progression.navigators.get_mut(&other.actor)
-            {
-                navigation.character_deleted(id);
-            }
-            other.character_deleted(id, character.owner);
-        }
-        for plugin in self.battle.plugins.values_mut() {
-            // Shot CharacterDeleted3ACE20 only clears its target (+54).
-            // Its captured status (+1C) and Volty reference (+20) remain
-            // alive by reference count after the creating actor retires.
-            if plugin.item_target == Some(id) {
-                plugin.item_target = None;
-            }
-        }
-        self.battle_conversation_character_deleted(assets, interpreter.as_deref_mut(), id)?;
-        if needs_random {
-            let stream = if let Some(random) = random {
-                random
-            } else {
-                &mut interpreter
-                    .as_deref_mut()
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::Unsupported,
-                            "battle deletion callbacks need the shared RNG",
-                        )
-                    })?
-                    .random
-            };
-            if self.battle.parameters.contains_key(&id) {
-                self.battle_collect_deleted_reward(id, stream)?;
-            }
+            let stream = deletion_stream(&mut random, &mut interpreter)
+                .ok_or_else(missing_deletion_stream)?;
             self.battle_progression_character_deleted(assets, id, stream)?;
         }
-        if character.team != 0xf
-            && self.battle.deleted_by_team[usize::from(character.team)] != u32::MAX
-        {
-            self.battle.deleted_by_team[usize::from(character.team)] =
-                self.battle.deleted_by_team[usize::from(character.team)].wrapping_add(1);
-        }
-        self.battle_finish_deleted_effects(assets, id)?;
-        self.battle_delete_ailment_control(assets, id)?;
-        self.battle_publish_effect_parameters();
+        // Group 4, ~CBtlCharaPluginParamStandard 3B0A70: PopParams 3BB0D0
+        // (3B0AC4), then its queer control (+98, 3B0B58).
         let owns_standard = self.battle.plugins.get(&id).is_some_and(|plugin| {
             plugin.ids[3] == 0x401 || plugin.retained_parameters.contains_key(&0x401)
         });
@@ -5009,6 +5060,11 @@ impl World {
                 .battle_status_parameters_mut(id)
                 .ok_or_else(|| absent("battle own status parameters absent"))? = parameter;
         }
+        self.battle_delete_ailment_control(assets, id)?;
+        // 38AB30..38AB4C: AbortSpecialEffectForBtlFinish after every
+        // plugin group has been returned to its base.
+        self.battle_finish_deleted_effects(assets, id)?;
+        self.battle_publish_effect_parameters();
         self.battle_retire_referenced_status(id)?;
         self.battle.characters.retain(|c| c.actor != id);
         self.battle.parameters.remove(&id);
@@ -5016,6 +5072,25 @@ impl World {
         self.battle.presentation.colour_controllers.remove(&id);
         if !keep_field {
             self.remove_actor_with_scripts(assets, interpreter, id)?;
+        }
+        Ok(())
+    }
+
+    /// ~CBtlCharaSuckController 394EE0 for a deleted holder: no SuckEnd, only
+    /// its +0C CVectorHermiteController's Release (vt+5C, 1D1E70: back to
+    /// the pool, or deleted when not pooled). The holder's posture,
+    /// collision and special effects are left as they are.
+    pub(crate) fn battle_release_deleted_grab(&mut self, id: ActorId) -> io::Result<()> {
+        let Some(connection) = self
+            .battle
+            .plugins
+            .get_mut(&id)
+            .and_then(|plugin| plugin.grab_connection.take())
+        else {
+            return Ok(());
+        };
+        if let Some(controller) = connection.controller {
+            self.battle.progression.hermite.release(controller)?;
         }
         Ok(())
     }

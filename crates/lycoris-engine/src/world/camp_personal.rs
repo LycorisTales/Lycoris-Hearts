@@ -48,6 +48,14 @@ impl TecEdit {
     pub fn remaining(&self) -> i32 {
         i32::from(self.capacity) - self.total
     }
+    /// CCampTecListWindow::Update USA3FC3B0: with five picks every row is
+    /// grey (3FC41C..3FC4A0); otherwise a row is grey when locked or when its
+    /// cost exceeds `(capacity - total) & 0xFF` (3FC5A4..3FC5E8, a signed
+    /// compare of two bytes), so a total past the capacity wraps.
+    #[must_use]
+    pub fn row_dimmed(&self, cost: i32, unlocked: bool) -> bool {
+        self.count == 5 || (self.remaining() & 0xff) < cost || !unlocked
+    }
     /// `AddTec`: fills slot `count` when the technique is unlocked and its
     /// cost fits the remaining capacity (crediting a non-pending slot there).
     pub fn add(&mut self, id: u8, costs: &[u8; 12], requirements: &[u16; 11], level: u16) -> bool {
@@ -95,9 +103,18 @@ impl TecEdit {
         }
         self.pending = [false; 5];
         self.total = 0;
+        // DecideTec USA3FD2D0..3FD318 adds, for every decided slot, the cost
+        // of the byte at +0xF1 + count (+0x104), not of that slot: the slot
+        // after the picks, read before the 15 fill below, or with five picks
+        // +0xF6, the pending byte the memset at 3FD228 just cleared (id 0).
+        let charged = self
+            .working
+            .get(usize::from(self.count))
+            .copied()
+            .unwrap_or(0);
         for slot in 0..5 {
             if slot < usize::from(self.count) {
-                self.total += Self::cost(costs, self.working[slot]);
+                self.total += Self::cost(costs, charged);
             } else {
                 self.working[slot] = 15;
             }
@@ -148,6 +165,11 @@ pub struct CampPersonalPresentation {
     pub commands_available: bool,
 
     pub current_hero: bool,
+    /// RefreshData 3FFD78..3FFDF0: config flag 0x212 (530) set, or a member
+    /// other than the current character, colours the five equipment-slot
+    /// sprites (objects 0xD..0x11) 0x64144B50/0x0A144B50.
+    #[serde(default)]
+    pub equipment_greyed: bool,
 
     pub weapon_level: u16,
     /// This class's row of camp OtherData 1 member 2; None while unowned.
@@ -372,6 +394,9 @@ impl World {
         &mut self,
         assets: &mut dyn super::EventAssets,
     ) -> io::Result<()> {
+        // The Camp windows' message files, between Runs (the session calls
+        // this before every Camp Run).
+        self.prepare_camp_text_sources(assets)?;
         let menu = &self.game_mode.menu;
         if !menu.active
             || !matches!(
@@ -402,9 +427,21 @@ impl World {
             if self.camp_technique_costs.contains_key(&key) {
                 continue;
             }
-            if let Some(costs) = assets.camp_technique_costs(key.0, key.1, key.2)? {
+            // CCampOtherData::SetupTecData USA31BC90 (from ChangeHeroTecData
+            // 40F334): with no matching record (or no alias) the slot stays
+            // empty and the camp carries on, so an empty slot is no error.
+            let empty = lycoris_formats::camp_technique::is_empty_slot;
+            let costs = match assets.camp_technique_costs(key.0, key.1, key.2) {
+                Err(error) if empty(&error) => None,
+                other => other?,
+            };
+            if let Some(costs) = costs {
                 self.camp_technique_costs.insert(key, costs);
-                if let Some(selector) = assets.camp_technique_selector(key.0, key.1, key.2)? {
+                let selector = match assets.camp_technique_selector(key.0, key.1, key.2) {
+                    Err(error) if empty(&error) => None,
+                    other => other?,
+                };
+                if let Some(selector) = selector {
                     self.camp_technique_selectors.insert(key, selector);
                 }
             }
@@ -461,6 +498,11 @@ impl World {
             }
         }
         let is_current = character == seed.state.config.current_character();
+        // RefreshData 3FFB38..3FFBFC fills the four +0xEC words in this
+        // order: weapon, second weapon, armour, accessory, second accessory
+        // while fewer than four are filled.
+        let mut equipped = kind1.iter().chain(&kind2).chain(&kind3).copied();
+        let mut equipment: [Option<u16>; 4] = std::array::from_fn(|_| equipped.next());
         if is_current && kind3.len() == 2 {
             let slots: Vec<_> = person
                 .inventory
@@ -474,8 +516,12 @@ impl World {
                 .take(2)
                 .map(|entry| entry.0[3] >> 7)
                 .collect();
+            // 3FFC44..3FFC80: the first accessory in slot 1 and the second in
+            // slot 0 swap the fixed words +0xF4/+0xF8 (rows 2 and 3), not the
+            // accessories themselves; with two weapons or no armour those
+            // rows hold other items.
             if slots == [1, 0] {
-                kind3.swap(0, 1);
+                equipment.swap(2, 3);
             }
         }
         let weapon_bits = if is_current {
@@ -526,8 +572,6 @@ impl World {
             capacity: ((weapon_bits >> 3) & 15) as u8,
             configured,
         };
-        let mut equipped = kind1.into_iter().chain(kind2).chain(kind3);
-        let equipment = std::array::from_fn(|_| equipped.next());
         let bytes = person.prefix();
         let skill = u32::from(bytes[0x58]);
         let skill_known = (1..=39).contains(&skill)
@@ -561,6 +605,7 @@ impl World {
             technique_costs,
             commands_available: is_current && seed.state.flags.get(319),
             current_hero: is_current,
+            equipment_greyed: seed.state.flags.get(0x212) || !is_current,
             volty_second_row,
             weapon_level: seed.state.config.weapon_skill_level(weapon_class),
             technique_requirements: weapon_class.checked_sub(1).and_then(|row| {

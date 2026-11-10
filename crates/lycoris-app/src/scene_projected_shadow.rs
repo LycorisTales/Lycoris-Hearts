@@ -47,9 +47,10 @@ fn projected_triangle_coverage(
             .checked_sub(vertex_base)?
             .checked_mul(VERTEX_STRIDE_BYTES)?;
         let vertex = vertices.get(start..start.checked_add(VERTEX_STRIDE_BYTES)?)?;
-        if u32::from_le_bytes(vertex[24..28].try_into().ok()?) & 128 != 0 {
-            // POINT geometry is expanded in clip space by a separate shader
-            // branch; its stored position cannot certify the raster bounds.
+        if u32::from_le_bytes(vertex[24..28].try_into().ok()?) & (128 | 2048) != 0 {
+            // POINT geometry and widened particle lines are expanded in clip
+            // space by separate shader branches; their stored positions
+            // cannot certify the raster bounds.
             return None;
         }
         let point = std::array::from_fn(|axis| {

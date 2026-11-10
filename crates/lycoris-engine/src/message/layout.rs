@@ -247,6 +247,10 @@ pub struct PlacedGlyph {
     pub advance: i32,
     /// Position in the page's drawn-token order, counting glyphs and spaces.
     pub draw_index: usize,
+    /// `PutText` found no glyph cell for it (USA2B9408 -> 2B9850): no
+    /// sprite, and the pen moved one glyph box (`advance` is that box).
+    #[serde(default)]
+    pub dropped: bool,
 }
 
 /// One laid-out line.
@@ -325,12 +329,22 @@ impl LaidPage {
             .join("\n")
     }
     /// Every placed glyph in draw order, ruby included, up to `revealed` drawn
-    /// tokens. `usize::MAX` reveals the whole page.
+    /// tokens. `usize::MAX` reveals the whole page. A glyph the text pool
+    /// dropped has no sprite on the console and is left out.
     pub fn revealed_glyphs(&self, revealed: usize) -> impl Iterator<Item = &PlacedGlyph> {
         self.lines
             .iter()
             .flat_map(|line| line.glyphs.iter())
-            .filter(move |placed| placed.draw_index < revealed)
+            .filter(move |placed| placed.draw_index < revealed && !placed.dropped)
+    }
+
+    /// The placed token with this draw index, glyph or space.
+    #[must_use]
+    pub fn placed(&self, draw_index: usize) -> Option<&PlacedGlyph> {
+        self.lines
+            .iter()
+            .flat_map(|line| line.glyphs.iter())
+            .find(|placed| placed.draw_index == draw_index)
     }
 }
 
@@ -339,6 +353,26 @@ pub fn layout_page(
     style: PageStyle,
     origin: [i32; 2],
     metrics: &dyn GlyphMetrics,
+) -> LaidPage {
+    layout_page_dropping(
+        tokens,
+        style,
+        origin,
+        metrics,
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+/// [`layout_page`] with the glyphs at `dropped` draw indices laid as
+/// `PutText` lays a glyph that found no cell (USA2B9340 zeroes the spacing
+/// pointer before the cell search, so 2B9850..2B9860 advance the pen by the
+/// glyph box `$fp`, `(mes+0x10 << 5) >> 12`, instead of the spacing byte).
+pub fn layout_page_dropping(
+    tokens: &[Token<'_>],
+    style: PageStyle,
+    origin: [i32; 2],
+    metrics: &dyn GlyphMetrics,
+    dropped: &std::collections::BTreeSet<usize>,
 ) -> LaidPage {
     let mut state = style;
     let mut pen = origin;
@@ -363,7 +397,15 @@ pub fn layout_page(
     for token in tokens {
         let Some(opcode) = token.opcode() else {
             let Some(word) = token.glyph() else { continue };
-            let advance = metrics.glyph_advance(state.dimensions.width, word, state.font_page);
+            let is_dropped = dropped.contains(&drawn);
+            let advance = if is_dropped {
+                Advance {
+                    units: glyph_box(state.dimensions)[0],
+                    measured: true,
+                }
+            } else {
+                metrics.glyph_advance(state.dimensions.width, word, state.font_page)
+            };
             if !advance.measured {
                 current.unmapped.push(word);
             }
@@ -378,6 +420,7 @@ pub fn layout_page(
                 shadow: state.shadow,
                 advance: advance.units,
                 draw_index: drawn,
+                dropped: is_dropped,
             });
             current.width += advance.units;
             current.glyph_count += 1;
@@ -401,6 +444,7 @@ pub fn layout_page(
                     shadow: state.shadow,
                     advance: advance.units,
                     draw_index: drawn,
+                    dropped: false,
                 });
                 current.width += advance.units;
                 current.glyph_count += 1;

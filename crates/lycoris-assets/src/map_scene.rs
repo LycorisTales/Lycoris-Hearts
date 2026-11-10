@@ -85,8 +85,9 @@ impl PreparedMapScene {
                 required.push(node_index);
             }
         }
-        let scene =
-            StaticTerrainScene::from_tree(&tree, root, mode, generation, node_limit, &required)?;
+        let scene = StaticTerrainScene::from_tree(
+            &tree, segments, root, mode, generation, node_limit, &required,
+        )?;
         for source in &renderer_sources {
             BoundRenderer::bind_source(*source, segments, &scene, 0)?;
         }

@@ -98,3 +98,52 @@ fn a_billboard_that_is_also_a_compensated_parent_keeps_the_compensation() {
         .map(|(_, rotation)| *rotation);
     assert_eq!(overridden, Some(inverse_root));
 }
+
+#[test]
+fn get_euler_takes_the_unclamped_asinf_operand() {
+    // GetEuler 1EAC78: micro 0x106 normalises column 2 = (0, 1.5, 1) first
+    // (squares, (0 + 1.5*1.5) + 1*1, RSQRT, mulq), then asinf 121660 of the
+    // normalised [1][2] (no clamp) and neg.s (1EAC94..1EAC9C). After the
+    // normalise the operand cannot exceed 1 (the truncating RSQRT of a sum
+    // that includes the lane's own square), so the (x-x)/(x-x) arm is not
+    // reachable through GetEuler.
+    use crate::fall_control::ee;
+    let mut matrix = dynamics::quaternion_rows([0.0, 0.0, 0.0, 1.0], [0.0; 3]);
+    matrix[1][2] = 1.5;
+    let square = crate::vu0::madd(
+        crate::vu0::madd(crate::vu0::mul(0.0, 0.0), 1.5, 1.5),
+        1.0,
+        1.0,
+    );
+    let operand = crate::vu0::mul(1.5, crate::vu0::rsqrt(1.0, square));
+    assert!(operand <= 1.0);
+    let euler = matrix_to_euler(&matrix);
+    assert_eq!(
+        euler[0].to_bits(),
+        ee::neg(crate::particles::frame::sdk_asin(operand)).to_bits()
+    );
+}
+
+#[test]
+fn get_euler_normalises_the_columns_first() {
+    // CVector::GetEuler 1EAC78: VU0 micro 0x106 normalises every column
+    // before asinf, so a uniformly scaled frame reads the same angles. The
+    // roll is fast_acosf(m11 / cos x) (1EACC0..1EACDC): at roll 0 that
+    // operand sits at 1, where one ulp moves acos by ~3.5e-4, so a nonzero
+    // roll is used.
+    let rotation = dynamics::quaternion_rows(dynamics::root_quaternion([0.3, 0.5, 0.7]), [0.0; 3]);
+    let mut scaled = rotation;
+    for row in scaled.iter_mut().take(3) {
+        for value in row.iter_mut().take(3) {
+            *value *= 3.0;
+        }
+    }
+    let plain = matrix_to_euler(&rotation);
+    let wide = matrix_to_euler(&scaled);
+    for axis in 0..3 {
+        assert!(
+            (plain[axis] - wide[axis]).abs() < 1e-4,
+            "{plain:?} {wide:?}"
+        );
+    }
+}

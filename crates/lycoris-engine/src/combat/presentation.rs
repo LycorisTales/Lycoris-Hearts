@@ -44,34 +44,66 @@ impl BattleInFrame {
     /// the fan samples resident ucMaskSif with a black CLUT. Additive
     /// Cs*As/128 + Cd preserves RGB and writes the destination alpha used
     /// by the subsequent captured/live-scene blit (ALPHA=0x54).
+    ///
+    /// EE order: MakeTag 27E4F0..27E554 forms the radius from the integer
+    /// w*w + h*h (`cvt.s.w`, `sqrt.s`, `mul.s` +0x698) and the UV radius by
+    /// two `div.s` (cvt(h), then 1.5). CalcFan steps `div.s` 2pi / cvt(12 - 2)
+    /// and per vertex calls precious_cosf 1E8F70 / precious_sinf 1E9140 (VU0;
+    /// the port's `precious_sincos` lanes) of the angle and of `add.s` angle +
+    /// rotation; XY are `adda.s` cvt(origin) + centre, `madd.s` + c * radius;
+    /// UV `add.s` uv + `mul.s` c * uv radius; then `sub.s` the step. MakeTag
+    /// writes every vertex, the centre too, as `cvt.w.s`(0.5 + XY)
+    /// (27E630..27E648, 27E714..27E730).
     pub fn fan_vertices(&self) -> [BattleInVertex; 12] {
-        let [width, height] = self.display_size.map(f32::from);
-        let radius = ((width * width) + (height * height)).sqrt() * self.fan_scale;
-        let uv_radius = (radius / height) / 1.5;
-        let pi = f32::from_bits(0x4049_0fdb);
-        let angle_step = (2.0 * pi) / 10.0;
-        let origin = [
-            2048.0 - f32::from(self.display_size[0] / 2),
-            2048.0 - f32::from(self.display_size[1] / 2),
-        ];
+        use crate::fall_control::ee;
+        const COUNT: i32 = 12;
+        let [width, height] = self.display_size.map(i32::from);
+        let radius = ee::mul(
+            ee::sqrt(ee::cvt_s_w(
+                width
+                    .wrapping_mul(width)
+                    .wrapping_add(height.wrapping_mul(height)),
+            )),
+            self.fan_scale,
+        );
+        let uv_radius = ee::div(ee::div(radius, ee::cvt_s_w(height)), 1.5);
+        let angle_step = ee::div(f32::from_bits(0x40c9_0fdb), ee::cvt_s_w(COUNT - 2));
+        // 27E214..27E24C: 0x800 - lh / 2 (toward zero).
+        let origin = [0x800 - width / 2, 0x800 - height / 2];
+        let base = origin.map(ee::cvt_s_w);
+        let pixel = |lane: usize, value: f32| {
+            (ee::cvt_w_s(ee::add(0.5, value)).wrapping_sub(origin[lane])) as f32
+        };
+        let sincos = |angle: f32| crate::head_look::precious_sincos(angle).unwrap_or([0.0, 0.0]);
         let mut vertices = [BattleInVertex {
             position: self.center,
             uv: self.uv_center,
             alpha: self.edge_alpha,
-        }; 12];
+        }; COUNT as usize];
         vertices[0].alpha = self.center_alpha;
+        vertices[0].position = [
+            pixel(0, ee::add(base[0], self.center[0])),
+            pixel(1, ee::add(base[1], self.center[1])),
+        ];
         let mut angle = 0.0_f32;
         for vertex in &mut vertices[1..] {
+            let [cosine, sine] = sincos(angle);
+            let [uv_cosine, uv_sine] = sincos(ee::add(angle, self.rotation));
             vertex.position = [
-                (((origin[0] + self.center[0]) + angle.cos() * radius) + 0.5).trunc() - origin[0],
-                (((origin[1] + self.center[1]) + angle.sin() * radius) + 0.5).trunc() - origin[1],
+                pixel(
+                    0,
+                    ee::add(ee::add(base[0], self.center[0]), ee::mul(cosine, radius)),
+                ),
+                pixel(
+                    1,
+                    ee::add(ee::add(base[1], self.center[1]), ee::mul(sine, radius)),
+                ),
             ];
-            let uv_angle = angle + self.rotation;
             vertex.uv = [
-                self.uv_center[0] + uv_angle.cos() * uv_radius,
-                self.uv_center[1] + uv_angle.sin() * uv_radius,
+                ee::add(self.uv_center[0], ee::mul(uv_cosine, uv_radius)),
+                ee::add(self.uv_center[1], ee::mul(uv_sine, uv_radius)),
             ];
-            angle -= angle_step;
+            angle = ee::sub(angle, angle_step);
         }
         vertices
     }

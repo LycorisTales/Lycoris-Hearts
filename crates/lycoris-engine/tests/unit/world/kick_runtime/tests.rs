@@ -161,6 +161,8 @@ fn successful_contact_is_consumed_once_and_empty_space_keeps_authored_window() -
         1.,
     )?;
     actor.kick_contact = true;
+    // 388184: the kick branch needs a collision class (GetCharaLandAtari).
+    actor.collision_present = true;
     let mut assets = Assets::default();
     world.run_field_kick(&mut assets, hero, Ps2PadState::default(), false, None)?;
     assert!(
@@ -237,5 +239,67 @@ fn kick_volume_rejects_behind_high_and_inside_segments() {
     assert!(kick_hits([0.; 3], 0., [0., 0., 60.], 0., volume));
     assert!(!kick_hits([0.; 3], 0., [0., 0., -60.], 0., volume));
     assert!(!kick_hits([0.; 3], 0., [0., 150., 60.], 0., volume));
-    assert!(!line_circle([0., 0.], [1., 0.], [0., 0.], 20.));
+    // IsCrossLineAndCircle 2A54D0: a line with both ends inside never counts.
+    assert!(chr_collision::is_cross_line_and_circle([0., 0.], [1., 0.], [0., 0.], 20.).is_none());
+}
+
+/// CheckKickChara 386BD8..386DDC: the tip and the three offsets, stepped in
+/// retail order with fast_sincosf and the COP1 helpers.
+#[test]
+fn check_kick_chara_builds_three_lines_from_the_tip_and_side_offset() {
+    let origin = [10.0, 4.0, -3.0];
+    let yaw = 0.5;
+    let (lines, tip_y) = kick_lines(origin, yaw);
+    let [c, s] = crate::particles::math::fast_sincos(yaw);
+    let tip_x = ee::add(ee::add(ee::mul(0.0, c), ee::mul(75.0, s)), origin[0]);
+    let tip_z = ee::add(
+        ee::add(ee::mul(0.0, ee::neg(s)), ee::mul(75.0, c)),
+        origin[2],
+    );
+    assert_eq!(tip_y.to_bits(), ee::sub(ee::add(0.0, 4.0), 5.0).to_bits());
+    let [c, s] = crate::particles::math::fast_sincos(ee::add(f32::from_bits(0x3fc9_0fdb), yaw));
+    let ox = ee::add(ee::mul(0.0, c), ee::mul(14.0, s));
+    let oz = ee::add(ee::mul(0.0, ee::neg(s)), ee::mul(14.0, c));
+    assert_eq!(lines[0][0][0].to_bits(), ee::sub(origin[0], ox).to_bits());
+    assert_eq!(lines[0][1][1].to_bits(), ee::sub(tip_z, oz).to_bits());
+    assert_eq!(lines[1][1][0].to_bits(), ee::add(tip_x, ox).to_bits());
+    assert_eq!(
+        lines[2][0][1].to_bits(),
+        ee::add(origin[2], ee::add(oz, oz)).to_bits()
+    );
+}
+
+/// CheckKickWall 38626C..3863B0: both headings through atan2f and the
+/// fmodf wrap; 3863D0..3864A8 turns (0, 0, reach) by fast_sincosf.
+#[test]
+fn kick_wall_headings_and_probe_use_ee_routines() {
+    // Edge along +Z, ray along +X: a quarter turn, inside the band.
+    assert!(wall_faces_kick(
+        [0., 0., -5.],
+        [0., 0., 5.],
+        [0.; 3],
+        [10., 0., 0.]
+    ));
+    // Ray along the edge: no turn, outside the band.
+    assert!(!wall_faces_kick(
+        [0., 0., -5.],
+        [0., 0., 5.],
+        [0.; 3],
+        [0., 0., 10.]
+    ));
+    assert_eq!(
+        wall_edge_angle([0., 0., -5.], [0., 0., 5.]).to_bits(),
+        0x3fc9_0fda
+    );
+    let [cosine, sine] = crate::particles::math::fast_sincos(0.0);
+    let probe = kick_probe([1., 2., 3.], 0.0, 55.0);
+    assert_eq!(
+        probe[0].to_bits(),
+        ee::add(ee::mul(55.0, sine), 1.0).to_bits()
+    );
+    assert_eq!(probe[1].to_bits(), 2f32.to_bits());
+    assert_eq!(
+        probe[2].to_bits(),
+        ee::add(ee::mul(55.0, cosine), 3.0).to_bits()
+    );
 }

@@ -81,3 +81,11 @@ fn selected_ids_are_authored_ids_and_respect_flags_and_limit() {
     assert_eq!(&ids[..3], &[1, 3, 4]);
     assert_eq!(result_for_point(ids[1]), 5);
 }
+
+/// CCampFreeCursor::Run USA31C38C..31C3E0 with PAF member 2's object 1
+/// (42 x 42, scale 1.0): the clamp's half extent is 21.
+#[test]
+fn free_cursor_half_extent_comes_from_the_cursor_sprite() {
+    assert_eq!(free_cursor_half_extent(0), 21);
+    assert_eq!(free_cursor_half_extent(1), 21);
+}

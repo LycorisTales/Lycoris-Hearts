@@ -42,9 +42,29 @@ fn refuse(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
+/// GetDistanceTo 3D3DB0..3D3DE0: `sub.s` own - point, `mul.s` z then x,
+/// `add.s` x*x + z*z, `sqrt.s`.
+fn wave_distance_to(own: [f32; 3], point: [f32; 3]) -> f32 {
+    use crate::fall_control::ee;
+    let dx = ee::sub(own[0], point[0]);
+    let dz = ee::sub(own[2], point[2]);
+    ee::sqrt(ee::add(ee::mul(dx, dx), ee::mul(dz, dz)))
+}
+
+/// Wave _GetRegulationDirection 3CA470..3CA488: atan2f of the `sub.s` deltas
+/// previous - own. There is no equal-position case: atan2f 11F0B8 answers
+/// +0 for two +0 words.
+fn wave_direction(previous: [f32; 3], own: [f32; 3]) -> f32 {
+    use crate::fall_control::ee;
+    super::fall_ground::atan2f(ee::sub(previous[0], own[0]), ee::sub(previous[2], own[2]))
+}
+
 struct BattleNavigationHost<'a> {
     base: BattleFormationHost<'a>,
     move_box: Option<[[f32; 4]; 4]>,
+    /// Collision volumes for Wave's GetDistanceTo 3D3D60 (prepared only
+    /// for a Wave navigator with geometry admitted).
+    hit_geometry: Option<super::battle_geometry::BattleHitGeometry>,
 }
 
 #[cfg(test)]
@@ -151,10 +171,29 @@ impl FormationNavigationHost for BattleNavigationHost<'_> {
             self.move_box
                 .ok_or_else(|| invalid("navigator regulation MoveBox was not admitted"))?
         };
+        // Wave _GetRegulationPoint 3CA88C: GetDistanceTo 3D3D60 measures from
+        // the own model position to the previous member's collision shortest
+        // point (vt+40 on +A0, mask 0x20).
+        let wave_distance = if manager.id == 1 && manager.wave_moving {
+            let previous = (0..usize::from(navigation.slot))
+                .rev()
+                .find_map(|slot| manager.members[slot]);
+            match (previous, self.hit_geometry.as_ref()) {
+                (Some(previous), Some(hit)) => {
+                    let own = self.navigator_actor(navigation.actor)?.position;
+                    let point = hit.shortest(previous.actor, own, 0x20).point;
+                    Some(wave_distance_to(own, point))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let geometry = FormationGeometry {
             manager: &manager,
             actors: &actors,
             move_box: matrix,
+            wave_distance,
         };
         let point = geometry.point(navigation.slot)?;
         let direction = if manager.id == 1 {
@@ -164,12 +203,7 @@ impl FormationNavigationHost for BattleNavigationHost<'_> {
                 .ok_or_else(|| invalid("Wave direction has no predecessor"))?;
             let own = self.navigator_actor(navigation.actor)?;
             let previous = self.navigator_actor(previous.actor)?;
-            if previous.position[0] == own.position[0] && previous.position[2] == own.position[2] {
-                self.navigator_actor(navigation.leader)?.yaw
-            } else {
-                (previous.position[0] - own.position[0])
-                    .atan2(previous.position[2] - own.position[2])
-            }
+            wave_direction(previous.position, own.position)
         } else {
             geometry.direction(navigation.slot)?
         };
@@ -605,6 +639,11 @@ impl World {
             .and_then(|plugin| plugin.control_halt_masks.get(&0x104))
             .copied()
             .unwrap_or(0);
+        let hit_geometry = if geometry && navigation.formation_id == 1 {
+            Some(self.battle_prepare_hit_geometry(assets)?)
+        } else {
+            None
+        };
         let base = match runtime {
             BattleFormationRuntime::Full(interpreter) => {
                 BattleFormationHost::new_for_actor_with_scripts(self, assets, interpreter, id)
@@ -616,6 +655,7 @@ impl World {
         let mut host = BattleNavigationHost {
             base,
             move_box: matrix,
+            hit_geometry,
         };
         let result = operation(&mut navigation, &mut host);
         if host.base.world.battle.character(id).is_some() && !navigation.removed {
@@ -777,21 +817,26 @@ impl World {
                     .get(target.actor)
                     .and_then(|actor| actor.camera_walk)
                     .map_or(0.0, |walk| walk.radius);
-                let distance = std::array::from_fn::<_, 3, _>(|axis| {
-                    character.position[axis] - target.position[axis]
-                });
-                let distance = (distance[0] * distance[0]
-                    + distance[1] * distance[1]
-                    + distance[2] * distance[2])
-                    .sqrt()
-                    - own
-                    - other;
+                // ComboBranchCallback 3CBBB8..3CBC14: extent + (reach + stop)
+                // (`add.s`), VU0 length own - target minus both radii
+                // (`sub.s`), refused on `c.lt.s` limit < distance.
+                use crate::fall_control::ee;
+                // 3CBBCC..3CBBF0: VU0 `vsub`, `vmul`, `vadday`/`vmaddz`,
+                // VSQRT, `vaddq.x` 0 + Q.
+                let length = crate::vu0::add(
+                    0.0,
+                    crate::vu0::distance(character.position, target.position),
+                );
+                let distance = ee::sub(ee::sub(length, own), other);
                 let extent = self
                     .battle
                     .parameters
                     .get(&id)
                     .map_or(0.0, |parameters| parameters.weapon_reach);
-                if distance > attack.reach + attack.stop_range + extent {
+                if ee::lt(
+                    ee::add(extent, ee::add(attack.reach, attack.stop_range)),
+                    distance,
+                ) {
                     return Ok(false);
                 }
             }

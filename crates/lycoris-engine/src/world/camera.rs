@@ -473,6 +473,20 @@ impl SessionCamera {
         self.camera_look = None;
     }
 
+    /// CameraProcess_CharaPos 278984..278990 stores 0 into the active
+    /// camera's +0x210 and +0x208 on every Run of mode 5, so the session's
+    /// records of both read zero afterwards. Call after the camera Run, before
+    /// the look and the node parent are re-installed.
+    pub fn settle_character_position(&mut self) {
+        if self.system.halt_byte() == 0
+            && self.system.mode() == crate::camera_runtime::CameraMode::CharacterPosition
+        {
+            self.camera_look = Some(LookRef::Zero);
+            self.parent_target = None;
+            self.parent_node = None;
+        }
+    }
+
     /// GetCameraTargetObject's object at +0x14, by identity.
     fn target_identity(&self) -> LookRef {
         self.selected_target
@@ -1580,3 +1594,7 @@ mod background_detach_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/world/camera/vibration_tests.rs"]
 mod vibration_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/camera/character_position_settle_tests.rs"]
+mod character_position_settle_tests;

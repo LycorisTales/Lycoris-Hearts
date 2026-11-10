@@ -294,3 +294,23 @@ fn genuine_btlstart_resets_auto_cure_clocks_without_reconstructing_elements() ->
     }
     Ok(())
 }
+
+/// ExecuteSkillSpecialEffect 2DF8CC..2DF908 reads row + level * 4 with no
+/// bound: the 3-bit level 6 of row 1 is row 2's first word.
+#[test]
+fn innate_skill_level_six_reads_into_the_next_row() {
+    let s = subject();
+    let mut manager = EffectManager::default();
+    let mut random = EngineRandom::from_seed(7);
+    let table = [[0x1a, 3, 6, 10, 15, 20], [0x20, 4, 7, 11, 16, 21]];
+    manager
+        .execute_skill(&s, 1, 6, &table, frame(0.0), &mut random)
+        .unwrap();
+    assert!(
+        manager
+            .owners
+            .iter()
+            .flat_map(|owner| &owner.elements)
+            .any(|element| element.id == 0xc01a && element.value == 0x20)
+    );
+}

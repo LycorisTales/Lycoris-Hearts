@@ -30,6 +30,11 @@ fn mission_selection_waits_for_explicit_close_then_publishes_minus_one() {
     window.run(MODAL_TRANSITION, Some(WindowInput::Confirm));
     assert_eq!(window.take_mission_change(), Some(7));
     assert_eq!(window.take_mission_change(), None);
+    // CMissionManager::winRun 38F5BC publishes the list's answer in the
+    // next Run.
+    assert_eq!(window.result, 0);
+    assert!(!window.accepting_input());
+    window.run(1.0, None);
     assert_eq!(window.result, 1);
     assert!(!window.accepting_input());
 

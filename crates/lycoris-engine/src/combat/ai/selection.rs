@@ -10,11 +10,10 @@ fn searchable(character: &AiCharacter, exclude_disabled: bool) -> bool {
         && (!exclude_disabled || (!character.sucking && character.status != 10))
 }
 
-fn xyz_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
-    let x = a[0] - b[0];
-    let y = a[1] - b[1];
-    let z = a[2] - b[2];
-    (x * x + y * y + z * z).sqrt()
+/// The searcher's SortByDistanceNear predicate (QuickSort 3BAAF0): VU0
+/// `vsub`, (x*x + y*y) + z*z, VSQRT.
+pub(super) fn xyz_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    crate::vu0::distance(a, b)
 }
 
 fn same_team(character: &AiCharacter, origin: &AiCharacter, include_origin: bool) -> bool {

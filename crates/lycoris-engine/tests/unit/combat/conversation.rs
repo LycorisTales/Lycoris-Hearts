@@ -259,3 +259,23 @@ fn a_shown_c8_line_queues_df_unless_the_current_hero_spoke_it() -> io::Result<()
     }
     Ok(())
 }
+
+#[test]
+fn idle_chatter_clock_accumulates_with_the_truncating_ee_add() -> io::Result<()> {
+    // Process 3BE458 `add.s`: 1.0 + 0.75 ulp stays 1.0 on the console, where
+    // IEEE rounding would reach the next float.
+    let mut h = Host::default();
+    let mut m = ConversationManager {
+        chatter_time: 1.0,
+        ..ConversationManager::default()
+    };
+    m.process(
+        &mut h,
+        ConversationFrame {
+            battle_loop: true,
+            ..frame(f32::from_bits(0x33c0_0000))
+        },
+    )?;
+    assert_eq!(m.chatter_time.to_bits(), 1.0f32.to_bits());
+    Ok(())
+}

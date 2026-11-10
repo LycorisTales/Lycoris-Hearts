@@ -1,4 +1,5 @@
 //! Source-authored camp Items browse plate and live inventory content.
+use lycoris_engine::world::game_mode::{CARD_NAME_TEXT, CARD_SKILL_TEXT, CampText, CampWindowKey};
 use std::{collections::BTreeMap, io};
 
 use lycoris_core::GameBuild;
@@ -215,7 +216,17 @@ pub fn draw_ctrl_info(
     let base = source.member(350)?;
     let exit = source.member(352)?;
     let mut sequence = 0x001C_0000;
-    for window in [menu.ctrl_info, menu.ctrl_info_exit].into_iter().flatten() {
+    // Each window's packet message as the engine's text pool left it
+    // (CCampCtrlInfoWindow::Update USA40EBD0): no slot, no text sprites.
+    use lycoris_engine::world::game_mode::CampWindowKey;
+    let texts = [
+        menu.text.message(CampWindowKey::CtrlInfo, 4),
+        menu.text.message(CampWindowKey::CtrlInfoExit, 4),
+    ];
+    for (window, text) in [menu.ctrl_info, menu.ctrl_info_exit].into_iter().zip(texts) {
+        let Some(window) = window else {
+            continue;
+        };
         if window
             .exit_clock()
             .is_some_and(|clock| clock >= f32::from(exit.duration))
@@ -267,7 +278,7 @@ pub fn draw_ctrl_info(
 
         let text_start = items.len();
 
-        draw_packet_coloured(
+        draw_packet_pooled(
             items,
             images,
             font,
@@ -281,6 +292,7 @@ pub fn draw_ctrl_info(
             mode,
             None,
             Some(0x8080_8080),
+            text.as_ref(),
             &mut sequence,
             diagnostics,
         )
@@ -361,6 +373,49 @@ pub(crate) fn draw_packet_coloured(
         pitch,
         message_colour,
         None,
+        None,
+        sequence,
+        diagnostics,
+    )
+}
+
+/// [`draw_packet_coloured`] for a `CCampMsgObject` message the engine ran
+/// through the text pool (`pool`: what it left; `None` draws it whole).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_packet_pooled(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    plate: &paf::Paf,
+    object: usize,
+    bytes: Option<&[u8]>,
+    local_tiles: Option<&lycoris_formats::font::TilePage>,
+    anchor: [i16; 2],
+    key: u64,
+    mode: DisplayMode,
+    pitch: Option<i32>,
+    message_colour: Option<u32>,
+    pool: Option<&lycoris_engine::message::text_pool::CampMsgText>,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    draw_packet_scaled(
+        items,
+        images,
+        font,
+        raster,
+        plate,
+        object,
+        bytes,
+        local_tiles,
+        anchor,
+        key,
+        mode,
+        pitch,
+        message_colour,
+        None,
+        pool,
         sequence,
         diagnostics,
     )
@@ -384,19 +439,33 @@ fn draw_packet_scaled(
     pitch: Option<i32>,
     message_colour: Option<u32>,
     scale: Option<[f32; 2]>,
+    pool: Option<&lycoris_engine::message::text_pool::CampMsgText>,
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<usize> {
     let Some(bytes) = bytes else {
         return Ok(0);
     };
+    // A message the text pool gave no slot has no sprites (SetMsg
+    // USA2EAB08); its glyphs with no cell are laid as PutText lays them.
+    if pool.is_some_and(|text| !text.shown()) {
+        return Ok(0);
+    }
     let prims = item_window_draw::primitives(plate);
     let Some(primitive) = prims.get(object - 1) else {
         return Ok(0);
     };
     let style = item_window_draw::camp_text_style(scale.unwrap_or(primitive.scale));
     let packet = MessagePacket::parse(0, bytes, style, MAX_TOKENS)?;
-    let mut laid = packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font));
+    let mut laid = match pool {
+        Some(text) => packet.simple_page_dropping(
+            [0, 0],
+            style,
+            &SpacingTable::new(font),
+            &text.dropped_set(),
+        ),
+        None => packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font)),
+    };
     if let Some(pitch) = pitch {
         lycoris_engine::message::camp_windows::change_lines_pitch(&mut laid, pitch);
     }
@@ -696,27 +765,42 @@ pub fn draw(
                 source,
                 textures,
                 &list,
+                &menu.text,
                 mode,
                 font,
                 raster,
                 diagnostics,
             );
         }
-        if let Some(detail) = menu.status_personal.and_then(|p| p.info.detail) {
+        // An older detail still playing its exit draws under the newer one
+        // (both stay in the window list, guard USA4004C4).
+        let info = menu.status_personal.map(|p| p.info);
+        if let Some(info) = info.filter(|info| info.detail.is_some() || info.closing.is_some()) {
             let before = items.len();
-            draw_item_detail(
-                items,
-                images,
-                source,
-                textures,
-                Some((detail.item, detail.entry_clock(), detail.exit_clock())),
-                mode,
-                font,
-                raster,
-                32,
-                &mut 0x1A000,
-                diagnostics,
-            )?;
+            let mut sequence = 0x1A000;
+            let keys = [
+                CampWindowKey::PersonalDetailClosing,
+                CampWindowKey::PersonalDetail,
+            ];
+            for (detail, key) in [info.closing, info.detail].into_iter().zip(keys) {
+                let Some(detail) = detail else {
+                    continue;
+                };
+                draw_item_detail_pooled(
+                    items,
+                    images,
+                    source,
+                    textures,
+                    Some((detail.item, detail.entry_clock(), detail.exit_clock())),
+                    menu.text.window(key),
+                    mode,
+                    font,
+                    raster,
+                    32,
+                    &mut sequence,
+                    diagnostics,
+                )?;
+            }
             return Ok(items.len() - before);
         }
     }
@@ -761,8 +845,13 @@ pub fn draw(
         if special { &[0, 1, 2] } else { &[0, 1] },
         diagnostics,
     )?;
+    // The Items windows' messages (CCampItemBack::Update USA408A20,
+    // CCampItemListWindow::Update 407140, CCampItemSimpleInfoWindow::Update
+    // 409510, CCampItemActWindow::Update 408040) as the engine's text pool
+    // left them, by retail object number.
+    let pooled = |key, object: usize| menu.text.message(key, object);
     if !special {
-        draw_packet(
+        draw_packet_pooled(
             items,
             images,
             font,
@@ -775,6 +864,8 @@ pub fn draw(
             0xC51A_0020,
             mode,
             None,
+            None,
+            pooled(CampWindowKey::ItemBack, 1).as_ref(),
             &mut sequence,
             diagnostics,
         )
@@ -829,7 +920,7 @@ pub fn draw(
         &suppressed,
         diagnostics,
     )?;
-    draw_packet(
+    draw_packet_pooled(
         items,
         images,
         font,
@@ -842,6 +933,8 @@ pub fn draw(
         0xC51A_0044,
         mode,
         None,
+        None,
+        pooled(CampWindowKey::ItemList, 0x31).as_ref(),
         &mut sequence,
         diagnostics,
     )
@@ -850,7 +943,7 @@ pub fn draw(
     for (slot, row) in rows[window.clone()].iter().enumerate() {
         let dimmed = row.equipped || !(row.can_use || row.can_discard);
         let start = items.len();
-        camp_dynamic_draw::draw_words(
+        camp_dynamic_draw::draw_pool_words(
             items,
             images,
             font,
@@ -859,6 +952,7 @@ pub fn draw(
             slot + 2,
             list_shift,
             &source.names.words(row.item),
+            pooled(CampWindowKey::ItemList, slot + 3).as_ref(),
             0xC51A_1000 + u64::from(row.item),
             &mut sequence,
             diagnostics,
@@ -956,7 +1050,7 @@ pub fn draw(
     )?;
     if menu.items_focus == Some(CampItemsFocus::Tabs) {
         let packet = 28 + u16::from(child.tab.index());
-        draw_packet(
+        draw_packet_pooled(
             items,
             images,
             font,
@@ -969,13 +1063,15 @@ pub fn draw(
             0xC51A_0900 + u64::from(packet),
             mode,
             Some(28),
+            None,
+            pooled(CampWindowKey::ItemSimpleInfo, 3).as_ref(),
             &mut sequence,
             diagnostics,
         )?;
     } else if let Some(row) = rows.get(child.selected_row)
         && row.item != 0
     {
-        draw_packet(
+        draw_packet_pooled(
             items,
             images,
             font,
@@ -988,33 +1084,48 @@ pub fn draw(
             0xC51A_5000 + u64::from(row.item),
             mode,
             Some(28),
+            None,
+            pooled(CampWindowKey::ItemSimpleInfo, 3).as_ref(),
             &mut sequence,
             diagnostics,
         )?;
     }
 
-    let detail_state = menu
+    // Every detail window in the list draws: the exiting ones (older first,
+    // guard USA4068B4 lets a new one open while one leaves), then the open one.
+    let exits = menu
+        .items_view
+        .detail_exits()
+        .map(|exit| exit.map(|(item, clock)| (item, f32::MAX, Some(clock))));
+    let open = menu
         .items_detail
         .as_ref()
-        .map(|detail| (detail.item, detail.entry_clock(), None))
-        .or_else(|| {
-            menu.items_view
-                .detail_exit()
-                .map(|(item, clock)| (item, f32::MAX, Some(clock)))
-        });
-    draw_item_detail(
-        items,
-        images,
-        source,
-        textures,
-        detail_state,
-        mode,
-        font,
-        raster,
-        32,
-        &mut sequence,
-        diagnostics,
-    )?;
+        .map(|detail| (detail.item, detail.entry_clock(), None));
+    let [older_serial, exit_serial] = menu.items_view.detail_exit_serials();
+    let keys = [
+        CampWindowKey::ItemDetailExit(older_serial.unwrap_or(0)),
+        CampWindowKey::ItemDetailExit(exit_serial.unwrap_or(0)),
+        CampWindowKey::ItemDetail(menu.items_detail.as_ref().map_or(0, |detail| detail.serial)),
+    ];
+    for (detail_state, key) in exits.into_iter().chain([open]).zip(keys) {
+        let Some(detail_state) = detail_state else {
+            continue;
+        };
+        draw_item_detail_pooled(
+            items,
+            images,
+            source,
+            textures,
+            Some(detail_state),
+            menu.text.window(key),
+            mode,
+            font,
+            raster,
+            32,
+            &mut sequence,
+            diagnostics,
+        )?;
+    }
     // The action and its nested children are separate native camp windows.
     // Keep the parent browse surface visible beneath their source PAF plates.
     if let (Some(focus), Some(action), Some(_card)) = (menu.items_focus, menu.items_action, card)
@@ -1055,7 +1166,7 @@ pub fn draw(
             (5usize, 22, action.facts.can_discard),
         ] {
             let start = items.len();
-            draw_packet(
+            draw_packet_pooled(
                 items,
                 images,
                 font,
@@ -1068,6 +1179,8 @@ pub fn draw(
                 0xC51A_4000 + u64::from(packet),
                 mode,
                 None,
+                None,
+                pooled(CampWindowKey::ItemAct, object).as_ref(),
                 &mut sequence,
                 diagnostics,
             )?;
@@ -1184,6 +1297,7 @@ pub fn draw(
             source,
             textures,
             use_child,
+            &menu.text,
             mode,
             font,
             raster,
@@ -1204,6 +1318,7 @@ fn draw_item_use(
     source: &CampItemsPage,
     textures: &CampMenuPage,
     child: &lycoris_engine::world::camp_item_use::CampItemUse,
+    text: &CampText,
     mode: DisplayMode,
     font: &Font,
     raster: Option<&GlyphRaster<'_>>,
@@ -1273,9 +1388,14 @@ fn draw_item_use(
                     f32::from(name_object.size[0]) * name_object.scale[0],
                 )
             });
+            // Update40CC20's object4 message as the engine's text pool left it.
+            let enemy_text = text
+                .window(CampWindowKey::UseEnemy(slot as u8))
+                .filter(|state| state.subject == target.character)
+                .map(|state| state.window.message(4));
             let start = items.len();
             if child.all {
-                draw_packet(
+                draw_packet_pooled(
                     items,
                     images,
                     font,
@@ -1289,11 +1409,13 @@ fn draw_item_use(
                     // Widened below, after the native ChangeRight shift.
                     DisplayMode::FourThree,
                     None,
+                    None,
+                    enemy_text.as_ref(),
                     sequence,
                     diagnostics,
                 )?;
             } else {
-                camp_dynamic_draw::draw_words(
+                camp_dynamic_draw::draw_pool_words(
                     items,
                     images,
                     font,
@@ -1302,6 +1424,7 @@ fn draw_item_use(
                     3,
                     name_anchor,
                     &words,
+                    enemy_text.as_ref(),
                     0xC51A_E000 + u64::from(target.character),
                     sequence,
                     diagnostics,
@@ -1340,7 +1463,16 @@ fn draw_item_use(
             diagnostics,
         )?;
         // Update40D380: grow mode replaces object13 (Life Berry's red max HP).
-        camp_dynamic_draw::draw_card_with_hp(
+        // CCampItemCharaStatusWindow's base Update (40D810) messages as the
+        // engine's text pool left them.
+        let card_text = text
+            .window(CampWindowKey::UseCard(slot as u8))
+            .filter(|state| state.subject == card.character)
+            .map(|state| camp_dynamic_draw::CardText {
+                name: state.window.message(CARD_NAME_TEXT),
+                skill: state.window.message(CARD_SKILL_TEXT),
+            });
+        camp_dynamic_draw::draw_card_with_text(
             items,
             images,
             page11,
@@ -1352,6 +1484,7 @@ fn draw_item_use(
             [child.card_alias(wide), 0],
             facts,
             card.hp_number,
+            card_text.as_ref(),
             mode,
             sequence,
             diagnostics,
@@ -1391,7 +1524,22 @@ fn draw_item_use(
             )?;
         }
     }
-    for ability in child.ability.iter().chain(&child.ability_exits) {
+    let ability_keys = child
+        .ability
+        .iter()
+        .map(|ability| CampWindowKey::UseAbility(ability.serial))
+        .chain(
+            child
+                .ability_exits
+                .iter()
+                .map(|ability| CampWindowKey::UseAbilityExit(ability.serial)),
+        );
+    for (ability, key) in child
+        .ability
+        .iter()
+        .chain(&child.ability_exits)
+        .zip(ability_keys)
+    {
         draw_ability(
             items,
             images,
@@ -1399,6 +1547,7 @@ fn draw_item_use(
             textures,
             child,
             ability,
+            text.window(key),
             page11,
             mode,
             font,
@@ -1415,6 +1564,7 @@ fn draw_item_use(
             textures,
             window.pose(),
             child.selection.book_tactic().unwrap_or(0),
+            text.window(CampWindowKey::UseOrderGet),
             mode,
             font,
             raster,
@@ -1435,6 +1585,7 @@ fn draw_item_use(
             textures,
             window.pose(),
             message,
+            text.window(CampWindowKey::UseWarning),
             mode,
             font,
             raster,
@@ -1458,8 +1609,11 @@ fn draw_item_use(
             &[3, 4, 6],
             diagnostics,
         )?;
+        // CCampItemLastAskWindow::Update 4085A0's messages as the pool left
+        // them.
+        let ask_text = text.window(CampWindowKey::UseLastAsk);
         for (object, packet) in [(4usize, 24u16), (5, 25), (7, 26)] {
-            draw_packet(
+            draw_packet_pooled(
                 items,
                 images,
                 font,
@@ -1472,6 +1626,8 @@ fn draw_item_use(
                 0xC51A_6000 + u64::from(packet),
                 mode,
                 None,
+                None,
+                ask_text.map(|state| state.window.message(object)).as_ref(),
                 sequence,
                 diagnostics,
             )?;
@@ -1496,6 +1652,7 @@ fn draw_ability(
     textures: &CampMenuPage,
     child: &lycoris_engine::world::camp_item_use::CampItemUse,
     ability: &lycoris_engine::world::camp_item_use::CampUseAbility,
+    text: Option<&lycoris_engine::world::game_mode::CampWindowState>,
     page11: &paf::TexturePageImage,
     mode: DisplayMode,
     font: &Font,
@@ -1531,7 +1688,8 @@ fn draw_ability(
     ];
     let prims = item_window_draw::primitives(plate);
     for (row, number) in numbers.iter().enumerate() {
-        draw_packet(
+        // Update40C720's SetCampMsg as the engine's text pool left it.
+        draw_packet_pooled(
             items,
             images,
             font,
@@ -1544,6 +1702,8 @@ fn draw_ability(
             0xC51A_7000 + row as u64,
             mode,
             None,
+            None,
+            text.map(|state| state.window.message(2 + row)).as_ref(),
             sequence,
             diagnostics,
         )?;
@@ -1619,6 +1779,7 @@ fn draw_order_get(
     textures: &CampMenuPage,
     pose: &paf::Paf,
     tactic: u8,
+    text: Option<&lycoris_engine::world::game_mode::CampWindowState>,
     mode: DisplayMode,
     font: &Font,
     raster: Option<&GlyphRaster<'_>>,
@@ -1682,7 +1843,8 @@ fn draw_order_get(
             0xC51A_7100 + u64::from(tactic),
         ),
     ] {
-        draw_packet(
+        // Update40DFB0's messages as the engine's text pool left them.
+        draw_packet_pooled(
             items,
             images,
             font,
@@ -1695,6 +1857,8 @@ fn draw_order_get(
             key,
             mode,
             None,
+            None,
+            text.map(|state| state.window.message(object)).as_ref(),
             sequence,
             diagnostics,
         )?;
@@ -1714,6 +1878,7 @@ fn draw_item_warning(
     textures: &CampMenuPage,
     pose: &paf::Paf,
     message: Option<u16>,
+    text: Option<&lycoris_engine::world::game_mode::CampWindowState>,
     mode: DisplayMode,
     font: &Font,
     raster: Option<&GlyphRaster<'_>>,
@@ -1755,7 +1920,8 @@ fn draw_item_warning(
         None => 0,
     };
     let start = items.len();
-    draw_packet(
+    // Update4093B0's message as the engine's text pool left it.
+    draw_packet_pooled(
         items,
         images,
         font,
@@ -1768,6 +1934,10 @@ fn draw_item_warning(
         0xC51A_7300 + u64::from(message),
         mode,
         None,
+        None,
+        text.filter(|state| state.subject == u32::from(message))
+            .map(|state| state.window.message(3))
+            .as_ref(),
         sequence,
         diagnostics,
     )?;
@@ -1795,6 +1965,42 @@ pub(crate) fn draw_item_detail(
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
+    draw_item_detail_pooled(
+        items,
+        images,
+        source,
+        textures,
+        detail_state,
+        None,
+        mode,
+        font,
+        raster,
+        pitch,
+        sequence,
+        diagnostics,
+    )
+}
+
+/// [`draw_item_detail`] with the detail window's messages as the engine's
+/// text pool left them (`text`, filtered to the item it was made for):
+/// CCampItemDtlCmtWin::Update 409610 / CCampEquipItemDtlCmtWin 400970.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_item_detail_pooled(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    detail_state: Option<(u16, f32, Option<f32>)>,
+    text: Option<&lycoris_engine::world::game_mode::CampWindowState>,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    pitch: i32,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    let text = text
+        .filter(|state| detail_state.is_some_and(|(item, _, _)| state.subject == u32::from(item)));
     let member = |id| source.member_for(id, mode).map(|(_, plate)| plate);
     if let Some((detail_item, detail_entry, detail_exit)) = detail_state {
         diagnostics.push(format!("[overlay.equipment-shared-detail] item={detail_item} entry={detail_entry} exit={detail_exit:?}"));
@@ -1839,7 +2045,7 @@ pub(crate) fn draw_item_detail(
             )?;
         }
         let start = items.len();
-        camp_dynamic_draw::draw_words(
+        camp_dynamic_draw::draw_pool_words(
             items,
             images,
             font,
@@ -1848,12 +2054,13 @@ pub(crate) fn draw_item_detail(
             2,
             detail_shift,
             &source.names.words(detail_item),
+            text.map(|state| state.window.message(3)).as_ref(),
             0xC51A_6000 + u64::from(detail_item),
             sequence,
             diagnostics,
         )?;
         camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &detail, 2);
-        draw_packet(
+        draw_packet_pooled(
             items,
             images,
             font,
@@ -1866,6 +2073,8 @@ pub(crate) fn draw_item_detail(
             0xC51A_6100 + u64::from(detail_item),
             mode,
             Some(pitch),
+            None,
+            text.map(|state| state.window.message(5)).as_ref(),
             sequence,
             diagnostics,
         )?;
@@ -1879,6 +2088,7 @@ fn draw_equipment_info(
     source: &CampItemsPage,
     textures: &CampMenuPage,
     list: &lycoris_engine::world::camp_equipment::PersonalEquipment,
+    text: &CampText,
     mode: DisplayMode,
     font: &Font,
     raster: Option<&GlyphRaster<'_>>,
@@ -1908,7 +2118,13 @@ fn draw_equipment_info(
         diagnostics,
     )?;
     if let Some(row) = list.selected().filter(|row| row.item != 0) {
-        draw_packet(
+        // CCampEquipSimpleInfoWindow::Update 3FF840's message as the
+        // engine's text pool left it.
+        let pool = text
+            .window(CampWindowKey::EquipSimpleInfo)
+            .filter(|state| state.subject == u32::from(row.item))
+            .map(|state| state.window.message(3));
+        draw_packet_pooled(
             items,
             images,
             font,
@@ -1921,29 +2137,46 @@ fn draw_equipment_info(
             0xC51A_5000 + u64::from(row.item),
             mode,
             Some(28),
+            None,
+            pool.as_ref(),
             &mut sequence,
             diagnostics,
         )?;
-        let detail = list
+        // Exiting details (older first, guard USA3FEFF4) under the open one,
+        // each with the item it was opened for (EntryItemDtlInfo 3FFF50).
+        let [open_item, exit_item, older_item] = list.detail_items;
+        let exits = [
+            (list.detail_exit_older_bits, older_item),
+            (list.detail_exit_bits, exit_item),
+        ]
+        .map(|(exit, item)| exit.map(|clock| (item, f32::MAX, Some(f32::from_bits(clock)))));
+        let open = list
             .detail_bits
-            .map(|clock| (row.item, f32::from_bits(clock), None))
-            .or_else(|| {
-                list.detail_exit_bits
-                    .map(|clock| (row.item, f32::MAX, Some(f32::from_bits(clock))))
-            });
-        draw_item_detail(
-            items,
-            images,
-            source,
-            textures,
-            detail,
-            mode,
-            font,
-            raster,
-            32,
-            &mut sequence,
-            diagnostics,
-        )?;
+            .map(|clock| (open_item, f32::from_bits(clock), None));
+        let keys = [
+            CampWindowKey::EquipDetailExit(list.detail_serials[2]),
+            CampWindowKey::EquipDetailExit(list.detail_serials[1]),
+            CampWindowKey::EquipDetail(list.detail_serials[0]),
+        ];
+        for (detail, key) in exits.into_iter().chain([open]).zip(keys) {
+            let Some(detail) = detail else {
+                continue;
+            };
+            draw_item_detail_pooled(
+                items,
+                images,
+                source,
+                textures,
+                Some(detail),
+                text.window(key),
+                mode,
+                font,
+                raster,
+                32,
+                &mut sequence,
+                diagnostics,
+            )?;
+        }
     }
     Ok(items.len() - before)
 }
@@ -1976,7 +2209,40 @@ pub fn draw_book(
     raster: Option<&GlyphRaster<'_>>,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<usize> {
+    draw_book_pooled(
+        items,
+        images,
+        source,
+        textures,
+        book,
+        None,
+        mode,
+        font,
+        raster,
+        diagnostics,
+    )
+}
+
+/// [`draw_book`] with the Camp text the engine's text pool left
+/// (`menu.text`): CCampBookViewWindow::Update 3F77E0's page message.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_book_pooled(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    book: &lycoris_engine::world::camp_book::CampBook,
+    text: Option<&CampText>,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
     use lycoris_engine::world::camp_book::{NEXT_ARROW_PAF, PREVIOUS_ARROW_PAF, WINDOW_PAF};
+    let page_text = text
+        .and_then(|text| text.window(CampWindowKey::BookView))
+        .filter(|state| state.subject == (u32::from(book.index) << 16) | u32::from(book.page))
+        .map(|state| state.window.message(4));
     if !book.window_shown() {
         return Ok(0);
     }
@@ -2041,6 +2307,7 @@ pub fn draw_book(
                 Some(0x20),
                 None,
                 (!font.fixed_pitch()).then_some(BOOK_ENGLISH_SCALE),
+                page_text.as_ref(),
                 &mut sequence,
                 diagnostics,
             )?;

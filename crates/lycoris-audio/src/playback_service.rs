@@ -2042,13 +2042,15 @@ pub struct ServiceDiagnostics {
     pub late_voice: u64,
     // --- starvation: silence a source could not fill ---
     pub starvation_frames_bgm: u64,
-    /// Ticks whose requests had still not arrived while the device's queue held
-    /// **less than one block** — the producer running late enough to matter.
+    /// Waits for an unpublished tick, begun with **less than one block**
+    /// queued, during which the device actually ran short: the producer was
+    /// late enough to cost audio.
     ///
-    /// Counted once per tick, and never when the lead is healthy: the service
-    /// waiting for a world that publishes at 60 Hz is the normal case, not a
-    /// fault. This is not silence either. Only a queue that actually ran dry is
-    /// an underrun, and that is counted by the device.
+    /// Counted once per tick, when the wait ends. A wait that ended with every
+    /// callback served is not counted: after a host hold the queue sits at
+    /// about one callback plus one block, so it dips under one block between
+    /// on-time 60 Hz publications as a matter of course. The frames lost are
+    /// the device's underrun count; this counts the producer waits behind them.
     pub producer_stalls: u64,
     // --- device underruns: the device's own missing-frame count ---
     pub device_underrun_frames: u64,
@@ -5695,34 +5697,44 @@ where
                 let lead = sink
                     .cursor()
                     .saturating_sub(sink.consumed_timeline_sample());
+                // A lean queue at an unpublished tick opens a wait. It is not
+                // yet a stall: the simulation is wall-paced at 60 Hz and the
+                // device's queue depth is whatever the last host hold left
+                // (the live-hold reserve is one callback plus one block), so
+                // after a load or a field entry the queue routinely dips
+                // under one block between two on-time publications. The wait
+                // is judged when it ends (`producer_wait_stalled`).
                 if !source_finished
                     && started_device
                     && lead < block_frames as u64
                     && last_stalled_tick != Some(tick)
                 {
                     last_stalled_tick = Some(tick);
-                    shared
-                        .counters
-                        .producer_stalls
-                        .fetch_add(1, Ordering::Relaxed);
                     source_wait = Some((tick, Instant::now(), sink.totals().missing_frames));
                 }
                 idle = true;
                 break;
             }
-            if let Some((waited_tick, started, missing_before)) = source_wait.take()
-                && source_wait_notes > 0
-            {
-                source_wait_notes -= 1;
-                notes.push(Diagnostic {
-                    code: "audio.worker.source-wait",
-                    detail: format!(
-                        "tick={waited_tick} micros={} missing_frames={} since_start_micros={}",
-                        started.elapsed().as_micros(),
-                        sink.totals().missing_frames.saturating_sub(missing_before),
-                        timing.origin.elapsed().as_micros(),
-                    ),
-                });
+            if let Some((waited_tick, started, missing_before)) = source_wait.take() {
+                let missing_now = sink.totals().missing_frames;
+                if producer_wait_stalled(missing_before, missing_now) {
+                    shared
+                        .counters
+                        .producer_stalls
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                if source_wait_notes > 0 {
+                    source_wait_notes -= 1;
+                    notes.push(Diagnostic {
+                        code: "audio.worker.source-wait",
+                        detail: format!(
+                            "tick={waited_tick} micros={} missing_frames={} since_start_micros={}",
+                            started.elapsed().as_micros(),
+                            missing_now.saturating_sub(missing_before),
+                            timing.origin.elapsed().as_micros(),
+                        ),
+                    });
+                }
             }
             // A publication commits the requests, not the availability of a
             // loader's result. Keep this tick unrendered until all of its
@@ -6359,6 +6371,14 @@ fn replay_silently(
         replayed += 1;
     }
     Ok(replayed)
+}
+
+/// Whether a finished wait for an unpublished ordinary tick was a producer
+/// stall: the device ran short (`missing_frames` rose) while the worker had
+/// nothing it was allowed to render. A wait that ended with every callback
+/// still served is the normal lean-queue case and is not counted.
+fn producer_wait_stalled(missing_before: u64, missing_now: u64) -> bool {
+    missing_now > missing_before
 }
 
 fn publish_clock<K: BlockSink>(

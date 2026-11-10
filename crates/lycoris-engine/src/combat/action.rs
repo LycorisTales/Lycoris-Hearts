@@ -332,6 +332,8 @@ pub struct ActionFrameFacts {
     pub grabbed_victim_allowed: bool,
     pub grabbed_victim_pad_controlled: bool,
     pub grabbed_victim_struggle: f32,
+    /// Battle task (GetProcessTask(4)) +0x1C, the conversation manager.
+    pub conversation_manager: bool,
 }
 impl Default for ActionFrameFacts {
     fn default() -> Self {
@@ -352,6 +354,7 @@ impl Default for ActionFrameFacts {
             grabbed_victim_allowed: true,
             grabbed_victim_pad_controlled: false,
             grabbed_victim_struggle: 0.0,
+            conversation_manager: true,
         }
     }
 }
@@ -1517,7 +1520,11 @@ impl ActionState {
         random: &mut EngineRandom,
     ) -> io::Result<Vec<ActionEffect>> {
         if self.prohibit_attack {
-            self.link_refusal = 1;
+            // USA DoMagicCharge 39A654..39A660: +2CE is set to 1 only while
+            // it is 0 (`bnez` skips the store).
+            if self.link_refusal == 0 {
+                self.link_refusal = 1;
+            }
             return Err(refused("formation prohibits magic"));
         }
         if self.charge_state != 0 || self.item_state != 0 || self.backstep_state != 0 {
@@ -1788,7 +1795,9 @@ impl ActionState {
             self.guard_succeeded = false;
         }
         self.guard_refreshed = false;
-        tick_positive(&mut self.post_get_up_window, facts.delta);
+        // USA 0x39861C..39863C: +2AC is lowered by an EE `sub.s` while
+        // above 0 and stored without a clamp.
+        tick_unclamped(&mut self.post_get_up_window, facts.delta);
         Ok(())
     }
     pub(crate) fn advance_requests_before_colour(
@@ -1851,10 +1860,15 @@ impl ActionState {
                 && self.start_motion(kind, 13, 0.0, parameters, source, &mut effects)
             {
                 self.charge_state = 3;
-                if self.prayer {
-                    effects.push(ActionEffect::Conversation(0xd7));
-                } else if random.draw_modulo(100) < 50 {
-                    effects.push(ActionEffect::Conversation(0xd6));
+                // USA 0x398A78..398ADC: both lines need the conversation
+                // manager (battle task +0x1C); without it no Random(100) is
+                // drawn.
+                if facts.conversation_manager {
+                    if self.prayer {
+                        effects.push(ActionEffect::Conversation(0xd7));
+                    } else if random.draw_modulo(100) < 50 {
+                        effects.push(ActionEffect::Conversation(0xd6));
+                    }
                 }
             } else {
                 self.stop_attack_move(true, &mut effects);
@@ -1943,12 +1957,16 @@ impl ActionState {
         if self.public_status() == 10 {
             self.down_time += facts.delta;
         }
+        // USA 0x3990B8..399128: +2A0 (counter source), +2A4 (counter
+        // window) and +2A8 (revenge window) are each lowered by `sub.s`
+        // while above 0, with no clamp (CheckGuardCounter 0x399C40 names
+        // the three offsets).
         for timer in [
             &mut self.guard_counter_source,
             &mut self.guard_counter_window,
             &mut self.revenge_window,
         ] {
-            tick_positive(timer, facts.delta);
+            tick_unclamped(timer, facts.delta);
         }
         for lock in &mut self.rehit_locks {
             lock.remaining -= facts.delta;
@@ -2343,7 +2361,14 @@ fn facing_ready(facts: ActionFrameFacts, target: Option<ActorId>) -> bool {
 }
 fn tick_positive(timer: &mut f32, delta: f32) {
     if *timer > 0.0 {
-        *timer = (*timer - delta).max(0.0);
+        // USA 0x398DB8..398DE8 (+2E4): `sub.s`, then 0 when below 0.
+        *timer = crate::camera_runtime::r5900::sub(*timer, delta).max(0.0);
+    }
+}
+/// `if 0 < t { t = t - gfSyncCount }` as an EE `sub.s`, no lower clamp.
+fn tick_unclamped(timer: &mut f32, delta: f32) {
+    if *timer > 0.0 {
+        *timer = crate::camera_runtime::r5900::sub(*timer, delta);
     }
 }
 fn tick_chain(timer: &mut f32, count: &mut u32, delta: f32) {

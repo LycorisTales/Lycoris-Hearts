@@ -93,6 +93,9 @@ impl World {
         self.chara_put_manager.register();
         self.field_active = true;
         self.hero_speed_smoke_timer = 0.0;
+        // CGame::TaskStart 385598..3855B4 also zeroes +0x14/+0x18 (Step5)
+        // and the +0x24/+0x28 lockout timers.
+        self.application.field_game.task_start();
         self.resume_field_step3_after_attachment();
         self.battle_transition.native_reset_parameter_ready = ordinary_boot;
         self.map.visibility.set_display(0, true);
@@ -152,6 +155,9 @@ impl World {
         self.chara_put_manager.register();
         self.field_active = true;
         self.hero_speed_smoke_timer = 0.0;
+        // CGame::TaskStart 385598..3855B4 also zeroes +0x14/+0x18 (Step5)
+        // and the +0x24/+0x28 lockout timers.
+        self.application.field_game.task_start();
         self.battle_transition.native_reset_parameter_ready = ordinary_boot;
         Ok(())
     }

@@ -383,6 +383,9 @@ impl World {
             p.reaction = -1;
             p.reaction_timer = 0;
             p.flags[1] &= !32;
+            // CCharacterPerson::ActRun 38BDDC..38BE18: GetProcessTask(2)
+            // (CGame) +0x28 = 48.0, then +0x24 = 48.0.
+            self.application.field_game.talk_reaction_ended();
         } else if phase == 37 {
             self.persons.get_mut(number).unwrap().reaction_timer += 1;
 

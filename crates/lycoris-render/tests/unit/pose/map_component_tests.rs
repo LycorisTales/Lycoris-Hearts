@@ -126,3 +126,33 @@ fn inherited_visibility_resolves_later_runtime_parents_and_rejects_cycles() -> i
     assert!(pose.inherited_visibilities(&tree).is_err());
     Ok(())
 }
+
+/// CSsfHandler::CreateTree USA 23BFF8 serves types 6 and 9 alike and calls
+/// SetVisibility(+0x20) (23C094), so a type-6 parent's authored 0.0 hides an
+/// inheriting child. Type 10 (23C0C8) never calls it and keeps 1.0.
+#[test]
+fn type_six_reads_authored_visibility_and_emitters_keep_one() -> io::Result<()> {
+    let mut records = [[0u8; 0x90]; 3];
+    for (index, record) in records.iter_mut().enumerate() {
+        record[4..8].copy_from_slice(&(if index == 1 { 0_i32 } else { -1 }).to_le_bytes());
+        record[15] = [6, 1, 10][index];
+        record[0x14..0x16].copy_from_slice(&0x3ff_u16.to_le_bytes());
+        record[0x20..0x24].copy_from_slice(&(if index == 1 { 1.0_f32 } else { 0.0 }).to_le_bytes());
+    }
+    let tree = ssf::Tree {
+        flags: 0,
+        commands: vec![],
+        nodes: records
+            .iter()
+            .enumerate()
+            .map(|(offset, data)| ssf::Node {
+                offset,
+                data,
+                name: None,
+            })
+            .collect(),
+    };
+    let pose = ScenePose::stored();
+    assert_eq!(pose.inherited_visibilities(&tree)?, [0.0, 0.0, 1.0]);
+    Ok(())
+}

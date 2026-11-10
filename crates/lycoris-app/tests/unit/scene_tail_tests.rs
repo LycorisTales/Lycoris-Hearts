@@ -49,12 +49,20 @@ fn fixed_strips_keep_world_positions_uv_colour_and_native_render_state() -> io::
     assert!(!build.paint[0].lit);
     let mut first = Vec::new();
     let mut rotated = Vec::new();
-    expand_particle_corners(&build, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], None, &mut first)?;
+    expand_particle_corners(
+        &build,
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        None,
+        ParticleFrame::default(),
+        &mut first,
+    )?;
     expand_particle_corners(
         &build,
         [0.0, 0.0, 1.0],
         [0.0, -1.0, 0.0],
         None,
+        ParticleFrame::default(),
         &mut rotated,
     )?;
     assert_eq!(

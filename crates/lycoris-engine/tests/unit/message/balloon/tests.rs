@@ -257,3 +257,19 @@ fn a_direction_and_a_button_of_one_run_both_act() {
     assert_eq!(step, Some(BalloonStep::Waiting));
     assert_eq!(cursor_of(&runtime), 0);
 }
+
+/// The jitter draws retail's one `Random()` stream; the balloon's copy lives
+/// only between `set_random_state` and `copy_random_state_to`. A later copy
+/// without a new install must not write an old word back.
+#[test]
+fn the_returned_stream_leaves_no_private_copy() {
+    let mut runtime = BalloonRuntime::new();
+    let mut shared = crate::rng::EngineRandom::from_seed(17);
+    runtime.set_random_state(&shared);
+    runtime.copy_random_state_to(&mut shared);
+    assert!(runtime.random.is_none());
+    shared.draw();
+    let advanced = shared.state();
+    runtime.copy_random_state_to(&mut shared);
+    assert_eq!(shared.state(), advanced);
+}

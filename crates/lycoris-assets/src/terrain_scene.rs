@@ -5,7 +5,7 @@ use crate::{
     transform::{NodeMatrices, ScaleFlagMode},
     visibility::{self, VisibilityNode},
 };
-use lycoris_formats::ssf::Tree;
+use lycoris_formats::{chain::Segment, ssf::Tree};
 use std::io;
 
 #[derive(Debug, Clone, Copy)]
@@ -180,24 +180,38 @@ impl StaticTerrainScene {
     }
 
     /// Scene owner must allocate a new generation whenever replacing a scene.
-    /// Only the classes [`crate::transform::composes_hierarchy_matrix`] names —
-    /// plain types 6/9, ordinary SPF type 1 and category 1 type 4 — plus the
-    /// supplied category-3 root are instantiated.
+    /// Only the classes [`crate::transform::composes_hierarchy_matrix`] names
+    /// plus the supplied category-3 root are instantiated; each loads its
+    /// visibility through [`visibility::load_object_visibility`]'s CreateTree
+    /// branch (shadow-flagged type-1 objects included). `segments` is the
+    /// tree's package chain, which particle-emitter records point into.
     pub fn from_tree(
         tree: &Tree<'_>,
+        segments: &[Segment<'_>],
         root: RuntimeRoot,
         mode: ScaleFlagMode,
         generation: u64,
         max_nodes: usize,
         required_nodes: &[usize],
     ) -> io::Result<Self> {
-        Self::from_tree_with_volumes(tree, root, mode, generation, max_nodes, required_nodes, &[])
+        Self::from_tree_with_volumes(
+            tree,
+            segments,
+            root,
+            mode,
+            generation,
+            max_nodes,
+            required_nodes,
+            &[],
+        )
     }
 
     /// `volume_nodes` explicitly selects the loader's volume class. Projected
     /// shadows must not enter this path merely because they share a shadow mask.
+    #[allow(clippy::too_many_arguments)]
     pub fn from_tree_with_volumes(
         tree: &Tree<'_>,
+        segments: &[Segment<'_>],
         root: RuntimeRoot,
         mode: ScaleFlagMode,
         generation: u64,
@@ -284,14 +298,26 @@ impl StaticTerrainScene {
                     }
                 }
                 handler[index] = Some(index);
-                let load = if volume_nodes.contains(&index) {
-                    visibility::load_volume_visibility
-                } else if node.node_type() == 1 {
-                    visibility::load_spf_visibility
+                if volume_nodes.contains(&index) {
+                    visibility::load_volume_visibility(
+                        &mut visibility,
+                        index,
+                        node,
+                        &handler,
+                        mode,
+                        max_nodes,
+                    )?;
                 } else {
-                    visibility::load_plain_hierarchy
-                };
-                load(&mut visibility, index, node, &handler, mode, max_nodes)?;
+                    visibility::load_object_visibility(
+                        &mut visibility,
+                        index,
+                        node,
+                        &handler,
+                        mode,
+                        max_nodes,
+                        visibility::emitter_payload_byte(node, segments),
+                    )?;
+                }
             } else {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -344,7 +370,9 @@ impl StaticTerrainScene {
                 None => None,
             };
             let local = node.local_transform()?;
-            if node.node_type() == 1 && node.shadow_flags()? == 0 {
+            // CreateTree stores record +0x10 at CPolygonObject +0x590 for type 1
+            // (USA 23B370) and the type-8 CLodGroup member (23B888).
+            if matches!(node.node_type(), 1 | 8) && node.shadow_flags()? == 0 {
                 light_masks[index] = Some(node.light_mask()?);
             }
             local_y[index] = local.position[1];

@@ -4612,6 +4612,10 @@ pub(crate) fn run() -> ExitCode {
     }
     crate::playback::set_debug_menu_enabled(args.debug_menu);
     crate::playback::set_defer_live_digests(true);
+    // Only a `--playtest` launch logs the engine's `session.*` stand-in notes.
+    if args.playtest {
+        crate::accuracy_log::enable_session_notes();
+    }
     let mut game = Game::new(args);
     if game.scripted_cross.is_some_and(|(start, end)| end <= start) {
         return fail("game", "--cross-release-tick must exceed --cross-tick");

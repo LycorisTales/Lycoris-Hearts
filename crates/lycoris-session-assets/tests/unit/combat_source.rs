@@ -293,7 +293,17 @@ fn prepared_technique_names_use_only_the_admitted_archive() -> io::Result<()> {
             names
         );
     }
-    assert!(cached_technique_names(Some(&archive), 1, 3, 6).is_err());
+    // No record matches style 3: an empty slot (SetupTecData USA31BC90), not
+    // a broken source.
+    assert!(
+        cached_technique_names(Some(&archive), 1, 3, 6)
+            .is_err_and(|error| lycoris_formats::camp_technique::is_empty_slot(&error))
+    );
+    // No alias for character 2 (GetData USA31B9D8): also an empty slot.
+    assert!(
+        cached_technique_names(Some(&archive), 2, 2, 6)
+            .is_err_and(|error| lycoris_formats::camp_technique::is_empty_slot(&error))
+    );
     assert!(cached_technique_names(None, 1, 2, 6)?.is_none());
     assert_eq!(source.reads.get(), reads);
     assert_eq!(source.revisions.get(), revisions);

@@ -8,24 +8,27 @@ use crate::{
     interpreter::Interpreter,
 };
 
-/// Native stand stores truncate to a signed word, then retain its low16 bits.
-/// The field saver does not clamp positions to the signed-halfword range.
+/// Native stand stores truncate to a signed word (`cvt.w.s`, which saturates
+/// rather than refusing), then retain its low16 bits. The field saver does
+/// not clamp positions to the signed-halfword range. GameModeChangeProc_Battle
+/// 2C3B28..2C3B88: atan2f(look.x, look.z), look.y in place of a zero z, then
+/// `mul.s` 4096, `div.s` 0x40C90FDA, `cvt.w.s`.
 fn saved_field_stand(position: [f32; 3], look: [f32; 3]) -> io::Result<[i16; 4]> {
-    let halfword = |value: f32| -> io::Result<i16> {
-        if !value.is_finite() || !(-2_147_483_648.0..2_147_483_648.0).contains(&value) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "field stand cannot be represented by native cvt.w.s",
-            ));
-        }
-        Ok((value as i32) as i16)
-    };
-    let yaw = look[0].atan2(if look[2] != 0.0 { look[2] } else { look[1] });
+    use crate::fall_control::ee;
+    let halfword = |value: f32| -> io::Result<i16> { Ok(ee::cvt_w_s(value) as i16) };
+    let yaw = super::fall_ground::atan2f(
+        look[0],
+        if ee::eq(0.0, look[2]) {
+            look[1]
+        } else {
+            look[2]
+        },
+    );
     Ok([
         halfword(position[0])?,
         halfword(position[1])?,
         halfword(position[2])?,
-        halfword((4096.0 * yaw) / f32::from_bits(0x40c9_0fda))?,
+        halfword(ee::div(ee::mul(4096.0, yaw), f32::from_bits(0x40c9_0fda)))?,
     ])
 }
 
@@ -1108,7 +1111,10 @@ impl BattleHost<'_> {
             E::SelectCamera { kind, number, .. } => {
                 let mut source = AssetCameraScene { assets: self.assets, map: self.world.map.data_map(), frame: self.world.map.animation.frame, map_frame: self.world.map.animation.frame };
                 let mut scene = camera::CameraScene { source: &mut source, screen: camera::DEFAULT_SCREEN };
-                let _ = self.world.camera_system.apply(crate::camera_runtime::CameraRequest::SelectCamera { selector: *kind, cut: *number }, &mut scene);
+                // Battle return's SelectCamera(0, 0) (27A180); see
+                // `note_select_camera_outcome` for why nothing refuses it.
+                let outcome = self.world.camera_system.apply(crate::camera_runtime::CameraRequest::SelectCamera { selector: *kind, cut: *number }, &mut scene);
+                self.world.note_select_camera_outcome(outcome, "battle field return");
             }
             E::DeleteBackgroundCameras => self.world.battle_delete_background_cameras(),
             E::BackgroundCameraByte { offset, value } => self.world.battle_background_camera_byte(*offset, *value)?,

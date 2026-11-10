@@ -112,13 +112,18 @@ fn command_modes_preserve_flags_and_resolve_current_immediately() -> io::Result<
 fn replacement_requires_removable_member_child_yes_and_two_settled_notices() -> io::Result<()> {
     let mut window = window([1, 2, 3, 4, 0], [false; 3], 5);
     assert_eq!(window.event_party.phase, Phase::Select);
+    // CPartyNowListWindow::Init USA39F318 puts the cursor on point id 2,
+    // the second slot (protected here).
+    assert_eq!(window.party_cursor, 1);
     press(&mut window, WindowInput::Confirm);
     assert_eq!(window.event_party.phase, Phase::Select);
     press(&mut window, WindowInput::Cancel);
     assert_eq!(window.event_party.phase, Phase::Select);
-    press(&mut window, WindowInput::Down);
+    // The first slot holds the current character.
+    press(&mut window, WindowInput::Up);
     press(&mut window, WindowInput::Confirm);
     assert_eq!(window.event_party.phase, Phase::Select);
+    press(&mut window, WindowInput::Down);
     press(&mut window, WindowInput::Down);
     press(&mut window, WindowInput::Confirm);
     assert_eq!(window.event_party.phase, Phase::Confirm);

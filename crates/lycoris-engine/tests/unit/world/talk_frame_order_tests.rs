@@ -1,0 +1,204 @@
+//! CRadiSceneAfter::Run (USA2C4BE0..2C4F28) runs, in one frame: the window
+//! list (2C4CF8..2C4D44), CTalk::Process (2C4D80), the bust-ups' Process
+//! (CTalkBustupTotalControl::Process 2C4D98) and PutText for the message
+//! slots (2C4DC8..2C4DF4), whose callbacks are the talk commands. So what a
+//! talk command sends a window or a bust-up in frame N is first acted on by
+//! that owner in frame N+1, while the frame-N draw already sees the message.
+use super::*;
+use crate::message::{AttachMode, SpeakerEntry, TalkRmfRequest};
+
+struct Assets;
+impl EventAssets for Assets {}
+
+fn speaker(character: u16) -> SpeakerEntry {
+    SpeakerEntry {
+        character,
+        variant: 0,
+    }
+}
+
+/// A talk whose one speaker is `character`, running `commands` right after
+/// its first sentence record, then one glyph and `tail`.
+fn talking_world(character: u16, commands: &[u8], tail: &[u8]) -> io::Result<World> {
+    let policy = PlaybackPolicy {
+        message_auto_advance: false,
+        ..PlaybackPolicy::default()
+    };
+    let mut world = World::new(GameBuild::Usa, policy);
+    let [low, high] = character.to_le_bytes();
+    let mut packet = vec![1, 0, 0, 0, 1, 0, 0, 0, low, high, 0, 0];
+    packet.extend_from_slice(&[0x0f, 0x25, 0, 0, 1, 0]); // _CbSentence
+    packet.extend_from_slice(commands);
+    packet.extend_from_slice(&[0x60, 0]); // one glyph
+    packet.extend_from_slice(tail);
+    packet.extend_from_slice(&[0, 0]); // _CbEnd
+    let request = TalkRmfRequest {
+        attach_mode: AttachMode::ScriptMessages,
+        character: speaker(1),
+        explicit_character: false,
+        speaker_default: speaker(1),
+        packet: 0,
+        raise_obi: false,
+        argument5: false,
+    };
+    assert!(world.talk.start(&request, packet.into(), 0, 1)?);
+    Ok(world)
+}
+
+/// `_CbNameWindow` (dispatch 0x1E): speaker 1, source 1, window 6, y 96.
+const NAME_COMMAND: [u8; 10] = [0x0e, 0x4e, 1, 0, 1, 0, 0x60, 0, 0, 0];
+/// `_CbWaitTime` for ever (0xFFFF).
+const WAIT_FOR_EVER: [u8; 6] = [0x0f, 0x20, 0xff, 0xff, 0, 0];
+
+/// Runs the message phase until `seen` holds; answers the Run count.
+fn run_until(
+    world: &mut World,
+    random: &mut crate::rng::EngineRandom,
+    mut seen: impl FnMut(&World) -> bool,
+) -> io::Result<usize> {
+    for run in 1..=200 {
+        world.run_message(&mut Assets, 1.0, random)?;
+        if seen(world) {
+            return Ok(run);
+        }
+    }
+    Err(io::Error::other("the effect never showed"))
+}
+
+fn live_plate(world: &World) -> Option<crate::message::window::NamePlateSnapshot> {
+    let disp = world.talk.snapshot.windows.name_disp?;
+    disp.plates[(disp.record & 1) as usize]
+}
+
+/// `_CbNameWindow` 2F29A0..2F29E4 sends window 6 START, the parameter and
+/// OPEN inside PutText: Show leaves the plate at wipe 0 (Appear 2F54D0), and
+/// the window's first Process (CCharaNameDispWindow::Run 2F43C0, wipe +1 at
+/// 2F4B30) is the next frame's window list.
+#[test]
+fn talk_name_plate_opens_on_the_command_run_and_first_wipes_on_the_next() -> io::Result<()> {
+    use crate::message::window::name_disp::state;
+    let mut world = talking_world(3, &NAME_COMMAND, &WAIT_FOR_EVER)?;
+    let mut random = crate::rng::EngineRandom::from_seed(17);
+    run_until(&mut world, &mut random, |world| live_plate(world).is_some())?;
+    let plate = live_plate(&world).expect("published on the command's Run");
+    assert_eq!(plate.state, state::APPEAR);
+    assert_eq!(plate.width, 0, "no window Run after the command this frame");
+    world.run_message(&mut Assets, 1.0, &mut random)?;
+    let plate = live_plate(&world).expect("still shown");
+    assert_eq!(plate.width, 21, "the first Process: 21.333 texels per unit");
+    Ok(())
+}
+
+/// `_CbEnd` 2F31E4 sends window 6 0x0C (Hide 2F4470 -> Disappear 2F54A0:
+/// state 4, a delay of 4 Process calls). The calls run in the window list of
+/// frames N+1..N+4; the fourth arms the 3-unit exit ramp and steps it.
+#[test]
+fn talk_end_hides_the_name_plate_and_its_ramp_moves_on_the_fourth_run_after() -> io::Result<()> {
+    use crate::message::window::name_disp::state;
+    let wait_sixty = [0x0f, 0x20, 60, 0, 0, 0];
+    let mut world = talking_world(3, &NAME_COMMAND, &wait_sixty)?;
+    let mut random = crate::rng::EngineRandom::from_seed(17);
+    run_until(&mut world, &mut random, |world| {
+        live_plate(world).is_some_and(|plate| plate.state == state::DISAPPEAR)
+    })?;
+    let hidden = live_plate(&world).expect("the plate is leaving");
+    for run in 1..=3 {
+        world.run_message(&mut Assets, 1.0, &mut random)?;
+        let plate = live_plate(&world).expect("still leaving");
+        assert_eq!(
+            (plate.plate_alpha, plate.text_alpha),
+            (hidden.plate_alpha, hidden.text_alpha),
+            "Process call {run} only counts the delay down (2F4A84..2F4AD8)"
+        );
+    }
+    world.run_message(&mut Assets, 1.0, &mut random)?;
+    let plate = live_plate(&world).expect("the exit ramp runs");
+    assert_ne!(plate.text_alpha, hidden.text_alpha);
+    Ok(())
+}
+
+/// `_CbBupVisible` mode 2 (2F2F78) -> CreateBustup -> BustupDisp -> Create
+/// inside PutText. CTalkBustup::Init (2F0460..2F0490) leaves erase count 2;
+/// the bust-ups' Process (2EFCE0..2EFD1C) counts it in frames N+1 and N+2,
+/// and the clone is rendered from the call that reaches 0.
+#[test]
+fn talk_bustup_create_renders_two_runs_after_the_command() -> io::Result<()> {
+    use crate::message::bustup::{FLAG_ERASE_MASK, FLAG_VISIBLE};
+    let create = [0x0e, 0x21, 1, 0, 2, 0];
+    let mut world = talking_world(7, &create, &WAIT_FOR_EVER)?;
+    let mut random = crate::rng::EngineRandom::from_seed(17);
+    let flags = |world: &World| {
+        world
+            .talk
+            .snapshot
+            .bustup
+            .search(speaker(7))
+            .map(|slot| slot.flags)
+    };
+    run_until(&mut world, &mut random, |world| flags(world).is_some())?;
+    let mut counts = Vec::new();
+    for run in 0..3 {
+        if run > 0 {
+            world.run_message(&mut Assets, 1.0, &mut random)?;
+        }
+        let word = flags(&world).expect("the bust-up stays");
+        assert_ne!(word & FLAG_VISIBLE, 0);
+        counts.push((word & FLAG_ERASE_MASK) >> 1);
+    }
+    assert_eq!(counts, [2, 1, 0]);
+    Ok(())
+}
+
+/// `_CbBupVisible` mode 0 (2F2F40) -> ReleaseBustup 2EB4C0 -> EraseStart
+/// (count, 5.0) 2EFE80 inside PutText: a count of 0 starts the fade at once
+/// (FadeStart 2EFEB0), and the bust-ups' Process first advances it in frame
+/// N+1.
+#[test]
+fn talk_bustup_release_starts_its_fade_on_the_command_run_and_steps_it_next() -> io::Result<()> {
+    let release = [0x0e, 0x21, 1, 0, 0, 0];
+    let mut world = talking_world(7, &release, &WAIT_FOR_EVER)?;
+    assert!(world.messages.bustup.create(0, speaker(7), 0, 0, None));
+    let mut random = crate::rng::EngineRandom::from_seed(17);
+    let fade = |world: &World| {
+        world
+            .talk
+            .snapshot
+            .bustup
+            .search(speaker(7))
+            .filter(|slot| slot.fading)
+            .map(|slot| slot.fade_clock)
+    };
+    run_until(&mut world, &mut random, |world| fade(world).is_some())?;
+    assert_eq!(fade(&world), Some(0.0), "no Process after the release");
+    world.run_message(&mut Assets, 1.0, &mut random)?;
+    assert_eq!(fade(&world), Some(1.0));
+    Ok(())
+}
+
+/// The window a talk command starts (window 6, START at 2F29A0) is in the
+/// list, and published, from the command's Run; its first Run is the next
+/// frame's window list (2C4CF8..2C4D44), so its plate's wipe is still 0.
+#[test]
+fn a_window_the_talk_starts_is_listed_at_once_and_runs_from_the_next_run() -> io::Result<()> {
+    let mut world = talking_world(3, &NAME_COMMAND, &WAIT_FOR_EVER)?;
+    let mut random = crate::rng::EngineRandom::from_seed(17);
+    let wipe = |world: &World| {
+        world
+            .messages
+            .windows
+            .get(6)
+            .and_then(|process| match &process.state {
+                crate::message::window::WindowProcessState::NameDisp(window) => {
+                    Some(window.plates[(window.record & 1) as usize].wipe())
+                }
+                _ => None,
+            })
+    };
+    run_until(&mut world, &mut random, |world| wipe(world).is_some())?;
+    assert!(world.talk.snapshot.windows.open.contains(&6));
+    assert!(world.messages.open_windows.contains(&6));
+    assert_eq!(wipe(&world), Some(0.0));
+    world.run_message(&mut Assets, 1.0, &mut random)?;
+    assert_eq!(wipe(&world), Some(1.0));
+    Ok(())
+}

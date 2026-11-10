@@ -60,6 +60,8 @@ pub struct WaveLayout {
     pub owners: Vec<WaveOwner>,
     /// The package's CLensFlare nodes (FSS 0x1E), built with the tree.
     pub lens_flares: Vec<crate::lens_flare::LensFlareOwner>,
+    /// The package's CCdCircleWind / CCdOmniWind nodes (FSS 0x1B/0x1C).
+    pub force_emitters: Vec<crate::world::world_wind::ForceEmitterNode>,
 }
 
 impl WaveLayout {
@@ -118,6 +120,7 @@ impl WaveLayout {
         Ok(Self {
             owners,
             lens_flares: crate::lens_flare::owners_from_package(package)?,
+            force_emitters: crate::world::world_wind::force_emitters_from_package(package)?,
         })
     }
 }
@@ -350,6 +353,16 @@ pub struct WaveRuntime {
     /// the model was attached.
     #[serde_as(as = "crate::snapshot::Shared")]
     pub lens_flares: Arc<[crate::lens_flare::LensFlarePresentation]>,
+    /// The tree's place in the level-11 task list: CModifier::AttachToObject
+    /// 1EBFF0 → SetObject 1EE4E0 adds the object's CModifierManager with
+    /// CTaskManager::Add 13A690 (vtable `+0x24`, 1EE518), which appends; the
+    /// task list is walked oldest first (MakeTaskList 13A258, the `+8`
+    /// chain). Allocated when the tree is created; 0 sorts first.
+    #[serde(default)]
+    pub task_serial: u64,
+    /// The tree's circle/omni winds and their Run state.
+    #[serde(default)]
+    pub force_emitters: Vec<crate::world::world_wind::ForceEmitterState>,
 }
 
 impl WaveRuntime {
@@ -362,12 +375,20 @@ impl WaveRuntime {
     ) -> Self {
         let states = layout.owners.iter().map(WaveState::new).collect();
         let lens_flares = crate::lens_flare::create(&layout.lens_flares, random);
+        let force_emitters = layout
+            .force_emitters
+            .iter()
+            .copied()
+            .map(crate::world::world_wind::ForceEmitterState::new)
+            .collect();
         Self {
             disk,
             selector,
             layout,
             states,
             lens_flares,
+            task_serial: 0,
+            force_emitters,
         }
     }
     pub fn run(&mut self, dt: f32, random: &mut EngineRandom) {
@@ -386,6 +407,24 @@ impl WaveRuntime {
     }
     pub fn retained_bytes(&self) -> usize {
         self.states.iter().map(WaveState::retained_bytes).sum()
+    }
+    /// Put each reported CFlareCoverageInvestigator row on its flare's
+    /// presentation (see `crate::lens_flare::FlareCoverage`); a flare with no
+    /// row carries none. The rows are stamped with their boundary tick, so a
+    /// later picture never seeds from them.
+    pub fn set_lens_flare_coverage<'a>(
+        &mut self,
+        rows: impl Iterator<Item = &'a crate::lens_flare::FlareCoverage> + Clone,
+    ) {
+        let flares = self
+            .lens_flares
+            .iter()
+            .map(|flare| crate::lens_flare::LensFlarePresentation {
+                coverage: rows.clone().find(|row| row.id == flare.id).copied(),
+                ..flare.clone()
+            })
+            .collect();
+        self.lens_flares = flares;
     }
 }
 

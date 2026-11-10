@@ -89,3 +89,48 @@ fn the_book_holds_its_fade_to_black_until_the_next_fade() -> std::io::Result<()>
     assert!(fade.run(1.0, false)?.is_some());
     Ok(())
 }
+
+// CCampBookViewWindow::state_Loading USA3F76E4..3F7774 stores the packet
+// count without a test: a book with none still opens; Update shows no arrow
+// (3F7854, 3F78F4), R1 never turns (3F75AC..3F75BC) and Circle closes.
+#[test]
+fn a_book_with_no_rmf_packets_opens_and_closes() -> std::io::Result<()> {
+    let (mut book, _) = CampBook::open(0x2A1, 4, true).unwrap_or_else(|| unreachable!());
+    book.run(false, 0, 1.0)?;
+    book.admit_pages(0);
+    assert_eq!(
+        book.run(false, 0, 1.0)?.0,
+        vec![CampBookEffect::Fade {
+            from: 0x8000_0000,
+            to: 0
+        }]
+    );
+    assert_eq!(book.arrow_clocks(), [None, None]);
+    assert!(book.run(false, crate::pad::R1, 1.0)?.0.is_empty());
+    assert_eq!(book.page, 0);
+    assert_eq!(
+        book.run(false, crate::pad::CIRCLE, 1.0)?.0,
+        vec![CampBookEffect::Fade {
+            from: 0,
+            to: 0x8000_0000
+        }]
+    );
+    Ok(())
+}
+
+// CTalk::GetRmfPacketNumber USA2EBD70 returns the attached data's word +0x10,
+// and the data starts at the RMF magic (AttachData 2EC790). The declared
+// count is taken as is; no data reads as -1, which shows no pages.
+#[test]
+fn book_page_count_is_the_word_after_the_rmf_magic() {
+    let mut container = vec![0xAA; 3];
+    container.extend_from_slice(b"RMF1");
+    container.extend_from_slice(&[0; 12]);
+    container.extend_from_slice(&7i32.to_le_bytes());
+    assert_eq!(rmf_packet_count(&container), 7);
+    let at = container.len() - 4;
+    container[at..].copy_from_slice(&(-1i32).to_le_bytes());
+    assert_eq!(rmf_packet_count(&container), 0);
+    assert_eq!(rmf_packet_count(&container[..at]), 0);
+    assert_eq!(rmf_packet_count(&[0; 32]), 0);
+}

@@ -678,16 +678,22 @@ mod fog_profile {
         }
     }
 
+    /// `add.s`, mirroring `lycoris_engine::camera_runtime::r5900::add`: the
+    /// operand with the smaller exponent keeps one guard bit (its `d - 1`
+    /// lowest word bits cleared, a signed zero at `d >= 25`; PCSX2's
+    /// `FPU_ADD_SUB`, which the dumps follow, ee-division-rounding.md "Screen
+    /// matrix check"), then the sum, exact in `f64`, is chopped.
     pub(super) fn add(a: f32, b: f32) -> f32 {
-        let (a64, b64) = (f64::from(a), f64::from(b));
-        let hi = a64 + b64;
-        let bb = hi - a64;
-        let lo = (a64 - (hi - bb)) + (b64 - bb);
-        let mut out = chop(hi);
-        if f64::from(out) == hi && lo != 0.0 && (lo < 0.0) == (hi > 0.0) {
-            out = toward_zero(out);
+        let (mut a_bits, mut b_bits) = (a.to_bits(), b.to_bits());
+        let difference = ((a_bits >> 23) & 0xff) as i32 - ((b_bits >> 23) & 0xff) as i32;
+        match difference {
+            25.. => b_bits &= 0x8000_0000,
+            1..=24 => b_bits &= u32::MAX << (difference - 1) as u32,
+            -24..=-1 => a_bits &= u32::MAX << (-difference - 1) as u32,
+            ..=-25 => a_bits &= 0x8000_0000,
+            0 => {}
         }
-        out
+        chop(f64::from(f32::from_bits(a_bits)) + f64::from(f32::from_bits(b_bits)))
     }
 
     pub(super) fn sub(a: f32, b: f32) -> f32 {
@@ -1127,7 +1133,9 @@ mod rgba_scalar_profile {
 
     /// PCSX2's `FPU_ADD_SUB`: retain one guard bit by clearing the low bits of
     /// the smaller operand according to the exponent difference, then add in
-    /// the configured chop mode.
+    /// the configured chop mode. The same model as `fog_profile::add` and
+    /// `lycoris_engine::camera_runtime::r5900::add`, with this profile's
+    /// refusal of non-ordinary operands.
     fn add(a: f32, b: f32) -> Option<f32> {
         if !ordinary(a) || !ordinary(b) {
             return None;

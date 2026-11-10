@@ -5,9 +5,23 @@ use crate::{
     combat::ailments::{AilmentControl, AilmentOp},
     complement::AnimationRequest,
     dynamics::Matrix,
+    fall_control::ee,
     placement::{Posture, Vector3},
 };
 use std::collections::BTreeMap;
+
+/// HitmarkRandomRotateTask::Run 39E430..39E44C: RandomFloat 123940, then
+/// `mul.s` 2pi * value for the node's Euler Z.
+fn hitmark_roll(random: &mut crate::rng::EngineRandom) -> f32 {
+    crate::fall_control::ee::mul(f32::from_bits(0x40c9_0fdb), random.draw_float())
+}
+
+/// CBtlEffectPrsSynchronizerForFormationLine::Run 38FA30..38FA44.
+fn formation_line_length(x: f32, z: f32, point: [f32; 3]) -> f32 {
+    let dx = ee::sub(x, point[0]);
+    let dz = ee::sub(z, point[2]);
+    ee::sqrt(ee::add(ee::mul(dx, dx), ee::mul(dz, dz)))
+}
 
 fn unsupported(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, message)
@@ -829,7 +843,7 @@ impl World {
                     let mut euler = crate::node_billboard::matrix_to_euler(
                         &crate::dynamics::quaternion_rows(rotation, [0.0; 3]),
                     );
-                    euler[2] = f32::from_bits(0x40c90fdb) * random.draw_float();
+                    euler[2] = hitmark_roll(random);
                     self.battle_set_visual_node_transform(
                         assets,
                         actor,
@@ -1459,11 +1473,17 @@ impl World {
         let scale = if let Some(link) = sync.scale {
             self.battle_visual_node_matrix(assets, link)?.map(|matrix| {
                 std::array::from_fn(|column| {
-                    ((matrix[0][column] * matrix[0][column]
-                        + matrix[1][column] * matrix[1][column])
-                        + matrix[2][column] * matrix[2][column])
-                        .sqrt()
-                        * sync.scale_multiplier[column]
+                    // CBtlEffectPrsSynchronizer::Run 38E5C0..38E614: the
+                    // VU0 micro 0xFE column lengths (micro code, its internal
+                    // order not read; modelled as the VU0 lane length), mul.s.
+                    ee::mul(
+                        crate::vu0::length([
+                            matrix[0][column],
+                            matrix[1][column],
+                            matrix[2][column],
+                        ]),
+                        sync.scale_multiplier[column],
+                    )
                 })
             })
         } else {
@@ -1541,11 +1561,12 @@ impl World {
             .get(other)
             .filter(|actor| actor.data_attached)
             .map_or([0.0; 3], |actor| actor.local_position().as_array());
-        let dx = point[0] - position.x;
-        let dz = point[2] - position.z;
+        // 38F9D0..38F9E8: atan2f of the `sub.s` deltas point - root.
+        let dx = ee::sub(point[0], position.x);
+        let dz = ee::sub(point[2], position.z);
         let posture = Posture {
             pitch: 0.0,
-            yaw: dx.atan2(dz),
+            yaw: super::fall_ground::atan2f(dx, dz),
             roll: 0.0,
         };
         let actor = self
@@ -1562,7 +1583,13 @@ impl World {
             &[0; 16],
             None,
             None,
-            Some([1.0, 1.0, (dx * dx + dz * dz).sqrt()]),
+            // 38FA30..38FA44: `sub.s` root - point, `mul.s`, `add.s`
+            // x*x + z*z, `sqrt.s`.
+            Some([
+                1.0,
+                1.0,
+                formation_line_length(position.x, position.z, point),
+            ]),
         )?;
         Ok(())
     }
@@ -1920,7 +1947,12 @@ impl World {
             let Some(name) = state.nodes[usize::from(order[index])] else {
                 continue;
             };
-            let yaw = (centre[0] - point[0]).atan2(centre[2] - point[2]);
+            // SurroundArea Run 390454..39046C: atan2f of the `sub.s`
+            // deltas centre - point.
+            let yaw = super::fall_ground::atan2f(
+                ee::sub(centre[0], point[0]),
+                ee::sub(centre[2], point[2]),
+            );
             let turn = crate::dynamics::root_quaternion([0.0, yaw, 0.0]);
             let rotation =
                 normalize_quaternion(crate::dynamics::quaternion_multiply(turn, parent_rotation));

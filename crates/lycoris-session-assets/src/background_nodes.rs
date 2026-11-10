@@ -219,6 +219,72 @@ impl Nodes {
             parents: hierarchy.parents.clone(),
         }))
     }
+    /// Every node's world after the sampling [`Nodes::sample`] does, in tree
+    /// order: the auto-focus depth query places the map's meshes by them.
+    pub(crate) fn sample_worlds(
+        &self,
+        sampler: &mut Option<map_particles::Sampler>,
+        map: u32,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[Frame],
+        state: &mut BackgroundPoseState,
+    ) -> io::Result<Vec<Option<lycoris_engine::dynamics::Matrix>>> {
+        if state.map != Some(map) {
+            *state = BackgroundPoseState {
+                map: Some(map),
+                ..Default::default()
+            };
+        }
+        let position = state.position_before_animation;
+        if let Some(animation) = &self.animation {
+            let sampled = map_particles::sample_pose_with_position(
+                sampler,
+                animation,
+                frame,
+                day,
+                objects,
+                &mut state.locals,
+                &mut state.euler,
+                position.map(|position| (position.node, position.position)),
+            )?;
+            return Ok(sampled
+                .matrices
+                .iter()
+                .map(|matrix| matrix.as_ref().map(|matrix| matrix.world))
+                .collect());
+        }
+        let shift = match position {
+            Some(position) => {
+                if self.root_position_target()? != RootPositionTarget::Node(position.node) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "background Root position belongs to another prepared hierarchy",
+                    ));
+                }
+                Some(position.position)
+            }
+            None => None,
+        };
+        Ok(self
+            .matrices
+            .iter()
+            .enumerate()
+            .map(|(index, matrix)| {
+                matrix.map(|mut matrix| {
+                    if let Some(shift) = shift
+                        && self.under_root[index]
+                    {
+                        for axis in 0..3 {
+                            matrix.world[axis][3] += shift[axis];
+                        }
+                    }
+                    matrix.world
+                })
+            })
+            .collect())
+    }
+
     pub(crate) fn sample(
         &self,
         sampler: &mut Option<map_particles::Sampler>,

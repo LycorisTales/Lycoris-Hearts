@@ -91,12 +91,16 @@ fn state_nine_day_fog_reproduces_the_captured_memory_word() -> io::Result<()> {
         [147, 188, 205]
     );
 
-    // This cancellation is lost in a plain f64 sum. TwoSum keeps it and
-    // produces the captured profile's next float toward zero.
+    // The adder keeps one guard bit: an operand 100 binades below the other
+    // (exponent difference >= 25) is aligned away entirely, so 1 - 2^-100
+    // stays 1.0 (ee-division-rounding.md "Screen matrix check"); an exact
+    // sum would chop to 0x3F7FFFFF.
     assert_eq!(
         fog_profile::add(1.0, -f32::from_bits(0x0d80_0000)).to_bits(),
-        0x3f7f_ffff
+        0x3f80_0000
     );
+    // A difference of 1 binade keeps the whole smaller operand (no bit lost).
+    assert_eq!(fog_profile::sub(3.0, 1.5).to_bits(), 1.5f32.to_bits());
     Ok(())
 }
 

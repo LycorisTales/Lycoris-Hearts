@@ -1372,3 +1372,67 @@ fn fresh_base_parameter_uses_constant_native_damage_getters() -> io::Result<()> 
     assert!(!character.volty_enabled);
     Ok(())
 }
+
+#[test]
+fn deletion_notifies_every_other_slot_in_ascending_order() -> io::Result<()> {
+    // DeleteBtlCharacter 390DE8..390E14 walks manager+20 from slot 0 and
+    // skips the deleted slot (`beq s2, s5`).
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let first = shell(&mut world, 1)?;
+    let second = shell(&mut world, 2)?;
+    let third = shell(&mut world, 3)?;
+    let mut rows = world.battle.characters.clone();
+    rows.reverse();
+    assert_eq!(
+        deletion_notification_order(&rows, second),
+        vec![first, third]
+    );
+    Ok(())
+}
+
+#[test]
+fn suck_goal_turns_the_radius_by_fast_sincos_of_the_libm_bearing() {
+    // SuckStart 3949D8 atan2f, 3949EC fast_sincosf (not precious_sincosf).
+    let [cos, sin] =
+        crate::particles::math::fast_sincos(crate::world::fall_ground::atan2f(3.0, 4.0));
+    let goal = suck_goal_plane([3.0, 1.0, 4.0], 30.0);
+    assert_eq!(
+        goal[0].to_bits(),
+        crate::fall_control::ee::mul(30.0, sin).to_bits()
+    );
+    assert_eq!(
+        goal[2].to_bits(),
+        crate::fall_control::ee::mul(30.0, cos).to_bits()
+    );
+}
+
+#[test]
+fn deleted_holder_only_releases_its_hermite_controller() -> io::Result<()> {
+    // ~CBtlCharaSuckController 394EE0: +0C vt+5C (Release 1D1E70), no SuckEnd.
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let holder = shell(&mut world, 1)?;
+    let victim = shell(&mut world, 2)?;
+    let controller = world.battle.progression.hermite.allocate()?.unwrap();
+    world
+        .battle
+        .plugins
+        .get_mut(&holder)
+        .unwrap()
+        .grab_connection = Some(super::BattleGrabConnection {
+        target: victim,
+        offset: [0.0; 3],
+        controller: Some(controller),
+        time: 0.0,
+    });
+    world.battle_release_deleted_grab(holder)?;
+    assert!(world.battle.plugins[&holder].grab_connection.is_none());
+    assert!(
+        world
+            .battle
+            .progression
+            .hermite
+            .release(controller)
+            .is_err()
+    );
+    Ok(())
+}

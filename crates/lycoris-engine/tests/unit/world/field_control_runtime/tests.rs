@@ -228,3 +228,228 @@ fn a_new_circle_press_takes_cross_out_of_the_kick_test() -> io::Result<()> {
     }
     Ok(())
 }
+
+fn camp_ready_world() -> io::Result<(World, crate::actors::ActorId, Interpreter)> {
+    let (mut world, id, interpreter) = field_world()?;
+    world.field_active = true;
+    world.map.displayed = Some(5);
+    assert!(
+        world.install_field_application_task(super::super::application::TaskArtifact {
+            number: 2,
+            disk: 28,
+            overlay_index: 3,
+            sha256: "field".into(),
+            decoded: vec![1, 2, 3].into(),
+        })
+    );
+    Ok((world, id, interpreter))
+}
+
+fn triangle() -> Ps2PadState {
+    Ps2PadState {
+        connected: true,
+        pressed: crate::pad::TRIANGLE,
+        held: crate::pad::TRIANGLE,
+        ..Default::default()
+    }
+}
+
+/// CharacterControlByJoyPad 387F78..388010: a move class whose +0x1E4 (the
+/// fall control section, ChangeSection 2B24F4) is nonzero blocks the camp
+/// buttons.
+#[test]
+fn a_falling_hero_cannot_open_the_camp() -> io::Result<()> {
+    let (mut world, id, mut interpreter) = camp_ready_world()?;
+    let mut fall = crate::fall_control::FallController::fresh();
+    fall.section = 2;
+    world.actors.get_mut(id).unwrap().fall = Some(fall);
+    world.run_field_control(&mut FieldAssets, 1., triangle(), &mut interpreter)?;
+    assert_eq!(world.game_mode.pending, 0);
+    assert!(!interpreter.flags.get(0));
+    Ok(())
+}
+
+/// 3880BC..388150 play the SE and call ChangeGameMode 2C2E50 with no gate of
+/// their own; a refusal (here Radi+0x174 bits 2-3, 2C2F18) stores config
+/// flag 0 = 0 (2C2F38) and the Run ends with CGame in Step5 state 1.
+#[test]
+fn a_refused_camp_request_still_plays_the_se_and_returns() -> io::Result<()> {
+    let (mut world, _, mut interpreter) = camp_ready_world()?;
+    world.application.flags_174 |= 0x04;
+    world.run_field_control(&mut FieldAssets, 1., triangle(), &mut interpreter)?;
+    assert_eq!(world.game_mode.pending, 0);
+    assert!(!interpreter.flags.get(0));
+    assert_eq!(world.application.field_game.step5_state, 1);
+    assert!(world.audio_requests.iter().any(|request| matches!(
+        request.kind,
+        super::super::audio::AudioRequestKind::SePlay { bank: 0, id: 5, .. }
+    )));
+    Ok(())
+}
+
+/// 3883D0..388424: fmodf(3pi/2 - atan2f(z, x), 2pi). Looking down +x gives
+/// atan2f(0, 1) = 0, so the yaw is 3pi/2 itself.
+#[test]
+fn field_camera_yaw_is_three_half_pi_minus_the_look_heading() {
+    assert_eq!(field_camera_yaw(1.0, 0.0).to_bits(), 0x4096_cbe4);
+}
+
+/// CGame::Step5 383A90..383B54: once Radi+0x1AC no longer holds the camp
+/// mode, Radi+0x176 bit5 is set and CGame returns to Step2; that Run runs no
+/// field control.
+#[test]
+fn step5_returns_to_step2_after_the_camp_mode() -> io::Result<()> {
+    let (mut world, _, mut interpreter) = camp_ready_world()?;
+    world.application.field_game.step5_state = 2;
+    world.application.flags_176 &= !0x20;
+    world.run_field_control(&mut FieldAssets, 1., triangle(), &mut interpreter)?;
+    assert_eq!(world.application.field_game.step5_state, 0);
+    assert_ne!(world.application.flags_176 & 0x20, 0);
+    assert_eq!(world.game_mode.pending, 0, "no Step2 in the Step5 Run");
+    Ok(())
+}
+
+/// CharacterControlByJoyPad 387F24..387F2C: CGame+0x34 bit0 (the port's
+/// `talk_action_running`) returns before any test, the camp buttons included.
+#[test]
+fn the_talk_lock_returns_before_the_camp_buttons() -> io::Result<()> {
+    let (mut world, _, mut interpreter) = camp_ready_world()?;
+    world.talk_action_running = true;
+    world.run_field_control(&mut FieldAssets, 1., triangle(), &mut interpreter)?;
+    assert_eq!(world.game_mode.pending, 0);
+    assert!(!interpreter.flags.get(0));
+    assert_eq!(world.application.field_game.step5_state, 0);
+    Ok(())
+}
+
+/// 3889A0..3889B0 and 388A38..388A48: CGame+0x28 blocks CheckAround and
+/// +0x24 the kick start; both count down by the sync each Run (3888E8).
+#[test]
+fn lockout_timers_block_the_kick_start() -> io::Result<()> {
+    let (mut world, id, mut interpreter) = field_world()?;
+    world.application.field_game.kick_wait = 2.0;
+    let cross = Ps2PadState {
+        connected: true,
+        pressed: crate::pad::CROSS,
+        held: crate::pad::CROSS,
+        ..Default::default()
+    };
+    world.run_field_control(&mut FieldAssets, 1.0, cross, &mut interpreter)?;
+    assert!(!world.actors.get(id).unwrap().kick_requested);
+    assert_eq!(world.application.field_game.kick_wait, 1.0);
+    Ok(())
+}
+
+struct ExitAssets;
+impl EventAssets for ExitAssets {
+    fn field_motion_presence(
+        &mut self,
+        disk: lycoris_core::DiskIndex,
+        set: u32,
+        option: u8,
+    ) -> io::Result<Option<u8>> {
+        FieldAssets.field_motion_presence(disk, set, option)
+    }
+    fn ez_motion(
+        &mut self,
+        disk: lycoris_core::DiskIndex,
+        request: u8,
+        option: u8,
+        slots: &[Option<u32>],
+    ) -> io::Result<Option<EzResolution>> {
+        FieldAssets.ez_motion(disk, request, option, slots)
+    }
+    fn map_exit_records(&mut self, _: u32) -> io::Result<Vec<crate::field_transition::ExitRecord>> {
+        Ok(vec![crate::field_transition::ExitRecord {
+            conditions: [crate::field_transition::ExitCondition { id: 0, operand: 0 }; 4],
+            destination: 0,
+            entrance: 0,
+            exit_id: 3,
+            script: 5,
+        }])
+    }
+}
+
+/// The hero standing on exit 3 (land atari byte 2, attribute 0x10) under
+/// ordinary field control: CharacterControlByJoyPad reaches its tail ChangeMap
+/// 388C10, so the exit consumer runs the exit's map script.
+fn walk_into_exit(talk_lock: bool) -> io::Result<Vec<super::super::PendingScriptStart>> {
+    let (mut world, id, mut interpreter) = field_world()?;
+    world.map.displayed = Some(5);
+    world.talk_action_running = talk_lock;
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.floor.land_normal = 3 << 16;
+    actor.floor.attribute = 0x10;
+    world.run_field_control(
+        &mut ExitAssets,
+        1.0,
+        Ps2PadState {
+            connected: true,
+            ..Default::default()
+        },
+        &mut interpreter,
+    )?;
+    world.run_field_transition(&mut ExitAssets, id, 1, |_, _, _| Ok(true))?;
+    Ok(world.pending_script_starts)
+}
+
+#[test]
+fn walking_into_an_exit_under_field_control_starts_it() -> io::Result<()> {
+    let starts = walk_into_exit(false)?;
+    assert!(
+        starts
+            .iter()
+            .any(|start| start.mode == 3 && start.script == 5)
+    );
+    Ok(())
+}
+
+/// 387F24..387F2C: with CGame+0x34 bit0 (the talk lock) field control returns
+/// before either ChangeMap call, so the exit is not taken.
+#[test]
+fn the_talk_lock_keeps_the_hero_out_of_exits() -> io::Result<()> {
+    let starts = walk_into_exit(true)?;
+    assert!(!starts.iter().any(|start| start.mode == 3));
+    Ok(())
+}
+
+/// CGame::Step5 383AC0..383B54 → PreLoad_PartyEquipment(true) 3833E0 →
+/// PreLoad_PartyWeapons 296490: the Run after Camp rebuilds the party weapon
+/// preload slots from the current party.
+#[test]
+fn step5_reloads_the_party_weapon_preloads() -> io::Result<()> {
+    use crate::game_state::{ITEM_PARAMETER_BYTES, SessionSeed};
+    let (mut world, _, mut interpreter) = camp_ready_world()?;
+    let mut seed = SessionSeed::blank(
+        lycoris_core::GameBuild::Usa,
+        "step5-preload".into(),
+        std::sync::Arc::from(vec![0; ITEM_PARAMETER_BYTES]),
+    )
+    .unwrap();
+    let ready = seed.ready_mut().unwrap();
+    ready.state.config.set_party([3, 0, 0, 0, 0]);
+    world.install_session_seed(ready.clone());
+    world.application.field_game.step5_state = 1;
+    world.run_field_control(
+        &mut FieldAssets,
+        1.,
+        Ps2PadState::default(),
+        &mut interpreter,
+    )?;
+    assert_eq!(world.application.field_game.step5_state, 0);
+    assert_eq!(world.field_party_weapon_preloads[0].character, 3);
+    Ok(())
+}
+
+/// GetCameraLookAt 1B47C0 reads column 2 of the camera matrix: the normalized
+/// eye-to-target direction, not the raw difference. A roll (MakeLookAtMatrix
+/// 1E8980 turns only columns 0 and 1) leaves it unchanged.
+#[test]
+fn camera_look_is_the_matrix_forward_column() -> io::Result<()> {
+    let (eye, target) = ([10.0, -50.0, 7.0], [-122.0, -69.0, 329.0]);
+    let rolled = crate::camera_runtime::look_at_world(eye, target, 0.4)?;
+    let look = camera_look_xz(eye, target);
+    assert_eq!(look, [rolled[0][2], rolled[2][2]]);
+    assert_ne!(look, [target[0] - eye[0], target[2] - eye[2]]);
+    Ok(())
+}

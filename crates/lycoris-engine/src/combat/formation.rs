@@ -5,6 +5,7 @@
 use super::effects::EffectActor;
 use crate::{
     actors::ActorId,
+    fall_control::ee,
     flags::EventFlags,
     particles::math::{HALF_PI, PI, fast_sincos},
     rng::EngineRandom,
@@ -885,14 +886,29 @@ impl FormationManager {
                             let height = frame.ground_height.ok_or_else(|| {
                                 invalid("Line shockwave requires source-backed terrain height")
                             })?;
+                            // Line CheckShockwaveMake 3C39B8..3C3B34: radius
+                            // `sqrt.s` of the `sub.s` XZ deltas + 300; centre
+                            // `add.s` then `mul.s` 0.5, Y = -85 + ground;
+                            // cost 6 * (cvt(100 - min(save, 100)) / 100).
+                            let dx = ee::sub(a[0], b[0]);
+                            let dz = ee::sub(a[2], b[2]);
                             output.commands.push(FormationCommand::Shockwave {
                                 leader: self.leader.actor,
-                                position: [(a[0] + b[0]) * 0.5, height - 85.0, (a[2] + b[2]) * 0.5],
-                                radius: ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
-                                    + 300.0,
+                                position: [
+                                    ee::mul(ee::add(a[0], b[0]), 0.5),
+                                    ee::add(-85.0, height),
+                                    ee::mul(ee::add(a[2], b[2]), 0.5),
+                                ],
+                                radius: ee::add(
+                                    ee::sqrt(ee::add(ee::mul(dx, dx), ee::mul(dz, dz))),
+                                    300.0,
+                                ),
                                 attack_type: 2,
                                 sub_type: 1,
-                                cost: 6.0 * f32::from(100 - leader.save_volty.min(100)) / 100.0,
+                                cost: ee::mul(
+                                    6.0,
+                                    ee::div(f32::from(100 - leader.save_volty.min(100)), 100.0),
+                                ),
                             });
                         }
                     }
@@ -1213,6 +1229,10 @@ pub struct FormationGeometry<'a> {
     pub manager: &'a FormationManager,
     pub actors: &'a [FormationActor],
     pub move_box: [[f32; 4]; 4],
+    /// Wave's GetDistanceTo 3D3D60 to the previous member's collision
+    /// shortest point, supplied by the collision owner; None falls back to
+    /// the centre distance.
+    pub wave_distance: Option<f32>,
 }
 
 impl FormationGeometry<'_> {
@@ -1370,18 +1390,22 @@ impl FormationGeometry<'_> {
                     .find_map(|slot| self.manager.members[slot])
                     .ok_or_else(|| invalid("Wave has no previous member"))?;
                 let previous = fact(self.actors, previous.actor)?;
-                let gap = 35.0 + actor.radius + previous.radius;
-                let dx = actor.position[0] - previous.position[0];
-                let dz = actor.position[2] - previous.position[2];
-                let mut placement = dx.atan2(dz) - previous.yaw;
-                while placement <= -PI {
-                    placement += 2.0 * PI;
-                }
-                while placement > PI {
-                    placement -= 2.0 * PI;
-                }
-                let front = placement.abs() < f32::from_bits(0x4016_cbe4);
-                let far = (dx * dx + dz * dz).sqrt() >= gap;
+                // Wave _GetRegulationPoint 3CA810..3CA898: gap `add.s`
+                // 15 + (20 + own radius), + previous radius; GetPlacementFrom
+                // 3D3B20 for the side; `abs.s`/`c.lt.s` 3pi/4; `c.le.s`
+                // gap <= GetDistanceTo 3D3D60.
+                let gap = ee::add(ee::add(15.0, ee::add(20.0, actor.radius)), previous.radius);
+                let dx = ee::sub(actor.position[0], previous.position[0]);
+                let dz = ee::sub(actor.position[2], previous.position[2]);
+                let placement = placement_from(actor.position, previous.position, previous.yaw);
+                let front = ee::lt(
+                    f32::from_bits(placement.to_bits() & 0x7fff_ffff),
+                    f32::from_bits(0x4016_cbe4),
+                );
+                let distance = self
+                    .wave_distance
+                    .unwrap_or_else(|| ee::sqrt(ee::add(ee::mul(dx, dx), ee::mul(dz, dz))));
+                let far = ee::le(gap, distance);
                 if !front && !far {
                     actor.position
                 } else if !front {
@@ -1429,16 +1453,54 @@ impl FormationGeometry<'_> {
     }
 }
 
+/// CBtlNativatorUtility::GetPlacementFrom 3D3B20: atan2f of the `sub.s`
+/// deltas own - other, fmodf both angles by 2pi (`add.s` 2pi below zero; the
+/// bearing twice, 3D3BA0 and 3D3C4C), d = bearing - yaw (yaw - bearing,
+/// negated, when negative), 2pi - d above pi with the sign flipped.
+pub(crate) fn placement_from(own: [f32; 3], other: [f32; 3], other_yaw: f32) -> f32 {
+    use crate::world::fall_ground::{atan2f, fmodf};
+    let tau = f32::from_bits(0x40c9_0fdb);
+    let wrap = |angle: f32| {
+        let value = fmodf(angle, tau);
+        if ee::lt(value, 0.0) {
+            ee::add(value, tau)
+        } else {
+            value
+        }
+    };
+    let bearing = wrap(atan2f(ee::sub(own[0], other[0]), ee::sub(own[2], other[2])));
+    let yaw = wrap(other_yaw);
+    let bearing = wrap(bearing);
+    let mut positive = true;
+    let mut difference = ee::sub(bearing, yaw);
+    if ee::lt(difference, 0.0) {
+        difference = ee::sub(yaw, bearing);
+        positive = false;
+    }
+    if ee::lt(PI, difference) {
+        difference = ee::sub(tau, difference);
+        positive = !positive;
+    }
+    if positive {
+        difference
+    } else {
+        ee::neg(difference)
+    }
+}
+
 pub fn dist_per_time(root_motion: Option<([f32; 3], f32)>) -> io::Result<f32> {
     let Some((delta, duration)) = root_motion else {
         return Ok(8.0);
     };
-    if delta.iter().any(|value| !value.is_finite()) || !duration.is_finite() || duration <= 0.0 {
-        return Err(invalid(
-            "formation root-motion controller has invalid duration/displacement",
-        ));
-    }
-    Ok((delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt() / duration)
+    // CalculateDistPerTime 3CC6DC..3CC71C: VU0 (x*x + y*y) + z*z, VSQRT,
+    // `div.s` by the max frame with no test (a zero frame gives +/-Fmax).
+    let rate = ee::div(crate::vu0::length([delta[0], delta[1], delta[2]]), duration);
+    // The EE's exponent-255 +/-Fmax word stands as the host's finite maximum.
+    Ok(if rate.to_bits() & 0x7f80_0000 == 0x7f80_0000 {
+        f32::MAX.copysign(rate)
+    } else {
+        rate
+    })
 }
 
 #[cfg(test)]
@@ -1789,6 +1851,30 @@ mod tests {
     fn default_pacing_and_source_root_motion_are_distinct() {
         assert_eq!(dist_per_time(None).unwrap(), 8.0);
         assert_eq!(dist_per_time(Some(([3.0, 0.0, 4.0], 2.0))).unwrap(), 2.5);
-        assert!(dist_per_time(Some(([0.0; 3], 0.0))).is_err());
+        // 3CC71C `div.s` divides even a zero frame: no refusal.
+        assert!(
+            dist_per_time(Some(([3.0, 0.0, 4.0], 0.0)))
+                .unwrap()
+                .is_finite()
+        );
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    #[test]
+    fn usa_placement_from_is_signed_and_folds_like_the_navigator_utility() {
+        // GetPlacementFrom 3D3B20: own due +X of a +Z-facing other is +pi/2.
+        // Due -X the bearing wraps to 3pi/2, so d = 3pi/2 > pi folds to
+        // 2pi - d with the sign flipped: -pi/2.
+        let east = placement_from([10.0, 0.0, 0.0], [0.0; 3], 0.0);
+        let west = placement_from([-10.0, 0.0, 0.0], [0.0; 3], 0.0);
+        assert!((east - HALF_PI).abs() < 1e-5);
+        assert!((west + HALF_PI).abs() < 1e-5);
+        // Bearing pi/2 against yaw 3pi/4: d < 0 takes yaw - bearing, negated.
+        let behind = placement_from([10.0, 0.0, 0.0], [0.0; 3], 1.5 * HALF_PI);
+        assert!((behind + 0.5 * HALF_PI).abs() < 1e-5);
     }
 }

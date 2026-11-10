@@ -321,8 +321,7 @@ impl SpecialEffectCollection {
                 .skill_parameters
                 .get(usize::from(skill - 1))
                 .ok_or_else(|| io::Error::other("P24 skill effect source row absent"))?;
-            let value = *row
-                .get(usize::from(rank))
+            let value = skill_rank_value(&self.skill_parameters, skill, rank)
                 .ok_or_else(|| io::Error::other("P24 skill rank outside native table"))?;
             let id = (row[0] & 0xfff) | 0xc000;
             // Category C is never admitted to grow 0x34 or the 2082 forms.
@@ -767,6 +766,14 @@ impl SpecialEffectCollection {
         effect.id = 0; // Native Run reclaims the finished element later.
         Ok(())
     }
+}
+
+/// ExecuteSkillSpecialEffect 2DF830 reads the value word at row base +
+/// `rank * 4` (2DF8CC..2DF908) with no bound: the flags hold a 3-bit rank, so
+/// ranks 6 and 7 read on into the next 24-byte row.
+pub(crate) fn skill_rank_value(rows: &[[u32; 6]], skill: u8, rank: u8) -> Option<u32> {
+    let word = usize::from(skill.checked_sub(1)?) * 6 + usize::from(rank);
+    rows.get(word / 6).map(|row| row[word % 6])
 }
 
 impl super::World {

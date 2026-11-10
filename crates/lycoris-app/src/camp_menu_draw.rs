@@ -947,7 +947,21 @@ fn draw_pages(
             )?;
             match (page.dynamic.as_ref(), page.page(11)) {
                 (Some(dynamic), Some(page11)) => {
-                    crate::camp_dynamic_draw::draw_card(
+                    // The card window's messages as the engine's text pool
+                    // left them (CCampCharaStatusWindow::Update USA40D810).
+                    let text = {
+                        use lycoris_engine::world::game_mode::{
+                            CARD_NAME_TEXT, CARD_SKILL_TEXT, CampWindowKey,
+                        };
+                        menu.text
+                            .window(CampWindowKey::Card(slot as u8))
+                            .filter(|state| state.subject == u32::from(card.character))
+                            .map(|state| crate::camp_dynamic_draw::CardText {
+                                name: state.window.message(CARD_NAME_TEXT),
+                                skill: state.window.message(CARD_SKILL_TEXT),
+                            })
+                    };
+                    crate::camp_dynamic_draw::draw_card_with_text(
                         items,
                         images,
                         page11,
@@ -958,6 +972,8 @@ fn draw_pages(
                         anchor,
                         [page.alias(252, mode), 0],
                         card,
+                        None,
+                        text.as_ref(),
                         mode,
                         &mut sequence,
                         diagnostics,

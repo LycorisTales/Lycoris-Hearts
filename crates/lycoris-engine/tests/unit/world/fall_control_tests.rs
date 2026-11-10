@@ -109,14 +109,16 @@ fn normal_actor_route_runs_fall_with_idle_ordinary_move_and_restores_future() ->
 #[test]
 fn collision_publishes_reciprocal_velocity_and_full_quaternion_for_next_option() -> io::Result<()> {
     let (mut world, id) = setup()?;
-    // div.s/mul.s truncate: 1/3 is 0x3EAAAAAA, so 3 * (1/3) is just below 1.
+    // 2A2A24 div.s rounds to nearest (ee-division-rounding.md): 1/3 is
+    // 0x3EAAAAAB; the mul.s lanes (2A2C80..2A2C88) truncate, so 3 * (1/3)
+    // (exactly 1 + 2^-25) stores 1.0.
     for (sync, expected) in [
         (
             3.0,
             [
-                f32::from_bits(0x3eaa_aaaa),
-                f32::from_bits(0x3f2a_aaaa),
-                f32::from_bits(0x3f7f_ffff),
+                f32::from_bits(0x3eaa_aaab),
+                f32::from_bits(0x3f2a_aaab),
+                1.0,
                 0.0,
             ],
         ),

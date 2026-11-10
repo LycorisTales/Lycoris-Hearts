@@ -1001,6 +1001,11 @@ pub struct SourceAssets {
     map_particles: BTreeMap<u32, Option<Arc<lycoris_engine::world::MapParticlePack>>>,
     /// Map scene packages (attachment 3) for occluders, per map.
     map_scene_packages: BTreeMap<u32, Option<Arc<Vec<u8>>>>,
+    /// The auto-focus depth query's decoded meshes, per package.
+    depth_models: BTreeMap<
+        lycoris_engine::world::auto_focus::depth::DepthSource,
+        Option<Arc<lycoris_engine::world::auto_focus::depth::DepthModel>>,
+    >,
     /// The last four distinct maps `prepare_map_load` was asked for: the
     /// engine's four background slots re-request exactly these every Run.
     resident_maps: Vec<u32>,
@@ -1930,6 +1935,7 @@ impl SourceAssets {
             map_rails: BTreeMap::new(),
             map_particles: BTreeMap::new(),
             map_scene_packages: BTreeMap::new(),
+            depth_models: BTreeMap::new(),
             resident_maps: Vec::new(),
             map_particle_sampler: None,
             background_node_sampler: None,
@@ -3952,6 +3958,109 @@ impl EventAssets for SourceAssets {
         Ok(self.proper_names.words(kind, id))
     }
 
+    /// The Camp message files, read with the same loaders the app's Camp
+    /// drawing uses (`item_window::read_message_data` /
+    /// `ItemDescriptions::load_member`), so both sides see the same packets.
+    /// A file that cannot be read is not loaded (`Ok(None)`): the Camp's
+    /// `RmfStartSimple` then answers -1 and the game carries on.
+    fn camp_message_packets(
+        &mut self,
+        source: lycoris_engine::message::text_pool::CampTextSource,
+    ) -> io::Result<Option<Arc<lycoris_engine::message::text_pool::CampPackets>>> {
+        use lycoris_engine::message::text_pool::{CampPackets, CampTextSource};
+        let file = match source {
+            // The event's own RMF: the engine holds it, nothing to load here.
+            CampTextSource::TrainingEvent => return Ok(None),
+            CampTextSource::MessageData(number) => {
+                item_window::read_message_data(self.source.as_ref(), number)
+                    .and_then(|bytes| item_window::ItemDescriptions::from_rmf(&bytes, self.build))
+            }
+            CampTextSource::OtherData { container, member } => {
+                item_window::ItemDescriptions::load_member(
+                    self.source.as_ref(),
+                    self.build,
+                    usize::from(container),
+                    usize::from(member),
+                )
+            }
+            CampTextSource::MapPointNames(region) => {
+                if self.warp_source.is_none() {
+                    match warp_data::WarpSource::load(self.source.as_ref()) {
+                        Ok(source) => self.warp_source = Some(source),
+                        Err(_) => return Ok(None),
+                    }
+                }
+                let Some(member) = self
+                    .warp_source
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .and_then(|source| source.regions.get(usize::from(region)))
+                else {
+                    return Ok(None);
+                };
+                item_window::ItemDescriptions::from_rmf(&member.names, self.build)
+            }
+            CampTextSource::MapNames(map) => {
+                // The same map archive attachment the app's map-name loader
+                // reads (`item_window_draw::load_map_name_packet`).
+                let archive = match lycoris_assets::map_archive::PreparedMapArchive::load_in_session(
+                    self.source.as_ref(),
+                    map,
+                    DEFAULT_READ_LIMIT as usize,
+                ) {
+                    Ok(Some(archive)) => archive,
+                    _ => return Ok(None),
+                };
+                match archive.decode_attachment(6, DEFAULT_READ_LIMIT as usize) {
+                    Ok(Some(container)) => {
+                        item_window::ItemDescriptions::from_rmf(&container, self.build)
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            CampTextSource::Technique {
+                character,
+                style,
+                weapon,
+            } => {
+                let archive = match self.technique_archive.take() {
+                    Some(archive) => archive,
+                    None => match lycoris_formats::camp_technique::TechniqueArchive::load(
+                        self.source.as_ref(),
+                    ) {
+                        Ok(archive) => archive,
+                        Err(_) => return Ok(None),
+                    },
+                };
+                let selected = archive.select_slot(character, style, weapon);
+                self.technique_archive = Some(archive);
+                match selected {
+                    Ok(Some(data)) => {
+                        item_window::ItemDescriptions::from_rmf(&data.rmf, self.build)
+                    }
+                    _ => return Ok(None),
+                }
+            }
+        };
+        let Ok(file) = file else {
+            return Ok(None);
+        };
+        Ok(Some(Arc::new(CampPackets {
+            packets: (0..file.packet_count())
+                .map(|packet| {
+                    u16::try_from(packet)
+                        .ok()
+                        .and_then(|packet| file.packet(packet))
+                        .map(Arc::<[u8]>::from)
+                })
+                .collect(),
+        })))
+    }
+
+    fn camp_item_name_words(&mut self, item: u16) -> io::Result<Option<Vec<u16>>> {
+        Ok(self.proper_names.words(2, item))
+    }
+
     fn prepare_process_task(
         &mut self,
         number: u8,
@@ -4645,6 +4754,32 @@ impl EventAssets for SourceAssets {
             objects,
             state,
         )
+    }
+
+    fn background_node_worlds(
+        &mut self,
+        map: u32,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+        state: &mut lycoris_engine::world::BackgroundPoseState,
+    ) -> io::Result<Option<Vec<Option<lycoris_engine::dynamics::Matrix>>>> {
+        let Some(table) = self.scene_cameras.get(&map) else {
+            return Ok(None);
+        };
+        let Some(nodes) = &table.background_nodes else {
+            return Ok(None);
+        };
+        nodes
+            .sample_worlds(
+                &mut self.background_node_sampler,
+                map,
+                frame,
+                day,
+                objects,
+                state,
+            )
+            .map(Some)
     }
 
     fn background_node_class(&mut self, map: u32, name: &[u8; 16]) -> io::Result<Option<(u8, u8)>> {
@@ -6993,6 +7128,48 @@ impl EventAssets for SourceAssets {
         }
         self.map_scene_packages.insert(map, package.clone());
         Ok(package)
+    }
+
+    fn depth_model(
+        &mut self,
+        source: lycoris_engine::world::auto_focus::depth::DepthSource,
+    ) -> io::Result<Option<Arc<lycoris_engine::world::auto_focus::depth::DepthModel>>> {
+        use lycoris_engine::world::auto_focus::depth::{DepthModel, DepthSource};
+        if let Some(model) = self.depth_models.get(&source) {
+            return Ok(model.clone());
+        }
+        let decoded = match source {
+            DepthSource::Map(map) => match self.map_scene_package(map)? {
+                Some(package) => Some(DepthModel::from_package(&package)),
+                None => None,
+            },
+            DepthSource::Actor { disk, selector } => {
+                match self.model_chain_for(DiskIndex(disk), selector)? {
+                    Some(bytes) => Some(DepthModel::from_package(bytes)),
+                    None => None,
+                }
+            }
+        };
+        // A few maps and the drawn characters' models; keep the cache small.
+        if self.depth_models.len() >= 64 {
+            self.depth_models.clear();
+        }
+        match decoded {
+            Some(Ok(model)) => {
+                let model = Some(Arc::new(model));
+                self.depth_models.insert(source, model.clone());
+                Ok(model)
+            }
+            // A package the decoder refuses is asked once; it stays out.
+            Some(Err(error)) => {
+                self.depth_models.insert(source, None);
+                Err(error)
+            }
+            None => {
+                self.depth_models.insert(source, None);
+                Ok(None)
+            }
+        }
     }
 
     fn actor_clip_out_model(

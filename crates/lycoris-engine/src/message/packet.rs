@@ -1,4 +1,7 @@
-use super::layout::{Dimensions, GlyphMetrics, LaidPage, PageStyle, SavedTextState, layout_page};
+use super::layout::{
+    Dimensions, GlyphMetrics, LaidPage, PageStyle, SavedTextState, layout_page,
+    layout_page_dropping,
+};
 use super::tokens::{Token, walk_tokens};
 use crate::message::MessageDiagnostic;
 use std::io;
@@ -245,8 +248,34 @@ impl<'a> MessagePacket<'a> {
         metrics: &dyn GlyphMetrics,
         proper: &std::collections::BTreeMap<usize, Vec<u16>>,
     ) -> Option<LaidPage> {
-        let spec = self.pages.get(page)?;
-        let source = self.tokens.get(spec.tokens.clone())?;
+        self.layout_span_with_proper(
+            page..=page,
+            origin,
+            metrics,
+            proper,
+            &std::collections::BTreeSet::new(),
+        )
+    }
+
+    /// The tokens from the first page's body to the last page's end laid as
+    /// one `_MES_DATA` runs them, in the first page's style, with the glyphs
+    /// at `dropped` draw indices laid as `PutText` lays a glyph with no cell.
+    /// More than one page is the console's message that kept the stream when
+    /// `_CbSentence` found no slot for the next page (USA2F1C00..2F1C0C:
+    /// result 0xFF, the old message reads on past the sentence record).
+    #[must_use]
+    pub fn layout_span_with_proper(
+        &self,
+        pages: std::ops::RangeInclusive<usize>,
+        origin: [i32; 2],
+        metrics: &dyn GlyphMetrics,
+        proper: &std::collections::BTreeMap<usize, Vec<u16>>,
+        dropped: &std::collections::BTreeSet<usize>,
+    ) -> Option<LaidPage> {
+        let spec = self.pages.get(*pages.start())?;
+        let last = self.pages.get(*pages.end())?;
+        let range = spec.tokens.start..last.tokens.end.max(spec.tokens.start);
+        let source = self.tokens.get(range)?;
         let generated: Vec<[u8; 2]> = source
             .iter()
             .flat_map(|token| {
@@ -286,7 +315,9 @@ impl<'a> MessagePacket<'a> {
                 tokens.push(*token);
             }
         }
-        Some(layout_page(&tokens, spec.style, origin, metrics))
+        Some(layout_page_dropping(
+            &tokens, spec.style, origin, metrics, dropped,
+        ))
     }
 
     #[must_use]
@@ -325,6 +356,32 @@ impl<'a> MessagePacket<'a> {
             style,
             origin,
             metrics,
+        )
+    }
+
+    /// [`Self::simple_page_with_style`] with the glyphs at `dropped` draw
+    /// indices laid as `PutText` lays a glyph that found no cell (no sprite,
+    /// the pen moved one glyph box, USA2B9408 -> 2B9850..2B9860).
+    #[must_use]
+    pub fn simple_page_dropping(
+        &self,
+        origin: [i32; 2],
+        mut style: PageStyle,
+        metrics: &dyn GlyphMetrics,
+        dropped: &std::collections::BTreeSet<usize>,
+    ) -> LaidPage {
+        let end = self
+            .tokens
+            .iter()
+            .position(Token::is_end)
+            .unwrap_or(self.tokens.len());
+        style.speed = 0;
+        layout_page_dropping(
+            self.tokens.get(..end).unwrap_or_default(),
+            style,
+            origin,
+            metrics,
+            dropped,
         )
     }
 
@@ -369,9 +426,14 @@ impl<'a> MessagePacket<'a> {
             // because the new `_MES_DATA` inherits them from the template.
             if let (Some(opcode), Some(subcode)) = (token.opcode(), token.subcode()) {
                 match (opcode, subcode) {
-                    (0x03, 0x20) => {
+                    // PutText USA2B8FD0..2B9010 (jump table 3728BC; CTalk's
+                    // command table entry 3 is the empty 2F32D0): any
+                    // subcode, the low bit scaling the live size by the
+                    // record's 4.12 factors.
+                    (0x03, _) => {
                         if let (Some(width), Some(height)) = (token.half(2), token.half(4)) {
-                            style.dimensions = Dimensions { width, height };
+                            style.dimensions =
+                                scaled_dimensions(style.dimensions, subcode, width, height);
                         }
                     }
                     (0x07, 0x10) => {
@@ -493,6 +555,26 @@ fn walk_message_tokens<'a>(
         at = resume;
     }
     Ok(out)
+}
+
+/// PutText USA2B8FD0..2B9010: `03` with the low subcode bit clear stores the
+/// record's two halfwords; with it set, `(record * live) >> 12` on each axis
+/// (`mult`/`mult1` then `srl 0xc`, 32-bit).
+#[must_use]
+pub(super) fn scaled_dimensions(
+    live: Dimensions,
+    subcode: u8,
+    width: u16,
+    height: u16,
+) -> Dimensions {
+    if subcode & 1 == 0 {
+        Dimensions { width, height }
+    } else {
+        Dimensions {
+            width: ((u32::from(width) * u32::from(live.width)) >> 12) as u16,
+            height: ((u32::from(height) * u32::from(live.height)) >> 12) as u16,
+        }
+    }
 }
 
 fn word(raw: &[u8], at: usize) -> io::Result<u32> {

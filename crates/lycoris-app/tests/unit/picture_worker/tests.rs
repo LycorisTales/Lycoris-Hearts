@@ -119,6 +119,7 @@ fn snapshot(tick: u64) -> TickSnapshot {
             unresolved_commands: 0,
         },
         map: MapPresentation {
+            projectors: Default::default(),
             renderer_constructor_flags_59d: None,
             object_registration: 0,
             background_owner: None,
@@ -360,6 +361,7 @@ fn snapshot_on_map(tick: u64, map: u32) -> TickSnapshot {
     let (owner, phases) = empty_map_phase_owner(map, clock);
     TickSnapshot {
         map: MapPresentation {
+            projectors: Default::default(),
             renderer_constructor_flags_59d: None,
             object_registration: 0,
             background_owner: Some(owner),
@@ -423,6 +425,7 @@ fn empty_map_phase_owner(
 fn idle_picture(loading: &Arc<LoadingService>) -> Picture {
     let sets = Arc::new(crate::playback::FrameBufferSets::new(FRAME_BUFFER_SETS));
     Picture {
+        lens_flare_coverage: crate::simulation_worker::LensFlareCoverageSender::default(),
         mailbox: Arc::new(SnapshotMailbox::new(FRAME_BUFFER_SETS)),
         slot: Arc::new(PacketSlot::new(sets)),
         selector: PictureSelector::default(),
@@ -452,6 +455,7 @@ fn idle_picture(loading: &Arc<LoadingService>) -> Picture {
         particle_notes: Vec::new(),
         tree_lights_absent: std::collections::BTreeSet::new(),
         tree_light_notes: Vec::new(),
+        projectors: None,
     }
 }
 

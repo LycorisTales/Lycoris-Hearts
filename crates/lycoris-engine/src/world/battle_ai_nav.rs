@@ -14,10 +14,13 @@ pub(super) struct AiSefaidNavigator {
     current: i32,
     negative: bool,
 }
+/// _LoadStart 3E09AC..3E09C0 and 3E0A64..3E0A7C: `sub.s`, `mul.s` z then x,
+/// `add.s` x + z, `sqrt.s`.
 fn distance_xz(a: [f32; 3], b: [f32; 3]) -> f32 {
-    let x = a[0] - b[0];
-    let z = a[2] - b[2];
-    (x * x + z * z).sqrt()
+    use crate::fall_control::ee;
+    let x = ee::sub(a[0], b[0]);
+    let z = ee::sub(a[2], b[2]);
+    ee::sqrt(ee::add(ee::mul(x, x), ee::mul(z, z)))
 }
 /// The console's exponent-255 magnitudes have no IEEE value; the port's finite
 /// maximum stands in for them where a register result returns to `f32` code.
@@ -66,22 +69,25 @@ impl AiSefaidNavigator {
             // 0x3E0994 tests the authored STAND index, rather than key count.
             // If STAND160 is absent, the first later key reads uninitialized
             // stack coordinates. That source state is not a normal zero route.
+            // 3E09C4 accumulates with `add.s`.
             if index != 0 {
-                time += distance_xz(
+                let step = distance_xz(
                     previous.ok_or_else(|| {
                         invalid("Sefaid STAND160 absent: native previous position is uninitialized")
                     })?,
                     point,
                 );
+                time = crate::fall_control::ee::add(time, step);
             }
             keys.push(ControlPoint::new(time, point));
             previous = Some(point);
         }
         if let Some(first) = keys.first().copied() {
-            time += distance_xz(
+            let step = distance_xz(
                 previous.ok_or_else(|| invalid("Sefaid loop has no previous source position"))?,
                 first.value,
             );
+            time = crate::fall_control::ee::add(time, step);
             keys.push(ControlPoint::new(time, first.value));
         }
         calc_tangent_vector(&mut keys, true, true);
@@ -145,16 +151,16 @@ impl AiSefaidNavigator {
                 ))
             })
     }
+    /// GetNearPointIndex 3E0270: VU0 `vsub` key - position, `vmul`, then
+    /// (x + y) + z through ACC (`vadday`/`vmaddz`), `vsqrt`, `c.lt.s`.
     fn nearest(&self, position: [f32; 3]) -> io::Result<i32> {
+        use crate::fall_control::ee;
         let mut nearest = -1;
         let mut best = f32::MAX;
         for index in 0..self.count()? {
             let point = self.key(index)?.value;
-            let dx = position[0] - point[0];
-            let dy = position[1] - point[1];
-            let dz = position[2] - point[2];
-            let distance = (dx * dx + dy * dy + dz * dz).sqrt();
-            if distance < best {
+            let distance = crate::vu0::distance(point, position);
+            if ee::lt(distance, best) {
                 nearest = index;
                 best = distance;
             }
@@ -253,14 +259,23 @@ impl AiSefaidNavigator {
         let next_key = self.key(next)?;
         let dc = distance_xz(position, current.value);
         let dn = distance_xz(position, next_key.value);
+        // _Process 3E0538..3E05C4: `abs.s` of the `sub.s` frame span,
+        // `min.s` with |span - total|, then current -/+ (`add.s` 200 + partial).
+        use crate::fall_control::ee;
+        let abs = |value: f32| f32::from_bits(value.to_bits() & 0x7fff_ffff);
         let total = self.controller.last_frame();
-        let difference = (current.frame - next_key.frame).abs();
-        let shorter = (difference - total).abs().min(difference);
+        let difference = abs(ee::sub(current.frame, next_key.frame));
+        let around = abs(ee::sub(difference, total));
+        let shorter = if ee::lt(difference, around) {
+            difference
+        } else {
+            around
+        };
         let partial = route_partial(shorter, dc, dn);
         let time = if self.negative {
-            current.frame - (200.0 + partial)
+            ee::sub(current.frame, ee::add(200.0, partial))
         } else {
-            current.frame + (200.0 + partial)
+            ee::add(current.frame, ee::add(200.0, partial))
         };
         let point = self.wrapped_value(time)?;
         host.stop_rotate(actor)?;
@@ -274,15 +289,23 @@ impl AiSefaidNavigator {
                 flags: self.flags,
             },
         )?;
+        // 3E0610..3E06B8: the next key's frame `add.s`/`sub.s` the total
+        // when the route wraps, compared with `c.le.s`.
         let next_time = if self.negative {
-            next_key.frame - if self.current < next { total } else { 0.0 }
+            if self.current < next {
+                ee::sub(next_key.frame, total)
+            } else {
+                next_key.frame
+            }
+        } else if next < self.current {
+            ee::add(next_key.frame, total)
         } else {
-            next_key.frame + if next < self.current { total } else { 0.0 }
+            next_key.frame
         };
         if if self.negative {
-            time <= next_time
+            ee::le(time, next_time)
         } else {
-            next_time <= time
+            ee::le(next_time, time)
         } {
             self.current = next;
             if let Some(target) = self.target {
@@ -324,6 +347,21 @@ mod tests {
         assert_eq!(navigator.wrapped_value(1500.0).unwrap(), keys[1].value);
         assert_eq!(navigator.wrapped_value(-900.0).unwrap(), keys[1].value);
         assert!(AiSefaidNavigator::new(vec![None, Some([1.0; 3])]).is_err());
+    }
+    /// 3E09C0 `sqrt.s` rounds to nearest (ee-division-rounding.md case C):
+    /// sqrt(5) is 0x400F1BBD, where a truncated root is 0x400F1BBC.
+    #[test]
+    fn route_lengths_use_the_nearest_ee_root() {
+        assert_eq!(
+            distance_xz([0.0; 3], [1.0, 0.0, 2.0]).to_bits(),
+            0x400f_1bbd
+        );
+        let navigator =
+            AiSefaidNavigator::new(vec![Some([0.0; 3]), Some([1.0, 0.0, 2.0])]).unwrap();
+        assert_eq!(
+            navigator.controller.points()[1].frame.to_bits(),
+            0x400f_1bbd
+        );
     }
     #[test]
     fn strict_route_direction_and_invalid_indices_remain_explicit() {

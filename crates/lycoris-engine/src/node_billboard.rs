@@ -320,35 +320,37 @@ pub fn billboard_rotation(current: [f32; 4], camera: [f32; 3], attributes: u32) 
 }
 
 #[must_use]
+/// CVector::GetEuler 1EAC50 after its VU0 microprogram (vcallms 0x106):
+/// asinf 121660 of [1][2], neg.s, precious_cosf
+/// 1E8F70, `c.eq.s 0`, then fast_acosf 1E9B60 of each div.s quotient and the
+/// mul.s sign tests (`c.lt.s` for z, `c.le.s` for y).
 pub fn matrix_to_euler(matrix: &Matrix) -> [f32; 3] {
-    let x = -matrix[1][2].clamp(-1.0, 1.0).asin();
-    let cosine_x = x.cos();
-    if cosine_x == 0.0 {
+    use crate::fall_control::ee;
+    use crate::particles::frame::fast_acos;
+    // 1EAC64..1EAC90: the rows go through VU0 micro 0x106 (each column
+    // normalised) and every read below is of that copy (sp+0x30).
+    let normalized = crate::vu0::micro_normalize_columns(matrix);
+    let matrix = &normalized;
+    // 1EAC94..1EAC9C: asinf 121660 (__ieee754_asinf 11ED18) of the unclamped
+    // [1][2], then neg.s. |x| > 1 gives (x-x)/(x-x), the +Fmax register word
+    // 0x7FFFFFFF, negated to 0xFFFFFFFF; the port holds it as -f32::MAX
+    // (`libm_trig::held`). What VU0 precious_cosf 1E8F70 returns for that
+    // word is not modelled: `precious_sincos` refuses it and the port takes
+    // cosine 0, the `c.eq.s` arm that leaves y and z at 0.
+    let x = crate::libm_trig::held(ee::neg(crate::libm_trig::asinf(matrix[1][2])));
+    let cosine_x = crate::head_look::precious_sincos(x).map_or(0.0, |[cosine, _]| cosine);
+    if ee::eq(0.0, cosine_x) {
         return [x, 0.0, 0.0];
     }
-    let mut z = fast_acos(matrix[1][1] / cosine_x);
-    if -cosine_x * matrix[1][0] < 0.0 {
-        z = -z;
+    let mut z = fast_acos(ee::div(matrix[1][1], cosine_x));
+    if ee::lt(ee::mul(ee::neg(cosine_x), matrix[1][0]), 0.0) {
+        z = ee::neg(z);
     }
-    let mut y = fast_acos(matrix[2][2] / cosine_x);
-
-    if matches!(
-        (cosine_x * matrix[2][0]).partial_cmp(&0.0),
-        Some(std::cmp::Ordering::Greater) | None
-    ) {
-        y = -y;
+    let mut y = fast_acos(ee::div(matrix[2][2], cosine_x));
+    if !ee::le(ee::mul(cosine_x, matrix[2][0]), 0.0) {
+        y = ee::neg(y);
     }
     [x, y, z]
-}
-
-fn fast_acos(value: f32) -> f32 {
-    if value >= 1.0 {
-        0.0
-    } else if value <= -1.0 {
-        PI
-    } else {
-        value.acos()
-    }
 }
 
 #[cfg(test)]

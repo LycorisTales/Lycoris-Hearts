@@ -7,6 +7,7 @@ use super::formation_actions::{
 use crate::{
     actors::{ACTOR_SLOTS, ActorId},
     camera_runtime::{ControlPoint, Controller, calc_tangent_vector},
+    fall_control::ee,
 };
 use std::{collections::BTreeMap, io, mem::size_of};
 
@@ -567,8 +568,14 @@ impl FormationNavigation {
         range: f32,
         host: &impl FormationNavigationHost,
     ) -> io::Result<bool> {
+        // IsArrived 3CB960..3CBA10: `sqrt.s` XZ distance `sub.s` range, VU0
+        // length of the move displacement, arrived unless 1.5 * that is
+        // `c.lt.s` below the distance.
         let own = host.navigator_actor(self.actor)?;
-        Ok(horizontal_distance(own.position, point) - range <= 1.5 * length(own.displacement))
+        Ok(!ee::lt(
+            ee::mul(1.5, length(own.displacement)),
+            ee::sub(horizontal_distance(own.position, point), range),
+        ))
     }
 
     fn cannot_move(
@@ -606,14 +613,21 @@ impl FormationNavigation {
         sync: f32,
     ) -> io::Result<()> {
         let own = host.navigator_actor(self.actor)?;
-        let distance = length(std::array::from_fn(|axis| own.position[axis] - point[axis]));
-        #[expect(
-            clippy::manual_clamp,
-            reason = "Keep native max/min order; clamp changes NaN handling"
-        )]
-        let desired = (distance * (0.1 / self.animation_rate) / self.dist_per_time)
-            .max(0.5)
-            .min(3.0);
+        // AdjustAnimationSpeed 3CB8C8..3CB934: VU0 length of own - point,
+        // d * (0.1 / rate) / distance-per-time (`div.s`, `mul.s`, `div.s`,
+        // so a zero divisor gives +/-Fmax), `max.s` 0.5, `min.s` 3.
+        let distance = length(std::array::from_fn(|axis| {
+            ee::sub(own.position[axis], point[axis])
+        }));
+        let desired = ee::div(
+            ee::mul(
+                distance,
+                ee::div(f32::from_bits(0x3dcc_cccd), self.animation_rate),
+            ),
+            self.dist_per_time,
+        );
+        let desired = ee::max(desired, 0.5);
+        let desired = if ee::lt(3.0, desired) { 3.0 } else { desired };
         let desired = invalidate_speed(desired, own.speed_bonus);
         let delta = desired - self.animation_rate;
         self.animation_rate += delta
@@ -878,9 +892,17 @@ impl FormationNavigation {
             let mut closest = f32::MAX;
             let mut selected = None;
             for candidate in enemies {
-                let yaw = (candidate.position[0] - own.position[0])
-                    .atan2(candidate.position[2] - own.position[2]);
-                if angle_difference(direction, yaw).abs() > f32::from_bits(0x3f49_0fdb) {
+                // Guard::TargetSync 3C9208..3C931C: atan2f of the `sub.s`
+                // deltas, the fmodf-folded difference, `abs.s`, and
+                // `c.lt.s` pi/4 < d drops the candidate.
+                let yaw = crate::world::fall_ground::atan2f(
+                    ee::sub(candidate.position[0], own.position[0]),
+                    ee::sub(candidate.position[2], own.position[2]),
+                );
+                if ee::lt(
+                    f32::from_bits(0x3f49_0fdb),
+                    crate::combat::control::folded_difference(yaw, direction),
+                ) {
                     continue;
                 }
                 let distance =
@@ -1122,26 +1144,37 @@ impl FormationNavigation {
         }
         let own = host.navigator_actor(self.actor)?;
         let leader = host.navigator_actor(self.leader)?;
+        // CannotMove::Process 3CB0A0..3CB11C: `sqrt.s` horizontal lengths,
+        // `c.le.s` against the range and against `mul.s` 0.8 * range.
         let distance = horizontal_distance(leader.position, own.position);
-        if !self.circle_moving && distance >= self.circle_range {
+        let inner = ee::mul(f32::from_bits(0x3f4c_cccd), self.circle_range);
+        if !self.circle_moving && ee::le(self.circle_range, distance) {
             self.move_point(leader.position, host)?;
             self.circle_moving = true;
-        } else if self.circle_moving && distance <= 0.8 * self.circle_range {
+        } else if self.circle_moving && ee::le(distance, inner) {
             self.stop(host)?;
             self.circle_moving = false;
         }
         if self.circle_moving {
-            let delta = [
-                own.position[0] - leader.position[0],
-                own.position[2] - leader.position[2],
-            ];
-            let yaw = delta[0].atan2(delta[1]);
+            // 3CB170..3CB1E0: atan2f(own - leader), fast_sincosf, the
+            // (0, 0, 0.8 * range) offset turned by `mula.s`/`madd.s`, plus
+            // the leader position (`add.s`).
+            let yaw = crate::world::fall_ground::atan2f(
+                ee::sub(own.position[0], leader.position[0]),
+                ee::sub(own.position[2], leader.position[2]),
+            );
             let [cos, sin] = crate::particles::math::fast_sincos(yaw);
             self.adjust_animation_speed(
                 [
-                    leader.position[0] + 0.8 * self.circle_range * sin,
-                    leader.position[1],
-                    leader.position[2] + 0.8 * self.circle_range * cos,
+                    ee::add(
+                        ee::add(ee::mul(0.0, cos), ee::mul(inner, sin)),
+                        leader.position[0],
+                    ),
+                    ee::add(0.0, leader.position[1]),
+                    ee::add(
+                        ee::add(ee::mul(0.0, ee::neg(sin)), ee::mul(inner, cos)),
+                        leader.position[2],
+                    ),
                 ],
                 host,
                 sync,
@@ -1245,20 +1278,13 @@ impl FormationNavigation {
         };
         let target = host.navigator_actor(target)?;
         let leader = host.navigator_actor(self.leader)?;
-        let yaw = (target.position[0] - leader.position[0])
-            .atan2(target.position[2] - leader.position[2]);
-        let (x, z) = match self.slot {
-            1 => (1.0, 0.0),
-            2 => (-1.0, 0.0),
-            _ => (0.0, -1.0),
-        };
-        let [cos, sin] = crate::particles::math::fast_sincos(yaw);
-        let radius = 20.0 + own.radius + target.radius;
-        self.side_offset = [
-            (x * cos + z * sin) * radius,
-            0.0,
-            (-x * sin + z * cos) * radius,
-        ];
+        self.side_offset = attack_side_offset(
+            leader.position,
+            target.position,
+            own.radius,
+            target.radius,
+            self.slot,
+        );
         self.animation_rate = invalidate_speed(3.0, own.speed_bonus);
         if let Some(effect) = self.effect.take() {
             nav_emit(host, NavigationCommand::EffectDelete { effect })?;
@@ -1321,9 +1347,15 @@ impl FormationNavigation {
                     force: false,
                 },
             )?;
-            if angle_difference(direction, host.navigator_actor(self.actor)?.yaw).abs()
-                < f32::from_bits(0x3db2_b8c2)
-            {
+            // Kamikaze RotateSync 3C7990..3C7A94: the fmodf-folded yaw
+            // difference, `abs.s`, `c.lt.s` 5 degrees.
+            if ee::lt(
+                crate::combat::control::folded_difference(
+                    direction,
+                    host.navigator_actor(self.actor)?.yaw,
+                ),
+                f32::from_bits(0x3db2_b8c2),
+            ) {
                 self.request_state(6, host)?;
             }
         }
@@ -1606,25 +1638,46 @@ impl FormationNavigation {
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
+/// VU0 (x*x + y*y) + z*z, VSQRT (IsArrived 3CB9C4, AdjustAnimationSpeed
+/// 3CB8C8).
 fn length(value: [f32; 3]) -> f32 {
-    (value[0] * value[0] + value[1] * value[1] + value[2] * value[2]).sqrt()
+    crate::vu0::length(value)
 }
+/// MoveToSide::Enter 3C6A8C..3C6B30: atan2f(leader - target) (sp+60 is the
+/// manager's member 0, sp+70 the target), the sc_fOffset 3F3878 row for the
+/// slot turned by `mula.s`/`madd.s`, times `add.s` 20 + (own + target radius).
+fn attack_side_offset(
+    leader: [f32; 3],
+    target: [f32; 3],
+    own_radius: f32,
+    target_radius: f32,
+    slot: u8,
+) -> [f32; 3] {
+    let yaw = crate::world::fall_ground::atan2f(
+        ee::sub(leader[0], target[0]),
+        ee::sub(leader[2], target[2]),
+    );
+    let (x, z) = match slot {
+        0 => (0.0, 0.0),
+        1 => (1.0, 0.0),
+        2 => (-1.0, 0.0),
+        _ => (0.0, -1.0),
+    };
+    let [cos, sin] = crate::particles::math::fast_sincos(yaw);
+    let radius = ee::add(20.0, ee::add(own_radius, target_radius));
+    [
+        ee::mul(ee::add(ee::mul(x, cos), ee::mul(z, sin)), radius),
+        0.0,
+        ee::mul(ee::add(ee::mul(x, ee::neg(sin)), ee::mul(z, cos)), radius),
+    ]
+}
+
+/// The navigators' XZ length (CannotMove 3CB0A0..3CB0B0, GetDistanceTo
+/// 3D3DCC..3D3DE0): `sub.s`, `mul.s`, `add.s` x*x + z*z, `sqrt.s`.
 fn horizontal_distance(from: [f32; 3], to: [f32; 3]) -> f32 {
-    let dx = to[0] - from[0];
-    let dz = to[2] - from[2];
-    (dx * dx + dz * dz).sqrt()
-}
-fn angle_difference(from: f32, to: f32) -> f32 {
-    let pi = crate::particles::math::PI;
-    let full = pi * 2.0;
-    let mut value = (to - from) % full;
-    if value > pi {
-        value -= full;
-    }
-    if value <= -pi {
-        value += full;
-    }
-    value
+    let dx = ee::sub(to[0], from[0]);
+    let dz = ee::sub(to[2], from[2]);
+    ee::sqrt(ee::add(ee::mul(dx, dx), ee::mul(dz, dz)))
 }
 fn invalidate_speed(value: f32, bonus: i16) -> f32 {
     if bonus != 0 {

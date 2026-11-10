@@ -111,6 +111,21 @@ fn can_tactics(
 }
 
 #[test]
+fn usa_character_deleted_skips_the_deleted_slots_own_comthink() -> io::Result<()> {
+    let source = TacticsSource::new().finish();
+    let (mut world, [jack, ganz, _, _], _) = party(source)?;
+    // DeleteBtlCharacter 390DE8: `beq s2, s5` skips the deleted slot, so its
+    // own ComThink (which would need the shared RNG) is never called.
+    world.battle_ai_character_deleted_for(&mut NoAssets, ganz, ganz, None)?;
+    assert!(
+        world
+            .battle_ai_character_deleted_for(&mut NoAssets, ganz, jack, None)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn usa_can_tactics_follows_promotion_and_demotion_without_rewriting_spawn_orders() -> io::Result<()>
 {
     let (mut world, [jack, ganz, _, _], mut interpreter) = party(TacticsSource::new().finish())?;
@@ -128,5 +143,62 @@ fn usa_can_tactics_follows_promotion_and_demotion_without_rewriting_spawn_orders
     world.battle_change_leader_with_scripts(&mut NoAssets, Some(&mut interpreter), jack, true)?;
     assert!(can_tactics(&mut world, &mut interpreter, jack)?);
     assert!(!can_tactics(&mut world, &mut interpreter, ganz)?);
+    Ok(())
+}
+
+#[test]
+fn usa_deletion_draws_the_comthink_repick_before_the_drop_roll() -> io::Result<()> {
+    // DeleteBtlCharacter 390DA0: (A) other slots' CharacterDeleted (ComThink
+    // 3D8410 re-picks its cure target with Random(count)) before (C)
+    // CBtlAcquisition::CharacterDeleted 3830B0 (AddNormal 383CB8 Random(100)).
+    let source = TacticsSource::new().finish();
+    let (mut world, [_, ganz, deleted, other], _) = party(source)?;
+    {
+        let character = world.battle.character_mut(deleted).unwrap();
+        character.order.character = 1000;
+        character.team = 1;
+        character.hp_writable = true;
+        character.hp = 0;
+    }
+    world.battle.character_mut(other).unwrap().team = 1;
+    {
+        let parameter = world.battle.parameters.get_mut(&deleted).unwrap();
+        parameter.is_enemy = true;
+        parameter.life[0x54..0x58].copy_from_slice(&[1, 0, 1, 2]);
+        parameter.life[0x58..0x5c].fill(0);
+        parameter.life[0x68] = 50;
+    }
+    let deleted_handle = handle(world.battle.character(deleted).unwrap());
+    world
+        .battle
+        .plugins
+        .get_mut(&ganz)
+        .unwrap()
+        .ai
+        .as_mut()
+        .unwrap()
+        .set_cure_target(Some(deleted_handle));
+    // First word 99 (the re-pick, Random(1)), second 0 (the drop roll,
+    // 0 < 50 drops). The reverse order would roll 99 and drop nothing.
+    let mut table = [0; crate::rng::TABLE_WORDS];
+    table[2] = 99;
+    table[3] = 0;
+    let mut random = EngineRandom::from_state(table, 1)?;
+    world.battle_delete_character_with_random(
+        &mut NoAssets,
+        None,
+        deleted,
+        true,
+        Some(&mut random),
+    )?;
+    assert_eq!(world.battle.acquisition.drops.len(), 1);
+    assert_eq!(
+        world.battle.plugins[&ganz]
+            .ai
+            .as_ref()
+            .unwrap()
+            .cure_target(),
+        Some(handle(world.battle.character(other).unwrap()))
+    );
     Ok(())
 }

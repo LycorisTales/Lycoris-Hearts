@@ -439,3 +439,24 @@ fn removing_hp_bonus_clamps_current_hp_and_retained_weapon_effect_does_not_poiso
     );
     Ok(())
 }
+
+/// CCampEquipListWindow::OnPush USA3FEBE0/3FEC0C never refuses an effect:
+/// every ID the field ExecuteSpecialEffect_Main admits (220 clear) is an
+/// immediate row, a status or an owned element class.
+#[test]
+fn every_admitted_field_effect_is_owned() {
+    for id in 0..=0xffffu32 {
+        assert!(supported(id), "{id:#06x}");
+    }
+}
+
+/// ExecuteSkillSpecialEffect 2DF8CC..2DF908: value = row + rank * 4 with no
+/// bound, so the 3-bit ranks 6 and 7 read the next row's first two words.
+#[test]
+fn skill_rank_past_five_reads_into_the_next_row() {
+    let rows = [[0x1a, 3, 6, 10, 15, 20], [0x20, 4, 7, 11, 16, 21]];
+    assert_eq!(skill_rank_value(&rows, 1, 5), Some(20));
+    assert_eq!(skill_rank_value(&rows, 1, 6), Some(0x20));
+    assert_eq!(skill_rank_value(&rows, 1, 7), Some(4));
+    assert_eq!(skill_rank_value(&rows, 2, 6), None);
+}

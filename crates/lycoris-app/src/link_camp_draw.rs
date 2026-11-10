@@ -118,6 +118,10 @@ pub fn draw(
     };
     let before = items.len();
     let mut sequence = 0x19000;
+    // The Link windows' messages as the engine's text pool left them
+    // (object n is index n - 1 here).
+    use lycoris_engine::world::game_mode::CampWindowKey;
+    let pooled = |key: CampWindowKey, index: usize| menu.text.message(key, index + 1);
     let mut plate = page.member(550)?.clone();
     replay_paf_animation(&mut plate, page.member(552)?, link.base_clock());
     camp_menu_draw::emit_source_member(
@@ -166,6 +170,7 @@ pub fn draw(
         0x4C49_4E4B_3000_0000,
         mode,
         false,
+        pooled(CampWindowKey::LinkNavi, 2).as_ref(),
         &mut sequence,
         diagnostics,
     )?;
@@ -183,6 +188,7 @@ pub fn draw(
             0x4C49_4E4B_0000_0000 + (slot as u64 * 256) + u64::from(id),
             mode,
             true,
+            pooled(CampWindowKey::LinkNavi, 11 + slot).as_ref(),
             &mut sequence,
             diagnostics,
         )?;
@@ -193,6 +199,12 @@ pub fn draw(
         (link.candidate_id, link.ranks)
     } else {
         (link.rank_view_id, link.rank_view_ranks)
+    };
+    let rank_text = |index: usize| {
+        menu.text
+            .window(CampWindowKey::LinkRank)
+            .filter(|state| state.subject == u32::from(view_id))
+            .map(|state| state.window.message(index + 1))
     };
     let mut rank = page.member(562)?.clone();
     replay_paf_animation(&mut rank, page.member(564)?, link.base_clock());
@@ -227,6 +239,7 @@ pub fn draw(
             0x4C49_4E4B_2000_0000 + u64::from(view_id),
             mode,
             true,
+            rank_text(2).as_ref(),
             &mut sequence,
             diagnostics,
         )?;
@@ -243,6 +256,7 @@ pub fn draw(
         0x4C49_4E4B_3400_0000,
         mode,
         false,
+        rank_text(24).as_ref(),
         &mut sequence,
         diagnostics,
     )?;
@@ -257,7 +271,7 @@ pub fn draw(
                 continue;
             };
             let start = items.len();
-            crate::camp_dynamic_draw::draw_words(
+            crate::camp_dynamic_draw::draw_pool_words(
                 items,
                 images,
                 font,
@@ -266,6 +280,7 @@ pub fn draw(
                 rank_index as usize + 4,
                 rank_alias,
                 &card.name_words,
+                rank_text(rank_index as usize + 4).as_ref(),
                 0x4C49_4E4B_4000_0000 + party_slot as u64,
                 &mut sequence,
                 diagnostics,
@@ -345,6 +360,7 @@ pub fn draw(
             0x4C49_4E4B_3100_0000,
             mode,
             false,
+            pooled(CampWindowKey::LinkList, 3).as_ref(),
             &mut sequence,
             diagnostics,
         )?;
@@ -361,6 +377,7 @@ pub fn draw(
             0x4C49_4E4B_3200_0000,
             mode,
             false,
+            pooled(CampWindowKey::LinkList, 25).as_ref(),
             &mut sequence,
             diagnostics,
         )?;
@@ -383,15 +400,45 @@ pub fn draw(
                     0x4C49_4E4B_1000_0000 + u64::from(id),
                     mode,
                     false,
+                    pooled(CampWindowKey::LinkList, 15 + row).as_ref(),
                     &mut sequence,
                     diagnostics,
                 )?;
             }
         }
     }
-    if let Some(id) = link.detail_id {
+    // Closed DInfo windows still play their exit (CCampDtlCmtWinBase
+    // DeleteThis USA31B7E0: exit PAF 8) under the open one; their diagram
+    // went with them (CCampLinkDInfoWindow::DeleteThis 3F7AF8..3F7B14).
+    let serials = link.detail_exit_serials();
+    let mut exits = link
+        .detail_exits()
+        .map(|exit| exit.map(|(id, clock)| (id, f32::MAX, Some(clock), true, 0u32)));
+    for (exit, serial) in exits.iter_mut().zip(serials) {
+        if let (Some(exit), Some(serial)) = (exit.as_mut(), serial) {
+            exit.4 = serial;
+        }
+    }
+    let open = link
+        .detail_id
+        .map(|id| (id, link.detail_clock(), None, false, link.detail_serial()));
+    for (id, entry, exit, closing, serial) in exits.into_iter().chain([open]).flatten() {
+        let key = if closing {
+            CampWindowKey::LinkDInfoExit(serial)
+        } else {
+            CampWindowKey::LinkDInfo(serial)
+        };
+        let detail_text = |index: usize| {
+            menu.text
+                .window(key)
+                .filter(|state| state.subject == u32::from(id))
+                .map(|state| state.window.message(index + 1))
+        };
         let mut detail = page.member(524)?.clone();
-        replay_paf_animation(&mut detail, page.member(6)?, link.detail_clock());
+        replay_paf_animation(&mut detail, page.member(6)?, entry);
+        if let Some(clock) = exit {
+            replay_paf_animation(&mut detail, page.member(8)?, clock);
+        }
         let detail_alias = [textures.alias(524, mode), 0];
         camp_menu_draw::emit_source_member(
             items,
@@ -420,6 +467,7 @@ pub fn draw(
                 0x4C49_4E4B_5000_0000 + u64::from(id),
                 mode,
                 false,
+                detail_text(2).as_ref(),
                 &mut sequence,
                 diagnostics,
             )?;
@@ -437,14 +485,18 @@ pub fn draw(
                 0x4C49_4E4B_5100_0000 + u64::from(id),
                 mode,
                 false,
+                detail_text(4).as_ref(),
                 &mut sequence,
                 diagnostics,
             )?;
         }
+        // CCampLinkDiagramWindow::Init 3F7E40 takes its Setup from an
+        // eleven-word table (41AC00: 0, then 0x242..0x254 for ids 1..10);
+        // a larger id reads past it on the stack, so no diagram is drawn.
         // LinkDInfo::Run creates a separate diagram only after its nine-frame
         // entry animation and window queue settle. Diagram::Init uses the
         // one-based object 7 anchor and literal PAF574 entry animation.
-        if link.detail_clock() >= 9.0 {
+        if !closing && (1..=10).contains(&id) && link.detail_clock() >= 9.0 {
             if let Some(anchor) = primitives(&detail).get(6) {
                 let member_id = 578 + (u16::from(id) - 1) * 2;
                 let mut diagram = page.member(member_id)?.clone();
@@ -491,20 +543,26 @@ fn draw_packet(
     key: u64,
     mode: view::DisplayMode,
     center: bool,
+    pool: Option<&lycoris_engine::message::text_pool::CampMsgText>,
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<usize> {
+    // A message the engine's text pool gave no slot has no sprites (SetMsg
+    // USA2EAB08); a glyph with no cell is laid as PutText lays it.
+    if pool.is_some_and(|text| !text.shown()) {
+        return Ok(0);
+    }
     let Some(primitive) = primitives(plate).get(index).copied() else {
         return Ok(0);
     };
     let start = items.len();
     let style = crate::item_window_draw::camp_text_style(primitive.scale);
     let packet = MessagePacket::parse(index, bytes, style, MAX_TOKENS)?;
-    let laid = packet.simple_page_with_style(
-        [0, 0],
-        style,
-        &lycoris_engine::message::layout::SpacingTable::new(font),
-    );
+    let metrics = lycoris_engine::message::layout::SpacingTable::new(font);
+    let laid = match pool {
+        Some(text) => packet.simple_page_dropping([0, 0], style, &metrics, &text.dropped_set()),
+        None => packet.simple_page_with_style([0, 0], style, &metrics),
+    };
 
     let center_shift = if center {
         lycoris_engine::message::camp_windows::change_center_shift(

@@ -9,7 +9,7 @@
 use crate::view::GameCamera;
 use lycoris_assets::skin::MatrixRows;
 use lycoris_engine::{
-    camera_runtime::r5900::{add, div, mul, sub},
+    camera_runtime::r5900::{add, div, div_truncated, mul, rsqrt_register, sub},
     lens_flare::{FlareLayout, LensFlarePresentation},
 };
 use lycoris_formats::lens_flare::{FlareShape, Shape};
@@ -99,7 +99,8 @@ impl FlareCamera {
             )
         };
         let w = row(&self.projection[3]);
-        let q = div(1.0, w);
+        // The micro's DIV is VU0, which keeps the truncating model.
+        let q = div_truncated(1.0, w);
         [
             mul(row(&self.projection[0]), q),
             mul(row(&self.projection[1]), q),
@@ -613,14 +614,14 @@ pub fn prepare(
     Ok(frame)
 }
 
-/// CVector::Normalize3 1EB6A0.
+/// CVector::Normalize3 1EB6A0: `adda.s`/`madd.s` (x*x + y*y) + z*z, then
+/// `rsqrt.s` 1EB6C8 (truncating root and divide) and `mul.s` each lane.
 fn normalize(vector: [f32; 3]) -> [f32; 3] {
-    let length = add(
+    let square = add(
         add(mul(vector[0], vector[0]), mul(vector[1], vector[1])),
         mul(vector[2], vector[2]),
-    )
-    .sqrt();
-    let inverse = div(1.0, length);
+    );
+    let inverse = rsqrt_register(1.0, square);
     vector.map(|value| mul(value, inverse))
 }
 

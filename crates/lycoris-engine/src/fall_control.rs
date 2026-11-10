@@ -527,7 +527,7 @@ impl FallController {
         for lane in &mut v {
             *lane = ee::mul(*lane, factor);
         }
-        if ee::lt(ee::sqrt(ee::length2(v)), MIN_SPEED) {
+        if ee::lt(ee::vsqrt(ee::length2(v)), MIN_SPEED) {
             v[0] = 0.0;
             v[2] = 0.0;
         }
@@ -664,7 +664,7 @@ impl FallController {
                 // Normalize3 1EB6A0 scales XYZ by rsqrt.s of (x*x+y*y)+z*z,
                 // then all four lanes, w included, are multiplied by 15.
                 let mut v = collision.previous_velocity.to_f32();
-                if ee::lt(15.0, ee::sqrt(ee::length2(v))) {
+                if ee::lt(15.0, ee::vsqrt(ee::length2(v))) {
                     let inverse = ee::rsqrt(1.0, ee::length2(v));
                     for lane in &mut v[..3] {
                         *lane = ee::mul(*lane, inverse);
@@ -723,9 +723,16 @@ fn unattached_motion_attribute(kind: u8) -> io::Error {
 
 /// R5900 COP1 on stored words, also used for the VU0 macro lanes Fall runs:
 /// no Inf or NaN, an exponent-255 word is an ordinary number, a denormal
-/// operand reads as signed zero, and results truncate toward zero and clamp
-/// to +/-0x7FFFFFFF. The arithmetic is `camera_runtime::r5900`'s register
-/// forms; compares, `max.s` and the square root are added here.
+/// operand reads as signed zero, and results clamp to +/-0x7FFFFFFF. The
+/// arithmetic is `camera_runtime::r5900`'s register forms; compares and
+/// `max.s` are added here.
+///
+/// Rounding follows the console evidence
+/// (`docs/development/audit/findings/ee-division-rounding.md`): `add.s`,
+/// `sub.s`, `mul.s` truncate; `div.s` and `sqrt.s` round to nearest;
+/// `rsqrt.s` truncates both its root and its divide. The VU0 macro VDIV,
+/// VSQRT and VRSQRT are not covered by the dumps and keep the truncating
+/// model ([`vdiv`], [`vsqrt`], [`vrsqrt`]).
 pub(crate) mod ee {
     use crate::camera_runtime::r5900;
 
@@ -738,8 +745,13 @@ pub(crate) mod ee {
     pub(crate) fn mul(a: f32, b: f32) -> f32 {
         r5900::mul_register(a, b)
     }
+    /// `div.s`: rounded to nearest (`r5900::div_register`).
     pub(crate) fn div(a: f32, b: f32) -> f32 {
         r5900::div_register(a, b)
+    }
+    /// VU0 VDIV: `crate::vu0::div` (truncated, a zero divisor +/-Fmax).
+    pub(crate) fn vdiv(a: f32, b: f32) -> f32 {
+        crate::vu0::div(a, b)
     }
     /// `neg.s` flips the sign bit.
     pub(crate) fn neg(a: f32) -> f32 {
@@ -776,22 +788,22 @@ pub(crate) mod ee {
     pub(crate) fn max(a: f32, b: f32) -> f32 {
         if lt(a, b) { b } else { a }
     }
-    /// VU0 VSQRT, and the root inside `rsqrt.s`: the root of |x| truncated.
-    /// A register root lies between 2^-63 and 2^65, so it is a normal word.
+    /// `sqrt.s`: the root of |x| rounded to nearest (`r5900::sqrt_register`).
     pub(crate) fn sqrt(a: f32) -> f32 {
-        let root = value(a).abs().sqrt();
-        let nearest = root as f32;
-        // The f64 root is far finer than an f32 step: it lands on an f32
-        // only when that f32 is the exact root.
-        if f64::from(nearest) > root {
-            f32::from_bits(nearest.to_bits() - 1)
-        } else {
-            nearest
-        }
+        r5900::sqrt_register(a)
     }
-    /// `rsqrt.s fd, fs, ft`: fs / sqrt(ft), each step truncated.
+    /// VU0 VSQRT: `crate::vu0::sqrt` (the root of |x| truncated).
+    pub(crate) fn vsqrt(a: f32) -> f32 {
+        crate::vu0::sqrt(a)
+    }
+    /// `rsqrt.s fd, fs, ft`: fs / sqrt(ft) with its own truncating root and
+    /// truncating divide (`r5900::rsqrt_register`), not the `div.s` mode.
     pub(crate) fn rsqrt(a: f32, b: f32) -> f32 {
-        div(a, sqrt(b))
+        r5900::rsqrt_register(a, b)
+    }
+    /// VU0 VRSQRT: `crate::vu0::rsqrt` (fs / sqrt(ft), each step truncated).
+    pub(crate) fn vrsqrt(a: f32, b: f32) -> f32 {
+        crate::vu0::rsqrt(a, b)
     }
     /// The (x*x + y*y) + z*z both VU0 (vmul/vadda/vmadd) and Normalize3's
     /// FPU (mul/adda/madd) chains form.

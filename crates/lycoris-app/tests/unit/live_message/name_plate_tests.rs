@@ -28,6 +28,7 @@ fn record(mirror: bool) -> NamePlateSnapshot {
             name: Some(name_words()),
             ..NameDispParam::default()
         },
+        dropped_glyphs: 0,
     }
 }
 

@@ -738,6 +738,26 @@ const PARTY_INFO_OBJECTS: &[CampObject] = &[
     },
 ];
 
+/// CPartyChrParamWindow's CAMPWINDAT (USA3B54E0, copied by Init 39E3DC).
+const PARTY_INFO_PAIRS: &[(u8, u8)] = &[
+    (1, 2),
+    (3, 0x84),
+    (5, 0x81),
+    (7, 0x85),
+    (9, 7),
+    (10, 0x85),
+    (11, 0x84),
+    (18, 0x85),
+    (20, 4),
+    (21, 4),
+    (22, 4),
+    (23, 4),
+    (24, 0x85),
+    (25, 0x85),
+    (26, 0x85),
+    (27, 0x85),
+];
+
 const PARTY_CONFIRM_OBJECTS: &[CampObject] = &[
     CampObject {
         object: 1,
@@ -760,6 +780,48 @@ const PARTY_CONFIRM_OBJECTS: &[CampObject] = &[
 
         content: CampContent::CampPacketWithLinePitch {
             packet: 55,
+            pitch: 28,
+        },
+    },
+    CampObject {
+        object: 5,
+        kind: 4,
+        content: CampContent::CampPacket(29),
+    },
+    CampObject {
+        object: 6,
+        kind: 4,
+        content: CampContent::CampPacket(30),
+    },
+];
+
+/// Window 20's `CPartyDropAskWindow`: its `+0xE8` is the manager's
+/// `IsChrInOutWindow` (vtable +0x1B8, stored at creation USA39EAE8 /
+/// 39EBF8 / 39ED1C), which `CEventChrInOutWindowManager` answers 1
+/// (3A2BD0) and `CPartySelectWindowManager` 0 (39ED80); Update 39D8A0 picks
+/// Camp packet 0x1C for a set `+0xE8`, 0x37 otherwise.
+const PARTY_CONFIRM_CHR_IN_OUT_OBJECTS: &[CampObject] = &[
+    CampObject {
+        object: 1,
+        kind: 2,
+        content: CampContent::Plate,
+    },
+    CampObject {
+        object: 2,
+        kind: 2,
+        content: CampContent::Plate,
+    },
+    CampObject {
+        object: 3,
+        kind: 1,
+        content: CampContent::Plate,
+    },
+    CampObject {
+        object: 4,
+        kind: 4,
+
+        content: CampContent::CampPacketWithLinePitch {
+            packet: 28,
             pitch: 28,
         },
     },
@@ -1028,24 +1090,7 @@ pub const CAMP_CARDS: &[CampCardArt] = &[
         setup_paf: 254,
         entry_paf: 256,
         exit_paf: 258,
-        campwindat_pairs: &[
-            (1, 2),
-            (3, 0x84),
-            (5, 0x81),
-            (7, 0x85),
-            (9, 7),
-            (10, 0x85),
-            (11, 0x84),
-            (18, 0x85),
-            (20, 4),
-            (21, 4),
-            (22, 4),
-            (23, 4),
-            (24, 0x85),
-            (25, 0x85),
-            (26, 0x85),
-            (27, 0x85),
-        ],
+        campwindat_pairs: PARTY_INFO_PAIRS,
         objects: PARTY_INFO_OBJECTS,
         plate: 1,
         row: CampRow::Authored,
@@ -1072,8 +1117,56 @@ pub const CAMP_CARDS: &[CampCardArt] = &[
         entry_paf: 262,
         exit_paf: 264,
         campwindat_pairs: &[(1, 2), (2, 2), (4, 4), (5, 4), (6, 4)],
-        objects: PARTY_CONFIRM_OBJECTS,
+        objects: PARTY_CONFIRM_CHR_IN_OUT_OBJECTS,
         plate: 2,
+        row: CampRow::Authored,
+        se: None,
+    },
+    // CEventChrInOutWindowManager::winFrameIn's select arm (USA3A0300..3A052C)
+    // builds two CPartyChrParamWindow: the member under the list cursor
+    // (+0xF8 = 0, Init 39E410: setup 0xFE, entry 0x100; DeleteThis 39DAE8:
+    // exit 0x102) and the joiner (+0xF8 = 1: 0x17E, 0x180, 0x182). Both lay
+    // out from the CAMPWINDAT at 3B54E0 and fill in Update 39DB10.
+    CampCardArt {
+        window: 20,
+        class: "party chr param window",
+        variant: CHR_SELECT_MEMBER_INFO_VARIANT,
+        setup_paf: 254,
+        entry_paf: 256,
+        exit_paf: 258,
+        campwindat_pairs: PARTY_INFO_PAIRS,
+        objects: PARTY_INFO_OBJECTS,
+        plate: 1,
+        row: CampRow::Authored,
+        se: None,
+    },
+    CampCardArt {
+        window: 20,
+        class: "party chr param window",
+        variant: CHR_SELECT_JOINER_INFO_VARIANT,
+        setup_paf: 382,
+        entry_paf: 384,
+        exit_paf: 386,
+        campwindat_pairs: PARTY_INFO_PAIRS,
+        objects: PARTY_INFO_OBJECTS,
+        plate: 1,
+        row: CampRow::Authored,
+        se: None,
+    },
+    // Its CPartyArrow with +0xD1 = 1 (3A0444..3A0450): Init 39E6B8 sets up
+    // PAF 0x192 from an empty CAMPWINDAT (39E5FC..39E620, every primitive is
+    // the PAF's own) and plays 0x194; DeleteThis 39E590 only stops it and
+    // hides the window (no exit member for this arrow).
+    CampCardArt {
+        window: 20,
+        class: "party arrow",
+        variant: CHR_SELECT_ARROW_VARIANT,
+        setup_paf: 402,
+        entry_paf: 404,
+        exit_paf: 404,
+        campwindat_pairs: &[],
+        objects: &[],
+        plate: 1,
         row: CampRow::Authored,
         se: None,
     },
@@ -1137,6 +1230,72 @@ pub const PARTY_SELECT_FRIENDS_VARIANT: u8 = 8;
 pub const PARTY_SELECT_CURRENT_PARTY_VARIANT: u8 = 9;
 pub const PARTY_SELECT_INFO_VARIANT: u8 = 10;
 pub const PARTY_SELECT_CONFIRM_VARIANT: u8 = 11;
+/// Window 20's select arm: the member's CPartyChrParamWindow (+0xF8 = 0).
+pub const CHR_SELECT_MEMBER_INFO_VARIANT: u8 = PARTY_SELECT_INFO_VARIANT;
+/// Window 20's select arm: the joiner's CPartyChrParamWindow (+0xF8 = 1).
+pub const CHR_SELECT_JOINER_INFO_VARIANT: u8 = 12;
+/// Window 20's select arm: its CPartyArrow (+0xD1 = 1).
+pub const CHR_SELECT_ARROW_VARIANT: u8 = 13;
+/// The select arm's prompt, CEventChrInOutCmt(0, 0) (USA3A0470..3A04BC).
+pub const CHR_SELECT_PROMPT_VARIANT: u8 = 0;
+/// `CPartySelectSortTypeWindow`: Init USA39D140 sets up PAF 0x184 from the
+/// CAMPWINDAT at 3B5570 (one pair, object 1 kind 4) and plays 0x186;
+/// DeleteThis 39D040 plays 0x188.
+pub const PARTY_SORT_TYPE_PAFS: [u16; 3] = [0x184, 0x186, 0x188];
+/// The CAMPWINDAT at USA3B5570 (word 0x401, then the terminator).
+pub const PARTY_SORT_TYPE_PAIRS: &[(u8, u8)] = &[(1, 4)];
+/// `CPartySelectSortTypeWindow::Update` USA39D0B0: object 1 GetMsgID(0)
+/// SetCampMsg(`+0xD8` + 0x2F), then ChangeCenter (vt+0x78).
+pub const PARTY_SORT_TYPE_FIRST_PACKET: u16 = 0x2F;
+/// Its Run (39CF58..39CFD4) puts `CCampDispChangeIcon` `i` (`+0xD8` = i) at
+/// object `2 + i`'s sprite position; CPartySelectWindowManager::
+/// GetDispChgIconInfo 3A0E10 gives the pairs (setup, loop): (0x18A, 0x18E)
+/// and (0x18C, 0x190) (CCampDispChangeIcon::Init 319790).
+pub const PARTY_SORT_TYPE_ICONS: [(u8, u16, u16); 2] = [(2, 0x18A, 0x18E), (3, 0x18C, 0x190)];
+
+/// The live sort-type window as the overlay draws it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PartySortTypeSnapshot {
+    /// `+0xD8`, the manager's sort mode `+0x1168` (0..7).
+    pub sort_mode: u8,
+    clock_bits: u32,
+    /// Playing its exit 0x188.
+    pub exiting: bool,
+    icon_clock_bits: Option<u32>,
+}
+
+impl PartySortTypeSnapshot {
+    #[must_use]
+    pub fn new(sort_mode: u8, clock: f32, exiting: bool, icon_clock: Option<f32>) -> Self {
+        Self {
+            sort_mode,
+            clock_bits: clock.to_bits(),
+            exiting,
+            icon_clock_bits: icon_clock.map(f32::to_bits),
+        }
+    }
+
+    /// The window's entry (or exit, while exiting) clock.
+    #[must_use]
+    pub fn clock(&self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+
+    /// Frames since its change icons were created; `None` while deleted.
+    #[must_use]
+    pub fn icon_clock(&self) -> Option<f32> {
+        self.icon_clock_bits.map(f32::from_bits)
+    }
+
+    /// The Camp packet object 1 shows.
+    #[must_use]
+    pub fn packet(&self) -> u16 {
+        PARTY_SORT_TYPE_FIRST_PACKET + u16::from(self.sort_mode)
+    }
+}
+
+/// How many card variants a camp-style window can hold durations for.
+pub const CAMP_CARD_VARIANTS: usize = 14;
 
 /// One of the four coordinated cards owned by window 13.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1286,6 +1445,16 @@ pub struct CampCardState {
     pub info: Option<PartyCharacterInfo>,
 
     pub breakup_packet: u16,
+    /// The card draws its portrait from the manager's `CCharaFaceIcon`
+    /// sheet (`CCampObject::SetFaceIcon` 325830 from
+    /// `CPartyChrParamWindow::Update` 39E01C), so [`Self::face`] says which
+    /// face it shows.
+    #[serde(default)]
+    pub face_from_sheet: bool,
+    /// The `(character, selector)` whose texels and colours the card's face
+    /// sprite shows this Run; `None` while it shows no whole face.
+    #[serde(default)]
+    pub face: Option<(u16, u8)>,
 }
 
 impl CampCardState {
@@ -1388,6 +1557,8 @@ impl CampCardState {
             party_cursor_clock_bits: 0,
             info: None,
             breakup_packet: CHR_BREAKUP_PACKET,
+            face_from_sheet: false,
+            face: None,
         }
     }
 }

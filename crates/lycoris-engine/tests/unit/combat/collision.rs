@@ -409,6 +409,102 @@ fn successful_damage_sets_inertia_then_requests_motion_without_knockback_restart
     assert!(!rows[1].action.fake_death);
 }
 
+/// Accepts every special effect without changing anything (the cure arm runs
+/// SetQueerState(0) through the effect owner, 39C010).
+struct AcceptEffects;
+impl HitEffects for AcceptEffects {
+    fn execute(
+        &mut self,
+        _: HitEffectRequest,
+        _: &mut [BattleCharacter],
+        _: &mut EngineRandom,
+    ) -> io::Result<u32> {
+        Ok(0)
+    }
+}
+
+#[test]
+fn cure_by_damage_rolls_even_when_the_reaction_is_damage() {
+    // _DoDamage 39BF94..39BFFC: the cure flag starts as reaction==2, then a
+    // separate Random(100) < 25 is drawn for any non-Volty hit whose
+    // ailment is at least 180 old.
+    let draws = |elapsed: f32| {
+        let mut rows = roster();
+        rows[1].ailment = 2;
+        rows[1].ailment_elapsed = elapsed;
+        let mut hit = request();
+        hit.attack.damage.flags = 1;
+        let initial = words(&[0, 0, 0, 99, 99]);
+        let mut random = initial.clone();
+        let outcome = resolve_hit(
+            &mut rows,
+            &hit,
+            HitFacts::default(),
+            &mut random,
+            &mut AcceptEffects,
+        )
+        .unwrap();
+        assert!(
+            outcome
+                .events
+                .iter()
+                .any(|event| matches!(event, HitEvent::ClearAilment { .. }))
+        );
+        let mut probe = initial;
+        for count in 0..64 {
+            if probe == random {
+                return count;
+            }
+            probe.draw();
+        }
+        panic!("draw count exceeds the probe bound");
+    };
+    assert_eq!(draws(180.0), draws(0.0) + 1);
+}
+
+#[test]
+fn low_damage_victim_voice_compares_damage_unsigned() {
+    // _DoDamage 39C5B8..39C5D4: `sltu damage, HPMax/20`. A negative damage
+    // (alleviation above 100) is a huge unsigned value: no roll, no 0xD5.
+    let mut rows = roster();
+    rows[1].order.flags = OrderFlags(1 << 23);
+    rows[1].revisions.elemental_alleviation[0] = 200;
+    let outcome = resolve_hit(
+        &mut rows,
+        &request(),
+        HitFacts::default(),
+        &mut words(&[]),
+        &mut NoHitEffects,
+    )
+    .unwrap();
+    assert_eq!(rows[1].hp, 1000);
+    assert!(
+        !outcome
+            .events
+            .iter()
+            .any(|event| matches!(event, HitEvent::Conversation { id: 0xd5, .. }))
+    );
+}
+
+#[test]
+fn hit_direction_uses_the_libm_atan2f_on_ee_differences() {
+    // _DoDamage 39B800/39B808 `sub.s`, then atan2f 121678 (11F0B8).
+    let mut rows = roster();
+    rows[0].position = [1.0, 0.0, 2.0];
+    rows[1].position = [4.0, 0.0, 6.0];
+    assert_eq!(
+        hit_direction(&rows[1], &rows[0], false).to_bits(),
+        crate::world::fall_ground::atan2f(3.0, 4.0).to_bits()
+    );
+    // 39B82C `add.s` truncates pi + 1: 0x408487ED, where IEEE rounding to
+    // even would give 0x408487EE.
+    rows[1].yaw = 1.0;
+    assert_eq!(
+        hit_direction(&rows[1], &rows[0], true).to_bits(),
+        0x4084_87ed
+    );
+}
+
 #[test]
 fn one_hit_adds_both_rewards_sequentially_to_a_shared_team_gauge() {
     let mut rows = roster();

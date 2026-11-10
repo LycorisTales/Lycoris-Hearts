@@ -413,3 +413,45 @@ fn battle_centre_refreshes_attached_parent_and_preserves_walk_and_display_gates(
     assert_eq!(world.battle_native_centre(&mut assets, child)?, [0.0; 3]);
     Ok(())
 }
+
+#[test]
+fn sphere_and_box_tests_follow_the_vu0_sequences() {
+    // CCollision::Intersect 1B7520: ((dx2 + dy2) - r2) + dz2 `c.le.s` 0, so
+    // touching spheres meet and one ulp further apart do not.
+    assert!(sphere_intersects([0.0; 3], 1.0, [2.0, 0.0, 0.0], 1.0));
+    assert!(!sphere_intersects(
+        [0.0; 3],
+        1.0,
+        [f32::from_bits(2.0f32.to_bits() + 1), 0.0, 0.0],
+        1.0
+    ));
+    // 1B6FA0: two unit boxes on the same axes overlap until the gap opens.
+    assert!(boxes_intersect(
+        [0.0; 3],
+        [1.0; 3],
+        &IDENTITY,
+        [1.5, 0.0, 0.0],
+        [1.0; 3],
+        &IDENTITY
+    ));
+    assert!(!boxes_intersect(
+        [0.0; 3],
+        [1.0; 3],
+        &IDENTITY,
+        [2.5, 0.0, 0.0],
+        [1.0; 3],
+        &IDENTITY
+    ));
+}
+
+#[test]
+fn inverse_row_scale_sums_the_port_rows() {
+    // 1B6E30..1B6E48 on a row-vector matrix in memory: lane j is port row j.
+    let matrix = [
+        [3.0, 4.0, 0.0, 9.0],
+        [0.0, 1.0, 0.0, 9.0],
+        [0.0, 0.0, 2.0, 9.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    assert_eq!(inverse_row_scale(&matrix), 5.0);
+}

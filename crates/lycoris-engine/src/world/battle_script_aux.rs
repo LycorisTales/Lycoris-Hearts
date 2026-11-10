@@ -228,12 +228,20 @@ impl ScriptBattleOwner<'_> {
                     let geometry = self.world.battle_prepare_hit_geometry(self.assets)?;
                     let a = geometry.shortest(actor, second_centre, 0x20).point;
                     let b = geometry.shortest(second, first_centre, 0x20).point;
+                    // Script_CalcVoltyDistance 3BECBC..3BED78: `sub.s`
+                    // lanes with Y zeroed, (x*x + y*y) + z*z through
+                    // `adda.s`/`madd.s`, `sqrt.s`, then base + (first -
+                    // second) by `sub.s` and `add.s`.
+                    use crate::fall_control::ee;
                     let length = |a: [f32; 3], b: [f32; 3]| {
-                        let x = a[0] - b[0];
-                        let z = a[2] - b[2];
-                        (x * x + z * z).sqrt()
+                        let x = ee::sub(a[0], b[0]);
+                        let z = ee::sub(a[2], b[2]);
+                        ee::sqrt(ee::add(ee::add(ee::mul(x, x), 0.0), ee::mul(z, z)))
                     };
-                    result += length(first_centre, second_centre) - length(a, b);
+                    result = ee::add(
+                        result,
+                        ee::sub(length(first_centre, second_centre), length(a, b)),
+                    );
                 }
                 let live = self
                     .interpreter
@@ -462,12 +470,13 @@ impl ScriptBattleOwner<'_> {
                         .transpose()?
                         .flatten()
                     {
+                        // Command_d2 2DC31C..2DC344: VU0 `vsub` stand -
+                        // point, (x*x + y*y) + z*z, VSQRT.
+                        use crate::fall_control::ee;
                         let delta = std::array::from_fn::<_, 3, _>(|axis| {
-                            pose.authored[axis] - point[axis]
+                            ee::sub(pose.authored[axis], point[axis])
                         });
-                        distances[index] =
-                            (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2])
-                                .sqrt();
+                        distances[index] = crate::vu0::length([delta[0], delta[1], delta[2]]);
                     }
                 }
                 sort_target_stands(&mut scratch, &mut distances);

@@ -22,10 +22,54 @@ impl World {
     /// The portrait owns its camera anchor after the clone animation writes
     /// local channels. Store the native local changes in the existing applied
     /// hierarchy so publication, complement captures and checkpoints agree.
+    /// Every live bust-up's SetPosition at once; the Run applies only the
+    /// calls the console makes ([`Self::apply_bustup_set_positions`]).
+    #[cfg(test)]
     pub(super) fn run_bustup_anchors(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
-        let portraits = *self.messages.bustup.slots();
-        for bustup in portraits.into_iter().flatten() {
-            let Some(id) = bustup.clone else {
+        let clones: Vec<_> = self
+            .messages
+            .bustup
+            .slots()
+            .iter()
+            .flatten()
+            .filter_map(|bustup| bustup.clone)
+            .collect();
+        self.run_bustup_anchors_for(assets, &clones)
+    }
+
+    /// The `SetPosition` calls (USA2EF650) the bust-ups made since the last
+    /// drain, in call order: SetDefaultCloneParam's (2F0378, from Init and
+    /// from a slot move's ReInit) inside the callback that made them, and
+    /// Process's (2EFDE8), which an erase delay skips (2EFD28..2EFD80).
+    /// Answers whether any ran.
+    pub(super) fn apply_bustup_set_positions(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<bool> {
+        let clones = self.messages.bustup.take_set_positions();
+        if clones.is_empty() {
+            return Ok(false);
+        }
+        self.run_bustup_anchors_for(assets, &clones)?;
+        Ok(true)
+    }
+
+    /// `SetPosition` for each of `clones` whose bust-up is still live.
+    fn run_bustup_anchors_for(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        clones: &[crate::actors::ActorId],
+    ) -> io::Result<()> {
+        for &id in clones {
+            let Some(bustup) = self
+                .messages
+                .bustup
+                .slots()
+                .iter()
+                .flatten()
+                .find(|bustup| bustup.clone == Some(id))
+                .copied()
+            else {
                 continue;
             };
             let Some(actor) = self.actors.get(id) else {

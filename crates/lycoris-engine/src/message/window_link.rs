@@ -88,6 +88,18 @@ pub struct LinkState {
     child_clock_bits: u32,
     detail_clock_bits: u32,
     diagram_clock_bits: u32,
+    /// Closed DInfo windows still playing their exit (CCampDtlCmtWinBase
+    /// DeleteThis 31B7E0: PlayExitAnim +0xE4 = PAF 8, set by the constructor
+    /// 31B964), newest last. They stay in the window list until it ends and
+    /// count for the Square guards 3F8D5C / 3F9924.
+    #[serde(default)]
+    detail_exits: [Option<(u8, u32)>; 2],
+    /// Which DInfo window this is: a count bumped at each open, kept by the
+    /// window through its exit, so its text is its own (the Camp text pool).
+    #[serde(default)]
+    detail_serial: u32,
+    #[serde(default)]
+    detail_exit_serials: [u32; 2],
 }
 
 impl LinkState {
@@ -115,6 +127,9 @@ impl LinkState {
             child_clock_bits: 0.0f32.to_bits(),
             detail_clock_bits: 0.0f32.to_bits(),
             diagram_clock_bits: 0.0f32.to_bits(),
+            detail_exits: [None; 2],
+            detail_serial: 0,
+            detail_exit_serials: [0; 2],
         }
     }
 
@@ -140,11 +155,9 @@ impl LinkState {
         }
         self.rank_view_ready = true;
         self.rank_view_id = id;
-        self.rank_view_ranks = if (1..=10).contains(&id) {
-            read_ranks(flags, id)
-        } else {
-            [-1; 4]
-        };
+        // RefreshRankWindow 3F8000 -> RefreshData 3F8100: id 0 leaves -1,
+        // ids 11..14 read their rows past the table (see `rank_rows`).
+        self.rank_view_ranks = read_ranks(flags, id);
         self.rank_refresh_pending = true;
     }
 
@@ -173,6 +186,40 @@ impl LinkState {
     pub fn detail_clock(&self) -> f32 {
         f32::from_bits(self.detail_clock_bits)
     }
+    /// Closed DInfo windows still playing their exit: (id, exit clock),
+    /// older first.
+    pub fn detail_exits(&self) -> [Option<(u8, f32)>; 2] {
+        self.detail_exits
+            .map(|exit| exit.map(|(id, bits)| (id, f32::from_bits(bits))))
+    }
+    /// DInfo windows in the window list (GetSingleID 1, 412D70): the open
+    /// one and the exiting ones.
+    pub fn detail_windows(&self) -> usize {
+        usize::from(self.detail_id.is_some()) + self.detail_exits.iter().flatten().count()
+    }
+    fn close_detail(&mut self) {
+        if let Some(id) = self.detail_id.take() {
+            let older_at = self.detail_exits.iter().rposition(Option::is_some);
+            let older = older_at.and_then(|at| self.detail_exits[at]);
+            let older_serial = older_at.map_or(0, |at| self.detail_exit_serials[at]);
+            self.detail_exits = [older, Some((id, 0.0f32.to_bits()))];
+            self.detail_exit_serials = [older_serial, self.detail_serial];
+        }
+    }
+    /// The open DInfo window's serial (see `detail_serial`).
+    #[must_use]
+    pub fn detail_serial(&self) -> u32 {
+        self.detail_serial
+    }
+    /// The exiting DInfo windows' serials, in `detail_exits` order.
+    #[must_use]
+    pub fn detail_exit_serials(&self) -> [Option<u32>; 2] {
+        std::array::from_fn(|at| self.detail_exits[at].map(|_| self.detail_exit_serials[at]))
+    }
+    fn open_detail(&mut self, id: u8) {
+        self.detail_id = Some(id);
+        self.detail_serial = self.detail_serial.wrapping_add(1);
+    }
     pub fn tick_animation(&mut self, sync: f32) {
         let delta = sync.max(0.0);
         let base_before = self.base_clock();
@@ -193,6 +240,15 @@ impl LinkState {
         }
         if self.detail_id.is_some() {
             self.detail_clock_bits = (self.detail_clock() + delta).min(13.0).to_bits();
+        }
+        // The exit PAF 8 runs nine frames, as for every detail window.
+        for exit in &mut self.detail_exits {
+            if let Some((_, bits)) = exit.as_mut() {
+                *bits = (f32::from_bits(*bits) + delta).to_bits();
+            }
+            if exit.is_some_and(|(_, bits)| f32::from_bits(bits) >= 9.0) {
+                *exit = None;
+            }
         }
     }
 
@@ -224,7 +280,7 @@ impl LinkState {
             // Navi/List first deletes an active DInfo child; that same
             // press does not select a new list or rank action.
             if pressed != 0 {
-                self.detail_id = None;
+                self.close_detail();
             }
             return Ok(LinkAction::None);
         }
@@ -246,9 +302,13 @@ impl LinkState {
         repeat: u16,
         party: u8,
         flags: &mut EventFlags,
-    ) -> Result<(LinkAction, Option<CampSound>), LinkGap> {
+    ) -> Result<(LinkAction, Vec<CampSound>), LinkGap> {
         let stage = self.stage;
         let detail = self.detail_id.is_some();
+        let guarded = self.detail_windows() >= 2;
+        // A List row (not Return, userdata 11) whose id is 0.
+        let zero_row = stage == LinkStage::List
+            && self.list_rows.get(usize::from(self.list_cursor)) == Some(&0);
         let cursor = (self.slot, self.list_cursor, self.rank_cursor);
         let action = self.run_input(pressed, repeat, party, flags)?;
         let sound = if detail {
@@ -267,11 +327,17 @@ impl LinkState {
             } else if pressed & CIRCLE != 0 {
                 Some(CampSound::Cancel)
             } else if pressed & SQUARE != 0 && stage != LinkStage::Rank {
-                Some(if self.detail_id.is_some() {
-                    CampSound::Ok
+                if guarded {
+                    None
+                } else if self.detail_id.is_some() {
+                    Some(CampSound::Ok)
+                } else if zero_row {
+                    // DispLinkDInfoWindow(0) warns (3F9284..3F9298), then the
+                    // List OnPush plays OK (3F8D88).
+                    return Ok((action, vec![CampSound::Warning, CampSound::Ok]));
                 } else {
-                    CampSound::Warning
-                })
+                    Some(CampSound::Warning)
+                }
             } else {
                 (cursor != (self.slot, self.list_cursor, self.rank_cursor))
                     .then_some(CampSound::Cursor)
@@ -279,7 +345,7 @@ impl LinkState {
         } else {
             None
         };
-        Ok((action, sound))
+        Ok((action, sound.into_iter().collect()))
     }
 
     pub fn advance_parent(&mut self, flags: &mut EventFlags) -> bool {
@@ -356,12 +422,16 @@ impl LinkState {
             self.stage = LinkStage::Returning;
             return Ok(LinkAction::NaviClosed);
         } else if pressed & SQUARE != 0 {
+            // 3F98DC..3F9928: two detail windows in the list return silently.
+            if self.detail_windows() >= 2 {
+                return Ok(LinkAction::None);
+            }
             let id = Self::slot_id(flags, self.slot).unwrap_or(0);
-            if (1..=10).contains(&id) {
-                self.detail_id = Some(id);
+            // 3F9974..3F997C: a nonzero slot id goes to DispLinkDInfoWindow
+            // 3F9260 with no range test; 0 only warns (3F99A0).
+            if id != 0 {
+                self.open_detail(id);
                 self.detail_clock_bits = 0.0f32.to_bits();
-            } else if id != 0 {
-                return Err(LinkGap::DetailIdOutOfRange(id));
             }
         } else {
             // CCampLinkNaviWindow::SetCursorPoints USA3F9B28..3F9BC0: every
@@ -392,26 +462,33 @@ impl LinkState {
                 // On userdata 11 with captured equipped ID zero, native
                 // invokes the denial callback and leaves the list working.
                 None if self.list_equipped_id == 0 => {}
-                None | Some(0) => {
+                None => {
                     self.list_result = 0;
                     self.stage = LinkStage::ListResult;
                 }
-                Some(id @ 1..=10) => {
+                // CCampLinkListWindow::OnPush 3F8C88..3F8C94 returns the
+                // row's id (+0xF4[point]) with no range test; Navi Work
+                // 3F94D0 opens the Rank window for any positive id.
+                Some(id) => {
                     self.list_result = i16::from(id);
                     self.stage = LinkStage::ListResult;
                 }
-                Some(id) => return Err(LinkGap::RankIdOutOfRange(id)),
             }
         } else if pressed & CIRCLE != 0 {
             self.list_result = -1;
             self.stage = LinkStage::ListResult;
         } else if pressed & SQUARE != 0 {
+            // 3F8D14..3F8D60: two detail windows in the list return silently.
+            if self.detail_windows() >= 2 {
+                return Ok(LinkAction::None);
+            }
             if let Some(&id) = self.list_rows.get(usize::from(self.list_cursor)) {
-                if (1..=10).contains(&id) {
-                    self.detail_id = Some(id);
+                // 3F8D78..3F8D84: the row's id goes to DispLinkDInfoWindow
+                // 3F9260, which has no range test and creates no window
+                // only for 0 (3F9284).
+                if id != 0 {
+                    self.open_detail(id);
                     self.detail_clock_bits = 0.0f32.to_bits();
-                } else if id != 0 {
-                    return Err(LinkGap::DetailIdOutOfRange(id));
                 }
             }
         } else {
@@ -511,6 +588,11 @@ impl LinkState {
         fold(self.child_clock_bits);
         fold(self.detail_clock_bits);
         fold(self.diagram_clock_bits);
+        for exit in self.detail_exits {
+            let (id, bits) = exit.map_or((u32::MAX, 0), |(id, bits)| (u32::from(id), bits));
+            fold(id);
+            fold(bits);
+        }
     }
 }
 
@@ -542,21 +624,92 @@ fn write_bits(flags: &mut EventFlags, start: u32, count: u32, value: u32) {
     }
 }
 
+/// Rows 11..14 of the Link rank table: CCampLinkRankWindow::RefreshData
+/// 3F8160..3F8180 and SetLinkRankData 3F7F68..3F7F84 index the halfword
+/// pairs (first flag, flag count) at 0x3726B0 + (id - 1) * 0x10 with no
+/// range test. Past the ten Link rows lie the constant words at
+/// 0x372750..0x37278F (a jump table); read as pairs they name flags from
+/// 0xEF40 on, 0x2A each.
+const RANK_FLAG_ROWS_PAST: [[(u16, u16); 4]; 4] = [
+    [
+        (0xEF40, 0x2A),
+        (0xEF88, 0x2A),
+        (0xEF88, 0x2A),
+        (0xEF88, 0x2A),
+    ],
+    [
+        (0xEFD0, 0x2A),
+        (0xEFD0, 0x2A),
+        (0xEFD0, 0x2A),
+        (0xEFD0, 0x2A),
+    ],
+    [
+        (0xEFD0, 0x2A),
+        (0xEFD0, 0x2A),
+        (0xEFD0, 0x2A),
+        (0xF000, 0x2A),
+    ],
+    [
+        (0xF028, 0x2A),
+        (0xF070, 0x2A),
+        (0xF0C0, 0x2A),
+        (0xF0E0, 0x2A),
+    ],
+];
+
+/// The (first flag, count) pairs for a Link id; `None` for id 0 (RefreshData
+/// 3F814C leaves -1) and for ids from 15 on, whose rows lie in data that is
+/// not constant (0x3727E0 on is ~CCharacterFallControl::msc_vFieldJumpMove)
+/// and that no List row reaches (its four-bit ids stop at 14).
+fn rank_rows(id: u8) -> Option<[(u32, u32); 4]> {
+    match id {
+        1..=10 => Some(RANK_FLAG_STARTS[usize::from(id - 1)].map(|start| (u32::from(start), 3))),
+        11..=14 => Some(
+            RANK_FLAG_ROWS_PAST[usize::from(id - 11)]
+                .map(|(start, count)| (u32::from(start), u32::from(count))),
+        ),
+        _ => None,
+    }
+}
+
+/// CRadiApp::GetConfigEventFlag 276FC0 reads 0 for a flag of 0x2000 or more.
+fn config_flag(flags: &EventFlags, flag: u32) -> bool {
+    flag < 0x2000 && flags.get(flag)
+}
+
+/// RefreshData 3F8190..3F81D8: the count bits OR'ed at shift `i` (sllv uses
+/// its low five bits), then a value of 4 or more is -1.
 fn read_ranks(flags: &EventFlags, id: u8) -> [i8; 4] {
-    RANK_FLAG_STARTS[usize::from(id - 1)].map(|start| {
-        let value = read_bits(flags, u32::from(start), 3);
+    let Some(rows) = rank_rows(id) else {
+        return [-1; 4];
+    };
+    rows.map(|(start, count)| {
+        let value = (0..count).fold(0u32, |value, bit| {
+            value | (u32::from(config_flag(flags, start + bit)) << (bit & 31))
+        });
         if value < 4 { value as i8 } else { -1 }
     })
 }
 
+/// SetLinkRankData 3F7F40..3F7FC4: a rank outside 0..3 writes 7; each of the
+/// count flags takes the next low bit. CRadiApp::SetConfigEventFlag 277000
+/// ignores a flag of 0x2000 or more.
 fn write_ranks(flags: &mut EventFlags, id: u8, ranks: [i8; 4]) {
-    for (start, rank) in RANK_FLAG_STARTS[usize::from(id - 1)].into_iter().zip(ranks) {
-        let value = if (0..4).contains(&rank) {
+    let Some(rows) = rank_rows(id) else {
+        return;
+    };
+    for ((start, count), rank) in rows.into_iter().zip(ranks) {
+        let mut value = if (0..4).contains(&rank) {
             rank as u32
         } else {
             7
         };
-        write_bits(flags, u32::from(start), 3, value);
+        for bit in 0..count {
+            if start + bit < 0x2000 {
+                flags.set(start + bit, value & 1 != 0);
+            }
+            value >>= 1;
+        }
     }
 }
 

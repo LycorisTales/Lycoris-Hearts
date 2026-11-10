@@ -57,6 +57,10 @@ impl ProcessTask {
     }
 }
 
+#[path = "field_game.rs"]
+mod field_game;
+pub use field_game::FieldGame;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApplicationTasks {
     /// Set after a native task registration plus source-backed owner startup.
@@ -91,6 +95,10 @@ pub struct ApplicationTasks {
     pub pending_1ac: bool,
     /// CRadiApp::ResetParameter's retained MainLoop tail state.
     pub reset: Option<super::application_reset::ApplicationReset>,
+    /// Process task 2 (CGame, step1_01): the Step5 state and the two
+    /// lockout timers field control reads.
+    #[serde(default)]
+    pub field_game: FieldGame,
 }
 
 impl Default for ApplicationTasks {
@@ -109,6 +117,7 @@ impl Default for ApplicationTasks {
             stick_as_dpad: 0,
             pending_1ac: false,
             reset: None,
+            field_game: FieldGame::default(),
         }
     }
 }

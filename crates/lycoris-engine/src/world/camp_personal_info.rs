@@ -105,6 +105,10 @@ pub struct PersonalInfo {
     pub active: Option<PersonalInfoWindow>,
     pub departing: Option<PersonalInfoWindow>,
     pub detail: Option<PersonalItemDetail>,
+    /// An older detail still playing its exit (PAF 8) when a newer one opened:
+    /// CCampEquipSelectWindow clears +0x118 at once on close (4005A4), so a
+    /// new detail can open while the old one leaves (guard 4004C4 counts it).
+    pub closing: Option<PersonalItemDetail>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -125,9 +129,22 @@ impl PersonalItemDetail {
 }
 
 impl PersonalInfo {
+    /// The open detail, not one playing its exit.
+    #[must_use]
+    pub fn detail_open(&self) -> bool {
+        self.detail.is_some_and(|detail| detail.exit_bits.is_none())
+    }
+    /// Detail windows still in the window list (open or exiting).
+    #[must_use]
+    pub fn detail_windows(&self) -> usize {
+        usize::from(self.detail.is_some()) + usize::from(self.closing.is_some())
+    }
     pub fn open_detail(&mut self, item: u16) -> bool {
-        if item == 0 || self.detail.is_some() {
+        if item == 0 || self.detail_open() {
             return false;
+        }
+        if let Some(leaving) = self.detail.take() {
+            self.closing = Some(leaving);
         }
         self.detail = Some(PersonalItemDetail {
             item,
@@ -149,6 +166,14 @@ impl PersonalInfo {
     }
 
     pub fn tick(&mut self, wanted: Option<PersonalInfoMessage>, sync: f32) {
+        if let Some(detail) = self.closing.as_mut()
+            && let Some(exit) = detail.exit_clock()
+        {
+            detail.exit_bits = Some((exit + sync).to_bits());
+            if exit + sync >= 9.0 {
+                self.closing = None;
+            }
+        }
         if let Some(detail) = self.detail.as_mut() {
             if let Some(exit) = detail.exit_clock() {
                 detail.exit_bits = Some((exit + sync).to_bits());
@@ -195,6 +220,10 @@ impl PersonalInfo {
         if let Some(detail) = self.detail {
             fold(u32::from(detail.item));
             fold(detail.entry_bits);
+            fold(detail.exit_bits.unwrap_or(u32::MAX));
+        }
+        if let Some(detail) = self.closing {
+            fold(u32::from(detail.item));
             fold(detail.exit_bits.unwrap_or(u32::MAX));
         }
         for window in [self.active, self.departing] {

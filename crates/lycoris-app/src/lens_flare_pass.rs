@@ -5,6 +5,7 @@
 //! a frame encodes its readback after the scene and the next frame maps it
 //! before preparing: the console's one frame of latency.
 use egui_wgpu::wgpu;
+use lycoris_engine::lens_flare::FlareCoverage;
 use lycoris_render::lens_flare::{CoverageInvestigator, FlareCamera};
 use std::{collections::BTreeMap, io};
 
@@ -20,6 +21,81 @@ struct Investigator {
     state: CoverageInvestigator,
     /// What the last completed request returned.
     previous: Option<Box<[u32; WORDS]>>,
+    /// The window this frame's Run requested (`SetDefStoreImage` at
+    /// max(0, +0x420/+0x424 - 8)), kept for a saved state's row.
+    window: [i32; 2],
+    /// [`crate::materials::LensFlareSource::actor_slot`] as last prepared.
+    actor_slot: Option<u16>,
+}
+
+impl Investigator {
+    fn new() -> Self {
+        let state = CoverageInvestigator::default();
+        Self {
+            window: state.window(),
+            state,
+            previous: None,
+            actor_slot: None,
+        }
+    }
+
+    /// An investigator a loaded state restored. Run 1D93F0 clears the
+    /// first-run flag +0x1C on its first call (1D9498..1D94A8); a saved
+    /// investigator has made that call, so the flag is clear, the next
+    /// request is the saved window and +0x42C is the saved coverage. No
+    /// readback is held: the next Run counts what this frame requests.
+    fn restored(saved: FlareCoverage) -> Self {
+        let mut state = CoverageInvestigator::default();
+        state.run(None);
+        // window() is max(0, query - 8); the saved window gives the query.
+        state.query.x = saved.window[0].saturating_add(8);
+        state.query.y = saved.window[1].saturating_add(8);
+        state.coverage = saved.coverage;
+        Self {
+            window: saved.window,
+            state,
+            previous: None,
+            actor_slot: saved.actor_slot,
+        }
+    }
+}
+
+/// The saved row `source` restores, if any: only the picture of the row's
+/// own boundary tick seeds from it, so a row a state keeps after its
+/// boundary never resets a later investigator.
+fn restored_row(source: &crate::materials::LensFlareSource) -> Option<FlareCoverage> {
+    let saved = source.flare.coverage?;
+    source
+        .picture
+        .as_ref()
+        .is_some_and(|picture| picture.tick == saved.tick)
+        .then_some(saved)
+}
+
+/// The rows a `.lycostate` capture stores for `picture`: every map flare
+/// (owner [`crate::materials::LensFlarePicture::map_owner`]) and every
+/// character flare (keyed by its slot), each with the window its Run
+/// requested and its +0x42C. Flares of any other owner are left out.
+fn coverage_rows(
+    investigators: &BTreeMap<Key, Investigator>,
+    picture: &crate::materials::LensFlarePicture,
+) -> Vec<FlareCoverage> {
+    investigators
+        .iter()
+        .filter(|((owner, _, _), investigator)| {
+            investigator.actor_slot.is_some() || *owner == picture.map_owner
+        })
+        .map(|((_, tree_offset, node), investigator)| FlareCoverage {
+            id: lycoris_engine::animation_colour::ColourObjectId {
+                tree_offset: *tree_offset,
+                node: *node,
+            },
+            window: investigator.window,
+            coverage: investigator.state.coverage,
+            tick: picture.tick,
+            actor_slot: investigator.actor_slot,
+        })
+        .collect()
 }
 
 pub(crate) struct LensFlarePass {
@@ -273,15 +349,22 @@ impl LensFlarePass {
             let investigator = self
                 .investigators
                 .entry(source.key.clone())
-                .or_insert_with(|| Investigator {
-                    state: CoverageInvestigator::default(),
-                    previous: None,
-                });
+                .or_insert_with(Investigator::new);
+            // Only a restored boundary's picture carries a row for its own
+            // tick; it replaces whatever this pass held for the flare, since
+            // the console's investigator at that boundary is the saved one.
+            // A flare with no row keeps its own state, and a genuinely new
+            // one starts with +0x1C set.
+            if let Some(saved) = restored_row(source) {
+                *investigator = Investigator::restored(saved);
+            }
+            investigator.actor_slot = source.actor_slot;
             investigator
                 .state
                 .run(investigator.previous.as_deref().map(|w| &w[..]));
+            investigator.window = investigator.state.window();
             if self.requests.len() < MAX_QUERIES {
-                let [x, y] = investigator.state.window();
+                let [x, y] = investigator.window;
                 origins.extend_from_slice(&[x, y, 0, 0]);
                 self.requests.push(source.key.clone());
             }
@@ -315,6 +398,16 @@ impl LensFlarePass {
                 ] {
                     bytes.extend_from_slice(&value.to_le_bytes());
                 }
+            }
+        }
+        // Every flare has run this frame: hand the simulation the rows a
+        // capture of this picture's boundary stores (latest value only).
+        if let Some(picture) = sources.iter().find_map(|source| source.picture.as_ref())
+            && let Some(report) = &picture.report
+        {
+            let rows = coverage_rows(&self.investigators, picture);
+            if !rows.is_empty() {
+                report.submit(picture.epoch, lycoris_core::Tick(picture.tick), rows);
             }
         }
         if !origins.is_empty() {

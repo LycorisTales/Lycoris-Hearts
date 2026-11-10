@@ -57,18 +57,24 @@ impl Ps2PadState {
         if !self.connected {
             return [0.; 2];
         }
+        use crate::fall_control::ee;
         let axis = |raw: u8| {
             let value = i16::from(raw) - 128;
-            f32::from((value.abs() - 32).clamp(0, 90) * value.signum())
+            i32::from((value.abs() - 32).clamp(0, 90) * value.signum())
         };
-        let mut position = [axis(self.sticks[first]), axis(self.sticks[first + 1])];
-        let radius = position[0].hypot(position[1]);
-        if radius > 90. {
-            for component in &mut position {
-                *component *= 90. / radius;
-            }
-        }
-        position
+        let [x, y] = [axis(self.sticks[first]), axis(self.sticks[first + 1])];
+        // CRadiPad::ReadPad 2BDF24..2BE000, on every read: the integer
+        // x*x + y*y through cvt.s.w, rsqrt.s 1/sqrt of it, sqrt.s clamped to
+        // 90 (`c.lt.s` else 90), and each cvt.s.w axis mul.s by inverse * root.
+        let squared = ee::cvt_s_w(x * x + y * y);
+        let inverse = ee::rsqrt(1.0, squared);
+        let root = ee::sqrt(squared);
+        let root = if ee::lt(root, 90.0) { root } else { 90.0 };
+        let scale = ee::mul(inverse, root);
+        [
+            ee::mul(ee::cvt_s_w(x), scale),
+            ee::mul(ee::cvt_s_w(y), scale),
+        ]
     }
 
     /// CRadiPad::ReadPad USA2BDEE0..2BDF20, before it normalizes: an axis whose

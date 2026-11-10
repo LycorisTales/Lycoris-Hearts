@@ -57,6 +57,24 @@ const FLAG_FRAMEBUFFER_ALPHA: u32 = 256u;
 // position in the frame captured before bucket 8. The bound image is that
 // capture at target resolution, so the texel is its pixel under the fragment.
 const FLAG_SCREEN_CAPTURE: u32 = 512u;
+// TEST_1 DATE=1, DATM=1 (CPolygonObject::ChangeParameter USA 20E89C..20E8F4
+// from object +0x59C == 2, node flag 0x400): a pixel is drawn only where the
+// destination alpha byte's bit 7 is set. The host reads that byte from the
+// destination snapshot captured before this record's layer.
+const FLAG_DESTINATION_ALPHA_TEST: u32 = 1024u;
+// Program 4 (`vu1_lineparticle_renderer`) emits a GS LINESTRIP. Each host
+// segment is a quad whose vertices carry the other end in `normal_world` and
+// their side in `uv.x`; it is widened to one native raster pixel here.
+const FLAG_PARTICLE_LINE: u32 = 2048u;
+// Program 8 (`vu1_filterspriteparticle_renderer`): ST/Q is the FilterTexture
+// capture's position for clip.xy scaled by `uv_scale * (Sx, Sy)` (VU 0x26),
+// carried per vertex in `normal_world.xy` and walked in `sphere_stq.xy`.
+const FLAG_PARTICLE_FILTER: u32 = 4096u;
+// The projector pass (`_$Vu1ProjectionShader`): `normal_world` carries the
+// shader's (s, t, q); the standard polygonizer multiplies it by Q = 1/w
+// (DEBUG 39AB48) and the GS walks it in screen space before dividing S and T
+// by Q.
+const FLAG_PROJECTOR: u32 = 8192u;
 
 // 128 is the GS 1.0. 255 is the byte ceiling every stage clamps to.
 const GS_ONE: f32 = 128.0;
@@ -129,12 +147,38 @@ fn vs_main(
         output.clip.x = (corner.x - 1.0) * output.clip.w;
         output.clip.y = (1.0 - corner.y) * output.clip.w;
     }
+    if (flags & FLAG_PARTICLE_LINE) != 0u {
+        // `_$prnf_loop` (DEBUG 392730..3927C8) stores a vertex with ADC when
+        // either end of its segment fails CLIPw, so a segment with an end
+        // behind the eye draws nothing: both ends stay unwidened and the quad
+        // has no area. Otherwise widen by half a native pixel on each side,
+        // perpendicular to the projected segment on the 576x416 grid.
+        let o = vec4(normal_world, 1.0);
+        let other = vec4(dot(camera.clip_rows[0], o), dot(camera.clip_rows[1], o),
+                         dot(camera.clip_rows[2], o), dot(camera.clip_rows[3], o));
+        if output.clip.w > 0.0 && other.w > 0.0 {
+            let half_size = vec2<f32>(288.0, 208.0);
+            let here = output.clip.xy / output.clip.w * half_size;
+            let there = other.xy / other.w * half_size;
+            let delta = there - here;
+            let span = length(delta);
+            if span > 0.0 {
+                let side = vec2(-delta.y, delta.x) / span * (0.5 * uv.x) / half_size;
+                output.clip.x += side.x * output.clip.w;
+                output.clip.y += side.y * output.clip.w;
+            }
+        }
+    }
     output.ndc = select(vec2(0.0), output.clip.xy / output.clip.w, output.clip.w > 0.0);
 
     output.view_depth = dot(camera.view_rows[2], v);
     output.colour = vec4<f32>(colour);
     output.uv = uv;
     output.sphere_stq = vec3<f32>(uv, 1.0);
+    if (flags & FLAG_PARTICLE_FILTER) != 0u {
+        // The same scale on every corner, so the walk returns it unchanged.
+        output.sphere_stq = vec3<f32>(normal_world.xy, 1.0);
+    }
     if (flags & FLAG_SPHERE_MAP) != 0u {
         // VU1 0x39B150..0x39B208. The posed normal has already passed through
         // its record's own bone weights and world matrix. Native uses that
@@ -151,6 +195,9 @@ fn vs_main(
         // VU1 emits this raw STQ tuple. The fragment stage performs the GS's
         // post-interpolation divide, rather than normalising each vertex here.
         output.sphere_stq = vec3<f32>(r.x + 0.5 * q, r.z + 0.5 * q, q);
+    }
+    if (flags & FLAG_PROJECTOR) != 0u && output.clip.w != 0.0 {
+        output.sphere_stq = normal_world / output.clip.w;
     }
     output.flags = flags;
     // VU1 program 0 slots 19D/19E/1A3/1A4/1A8/1AD:
@@ -169,7 +216,7 @@ fn vs_main(
 }
 
 fn resolved_texture_coordinate(input: VertexOutput) -> vec2<f32> {
-    if (input.flags & FLAG_SPHERE_MAP) != 0u {
+    if (input.flags & (FLAG_SPHERE_MAP | FLAG_PROJECTOR)) != 0u {
         return input.sphere_stq.xy / input.sphere_stq.z;
     }
     return input.uv;
@@ -215,7 +262,22 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
             texture_alpha = base.a;
         }
         if (input.flags & FLAG_SCREEN_CAPTURE) != 0u {
-            texel = round(textureLoad(image, vec2<i32>(input.clip.xy), 0) * GS_MAX);
+            var pixel = input.clip.xy;
+            if (input.flags & FLAG_PARTICLE_FILTER) != 0u
+                && native_step.x != 0.0 && native_step.y != 0.0 {
+                // ST/Q = ClipToUv(scale * clip.xy / clip.w): the capture pixel
+                // under the scaled position. Scaling about the view axis moves
+                // the sample by ndc * (scale - 1), turned into host pixels by
+                // this fragment's own native-grid step, so any viewport,
+                // picture size or aspect maps the same way. CLAMP_1 is 0x5
+                // (WMS = WMT = CLAMP, MakeTag USA 200C90..200CB0). `uv` holds
+                // the engine's VU 0x27 offset already in native GS pixels.
+                let moved = input.ndc * (input.sphere_stq.xy - vec2(1.0));
+                pixel += (vec2(moved.x * 288.0, -moved.y * 208.0) + input.uv) / native_step;
+            }
+            let last = vec2<f32>(textureDimensions(image)) - vec2(1.0);
+            let texel_xy = vec2<i32>(clamp(floor(pixel), vec2(0.0), last));
+            texel = round(textureLoad(image, texel_xy, 0) * GS_MAX);
         }
         // MODULATE (TFX = 0): C = min(255, (Ct * Cf) >> 7) on every lane.
         rgb = min(vec3(GS_MAX), floor(texel.rgb * cf.rgb / GS_ONE));
@@ -334,9 +396,32 @@ struct SceneOutput {
     @builtin(sample_mask) mask: u32,
 }
 
+// The DATE/DATM1 test: false only for a DATE record over a destination byte
+// below 128. Like the GS, it follows the alpha test and decides before any
+// colour, alpha or depth write.
+fn date_test_passes(previous: vec4<f32>, flags: u32) -> bool {
+    return (flags & FLAG_DESTINATION_ALPHA_TEST) == 0u || round(previous.a * GS_MAX) >= 128.0;
+}
+
 @fragment
 fn fs_main(input: VertexOutput) -> SceneOutput {
+    return hardware_blend_output(input, shade_fragment(input));
+}
+
+// Opaque, Add and Subtract records with DATE=1, DATM=1. RGB blending stays
+// fixed-function; only the test reads this sample of the snapshot.
+@fragment
+fn fs_destination_alpha(input: VertexOutput GS_SAMPLE_PARAM) -> SceneOutput {
     let source = shade_fragment(input);
+    let previous = textureLoad(destination, vec2<i32>(input.clip.xy), GS_SAMPLE_INDEX);
+    if !date_test_passes(previous, input.flags) {
+        discard;
+    }
+    return hardware_blend_output(input, source);
+}
+
+// The colour fs_main hands fixed-function blending for `source`.
+fn hardware_blend_output(input: VertexOutput, source: vec4<f32>) -> SceneOutput {
     // Source alpha is the RGB coefficient, independent of the stored byte.
     let source_alpha = source.a / GS_ONE;
     var out_rgb = source.rgb / GS_MAX;
@@ -361,6 +446,9 @@ fn fs_main(input: VertexOutput) -> SceneOutput {
 fn fs_feedback(input: VertexOutput GS_SAMPLE_PARAM) -> SceneOutput {
     let source = shade_fragment(input);
     let previous = textureLoad(destination, vec2<i32>(input.clip.xy), GS_SAMPLE_INDEX);
+    if !date_test_passes(previous, input.flags) {
+        discard;
+    }
     // Rgba8Unorm stores whole destination bytes. Round only the normalized
     // texture decode; the GS multiply itself uses a signed arithmetic shift.
     let cs = vec3<i32>(source.rgb);

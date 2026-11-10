@@ -1,10 +1,12 @@
 //! Native Training list artwork (archive 8 members 320/322/324).
 use crate::item_window_draw::{
     CARD_FIRST_SEQUENCE, CampCardPage, CardRun, animated_setup, camp_text_bank, draw_select_cursor,
-    draw_select_primitive, primitives, replay_paf_animation, select_packet_run, select_words_run,
+    draw_select_primitive, primitives, replay_paf_animation, select_packet_run_pooled,
+    select_words_run_pooled,
 };
 use crate::live_message::{PAGE_FIRST_KEY, build_atlases, page_slots};
 use lycoris_engine::message::training_window::{TrainingPhase, TrainingSnapshot};
+use lycoris_engine::message::window_manager::field_text::{FieldTextSnapshot, FieldWindowKey};
 use lycoris_formats::font::Font;
 use lycoris_render::{
     overlay::{self, OverlayImage, OverlayItem},
@@ -21,10 +23,46 @@ pub fn draw_training(
     raster: Option<&crate::live_message::GlyphRaster<'_>>,
     state: &TrainingSnapshot,
     widescreen: bool,
-    mut packet: impl FnMut(u16) -> io::Result<Option<Arc<[u8]>>>,
+    packet: impl FnMut(u16) -> io::Result<Option<Arc<[u8]>>>,
     diagnostics: &mut Vec<String>,
     cursor: Option<&lycoris_engine::cursor_orbit::CampCursor>,
 ) -> io::Result<()> {
+    draw_training_pooled(
+        items,
+        images,
+        page,
+        font,
+        raster,
+        state,
+        widescreen,
+        packet,
+        diagnostics,
+        cursor,
+        None,
+    )
+}
+
+/// [`draw_training`] with the text pool's answers for `CTraningMenuList`'s
+/// messages (`field_text`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_training_pooled(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    font: &Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    state: &TrainingSnapshot,
+    widescreen: bool,
+    mut packet: impl FnMut(u16) -> io::Result<Option<Arc<[u8]>>>,
+    diagnostics: &mut Vec<String>,
+    cursor: Option<&lycoris_engine::cursor_orbit::CampCursor>,
+    text: Option<&FieldTextSnapshot>,
+) -> io::Result<()> {
+    // During a scroll the rows keep the old page's messages and the
+    // arriving row (objects 18 and 40) is DrawScrlItem's (`field_text`).
+    let pool = |object: usize| {
+        text.and_then(|text| text.find(FieldWindowKey::TrainingList, u8::try_from(object).ok()?))
+    };
     if state.phase == TrainingPhase::Finished {
         return Ok(());
     }
@@ -69,7 +107,7 @@ pub fn draw_training(
     let mut runs = Vec::<CardRun>::new();
     for (object, id) in [(52, u16::from(state.weapon)), (53, 0)] {
         let bytes = packet(id)?;
-        select_packet_run(
+        select_packet_run_pooled(
             &mut runs,
             font,
             &prims,
@@ -77,6 +115,7 @@ pub fn draw_training(
             bytes.as_deref(),
             shift,
             None,
+            pool(object),
         )?;
     }
     for row in 0..if state.scroll_from.is_some() { 11 } else { 10 } {
@@ -105,14 +144,29 @@ pub fn draw_training(
             }
         }
         words.push(0);
-        select_words_run(&mut runs, font, &prims, 8 + row, &words, shift, None)?;
+        select_words_run_pooled(
+            &mut runs,
+            font,
+            &prims,
+            8 + row,
+            &words,
+            shift,
+            None,
+            pool(8 + row),
+        )?;
         if state.states[lesson] == 3 {
             draw_select_primitive(items, images, page, &setup, 19 + row, shift, &mut seq)?;
         }
         if let Some(id) = state.lesson_packet(lesson) {
             let bytes = packet(id)?;
             let before = runs.len();
-            select_packet_run(
+            // The lesson name, unless ChangeQuestions replaced it.
+            let name_pool = if state.states[lesson] < 2 {
+                None
+            } else {
+                pool(30 + row)
+            };
+            select_packet_run_pooled(
                 &mut runs,
                 font,
                 &prims,
@@ -120,6 +174,7 @@ pub fn draw_training(
                 bytes.as_deref(),
                 shift,
                 None,
+                name_pool,
             )?;
             if state.states[lesson] < 2 && runs.len() != before {
                 if let Some(question) = font.glyph_for_shift_jis(0x4881) {
@@ -133,7 +188,16 @@ pub fn draw_training(
                     let mut masked = vec![question; count];
                     masked.push(0);
                     runs.pop();
-                    select_words_run(&mut runs, font, &prims, 30 + row, &masked, shift, None)?;
+                    select_words_run_pooled(
+                        &mut runs,
+                        font,
+                        &prims,
+                        30 + row,
+                        &masked,
+                        shift,
+                        None,
+                        pool(30 + row),
+                    )?;
                 }
             }
         }

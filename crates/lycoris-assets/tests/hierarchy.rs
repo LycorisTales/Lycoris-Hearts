@@ -109,6 +109,10 @@ fn a_category_one_type_four_parent_poses_its_child() -> std::io::Result<()> {
     assert!(composes_hierarchy_matrix(2, 8));
     // USA 23C648: a deflector sphere (0/12) takes SetStandardParameter.
     assert!(composes_hierarchy_matrix(0, 12));
+    // USA 23D248 / 23D308: CProjector (0x14) and CProjectBox (0x15) take
+    // SetStandardParameter; both vtables' +0x60 is MakeMatrix 1CEAF0.
+    assert!(composes_hierarchy_matrix(0, 0x14));
+    assert!(composes_hierarchy_matrix(2, 0x15));
     assert!(!composes_hierarchy_matrix(1, 2));
 
     let root = NodeMatrices {

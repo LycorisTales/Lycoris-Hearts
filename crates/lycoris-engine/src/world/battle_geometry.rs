@@ -480,7 +480,13 @@ fn intersect_nodes(
         let db = second.source.sphere_words.map(f32::from_bits);
         let centre_s = xyz(transform(&sm, homogeneous([sb[0], sb[1], sb[2]])));
         let centre_d = xyz(transform(&dm, homogeneous([db[0], db[1], db[2]])));
-        if !sphere_intersects(centre_s, sb[3] * ss, centre_d, db[3] * ds) {
+        // 1B7AC0..1B7AC4: radius * node scale (`vmulx.w` / `vmuly.w`).
+        if !sphere_intersects(
+            centre_s,
+            crate::vu0::mul(sb[3], ss),
+            centre_d,
+            crate::vu0::mul(db[3], ds),
+        ) {
             continue;
         }
         if first.source.volume_index >= 0 && second.source.volume_index >= 0 {
@@ -539,13 +545,18 @@ fn volume_intersects(
     let sc = xyz(transform(sm, source.centre()));
     let dc = xyz(transform(dm, victim.centre()));
     match (source.kind(), victim.kind()) {
-        (1, 1) => sphere_intersects(sc, source.radius() * ss, dc, victim.radius() * ds),
+        (1, 1) => sphere_intersects(
+            sc,
+            crate::vu0::mul(source.radius(), ss),
+            dc,
+            crate::vu0::mul(victim.radius(), ds),
+        ),
         (0, 0) => boxes_intersect(
             sc,
-            source.extent().map(|v| v * ss),
+            source.extent().map(|v| crate::vu0::mul(v, ss)),
             sm,
             dc,
-            victim.extent().map(|v| v * ds),
+            victim.extent().map(|v| crate::vu0::mul(v, ds)),
             dm,
         ),
         (0, 1) => box_sphere(source, sm, ss, victim, dm, ds),
@@ -554,10 +565,21 @@ fn volume_intersects(
     }
 }
 
+/// CCollision::Intersect(const CVector*, const CVector*) 1B7520 (and the
+/// node walk 1B7AB0..1B7B34), VU0: d = `vsub.xyz` of the world centres,
+/// r = `vadd.w` of the scaled radii, then ((1 dx2 + 1 dy2) - 1 r2) + 1 dz2
+/// (`vmulax.x`, `vmadday.x`, `vmsubaw.x`, `vmaddz.x`) `c.le.s` 0.
 fn sphere_intersects(a: [f32; 3], ar: f32, b: [f32; 3], br: f32) -> bool {
-    let d = sub3(a, b);
-    let r = ar + br;
-    ((d[0] * d[0] + d[1] * d[1]) - r * r) + d[2] * d[2] <= 0.0
+    use crate::vu0;
+    let d = vu0::sub3(a, b).map(|lane| vu0::mul(lane, lane));
+    let r = vu0::add(ar, br);
+    let r2 = vu0::mul(r, r);
+    let value = vu0::madd(
+        vu0::msub(vu0::madd(vu0::mul(1.0, d[0]), 1.0, d[1]), 1.0, r2),
+        1.0,
+        d[2],
+    );
+    crate::fall_control::ee::le(value, 0.0)
 }
 
 fn box_sphere(
@@ -568,33 +590,46 @@ fn box_sphere(
     sm: &Matrix,
     ss: f32,
 ) -> bool {
+    // CCollision::Intersect(const CVector*, const CVector*, const CVector*,
+    // bool, const CMatrix*) 1B6DE0. VU0: the sphere centre through its
+    // matrix (w 1) and then through the box inverse (`vmaddw.xyz` by 1);
+    // radius * scale (`vmulx.w`), squared (`vmul.w`), times VSQRT of the
+    // largest inverse row square sum (`vmula`/`vmadda`/`vmadd`, `vmaxy.x`,
+    // `vmaxz.x`); extent * scale (`vmulx.xyz`), hi/lo = centre +/- extent.
+    // COP1 per axis: `c.lt.s` c < lo adds `mul.s` (c - lo)^2, else not
+    // `c.le.s` c <= hi adds (c - hi)^2 (`add.s`); `c.le.s` against r2 * Q.
+    use crate::{fall_control::ee, vu0};
     let inverse = native_inverse(bm);
     let centre = xyz(transform(&inverse, transform(sm, sphere.centre())));
     let local = xyz(box_volume.centre());
-    let extent = box_volume.extent().map(|v| v * bs);
+    let extent = box_volume.extent().map(|v| vu0::mul(v, bs));
+    let high: [f32; 3] = std::array::from_fn(|axis| vu0::add(local[axis], extent[axis]));
+    let low: [f32; 3] = std::array::from_fn(|axis| vu0::sub(local[axis], extent[axis]));
     let mut distance = 0.0f32;
     for axis in 0..3 {
-        let low = local[axis] - extent[axis];
-        let high = local[axis] + extent[axis];
-        let delta = if centre[axis] < low {
-            centre[axis] - low
-        } else if centre[axis] <= high {
-            0.0
-        } else {
-            centre[axis] - high
-        };
-        distance += delta * delta;
+        if ee::lt(centre[axis], low[axis]) {
+            let delta = ee::sub(centre[axis], low[axis]);
+            distance = ee::add(distance, ee::mul(delta, delta));
+        } else if !ee::le(centre[axis], high[axis]) {
+            let delta = ee::sub(centre[axis], high[axis]);
+            distance = ee::add(distance, ee::mul(delta, delta));
+        }
     }
-    let radius = sphere.radius() * ss;
-    // USA1B6E40..60 scales the already-squared radius by the inverse basis
-    // length, rather than squaring a newly-scaled radius.
-    distance <= (radius * radius) * matrix_scale(&inverse)
+    let radius = vu0::mul(sphere.radius(), ss);
+    let bound = vu0::mul(vu0::mul(radius, radius), inverse_row_scale(&inverse));
+    ee::le(distance, bound)
 }
 
-#[expect(
-    clippy::neg_cmp_op_on_partial_ord,
-    reason = "Native separating-axis tests reject unordered distances as well as out-of-bound distances."
-)]
+/// CCollision::Intersect(const CVector*, const CVector*, const CVector*,
+/// const CVector*) 1B6FA0, all VU0. The axes are the memory rows (this port
+/// matrix's columns); extents times the node scales (`vmulx`/`vmuly`);
+/// delta = `vsub.xyz` B - A centre. R[i][j] and the projections t are lane
+/// products summed (x + y) + z (`vmul`, `vmulax`/`vmadday`/`vmaddz` by 1).
+/// Face bounds ((e0|R0| + e1|R1|) + e_own) + e2|R2| `c.le.s`; each cross
+/// axis |R[i1][j] t[i2] - R[i2][j] t[i1]| against (A pair) + (B pair) by
+/// `vadd`. **Retail quirk**: for A0 x B0 (1B7240..1B726C) the B pair's
+/// second term is eB2 * |R[1][1]| (`vmaddz.y vf28, vf22, vf25`), not
+/// |R[0][1]|; ported as read.
 fn boxes_intersect(
     sc: [f32; 3],
     se: [f32; 3],
@@ -603,31 +638,54 @@ fn boxes_intersect(
     de: [f32; 3],
     dm: &Matrix,
 ) -> bool {
+    use crate::{fall_control::ee, vu0};
     let sa: [[f32; 3]; 3] = std::array::from_fn(|axis| [sm[0][axis], sm[1][axis], sm[2][axis]]);
     let da: [[f32; 3]; 3] = std::array::from_fn(|axis| [dm[0][axis], dm[1][axis], dm[2][axis]]);
-    let delta = sub3(dc, sc);
-    let r: [[f32; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| dot3(sa[i], da[j])));
+    let lanes = |a: [f32; 3], b: [f32; 3]| {
+        vu0::madd(
+            vu0::madd(
+                vu0::mul(1.0, vu0::mul(a[0], b[0])),
+                1.0,
+                vu0::mul(a[1], b[1]),
+            ),
+            1.0,
+            vu0::mul(a[2], b[2]),
+        )
+    };
+    let delta = vu0::sub3(dc, sc);
+    let r: [[f32; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| lanes(sa[i], da[j])));
     let a = r.map(|row| row.map(f32::abs));
-    let t = sa.map(|axis| dot3(axis, delta));
+    let t = sa.map(|axis| lanes(axis, delta));
+    let within = |distance: f32, bound: f32| ee::le(distance, bound);
     for i in 0..3 {
-        let bound = ((de[0] * a[i][0] + de[1] * a[i][1]) + se[i]) + de[2] * a[i][2];
-        if !(t[i].abs() <= bound) {
+        let p: [f32; 3] = std::array::from_fn(|j| vu0::mul(de[j], a[i][j]));
+        let bound = vu0::madd(vu0::add(vu0::add(p[0], p[1]), se[i]), 1.0, p[2]);
+        if !within(t[i].abs(), bound) {
             return false;
         }
     }
     for j in 0..3 {
-        let bound = ((se[0] * a[0][j] + se[1] * a[1][j]) + de[j]) + se[2] * a[2][j];
-        if !(dot3(da[j], delta).abs() <= bound) {
+        let bound = vu0::madd(
+            vu0::madd(
+                vu0::madd(vu0::mul(a[0][j], se[0]), a[1][j], se[1]),
+                1.0,
+                de[j],
+            ),
+            a[2][j],
+            se[2],
+        );
+        if !within(lanes(da[j], delta).abs(), bound) {
             return false;
         }
     }
     for i in 0..3 {
         for j in 0..3 {
             let (i1, i2, j1, j2) = ((i + 1) % 3, (i + 2) % 3, (j + 1) % 3, (j + 2) % 3);
-            let distance = (t[i2] * r[i1][j] - t[i1] * r[i2][j]).abs();
-            let bound =
-                (se[i1] * a[i2][j] + se[i2] * a[i1][j]) + (de[j1] * a[i][j2] + de[j2] * a[i][j1]);
-            if !(distance <= bound) {
+            let distance = vu0::msub(vu0::mul(r[i1][j], t[i2]), r[i2][j], t[i1]).abs();
+            let side_a = vu0::madd(vu0::mul(a[i2][j], se[i1]), a[i1][j], se[i2]);
+            let quirk = if i == 0 && j == 0 { a[1][1] } else { a[i][j1] };
+            let side_b = vu0::madd(vu0::mul(de[j1], a[i][j2]), quirk, de[j2]);
+            if !within(distance, vu0::add(side_a, side_b)) {
                 return false;
             }
         }
@@ -686,15 +744,44 @@ fn shortest_box(query: [f32; 4], centre: [f32; 4], volume: Volume, matrix: &Matr
     scale4(selected, ee_div(1.0, selected[3]))
 }
 
+/// 1B6E30..1B6E48 for the box inverse, a row-vector matrix in memory whose
+/// rows are this port matrix's columns: lane j of `vmula.xyz`/`vmadda.xyz`/
+/// `vmadd.xyz` is the square sum of port row j; `vmaxy.x`, `vmaxz.x`, VSQRT.
+fn inverse_row_scale(matrix: &Matrix) -> f32 {
+    use crate::vu0;
+    let square = |row: usize| {
+        vu0::madd(
+            vu0::madd(
+                vu0::mul(matrix[row][0], matrix[row][0]),
+                matrix[row][1],
+                matrix[row][1],
+            ),
+            matrix[row][2],
+            matrix[row][2],
+        )
+    };
+    vu0::sqrt(vu0::max(vu0::max(square(0), square(1)), square(2)))
+}
+
+/// The node scale +0x204 of CCollision::Intersect(node, node) 1B79D0..1B7A08:
+/// VU0 micro 0xFE on the node +0x90 (port columns: lane sums of the rows
+/// `mula`/`madda`/`madd`, SQRT per lane), then `max.s` of x, y, z. A
+/// truncating root is monotone, so this equals the root of the largest
+/// square, computed that way here.
 fn matrix_scale(matrix: &Matrix) -> f32 {
-    (0..3)
-        .map(|column| {
-            let square = (matrix[0][column] * matrix[0][column]
-                + matrix[1][column] * matrix[1][column])
-                + matrix[2][column] * matrix[2][column];
-            square.sqrt()
-        })
-        .fold(0.0, f32::max)
+    use crate::vu0;
+    let square = |column: usize| {
+        vu0::madd(
+            vu0::madd(
+                vu0::mul(matrix[0][column], matrix[0][column]),
+                matrix[1][column],
+                matrix[1][column],
+            ),
+            matrix[2][column],
+            matrix[2][column],
+        )
+    };
+    vu0::sqrt(vu0::max(vu0::max(square(0), square(1)), square(2)))
 }
 
 /// CMatrix::InverseMatrixLowError (1EB280), retaining column permutation and
@@ -703,26 +790,39 @@ fn matrix_scale(matrix: &Matrix) -> f32 {
     clippy::neg_cmp_op_on_partial_ord,
     reason = "Native inverse pivot selection preserves the unordered less-or-equal branch."
 )]
-pub(super) fn native_inverse(matrix: &Matrix) -> Matrix {
+pub(crate) fn native_inverse(matrix: &Matrix) -> Matrix {
+    hierarchical_inverse(matrix, matrix)
+}
+
+/// CHierarchicalObject::Inverse 1CE6B0 with its two sources apart: the
+/// orthonormal test reads +0x90 (`lengths`), the inverse is of +0x150
+/// (`matrix`, port convention). They differ where a caller refreshed +0x150
+/// from +0xD0 (CConnectDynamicsManager::Run 1BBFFC..1BC03C).
+pub(crate) fn hierarchical_inverse(lengths: &Matrix, matrix: &Matrix) -> Matrix {
+    use crate::{fall_control::ee, vu0};
     let raw = crate::particles::math::transpose(matrix);
-    let lengths = (0..3).map(|column| {
-        ((matrix[0][column] * matrix[0][column] + matrix[1][column] * matrix[1][column])
-            + matrix[2][column] * matrix[2][column])
-            .sqrt()
-    });
-    if lengths
+    // CHierarchicalObject::Inverse 1CE6B0..1CE740: VU0 micro 0xFE column
+    // lengths (`vu0::micro_column_lengths`), `vsubw` 1, `vabs`, `c.lt.s`
+    // 0x358637BD per lane; all three take InverseRotateTransposedMatrix
+    // 1EAFD0 (`vu0::inverse_rotate`).
+    if vu0::micro_column_lengths(lengths)
         .into_iter()
-        .all(|length| (length - 1.0).abs() < f32::from_bits(0x3586_37bd))
+        .all(|length| ee::lt(vu0::sub(length, 1.0).abs(), f32::from_bits(0x3586_37bd)))
     {
-        return crate::dynamics::inverse_rotate(matrix);
+        return vu0::inverse_rotate(matrix);
     }
-    let column_max: [f32; 4] =
-        std::array::from_fn(|column| raw.iter().map(|row| row[column].abs()).fold(0.0, f32::max));
-    let scores: Matrix = std::array::from_fn(|row| {
-        std::array::from_fn(|column| {
-            ee_mul(raw[row][column].abs(), ee_div(1.0, column_max[column]))
-        })
+    // 1EB298..1EB348: vf28 = 0 (`vmulx`), `vabs` rows, `vmax` lane by lane;
+    // then row r of the absolute values times VDIV 1 / vf28 lane r (the
+    // row's own index, not the column's).
+    let column_max: [f32; 4] = std::array::from_fn(|column| {
+        raw.iter()
+            .fold(0.0, |max, row| vu0::max(row[column].abs(), max))
     });
+    let scores: Matrix = std::array::from_fn(|row| {
+        let reciprocal = vu0::div(1.0, column_max[row]);
+        std::array::from_fn(|column| vu0::mul(raw[row][column].abs(), reciprocal))
+    });
+    let (ee_mul, ee_sub, ee_div) = (ee::mul, ee::sub, ee::div);
     let mut work = raw;
     let mut permutation = [0usize, 1, 2, 3];
     for row in 0..4 {
@@ -778,11 +878,22 @@ fn homogeneous(point: [f32; 3]) -> [f32; 4] {
 fn xyz(point: [f32; 4]) -> [f32; 3] {
     [point[0], point[1], point[2]]
 }
+/// The `vmulax`/`vmadday`/`vmaddaz`/`vmaddw` transform of a row-vector
+/// matrix in memory (this port matrix transposed): lane r = ((m[r][0] x +
+/// m[r][1] y) + m[r][2] z) + m[r][3] w on VU0.
 fn transform(matrix: &Matrix, point: [f32; 4]) -> [f32; 4] {
-    matrix.map(|row| dot4(row, point))
-}
-fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    std::array::from_fn(|i| a[i] - b[i])
+    use crate::vu0;
+    matrix.map(|row| {
+        vu0::madd(
+            vu0::madd(
+                vu0::madd(vu0::mul(row[0], point[0]), row[1], point[1]),
+                row[2],
+                point[2],
+            ),
+            row[3],
+            point[3],
+        )
+    })
 }
 fn sub4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     std::array::from_fn(|i| ee_sub(a[i], b[i]))
@@ -792,9 +903,6 @@ fn add4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 }
 fn scale4(a: [f32; 4], scale: f32) -> [f32; 4] {
     a.map(|v| ee_mul(v, scale))
-}
-fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
-    (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
 }
 fn dot4(a: [f32; 4], b: [f32; 4]) -> f32 {
     ee_add(
@@ -806,7 +914,7 @@ fn dot4(a: [f32; 4], b: [f32; 4]) -> f32 {
     )
 }
 fn normalize4(a: [f32; 4]) -> [f32; 4] {
-    scale4(a, ee_div(1.0, dot4(a, a).sqrt()))
+    scale4(a, ee_div(1.0, crate::fall_control::ee::sqrt(dot4(a, a))))
 }
 
 // This f32 port represents EE/VU finite saturation with IEEE's finite maximum.

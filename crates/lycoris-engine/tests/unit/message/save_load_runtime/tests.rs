@@ -270,3 +270,76 @@ fn field_factory_publishes_pending_request_and_rejects_old_window_reply() {
         Mode::Save
     );
 }
+#[test]
+fn memory_card_reads_the_words_and_leaves_the_press_for_a_later_window() -> io::Result<()> {
+    // Field_McWindow::CMemoryCardWindowManager::winRun USA3AEA60..3AEAD4
+    // copies the pad words and clears none, so the mission list opened after
+    // it acts on the same press. Each Run also passes the semantic input the
+    // session derives from those words.
+    use crate::message::mission_window::MissionRow;
+    use crate::message::window::{WindowInput, WindowProcessState};
+    use crate::pad::{CROSS, DOWN};
+    let mut manager = WindowRuntime::default();
+    manager.set_overlay_running(Overlay::Field, true);
+    assert!(manager.send(0, 19, message::START, None));
+    let catalog = manager.save_load_request().unwrap();
+    manager.complete_save_load_catalog(catalog.sequence, Ok([SlotKind::Ready; 99]))?;
+    assert!(manager.send(0, 1, message::START, None));
+    let rows: Vec<_> = (1..=4)
+        .map(|mission| MissionRow { mission, status: 1 })
+        .collect();
+    manager.set_mission_session(&rows, 0);
+    assert!(manager.send(0, 1, message::OPEN, None));
+    manager.run(1, 9.0, None, None);
+    let settle = |manager: &mut WindowRuntime| -> io::Result<()> {
+        let sequence = manager.save_load_snapshot().unwrap().animation_sequence;
+        manager.set_save_load_animation_settled(sequence, true)
+    };
+    let mission_cursor = |manager: &WindowRuntime| match &manager.get(1).unwrap().state {
+        WindowProcessState::Mission(window) => (window.cursor, window.focus),
+        _ => panic!("window 1 is the mission manager"),
+    };
+    let slot =
+        |manager: &WindowRuntime| manager.save_load_snapshot().unwrap().model.selected_slot();
+    // (a) One fresh Down moves both cursors; before, the memory card took the
+    // Run's input whenever the words were non-zero.
+    settle(&mut manager)?;
+    manager.set_save_load_pad(DOWN, DOWN);
+    manager.run(2, 1.0, Some(WindowInput::Down), None);
+    assert_eq!(slot(&manager), 2);
+    assert_eq!(mission_cursor(&manager).0, 1);
+    // (c) A held Down repeats on the repeat word.
+    settle(&mut manager)?;
+    manager.set_save_load_pad(0, DOWN);
+    manager.run(3, 1.0, Some(WindowInput::Down), None);
+    assert_eq!(slot(&manager), 3);
+    assert_eq!(mission_cursor(&manager).0, 2);
+    // (b) A new Cross drops the same-Run Down in both (UpdatePadData
+    // 31F7D8, CCampCursor::Run 31EF60..31EF78).
+    settle(&mut manager)?;
+    manager.set_save_load_pad(CROSS | DOWN, CROSS | DOWN);
+    manager.run(4, 1.0, Some(WindowInput::Confirm), None);
+    assert_eq!(slot(&manager), 3);
+    assert!(matches!(
+        manager.save_load_snapshot().unwrap().model.state(),
+        State::Confirm {
+            action: model::Confirmation::Overwrite,
+            ..
+        }
+    ));
+    assert_eq!(
+        mission_cursor(&manager),
+        (2, crate::message::mission_window::MissionFocus::TakeAsk)
+    );
+    // (d) The memory card takes no semantic input: a queued press with idle
+    // words still reaches the window after it.
+    let mut queued = manager.clone();
+    assert!(queued.send(5, 1, message::STOP, None));
+    assert!(queued.send(5, 1, message::START, None));
+    queued.set_mission_session(&rows, 0);
+    assert!(queued.send(5, 1, message::OPEN, None));
+    queued.run(6, 9.0, None, None);
+    queued.run(7, 1.0, Some(WindowInput::Down), None);
+    assert_eq!(mission_cursor(&queued).0, 1);
+    Ok(())
+}

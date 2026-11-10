@@ -241,10 +241,12 @@ impl PreparedGroundSource for Source {
         })?;
         let mut lines = Vec::new();
         lines.try_reserve_exact(count).map_err(io::Error::other)?;
-        let vertex = |index: u16| -> io::Result<[f32; 3]> {
+        // CLandscapeLineIterator::Next 1B66A0..1B66F8: the 16-byte vertex
+        // (all four words) `vadd.xyzw` the group offset, whose w is 0.
+        let vertex = |index: u16| -> io::Result<[f32; 4]> {
             let reader = Reader::new(parsed.vertices);
             let start = usize::from(index) * 16;
-            let mut point = [0.0; 3];
+            let mut point = [0.0; 4];
             for (lane, value) in point.iter_mut().enumerate() {
                 *value = f32::from_bits(reader.u32(start + 4 * lane).map_err(io::Error::other)?);
             }
@@ -267,14 +269,19 @@ impl PreparedGroundSource for Source {
             for edge in edges {
                 let a = vertex(u16::from_le_bytes([edge[0], edge[1]]))?;
                 let b = vertex(u16::from_le_bytes([edge[2], edge[3]]))?;
-                let start = [a[0] + state.origin[0], a[2] + state.origin[2]];
-                let end = [b[0] + state.origin[0], b[2] + state.origin[2]];
+                // 1B66A8: the group origin is added with VU0 `vadd`.
+                use lycoris_engine::vu0::add;
+                let start = [add(a[0], state.origin[0]), add(a[2], state.origin[2])];
+                let end = [add(b[0], state.origin[0]), add(b[2], state.origin[2])];
+                // The offset's w lane is 0 (iterator +0x2C, 1B6638).
+                let w = [add(a[3], 0.0), add(b[3], 0.0)];
                 if !start.into_iter().chain(end).all(f32::is_finite) {
                     return Err(gap("non-finite prepared battlefield line"));
                 }
                 lines.push(LandscapeLine {
                     start,
                     end,
+                    w,
                     attribute: Some(state.flags.to_le_bytes()),
                 });
             }
