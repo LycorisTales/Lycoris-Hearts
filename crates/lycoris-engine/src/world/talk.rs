@@ -13,6 +13,16 @@ use std::{io, sync::Arc};
 /// the runtime allocate without limit.
 pub const MAX_PACKET_TOKENS: usize = 16_384;
 
+/// The Run's talk trigger. CTalk::Process (USA2EB310..2EB314) copies the
+/// new-press word (Radi+0x54E) to talk+0x10E and tests Cross on that copy
+/// (2EB354..2EB358, `_CbWaitTime` 2F2750..2F2754), so a direction or
+/// shoulder edge of the same Run does not take the press away. `run_input`
+/// stays for the queued and policy Confirm, which carry no pad word.
+#[must_use]
+pub fn session_trigger(run_input: Option<crate::message::WindowInput>, pressed: u16) -> bool {
+    pressed & crate::pad::CROSS != 0 || run_input == Some(crate::message::WindowInput::Confirm)
+}
+
 /// Counters a report prints beside the message results.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]

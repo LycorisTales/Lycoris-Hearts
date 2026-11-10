@@ -269,6 +269,7 @@ pub fn talk_cursor_rect(clock: f32) -> PlaneRect {
 #[must_use]
 pub fn talk_cursor_item(clock: f32, texture: TextureRef, sequence: u32) -> OverlayItem {
     OverlayItem {
+        reach: crate::overlay::Reach::Layout,
         helper_priority: None,
         kind: OverlayKind::Quad,
         priority: overlay::priority::TALK_CURSOR,

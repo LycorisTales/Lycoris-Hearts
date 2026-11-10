@@ -404,7 +404,7 @@ fn checkpoint_midcamp_restores_application_and_environment() -> io::Result<()> {
     world.map.world_clock.selected = 1;
     world.camera_system.system.lens_mut().angle_260 = 47.5;
     world.camera_system.rail_frame = 8.25;
-    world.application.battle_tactics_pause_byte = 0xa5;
+    world.application.stick_as_dpad = 0xa5;
     let field_camera = world.camera_system.clone();
     world.script_pause = super::super::script_pause::ScriptPauseFloat::from_bits(4.0f32.to_bits());
     let bytes: std::sync::Arc<[u8]> = vec![1, 2, 3].into();
@@ -444,7 +444,7 @@ fn checkpoint_midcamp_restores_application_and_environment() -> io::Result<()> {
     world.run_application_mode(&mut interpreter, Ps2PadState::default(), 1.)?;
     assert!(world.game_mode.menu.active);
     assert_eq!(world.game_mode.menu.saved_pause_byte, Some(0xa5));
-    assert_eq!(world.application.battle_tactics_pause_byte, 1);
+    assert_eq!(world.application.stick_as_dpad, 1);
     for group in 0..crate::script_sprites::GROUP_COUNT {
         assert_eq!(world.script_sprites.helper_display(group), Some(false));
     }
@@ -567,7 +567,7 @@ fn checkpoint_midcamp_restores_application_and_environment() -> io::Result<()> {
     let mut assets = super::super::NoAssets;
     world.run_battle_task_watcher(&mut assets, &mut interpreter)?;
     assert_eq!(world.application.task_readiness(3), 6);
-    assert_eq!(world.application.battle_tactics_pause_byte, 0xa5);
+    assert_eq!(world.application.stick_as_dpad, 0xa5);
     for group in 0..crate::script_sprites::GROUP_COUNT {
         assert_eq!(world.script_sprites.helper_display(group), Some(true));
     }
@@ -824,5 +824,186 @@ fn items_select_sorts_the_possessions_and_keeps_the_cursor_index() -> io::Result
     world.run_application_mode(&mut interpreter, pad(crate::pad::SELECT), 1.)?;
     assert_eq!(order(&world), before);
     assert!(world.take_audio_publication(1, 1.0).requests.is_empty());
+    Ok(())
+}
+
+// CCampCursor::Run USA31EF60..31EF78: a button newly pressed in the same Run
+// as a direction masks the pad words with 0xFF0F, so the cursor stays.
+#[test]
+fn camp_new_button_drops_the_same_run_direction() -> io::Result<()> {
+    let mut seed = crate::game_state::SessionSeed::blank(
+        GameBuild::Usa,
+        "camp-direction-mask".into(),
+        std::sync::Arc::from(vec![0u8; crate::game_state::ITEM_PARAMETER_BYTES]),
+    )?;
+    let ready = seed.ready_mut().unwrap();
+    ready.state.config.set_current_character(1);
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    world.install_session_seed(ready.clone());
+    assert!(world.game_mode.menu.start(3));
+    let mut interpreter = Interpreter::new(
+        ready.state.flags.clone(),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let pad = |pressed| Ps2PadState {
+        connected: true,
+        pressed,
+        ..Default::default()
+    };
+    for _ in 0..9 {
+        world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+    }
+    assert_eq!(world.game_mode.menu.selection, 1);
+    let both = crate::pad::DOWN | crate::pad::SQUARE;
+    world.run_application_mode(&mut interpreter, pad(both), 1.)?;
+    assert_eq!(world.game_mode.menu.selection, 1);
+    world.run_application_mode(&mut interpreter, pad(crate::pad::DOWN), 1.)?;
+    assert_eq!(world.game_mode.menu.selection, 2);
+    Ok(())
+}
+
+// The Link cursor moves from the repeat word (Radi+0x54C, CCampCursor::Run
+// USA31F368..31F55C): a held Down moves on the press, again on the 13th Run
+// after it (ReadPad delay 12) and then every fourth Run (interval 3).
+#[test]
+fn link_list_cursor_repeats_a_held_direction() -> io::Result<()> {
+    use crate::message::window_link::LinkStage;
+    let mut seed = crate::game_state::SessionSeed::blank(
+        GameBuild::Usa,
+        "link-repeat".into(),
+        std::sync::Arc::from(vec![0u8; crate::game_state::ITEM_PARAMETER_BYTES]),
+    )?;
+    let ready = seed.ready_mut().unwrap();
+    ready.state.config.set_current_character(1);
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    world.install_session_seed(ready.clone());
+    assert!(world.game_mode.menu.start(3));
+    assert!(world.game_mode.menu.select_tag(3));
+    assert!(world.game_mode.menu.confirm());
+    let mut interpreter = Interpreter::new(
+        ready.state.flags.clone(),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let cross = Ps2PadState {
+        connected: true,
+        pressed: crate::pad::CROSS,
+        ..Default::default()
+    };
+    world.run_application_mode(&mut interpreter, cross, 1.)?;
+    let link = |world: &World| world.game_mode.menu.link.clone().unwrap();
+    assert_eq!(link(&world).stage, LinkStage::List);
+    assert_eq!(link(&world).list_cursor, 0);
+    let mut hold = |world: &mut World, edge: u16| -> io::Result<()> {
+        let pad = Ps2PadState {
+            connected: true,
+            held: crate::pad::DOWN,
+            pressed: edge,
+            ..Default::default()
+        };
+        let repeat = world.pad.window_repeat_edges(crate::pad::DOWN, edge);
+        world.run_application_mode_with_repeat(&mut interpreter, pad, repeat, edge, 1.)?;
+        Ok(())
+    };
+    hold(&mut world, crate::pad::DOWN)?;
+    assert_eq!(link(&world).list_cursor, 1);
+    for _ in 0..12 {
+        hold(&mut world, 0)?;
+        assert_eq!(link(&world).list_cursor, 1);
+    }
+    hold(&mut world, 0)?;
+    assert_eq!(link(&world).list_cursor, 2);
+    for _ in 0..3 {
+        hold(&mut world, 0)?;
+        assert_eq!(link(&world).list_cursor, 2);
+    }
+    hold(&mut world, 0)?;
+    assert_eq!(link(&world).list_cursor, 3);
+    Ok(())
+}
+
+// CRadiCastleMapDisp::OnPush USA415944..415A54: a D-pad Up or Down in the
+// Run's words steps the floor and CRadiMapDispBase::OnPush (Circle, R1, L1)
+// is not reached, so Up and Circle pressed together do not leave the map.
+#[test]
+fn castle_map_direction_precedes_the_leave_button() -> io::Result<()> {
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    let mut map = crate::world::game_mode::MapCamp::new(0);
+    map.region = Some(2);
+    map.floor = 1;
+    map.place_cursor([0.0; 2]);
+    world.game_mode.menu.kind = 4;
+    world.game_mode.menu.map = Some(map);
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let pad = |buttons| Ps2PadState {
+        connected: true,
+        held: buttons,
+        pressed: buttons,
+        ..Default::default()
+    };
+    let up = crate::pad::UP;
+    let both = pad(up | crate::pad::CIRCLE);
+    world.run_application_mode_with_repeat(&mut interpreter, both, up, up, 1.)?;
+    let map = world.game_mode.menu.map.as_ref().unwrap();
+    assert_eq!(map.floor, 2);
+    assert!(map.working);
+    let circle = pad(crate::pad::CIRCLE);
+    world.run_application_mode_with_repeat(&mut interpreter, circle, 0, 0, 1.)?;
+    assert!(!world.game_mode.menu.map.as_ref().unwrap().working);
+    Ok(())
+}
+
+// CRadiCastleMapDisp::OnPush USA 415904..41593C: while the floor-number
+// window (+0x12C) is moving, the whole OnPush returns, so neither a floor
+// step nor Circle is taken during the exit (0x2A4) and entry (0x2A2) slides.
+#[test]
+fn castle_map_ignores_input_while_the_floor_number_slides() -> io::Result<()> {
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    let mut map = crate::world::game_mode::MapCamp::new(0);
+    map.region = Some(2);
+    map.floor = 1;
+    map.floor_number = Some(crate::world::game_mode::FloorNumber::new(1));
+    map.place_cursor([0.0; 2]);
+    world.game_mode.menu.kind = 4;
+    world.game_mode.menu.map = Some(map);
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let pad = |buttons| Ps2PadState {
+        connected: true,
+        held: buttons,
+        pressed: buttons,
+        ..Default::default()
+    };
+    let up = crate::pad::UP;
+    world.run_application_mode_with_repeat(&mut interpreter, pad(up), up, up, 1.)?;
+    let map = world.game_mode.menu.map.as_ref().unwrap();
+    assert_eq!(map.floor, 2);
+    assert_eq!(map.floor_number.unwrap().slide().map(|s| s.0), Some(0x2A4));
+    // The next Run's Up and Circle land in the exit slide: both are dropped.
+    let both = pad(up | crate::pad::CIRCLE);
+    world.run_application_mode_with_repeat(&mut interpreter, both, up, up, 1.)?;
+    let map = world.game_mode.menu.map.as_ref().unwrap();
+    assert_eq!(map.floor, 2);
+    assert!(map.working);
+    // Two 7-frame slides later the number rests on floor 2 and Circle leaves.
+    for _ in 0..12 {
+        world.run_application_mode_with_repeat(&mut interpreter, pad(0), 0, 0, 1.)?;
+    }
+    let number = world
+        .game_mode
+        .menu
+        .map
+        .as_ref()
+        .unwrap()
+        .floor_number
+        .unwrap();
+    assert_eq!((number.shown, number.wanted), (2, 2));
+    let circle = pad(crate::pad::CIRCLE);
+    world.run_application_mode_with_repeat(&mut interpreter, circle, 0, 0, 1.)?;
+    assert!(!world.game_mode.menu.map.as_ref().unwrap().working);
     Ok(())
 }

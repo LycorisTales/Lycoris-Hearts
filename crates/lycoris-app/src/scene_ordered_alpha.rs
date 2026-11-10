@@ -302,7 +302,17 @@ impl OrderedAlpha {
                         target.viewport,
                         run.prepared.as_ref().expect("all spans preflighted"),
                         |pass, batch, gpu| {
-                            record(scene, state, camera, source, pass, &run, batch, gpu)
+                            record(
+                                scene,
+                                state,
+                                camera,
+                                source,
+                                pass,
+                                &run,
+                                batch,
+                                gpu,
+                                target.viewport,
+                            )
                         },
                     )?;
                     #[cfg(test)]
@@ -1091,6 +1101,7 @@ fn uniform_fba(
     same.map(|flags| flags & FLAG_FRAMEBUFFER_ALPHA != 0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record(
     scene: &ScenePass,
     _state: &ClipState,
@@ -1100,8 +1111,12 @@ fn record(
     run: &AlphaRun,
     batch_index: usize,
     gpu: &gpu::Gpu,
+    viewport: Option<[u32; 4]>,
 ) -> io::Result<()> {
     let batch = &run.batches[batch_index];
+    // Fit to window: screen-locked draws stay in the composed frame, inside
+    // this batch's own region.
+    let sub_frame = scene.sub_camera_frame(viewport, Some(batch.region));
     let triangles = &run.triangles[batch.first..batch.first + batch.footprints.len()];
     pass.set_bind_group(0, camera, &[]);
     pass.set_bind_group(2, source, &[]);
@@ -1126,6 +1141,10 @@ fn record(
                 },
                 &[],
             );
+            if let Some(frame) = sub_frame {
+                let [x, y, width, height] = if use_sub { frame } else { batch.region };
+                pass.set_scissor_rect(x, y, width, height);
+            }
             sub = use_sub;
         }
         let slot = ordinal / gpu::PRIMITIVES_PER_TARGET;

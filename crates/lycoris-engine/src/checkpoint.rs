@@ -153,6 +153,8 @@ pub struct WorldState {
     pub script_sprites: crate::script_sprites::State,
     pub global_visual: crate::world::global_visual::GlobalVisualState,
     pub background_query: crate::world::fall_ground::BackgroundQueryState,
+    #[serde(default)]
+    pub hero_door_hit: crate::world::hero_door_hit::HeroDoorHit,
     pub game_speed: f32,
     pub event_file: Option<i32>,
     pub event_file_ready_tick: u64,
@@ -285,6 +287,7 @@ impl WorldState {
             script_sprites: world.script_sprites.clone(),
             global_visual: world.global_visual.clone(),
             background_query: world.background_query.clone(),
+            hero_door_hit: world.hero_door_hit.clone(),
             game_speed: world.game_speed,
             event_file: world.event_file,
             event_file_ready_tick: world.event_file_ready_tick,
@@ -419,6 +422,7 @@ impl WorldState {
         world.script_sprites.clone_from(&self.script_sprites);
         world.global_visual.clone_from(&self.global_visual);
         world.background_query.clone_from(&self.background_query);
+        world.hero_door_hit.clone_from(&self.hero_door_hit);
         world.game_speed = self.game_speed;
         world.event_file = self.event_file;
         world.event_file_ready_tick = self.event_file_ready_tick;

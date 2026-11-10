@@ -2263,14 +2263,16 @@ impl World {
             .map_or(0, |card| card.character);
         let mut item = ItemUse {
             number: u32::from(child.selection.row.raw.item()),
-            target_type: 3,
+            target_type: battle_item_use_target_type(
+                child.selection.mode(),
+                child.selection.effect(),
+                selected,
+            ),
             motion_variant: 0,
             target: None,
             revive_identity: None,
         };
-        if matches!(child.selection.mode(), 4 | 5) {
-            item.target_type = if selected == u32::MAX { 2 } else { 1 };
-        } else {
+        if matches!(item.target_type, 3 | 4) {
             let identity = if selected == u32::MAX {
                 self.battle
                     .character(hero)
@@ -2292,8 +2294,7 @@ impl World {
             let Some((number, instance)) = identity else {
                 return Ok(());
             };
-            if child.selection.effect() & 0xfff == 0x7c {
-                item.target_type = 4;
+            if item.target_type == 4 {
                 item.revive_identity = Some((number as u16, instance as u16));
             } else {
                 item.target = self
@@ -2959,6 +2960,22 @@ impl World {
                 .any(|word| *word & 0x10000 != 0 && *word as u16 == character as u16),
             ailment: bytes[0x54],
         })
+    }
+}
+
+/// USA `CRadiCampBasic::BtlItemUse` 40ED80..40EE98, the mode it hands the
+/// hero's `DoUseItem` (vtable+0x1CC a2). ITEM_PARAMETER byte +0x15 bits 3..5
+/// equal to 4 or 5 is the party form: 2 for target -1, else 1 (40ED98..40EDB4).
+/// Otherwise 3, a character pointer, except that a chosen target (not -1)
+/// with effect low bits 0x7C sends its packed number and instance as 4
+/// (40EE90..40EECC); the target -1 arm 40EDC0..40EE08 jumps past that test.
+fn battle_item_use_target_type(mode: u8, effect: u16, target: u32) -> u8 {
+    if matches!(mode, 4 | 5) {
+        if target == u32::MAX { 2 } else { 1 }
+    } else if target != u32::MAX && effect & 0xfff == 0x7c {
+        4
+    } else {
+        3
     }
 }
 

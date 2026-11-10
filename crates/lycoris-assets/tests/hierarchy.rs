@@ -142,13 +142,25 @@ fn a_category_one_type_four_parent_poses_its_child() -> std::io::Result<()> {
     assert_eq!(child.world, reference.world);
 
     // A CLodGroup parent is a standard hierarchical object, and a type-8
-    // member under it composes like the type-1 child.
+    // member under it lands where the type-1 child does. USA 23B7C8..23B868:
+    // the group absorbs its first member's position (AbsorbPosition 1E6C10)
+    // and every member's own +0x20 becomes p - p = 0 (CLodObject::SetPosition
+    // 23F810), so a second member authored at x = 40 still draws at the first
+    // one's spot (map 940's "dummy plane02" beside "tank02").
     let mut lod = bytes.clone();
     lod[1][15] = 7;
     lod[2][15] = 8;
+    let mut second = lod[2].clone();
+    second[0x34..0x38].copy_from_slice(&40f32.to_le_bytes());
+    lod.push(second);
     let lod = evaluate_tree(&borrow(&lod), root, ScaleFlagMode::ForceInherit, 8)?;
+    let group = lod[1].ok_or_else(|| std::io::Error::other("lod group unresolved"))?;
     let member = lod[2].ok_or_else(|| std::io::Error::other("lod member unresolved"))?;
+    let other = lod[3].ok_or_else(|| std::io::Error::other("second member unresolved"))?;
+    assert_eq!(group.base[0][3], 18.);
+    assert_eq!(group.world[1][3], 7.);
     assert_eq!(member.base, child.base);
     assert_eq!(member.world, child.world);
+    assert_eq!(other.base, child.base);
     Ok(())
 }

@@ -15,6 +15,7 @@ fn camera() -> FlareCamera {
         position: [0.0; 3],
         axis: [0.0, 0.0, 500.0],
         window: [1728.0, 1824.0, 2368.0, 2272.0],
+        canvas: [1728.0, 1824.0, 2368.0, 2272.0],
         scale_278: 512.0,
         roll: 0.0,
         screen: [640, 448],
@@ -136,6 +137,32 @@ fn the_screen_wash_covers_the_screen_in_64_pixel_sprites() -> io::Result<()> {
     assert_eq!(first[0].rgba, 0x3FFF_FFFF);
     let last = frame.triangles[19];
     assert_eq!(last[1].x, 2368 * 16);
+    Ok(())
+}
+
+#[test]
+fn a_fit_canvas_fades_and_washes_at_its_own_edge_with_retail_sized_elements() -> io::Result<()> {
+    let flare = presentation(vec![circle_element()], false, vec![None]);
+    // 1000 GS pixels wide about 2048; the retail window stays 1728..2368.
+    let wide = FlareCamera {
+        canvas: [1548.0, 1824.0, 2548.0, 2272.0],
+        ..camera()
+    };
+    // x = 2048 + 256 * 1.5 = 2432: 64 px right of the window, a fade larger
+    // than its cos^4 (about 0.09), but inside the canvas.
+    let side = light([1536.0, 0.0, 1024.0]);
+    assert!(prepare(&camera(), side, &flare, None)?.triangles.is_empty());
+    let frame = prepare(&wide, side, &flare, Some(1.0))?;
+    assert_eq!(
+        frame.query.map(|query| (query.x, query.y)),
+        Some((884, 224))
+    );
+    // The rim is still ten GS pixels out.
+    let rim = frame.triangles[0][1];
+    assert_eq!((rim.x, rim.y), (2442 * 16, 2048 * 16));
+    // The wash covers the canvas in whole 64-pixel strips.
+    assert_eq!(wash_screen(wide.window, wide.canvas), [1024, 448]);
+    assert_eq!(wash_screen(wide.window, wide.window), [640, 448]);
     Ok(())
 }
 

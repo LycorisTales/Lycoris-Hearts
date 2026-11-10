@@ -1447,6 +1447,56 @@ fn map_name_text_style(build: GameBuild) -> (PageStyle, i32) {
     )
 }
 
+/// What a window-5 plate's text is laid from. `CNameWindowPrimitive::Disp`
+/// (USA 2F6554..2F65A0) calls `SetTextSimple` 2F5C60 for a packet of a
+/// message-data slot and `SetTextCharaName` 2F5DB0 for a speaker's name,
+/// which is how a talk's name command routed to window 5 (`CTalk::
+/// _CbNameWindow` 2F2814) reaches the same plate.
+#[derive(Debug, Clone, Copy)]
+pub enum MapNameRun<'a> {
+    /// The raw RMF packet the snapshot's `packet` names.
+    Packet(&'a [u8]),
+    /// The speaker's name glyph ids.
+    Words(&'a [u16]),
+}
+
+/// The words of a personal name as `SetTextCharaName` reads them: up to the
+/// first zero.
+#[must_use]
+pub fn map_name_words(name: &[u16; 16]) -> &[u16] {
+    &name[..name
+        .iter()
+        .position(|word| *word == 0)
+        .unwrap_or(name.len())]
+}
+
+fn lay_map_name_run(
+    font: &Font,
+    style: PageStyle,
+    packet: u16,
+    run: MapNameRun<'_>,
+) -> io::Result<LaidPage> {
+    use lycoris_engine::message::{MessagePacket, layout::SpacingTable};
+    let metrics = SpacingTable::new(font);
+    match run {
+        MapNameRun::Packet(raw) => {
+            let packet = MessagePacket::parse(usize::from(packet), raw, style, MAX_TOKENS)?;
+            Ok(packet.simple_page_with_style([0, 0], style, &metrics))
+        }
+        MapNameRun::Words(words) => lay_words(words, style, &metrics),
+    }
+}
+
+/// `_SetText` (USA 2F5A68..2F5AE0): three Shift-JIS 81 48 marks. `None` when
+/// the font has no entry for them.
+fn lay_map_name_marks(font: &Font, style: PageStyle) -> io::Result<Option<LaidPage>> {
+    let Some(word) = font.glyph_for_shift_jis(0x4881) else {
+        return Ok(None);
+    };
+    let metrics = lycoris_engine::message::layout::SpacingTable::new(font);
+    lay_words(&[word; 3], style, &metrics).map(Some)
+}
+
 pub fn draw_map_name_text(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -1456,14 +1506,54 @@ pub fn draw_map_name_text(
     snapshot: &lycoris_engine::message::window_camp::MapNameSnapshot,
     raster: Option<&crate::live_message::GlyphRaster<'_>>,
 ) -> io::Result<usize> {
-    use lycoris_engine::message::window_camp::name_plate as plate;
-    use lycoris_engine::message::{MessagePacket, layout::SpacingTable};
-    let (style, y_offset) = map_name_text_style(font.build());
-    let packet = MessagePacket::parse(usize::from(snapshot.packet), raw, style, MAX_TOKENS)?;
-    let metrics = SpacingTable::new(font);
-    let page = packet.simple_page_with_style([0, 0], style, &metrics);
+    draw_map_name_run(
+        items,
+        images,
+        font,
+        MapNameRun::Packet(raw),
+        local_tiles,
+        snapshot,
+        raster,
+    )
+}
 
-    let (first, width) = map_name_glyph_span(&page);
+/// One window-5 plate's glyph run and its shadows, from a packet or from a
+/// speaker's name, with the alphas the primitive's `Process` left.
+pub fn draw_map_name_run(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    run: MapNameRun<'_>,
+    local_tiles: Option<&lycoris_formats::font::TilePage>,
+    snapshot: &lycoris_engine::message::window_camp::MapNameSnapshot,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+) -> io::Result<usize> {
+    use lycoris_engine::message::layout::DrawKind;
+    use lycoris_engine::message::window_camp::name_plate as plate;
+    let (style, y_offset) = map_name_text_style(font.build());
+    let named = lay_map_name_run(font, style, snapshot.packet, run)?;
+    // `_SetText` measures the name itself (`+0x194`, USA 2F5940..2F5970)
+    // before the anonymous marks replace its sprites (2F5A30); a name with
+    // no sprite returns before either (2F5918).
+    let (_, name_width) = map_name_glyph_span(&named);
+    let page = if snapshot.text.anonymous {
+        let any = named
+            .revealed_glyphs(named.drawn)
+            .any(|glyph| glyph.kind == DrawKind::Glyph);
+        match lay_map_name_marks(font, style)? {
+            Some(marks) if any => marks,
+            _ => return Ok(0),
+        }
+    } else {
+        named
+    };
+
+    let (first, own_width) = map_name_glyph_span(&page);
+    let width = if snapshot.text.anonymous {
+        name_width
+    } else {
+        own_width
+    };
     let offset = [
         i32::from(snapshot.x) + if snapshot.mirror { -20 - width } else { 20 } - first[0],
         i32::from(snapshot.y) + y_offset - first[1],
@@ -1486,6 +1576,9 @@ pub fn draw_map_name_text(
         &mut missing,
     )?;
     let alpha = snapshot.text_alpha().clamp(0.0, 128.0) as u32;
+    // USA Process 2F4EF8..2F4F74: the shadow sprites take 0.4 of the glyph
+    // alpha, truncated on the EE; the primitive publishes the byte it wrote.
+    let shadow_alpha = u32::from(snapshot.shadow_alpha);
     for (index, glyph) in glyphs.iter().enumerate() {
         let mut rect = glyph.rect;
         rect.x += offset[0];
@@ -1495,7 +1588,7 @@ pub fn draw_map_name_text(
         shadow.y += 2;
         items.push(overlay::glyph_quad_at(
             shadow,
-            ((alpha as f32 * plate::TEXT_SHADOW_SHARE) as u32) << 24,
+            shadow_alpha << 24,
             glyph.texture,
             plate::PRIORITY.1,
             CARD_FIRST_SEQUENCE + 0x5000 + index as u32 * 2,
@@ -1526,10 +1619,16 @@ fn map_name_glyph_span(page: &lycoris_engine::message::layout::LaidPage) -> ([i3
 }
 
 pub fn map_name_full_width(font: &Font, raw: &[u8], packet: u16) -> io::Result<i32> {
-    use lycoris_engine::message::{MessagePacket, layout::SpacingTable};
+    map_name_run_full_width(font, MapNameRun::Packet(raw), packet)
+}
+
+/// `_SetText` (USA 2F5978..2F5A2C, taken because `Show` 390770 sets
+/// `param+0x20`): a name whose width plus 60 passes 256 stretches the plate
+/// to that. The name itself is measured, also when the anonymous marks
+/// replace it.
+pub fn map_name_run_full_width(font: &Font, run: MapNameRun<'_>, packet: u16) -> io::Result<i32> {
     let (style, _) = map_name_text_style(font.build());
-    let packet = MessagePacket::parse(usize::from(packet), raw, style, MAX_TOKENS)?;
-    let page = packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font));
+    let page = lay_map_name_run(font, style, packet, run)?;
     Ok(map_name_glyph_span(&page).1.saturating_add(60).max(256))
 }
 
@@ -2476,7 +2575,10 @@ pub fn draw_event_item_replacement(
         (456, &[(3usize, 68u16)][..]),
         (474, &[(3, 70), (5, 29), (6, 30)][..]),
     ] {
-        if id == 474 && state.phase != Phase::ConfirmLeave {
+        // USA CEvLastAskWindow::DeleteThis 3943D0: an answered ask window
+        // plays its exit 478 while the list already has the cursor back
+        // (CEvItemGet_NewItemList::Work 394FB0).
+        if id == 474 && state.phase != Phase::ConfirmLeave && !state.confirm_closing {
             continue;
         }
         if let Some(base) = page.member(revise(id)) {
@@ -2512,7 +2614,7 @@ pub fn draw_event_item_replacement(
                     Some(28),
                 )?;
             }
-            if id == 474 {
+            if id == 474 && state.phase == Phase::ConfirmLeave {
                 if let Some(target) = prims.get(if state.leave_yes { 6 } else { 7 }) {
                     draw_select_cursor(items, images, page, target, shift, &mut seq, cursor, true)?;
                 }

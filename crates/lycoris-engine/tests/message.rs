@@ -1009,3 +1009,42 @@ fn balloon_jitter_advances_the_shared_knuth_stream_and_restores() {
         "cursor-only selection draws no jitter"
     );
 }
+
+/// CTalk::Process latches Cross once per frame (USA2EB310..2EB314); only the
+/// text skip (2EB3C4) and WaitCommandExit (2F1268..2F1270) clear it. A
+/// key-wait that begins after other tokens of that frame still sees it
+/// (`_CbWaitTime` 2F2750) and ends at once.
+#[test]
+fn the_trigger_stays_latched_across_the_tokens_of_one_run() -> io::Result<()> {
+    // ProhibitSkip first, so Process leaves Cross in the latch.
+    let prohibit_skip = [0x0f, 0x23, 1, 0, 0, 0];
+    let raw = packet_bytes(
+        1,
+        &[(1, 0)],
+        &stream(&[
+            &prohibit_skip,
+            &sentence(0, 1),
+            &speed(0x0100),
+            &glyph(0x0060),
+            &wait(0xFFFF, 3),
+            &END,
+        ]),
+    );
+    let packet = MessagePacket::parse(0, &raw, PageStyle::default(), TOKEN_LIMIT)?;
+
+    // Without a press the wait holds.
+    let mut talk = TalkRuntime::new(TalkConfig::default());
+    assert!(talk.start(&packet));
+    talk.step(&packet, &FixedPitch, PadInput::none())?;
+    talk.step(&packet, &FixedPitch, PadInput::none())?;
+    assert!(talk.waiting(), "the glyph and the wait's start share Run 2");
+
+    // Cross on the Run that types the glyph and starts the wait.
+    let mut talk = TalkRuntime::new(TalkConfig::default());
+    assert!(talk.start(&packet));
+    talk.step(&packet, &FixedPitch, PadInput::none())?;
+    talk.step(&packet, &FixedPitch, PadInput::press())?;
+    assert!(!talk.waiting(), "the wait saw the frame's latch");
+    assert_eq!(talk.window_state(), WindowState::Ended);
+    Ok(())
+}

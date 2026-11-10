@@ -75,3 +75,17 @@ fn a_book_fades_out_loads_reads_and_returns_through_the_retail_stages() -> std::
     );
     Ok(())
 }
+
+#[test]
+fn the_book_holds_its_fade_to_black_until_the_next_fade() -> std::io::Result<()> {
+    use crate::fade::{ColorFade, FadeEffect};
+    let mut fade = ColorFade::new(0, 0x8000_0000, FADE_FRAMES, FADE_FLAGS | FADE_HOLD, 0)?;
+    for _ in 0..20 {
+        fade.run(1.0, false)?;
+    }
+    // Finished but still drawn black, so the book's stages move on (they
+    // wait only for `IsWorkingFade` 1) without a frame of the scene.
+    assert_eq!(FadeEffect::working(&fade), 3);
+    assert!(fade.run(1.0, false)?.is_some());
+    Ok(())
+}

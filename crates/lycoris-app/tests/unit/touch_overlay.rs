@@ -22,7 +22,7 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let mut overlay = TouchOverlay::default();
-        overlay.resize(phone(), 16.0 / 9.0);
+        overlay.resize(phone(), 16.0 / 9.0, CanvasExtent::NONE);
         Self {
             overlay,
             start: Instant::now(),
@@ -288,4 +288,113 @@ fn a_camera_drag_settles_on_the_fingers_goal() {
     // Dragging right turns the view right: R2.
     assert_eq!(camera_press(30.0 * degree, 0.0), R2);
     assert_eq!(camera_press(-30.0 * degree, 0.0), L2);
+}
+
+#[test]
+fn fit_to_window_taps_map_through_the_composed_frame() {
+    let near = |a: Pos2, b: Pos2| a.distance(b) < 0.5;
+    let mut overlay = TouchOverlay::default();
+    // A 32:9 window: the canvas is twice the composed frame's width, and
+    // the camp's plane is its middle half.
+    let wide = Rect::from_min_size(Pos2::ZERO, vec2(3200.0, 900.0));
+    let screen = |full: Rect, safe: Rect| Screen {
+        full,
+        safe,
+        scale: 3.0,
+        mirrored: false,
+        size: 1.0,
+    };
+    overlay.resize(
+        screen(wide, wide),
+        16.0 / 9.0,
+        CanvasExtent { x: 2.0, y: 1.0 },
+    );
+    let plane = overlay.plane;
+    assert!(near(plane.min, pos2(800.0, 0.0)) && near(plane.max, pos2(2400.0, 900.0)));
+    // A portrait phone with the band on: the capped 8:9 canvas at the top of
+    // the safe area, the plane its middle half, the controls below it.
+    overlay.set_band(true);
+    let tall = Rect::from_min_size(Pos2::ZERO, vec2(1179.0, 2556.0));
+    let safe = Rect::from_min_max(pos2(0.0, 177.0), pos2(1179.0, 2454.0));
+    overlay.resize(
+        screen(tall, safe),
+        16.0 / 9.0,
+        CanvasExtent { x: 1.0, y: 2.0 },
+    );
+    let picture = overlay.band_picture().expect("a band below the picture");
+    assert!(near(picture.min, pos2(0.0, 177.0)));
+    let [x, y] = crate::touch_camp::to_plane(overlay.plane, picture.center());
+    assert!(x.abs() < 0.5 && y.abs() < 0.5);
+    assert!(overlay.circle(Place::Slot(Slot::P)).center.y > picture.bottom());
+    assert!(overlay.screen.stick_origin().y > picture.bottom());
+}
+
+/// The paused Orders window offers Items (L1 again) exactly while the game's
+/// L1 would switch to it, and Camp is a plain menu: the D-pad stick, OK,
+/// Back, Detail, L1/R1 and Close (user, 2026-11-08).
+#[test]
+fn paused_orders_reach_items_and_camp_is_a_plain_menu() {
+    use crate::touch_context::BattleTouch;
+    let paused = |items_switch| TouchFacts {
+        battle: Some(BattleTouch {
+            items_switch,
+            ..BattleTouch::default()
+        }),
+        ..TouchFacts::default()
+    };
+    let has_items = |facts: &TouchFacts| {
+        buttons(TouchContext::BattleMenu, facts, false)
+            .iter()
+            .any(|button| button.action == Action::Items)
+    };
+    assert!(has_items(&paused(true)));
+    assert!(!has_items(&paused(false)));
+    assert_eq!(Action::Items.bits(), L1);
+    let camp: Vec<Action> = buttons(TouchContext::Camp, &TouchFacts::default(), false)
+        .into_iter()
+        .map(|button| button.action)
+        .collect();
+    for action in [
+        Action::Ok,
+        Action::Back,
+        Action::Detail,
+        Action::CloseCamp,
+        Action::PrevPage,
+        Action::NextPage,
+        Action::More,
+    ] {
+        assert!(camp.contains(&action), "{action:?}");
+    }
+    assert_eq!((Action::PrevPage.bits(), Action::NextPage.bits()), (L1, R1));
+    assert_eq!(
+        stick_mode(TouchContext::Camp, &TouchFacts::default()),
+        Some(StickMode::Dpad)
+    );
+    // The camp map and the Warp window: the stick moves the free cursor,
+    // with OK, Back and Here; Up/Down step floors only where there are some.
+    let map = |floors| TouchFacts {
+        camp: Some(crate::touch_context::CampTouch {
+            kind: 4,
+            page: lycoris_engine::world::game_mode::CampPage::Map,
+            floors,
+        }),
+        ..TouchFacts::default()
+    };
+    let map_actions = |facts: &TouchFacts| -> Vec<Action> {
+        buttons(TouchContext::MapCamp, facts, false)
+            .into_iter()
+            .map(|button| button.action)
+            .collect()
+    };
+    let flat = map_actions(&map(false));
+    for action in [Action::Ok, Action::Back, Action::Here, Action::More] {
+        assert!(flat.contains(&action), "{action:?}");
+    }
+    assert!(!flat.contains(&Action::Up));
+    assert!(map_actions(&map(true)).contains(&Action::Up));
+    assert_eq!(Action::Here.bits(), L1);
+    assert_eq!(
+        stick_mode(TouchContext::MapCamp, &map(false)),
+        Some(StickMode::Analog)
+    );
 }

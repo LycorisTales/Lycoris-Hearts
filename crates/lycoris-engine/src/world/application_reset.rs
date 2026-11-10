@@ -549,6 +549,11 @@ impl World {
                 self.battle_transition = Default::default();
                 self.application.flags_174 = 0;
                 self.application.flags_176 = 0;
+                // ResetParameter 2B49F4/2B4A00 -> CRadiPad::ResetPadInfo
+                // 2BE37C..2BE384 zeroes each pad's 0x5C bytes: Radi+0x580 and
+                // the held words go with them.
+                *self.stick_as_dpad_mut() = 0;
+                self.pad.stick_directions = 0;
                 self.system_parameters.reset_parameter();
                 self.application.pending_1ac = false;
                 self.application.paf_slot3_requested = false;

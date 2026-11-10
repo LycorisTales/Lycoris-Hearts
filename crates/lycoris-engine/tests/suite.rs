@@ -122,5 +122,6 @@ mod p05_party;
 mod p07_stand_routes;
 
 mod map_preloading;
+mod obi_publication;
 mod playtest2_field_routes;
 mod sc11_world;

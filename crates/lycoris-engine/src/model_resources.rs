@@ -8,7 +8,8 @@ use crate::{
 };
 use lycoris_formats::{kods::Kods, slz};
 use std::{io, sync::Arc};
-const LIMIT: usize = 32 * 1024 * 1024;
+/// Output bound for every model member decode.
+pub const LIMIT: usize = 32 * 1024 * 1024;
 const PREFIX: [u16; 4] = [0x400, 0xc00, 0x1400, 0x1800];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -85,6 +86,9 @@ struct Work {
     #[serde_as(as = "[Option<crate::snapshot::SharedBytes>; 4]")]
     animations: [Option<Arc<[u8]>>; 4],
     split: Option<(Buffer, SplitDecoder)>,
+    /// The disc key of the member the split decode reads, so its output can be
+    /// named in a snapshot ([`lycoris_core::snapshot::disc`]).
+    split_key: Option<lycoris_core::snapshot::disc::DiscKey>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -509,6 +513,15 @@ fn complete(file: &mut File, data: Arc<[u8]>) -> io::Result<bool> {
     if data.len() as u64 != file.source.length {
         return Err(invalid("model source length differs from admission span"));
     }
+    // The host read exactly this span of the disc.
+    lycoris_core::snapshot::disc::note(
+        &data,
+        lycoris_core::snapshot::disc::DiscKey::Range {
+            disk: file.source.disk,
+            offset: file.source.offset,
+            length: file.source.length,
+        },
+    );
     file.data = Some(data);
     file.status = 4;
     Ok(true)
@@ -553,7 +566,9 @@ fn release<T>(
 /// A header the packet's end cuts is itself unknowable, so that member alone
 /// loads nothing, the console's path for a member without a header
 /// (0x2AC1D4, 0x2AC254, 0x2AC374..0x2AC3AC, 0x2AC4BC..0x2AC4F0).
-fn decoded(block: &[u8]) -> io::Result<Option<Arc<[u8]>>> {
+/// A model member's SLZ/SLE stream, decoded; `None` when `block` holds none.
+/// Disc readers rebuild a member a snapshot names with this same function.
+pub fn decoded(block: &[u8]) -> io::Result<Option<Arc<[u8]>>> {
     if !matches!(block.get(..3), Some(b"SLZ") | Some(b"SLE")) || block.len() < 16 {
         return Ok(None);
     }
@@ -578,11 +593,29 @@ fn decoded(block: &[u8]) -> io::Result<Option<Arc<[u8]>>> {
 fn file_decompress(data: Arc<[u8]>) -> io::Result<(Arc<[u8]>, u16)> {
     if data.get(..3) == Some(b"SLZ") {
         let bytes = decoded(&data)?.ok_or_else(|| invalid("truncated SLZ header"))?;
+        note_decoded(&bytes, &data, 0, false);
         Ok((bytes, 0x14))
     } else {
         Ok((data, 4))
     }
 }
+/// Name a decoded model member by the buffer it was decoded from, when that
+/// buffer has a disc key.
+fn note_decoded(output: &Arc<[u8]>, packet: &Arc<[u8]>, offset: usize, split: bool) {
+    use lycoris_core::snapshot::disc::{self, DiscKey};
+    if let Some(parent) = disc::key_of(packet) {
+        let (parent, offset) = (Box::new(parent), offset as u64);
+        disc::note(
+            output,
+            if split {
+                DiscKey::SplitDecoded { parent, offset }
+            } else {
+                DiscKey::Decoded { parent, offset }
+            },
+        );
+    }
+}
+
 struct PacketOwner<'a, L> {
     node: &'a mut ModelNode,
     pool: &'a mut ModelResources,
@@ -686,7 +719,15 @@ impl<L: Locator> DevelopmentOwner for PacketOwner<'_, L> {
                 return Err(invalid("model decoder replaced before completion"));
             }
             self.node.work.split = Some((destination, SplitDecoder::new(block, LIMIT)?));
+            self.node.work.split_key =
+                lycoris_core::snapshot::disc::key_of(&packet).map(|parent| {
+                    lycoris_core::snapshot::disc::DiscKey::SplitDecoded {
+                        parent: Box::new(parent),
+                        offset: offset as u64,
+                    }
+                });
         } else if let Some(data) = decoded(block)? {
+            note_decoded(&data, &packet, offset, false);
             self.store(destination, data)?;
         }
         Ok(true)
@@ -699,7 +740,11 @@ impl<L: Locator> DevelopmentOwner for PacketOwner<'_, L> {
             return Ok(false);
         }
         let (destination, decoder) = self.node.work.split.take().unwrap();
-        self.store(destination, Arc::from(decoder.output()))?;
+        let output: Arc<[u8]> = Arc::from(decoder.output());
+        if let Some(key) = self.node.work.split_key.take() {
+            lycoris_core::snapshot::disc::note(&output, key);
+        }
+        self.store(destination, output)?;
         Ok(true)
     }
     fn publish_model(&mut self) -> io::Result<()> {

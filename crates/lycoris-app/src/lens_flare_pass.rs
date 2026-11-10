@@ -259,7 +259,9 @@ impl LensFlarePass {
             .retain(|key, _| sources.iter().any(|source| &source.key == key));
         self.requests.clear();
         self.vertex_count = 0;
-        let [x0, y0, x1, y1] = flare_camera.window;
+        // `viewport` shows the canvas: the retail window outside Fit to
+        // window, the wider canvas in it. Queries are relative to it too.
+        let [x0, y0, x1, y1] = flare_camera.canvas;
         let (width, height) = (x1 - x0, y1 - y0);
         if !(width > 0.0 && height > 0.0) {
             return Ok(false);

@@ -2,10 +2,9 @@
 //! compiled CDB coefficient once per accepted prepared picture. Native S/H,
 //! FIELD, strip resampling, and Draw/VSync ownership remain separate.
 use egui_wgpu::{RenderState, wgpu};
-use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-// A checkpoint is one RGBA image, bounded independently of decoded dimensions.
+// The history is one RGBA image, bounded independently of decoded dimensions.
 // This admits ordinary 4K and 5K PC targets without accepting arbitrary images.
 const MAX_DIMENSION: u32 = 16384;
 const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
@@ -18,38 +17,10 @@ pub(crate) fn set_fxaa(enabled: bool) {
     FXAA.store(enabled, Ordering::Relaxed);
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct HostAaMediaState {
-    schema: u32,
-    pub dimensions: [u32; 2],
-    pub pixels: Vec<u8>,
-}
-
-impl HostAaMediaState {
-    pub fn new(dimensions: [u32; 2], pixels: Vec<u8>) -> Result<Self, String> {
-        let length = image_bytes(dimensions)?;
-        if pixels.len() != length {
-            return Err("host AA media has incomplete RGBA pixels".into());
-        }
-        Ok(Self {
-            schema: 1,
-            dimensions,
-            pixels,
-        })
-    }
-
-    pub fn validate(&self) -> Result<(), String> {
-        let length = image_bytes(self.dimensions)?;
-        if self.schema != 1 || self.pixels.len() != length {
-            return Err("host AA media schema or extent is invalid".into());
-        }
-        Ok(())
-    }
-}
-
 pub(crate) struct HostAaPass {
     dimensions: [u32; 2],
-    /// Only this raw output crosses a checkpoint. Its alpha follows CDB FIX.
+    /// The raw blended output the next picture blends with. Its alpha follows
+    /// CDB FIX.
     history: wgpu::Texture,
     /// Compute scratch becomes the opaque GUI derivative after raw history copy.
     display: wgpu::Texture,
@@ -220,9 +191,6 @@ impl HostAaPass {
         if coefficient > 128 {
             return Err("host AA coefficient is outside the compiled native 0..128 domain".into());
         }
-        if !self.initialized && enabled && coefficient != 128 {
-            return Err("host AA accumulation has no previous accepted output".into());
-        }
         let mut words = [0u8; 16];
         for (chunk, value) in words.as_chunks_mut::<4>().0.iter_mut().zip([
             self.dimensions[0],
@@ -234,7 +202,14 @@ impl HostAaPass {
         }
         render.queue.write_buffer(&self.parameters, 0, &words);
         let current = source.create_view(&Default::default());
-        let preceding = self.history.create_view(&Default::default());
+        // A fresh pass (the first picture, after a load or a resize) has no
+        // previous output: the picture blends with itself and shows as is.
+        // Refusing it left the screen black until the blend switched off.
+        let preceding = if self.initialized {
+            self.history.create_view(&Default::default())
+        } else {
+            source.create_view(&Default::default())
+        };
         let output = self.display.create_view(&Default::default());
         let bindings = render.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("host AA accepted picture"),
@@ -283,44 +258,6 @@ impl HostAaPass {
         Ok(())
     }
 
-    /// Checkpoint readback alone waits for the queued image. GUI redraws and
-    /// ordinary apply do not poll a native Draw fence or advance history.
-    pub fn export(&self, render: &RenderState) -> Result<HostAaMediaState, String> {
-        if !self.initialized {
-            return Err("host AA output is not initialized".into());
-        }
-        HostAaMediaState::new(self.dimensions, read_pixels(render, &self.history)?)
-    }
-
-    /// Display saved output directly. Restoring is not another AA operation;
-    /// only the optional FXAA presentation is drawn over the shown copy.
-    pub fn import(&mut self, render: &RenderState, media: &HostAaMediaState) -> Result<(), String> {
-        media.validate()?;
-        if media.dimensions != self.dimensions {
-            return Err("host AA media dimensions differ from the current target".into());
-        }
-        render.queue.write_texture(
-            self.history.as_image_copy(),
-            &media.pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(self.dimensions[0] * 4),
-                rows_per_image: None,
-            },
-            self.history.size(),
-        );
-        let mut encoder = render.device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_texture(
-            self.history.as_image_copy(),
-            self.display.as_image_copy(),
-            self.display.size(),
-        );
-        self.finish_display(render, &mut encoder);
-        render.queue.submit([encoder.finish()]);
-        self.initialized = true;
-        Ok(())
-    }
-
     /// `display` equals raw history here. FXAA, when chosen, replaces only
     /// this GUI copy before the alpha seal; history and checkpoints never
     /// see it, so toggling the option cannot change the native blend.
@@ -352,6 +289,78 @@ impl HostAaPass {
         }
         self.seal
             .encode(encoder, &self.display.create_view(&Default::default()));
+    }
+
+    /// Whether the shown copy holds the last [`Self::apply`]. That copy's
+    /// alpha is sealed to 255, so a centre texel that reads anything else
+    /// means the texture kept nothing. A Vulkan render target kept no
+    /// contents on an NVIDIA GTX 970 when its memory block had been released
+    /// and allocated again (fix log §173): every picture was black while the
+    /// presenter reported Presenting. Read once per new pass, never per
+    /// picture: it waits for the queued image.
+    pub fn display_kept(&self, render: &RenderState) -> Result<bool, String> {
+        const SPAN: u32 = 8;
+        // One 256-byte row pitch holds eight RGBA texels.
+        const PITCH: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let extent = [self.dimensions[0].min(SPAN), self.dimensions[1].min(SPAN)];
+        let origin = [
+            (self.dimensions[0] - extent[0]) / 2,
+            (self.dimensions[1] - extent[1]) / 2,
+        ];
+        let buffer = render.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("host AA shown copy check"),
+            size: u64::from(PITCH) * u64::from(extent[1]),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = render.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.display,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: origin[0],
+                    y: origin[1],
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(PITCH),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: extent[0],
+                height: extent[1],
+                depth_or_array_layers: 1,
+            },
+        );
+        render.queue.submit([encoder.finish()]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        render
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| error.to_string())?;
+        receiver
+            .recv()
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        let rows = buffer
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|error| error.to_string())?;
+        Ok(rows
+            .chunks(PITCH as usize)
+            .all(|row| sealed(&row[..extent[0] as usize * 4])))
     }
 
     pub fn retire(self, render: &RenderState) {
@@ -493,6 +502,11 @@ impl Fxaa {
             filtered,
         }
     }
+}
+
+/// Whether every RGBA texel carries the display seal's alpha.
+fn sealed(texels: &[u8]) -> bool {
+    texels.chunks_exact(4).all(|texel| texel[3] == 255)
 }
 
 fn image_bytes(dimensions: [u32; 2]) -> Result<usize, String> {

@@ -156,6 +156,21 @@ impl LotteryWindow {
         input: Option<WindowInput>,
         random: &mut EngineRandom,
     ) -> LotteryEffects {
+        self.run_with_cross(sync, input, false, random)
+    }
+
+    /// `cross_pressed` is Cross in the Run's new-press pad word:
+    /// CLotteryCard::Work (USA391C00) reads Radi+0x54E & 0x4000 itself
+    /// (391C64..391C6C) once its state is 0 and no animation moves
+    /// (391C1C..391C5C), so a press another window also reads still reaches
+    /// it. `input` stays for the queued and policy press.
+    pub fn run_with_cross(
+        &mut self,
+        sync: f32,
+        input: Option<WindowInput>,
+        cross_pressed: bool,
+        random: &mut EngineRandom,
+    ) -> LotteryEffects {
         let mut effects = self.start(false, random);
         if self.suspended {
             return effects;
@@ -186,7 +201,7 @@ impl LotteryWindow {
             LotteryPhase::Active => {
                 self.idle_runs = self.idle_runs.saturating_add(1);
                 // Native Work tests only Cross, and only after all movement settles.
-                if input != Some(WindowInput::Confirm) {
+                if input != Some(WindowInput::Confirm) && !cross_pressed {
                     return effects;
                 }
                 if self.revealed < 4 {

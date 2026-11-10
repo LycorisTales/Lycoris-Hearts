@@ -120,6 +120,24 @@ Drive), open it in Feather, and sign and install it there with your
 certificate. Reinstalling an update keeps your games and saves, as long as
 the bundle ID (`com.lycoristales.LycorisTales`) stays the same.
 
+### Try it in the iOS Simulator (on the Mac)
+
+The Simulator stands in for devices you don't have: any iPad, any iPhone, and
+new models as soon as Xcode ships a simulator for them. Boot one in
+Simulator.app (Xcode › Open Developer Tool › Simulator, then File › Open
+Simulator), then:
+
+```sh
+bash platform/apple/ios/build-sim.sh ~/path/to/game.iso
+```
+
+This builds for the Simulator, installs the app on the booted device, copies
+the ISO (optional) into its game library and launches it. Rotate with
+⌘← / ⌘→; on an iPad, Split View and Stage Manager resize the window, and Fit
+to window (the default on iOS) follows every shape. The Simulator draws
+through the Mac's GPU, so use it for layouts and flows, and a device for
+performance.
+
 ### Add a game
 
 The startup screen lists the games copied into the app. **Add Game…** opens
@@ -130,6 +148,14 @@ takes a while) and the game starts. Next time, tap its name in the list;
 app's folder from the Files app (On My iPhone › Lycoris Tales) or from Finder
 on a Mac (the device's Files tab); they join the list the next time it opens.
 Games are kept out of iCloud backups.
+
+### Smooth text font
+
+Settings › Game › Text Font › Smooth draws the dialogue with Tekton Pro. iOS
+apps cannot use fonts other apps install, so the game reads the font files
+you copy into its own storage: Files › On My iPhone › Lycoris Tales › Fonts
+(or loose beside the games). Until a Tekton Pro file is there, Smooth is
+greyed out and says so. The game never ships the font.
 
 ### Controls
 

@@ -110,12 +110,12 @@ fn tactics_pause_restores_clock_and_native_mask_without_touching_new_mask_bits()
     world.set_battle_tactics_pause(true, 1).unwrap();
     assert!(!world.map.world_clock.enabled);
     assert_eq!(world.map.animation.halt_byte(), 12);
-    assert_eq!(world.application.battle_tactics_pause_byte, 1);
+    assert_eq!(world.application.stick_as_dpad, 1);
     world.map.animation.set_halt(2, 2);
     world.set_battle_tactics_pause(false, 1).unwrap();
     assert!(world.map.world_clock.enabled);
     assert_eq!(world.map.animation.halt_byte(), 6);
-    assert_eq!(world.application.battle_tactics_pause_byte, 0);
+    assert_eq!(world.application.stick_as_dpad, 0);
     assert_ne!(world.application.flags_176 & 0x20, 0);
 }
 

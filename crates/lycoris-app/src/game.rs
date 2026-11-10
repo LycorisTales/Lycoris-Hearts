@@ -122,6 +122,12 @@ struct Args {
     /// Explicit display aspect; otherwise honor the saved choice (default 16:9).
     #[arg(long, value_parser = ["4:3", "16:9"])]
     aspect_ratio: Option<String>,
+    /// Fit to window: the game runs as 16:9 and the picture fills the window.
+    #[arg(long, hide = true, conflicts_with = "aspect_ratio")]
+    fit_window: bool,
+    /// Verification: the window's initial client size in points, WxH.
+    #[arg(long, hide = true, value_parser = parse_window_size)]
+    window_size: Option<(f64, f64)>,
     /// Explicit ordinary save slot to use when Continue is selected (0..99).
     #[arg(long)]
     continue_slot: Option<u8>,
@@ -206,6 +212,20 @@ fn parse_field_event(value: &str) -> Result<(u16, u16), String> {
         return Err("field event file must be nonzero".to_owned());
     }
     Ok((file, script))
+}
+
+fn parse_window_size(value: &str) -> Result<(f64, f64), String> {
+    let (width, height) = value
+        .split_once(['x', 'X'])
+        .ok_or_else(|| "window size must be WIDTHxHEIGHT".to_owned())?;
+    let parse = |text: &str| {
+        text.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite() && (64.0..=16384.0).contains(value))
+            .ok_or_else(|| format!("window size {value} is out of range"))
+    };
+    Ok((parse(width)?, parse(height)?))
 }
 
 fn parse_field_clock(value: &str) -> Result<u16, String> {
@@ -328,11 +348,8 @@ pub(crate) fn verification_event_seed(
 
 fn game_presenter(aspect: AspectRatio) -> presentation::Presenter {
     let mut presenter = presentation::Presenter::with_script_camera();
-    presenter.display = if aspect == AspectRatio::Wide16x9 {
-        lycoris_render::view::DisplayMode::SixteenNine
-    } else {
-        lycoris_render::view::DisplayMode::FourThree
-    };
+    presenter.display = aspect.display_mode();
+    crate::geometry_view::set_fit_window(aspect.fit_window());
     presenter
 }
 
@@ -497,6 +514,9 @@ struct Game {
     library: Option<Vec<crate::game_library::LibraryEntry>>,
     /// A library game whose Remove was tapped once.
     library_remove: Option<PathBuf>,
+    /// Settings' Change Game… was confirmed: unload once Settings has
+    /// finished closing ([`Game::follow_change_game`]).
+    change_game_requested: bool,
     settings: GameSettings,
     controls_editor: ControlsEditor,
     settings_service: Option<SettingsService>,
@@ -539,6 +559,12 @@ struct Game {
         Receiver<Result<(), String>>,
     )>,
     playback_settings: config::AppSettings,
+    /// Fit to window's picture-size follower.
+    fit_target: FitTarget,
+    /// `--window-size`, the first window's client size in points.
+    initial_window: Option<(f64, f64)>,
+    /// Fit to window's eased event bars.
+    event_bars: EventBars,
     media: media_output::MediaOutput,
     movies: movie_view::MovieWorkspace,
     runtime: Option<cutscene_view::PlaybackRuntime>,
@@ -592,6 +618,8 @@ struct Game {
     title_flags_before_cleanup: Option<lycoris_engine::boot::TitleScriptFlags>,
     title_resume_flags: Option<lycoris_engine::boot::TitleScriptFlags>,
     error: Option<String>,
+    /// The error text last written to the log, so each one is logged once.
+    logged_error: Option<String>,
     controllers: Option<InputManager>,
     motor_gate: vibration::MotorGate,
     haptics: vibration::HapticRoute,
@@ -678,13 +706,17 @@ mod title_audio_transition_tests;
 impl Game {
     fn new(args: Args) -> Self {
         let service = SettingsService::load(SettingsOverrides {
-            aspect_ratio: args.aspect_ratio.as_deref().map(|aspect| {
-                if aspect == "4:3" {
-                    AspectRatio::Standard4x3
-                } else {
-                    AspectRatio::Wide16x9
-                }
-            }),
+            aspect_ratio: if args.fit_window {
+                Some(AspectRatio::FitWindow)
+            } else {
+                args.aspect_ratio.as_deref().map(|aspect| {
+                    if aspect == "4:3" {
+                        AspectRatio::Standard4x3
+                    } else {
+                        AspectRatio::Wide16x9
+                    }
+                })
+            },
             ..Default::default()
         });
         Self::with_settings(args, service)
@@ -746,6 +778,7 @@ impl Game {
         presenter.set_texture_filtering(playback_settings.texture_filtering);
         presenter.depth_of_field_enabled = playback_settings.depth_of_field.enabled();
         presenter.black_bars = playback_settings.black_bars;
+        crate::materials::set_smooth_cutouts(playback_settings.smooth_cutouts);
         let settings_captures =
             args.settings_capture_dir
                 .as_ref()
@@ -787,6 +820,7 @@ impl Game {
             picker: None,
             library: None,
             library_remove: None,
+            change_game_requested: false,
             controls_editor: ControlsEditor::default(),
             settings_service: Some(settings_service),
             settings_session: None,
@@ -821,6 +855,9 @@ impl Game {
             settings_completion: None,
             settings,
             playback_settings,
+            fit_target: FitTarget::default(),
+            initial_window: args.window_size,
+            event_bars: EventBars::default(),
             media,
             movies,
             runtime: None,
@@ -886,6 +923,7 @@ impl Game {
             title_flags_before_cleanup: None,
             title_resume_flags: None,
             error: None,
+            logged_error: None,
             controllers: None,
             motor_gate: vibration::MotorGate::default(),
             haptics: vibration::HapticRoute::default(),
@@ -1041,6 +1079,27 @@ impl Game {
         self.ui_redraw_pending = true;
         self.next_ui_paint = Instant::now();
     }
+    /// Unload the game for the startup screen, where another is chosen
+    /// (Settings' Change Game…).
+    fn change_game(&mut self) {
+        eprintln!("game.change: unloading for the startup screen");
+        self.reset_source_session();
+        self.library = None;
+        self.library_remove = None;
+    }
+
+    /// Settings' Change Game…, once Settings has finished closing.
+    fn follow_change_game(&mut self) {
+        if self.change_game_requested
+            && self.settings_session.is_none()
+            && self.settings_finishing.is_none()
+            && self.settings_completion.is_none()
+        {
+            self.change_game_requested = false;
+            self.change_game();
+        }
+    }
+
     fn recover_failed_startup(&mut self) {
         if self.error.is_some()
             && self.source.is_some()
@@ -1095,8 +1154,12 @@ impl Game {
             eprintln!("settings artwork not preloaded: {error}");
         }
         self.next_tick = Instant::now();
-        if self.error.is_none() && self.persist_boot_source && self.settings.remember_boot_source {
-            self.settings.boot_source = Some(path);
+        // Only a game that loaded joins the startup screen's recent list.
+        if self.error.is_none() && self.persist_boot_source {
+            self.settings.note_recent_source(&path);
+            if self.settings.remember_boot_source {
+                self.settings.boot_source = Some(path);
+            }
             self.persist_startup_preferences();
         }
     }
@@ -1387,7 +1450,7 @@ impl Game {
             },
             fast_seed: self.smoke_field.then_some(0),
             current_character: 1,
-            widescreen: self.settings.aspect_ratio == AspectRatio::Wide16x9,
+            widescreen: self.settings.aspect_ratio.wide_display(),
             dialogue_mode: self.playback_settings.dialogue_mode,
             sound_output: self.playback_settings.audio.output_mode.native_mode(),
             speaker_angles: Some(self.playback_settings.audio.speaker_radians()),
@@ -1899,7 +1962,7 @@ impl Game {
                                     );
                                 }
                                 menu.set_display_mode(
-                                    if self.settings.aspect_ratio == AspectRatio::Wide16x9 {
+                                    if self.settings.aspect_ratio.wide_display() {
                                         lycoris_render::view::DisplayMode::SixteenNine
                                     } else {
                                         lycoris_render::view::DisplayMode::FourThree
@@ -2092,13 +2155,11 @@ impl Game {
                     });
                 match result {
                     Ok(mut menu) => {
-                        menu.set_display_mode(
-                            if self.settings.aspect_ratio == AspectRatio::Wide16x9 {
-                                lycoris_render::view::DisplayMode::SixteenNine
-                            } else {
-                                lycoris_render::view::DisplayMode::FourThree
-                            },
-                        );
+                        menu.set_display_mode(if self.settings.aspect_ratio.wide_display() {
+                            lycoris_render::view::DisplayMode::SixteenNine
+                        } else {
+                            lycoris_render::view::DisplayMode::FourThree
+                        });
                         self.field_save_menu = Some(menu);
                         self.ui_redraw_pending = true;
                     }
@@ -2316,7 +2377,9 @@ impl Game {
             .set_texture_filtering(self.playback_settings.texture_filtering);
         self.presenter.depth_of_field_enabled = self.playback_settings.depth_of_field.enabled();
         self.presenter.black_bars = self.playback_settings.black_bars;
-        self.presenter.display = if self.settings.aspect_ratio == AspectRatio::Wide16x9 {
+        crate::materials::set_smooth_cutouts(self.playback_settings.smooth_cutouts);
+        self.presenter.keep_events_framed = self.settings.keep_events_framed;
+        self.presenter.display = if self.settings.aspect_ratio.wide_display() {
             lycoris_render::view::DisplayMode::SixteenNine
         } else {
             lycoris_render::view::DisplayMode::FourThree
@@ -2423,7 +2486,7 @@ impl Game {
             None
         };
         let movie_picture = movie_texture.and(self.movies.picture_stamp());
-        let menu_display = if self.settings.aspect_ratio == AspectRatio::Wide16x9 {
+        let menu_display = if self.settings.aspect_ratio.wide_display() {
             lycoris_render::view::DisplayMode::SixteenNine
         } else {
             lycoris_render::view::DisplayMode::FourThree
@@ -2432,8 +2495,31 @@ impl Game {
         // which follows the engine's live wide-display bit. A picture drawn
         // before a switch keeps its shape while it stays on screen; host
         // menus and Settings keep the setting.
-        let picture_ratio = self.presenter.picture_display().display_aspect();
+        let picture_ratio = self.presenter.picture_aspect();
         let window_pixels = crate::frame_surface::window_size(&state.window);
+        if crate::geometry_view::fit_window()
+            && let Some(base) = self.fit_target.follow(
+                window_pixels.width,
+                window_pixels.height,
+                self.playback_settings.resolution.size()[1],
+                Instant::now(),
+            )
+        {
+            // The window settled on the other base: the engine switches
+            // its wide-display bit as a Config change would, mid-event and
+            // mid-battle too. A script that already read the bit keeps that
+            // shot's zoom until it reads it again.
+            eprintln!(
+                "fit.base: {base:?} for a {}x{} window",
+                window_pixels.width, window_pixels.height
+            );
+            if let Some(runtime) = &self.runtime
+                && let Err(error) =
+                    runtime.set_wide_display(base == lycoris_render::view::DisplayMode::SixteenNine)
+            {
+                eprintln!("fit.base: the engine refused the switch: {error}");
+            }
+        }
         let ratio = f64::from(menu_display.display_aspect());
         let menu_canvas = [
             (f64::from(window_pixels.height) * ratio)
@@ -2445,6 +2531,16 @@ impl Game {
                 .round()
                 .max(1.0) as u32,
         ];
+        // Settings and Save/Load draw their text with the session's text
+        // font, Smooth included.
+        let glyphs = self.presenter.overlay_assets();
+        self.native_settings.set_glyphs(glyphs.clone());
+        if let Some(menu) = self.title_load_menu.as_mut() {
+            menu.set_glyphs(glyphs.clone());
+        }
+        if let Some(menu) = self.field_save_menu.as_mut() {
+            menu.set_glyphs(glyphs);
+        }
         let title_load_texture = self
             .title_load_menu
             .as_mut()
@@ -2477,6 +2573,7 @@ impl Game {
         let mut choose = None;
         let mut library_play = None;
         let mut library_remove = None;
+        let mut recent_forget = None;
         let mut back_to_title = false;
         let mut startup_settings = false;
         let mut remember_changed = false;
@@ -2533,7 +2630,7 @@ impl Game {
                 .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
                 .show(root, |ui| {
                 let available = ui.max_rect();
-                let ratio = if self.settings.aspect_ratio == AspectRatio::Wide16x9 {
+                let ratio = if self.settings.aspect_ratio.wide_display() {
                     16.0 / 9.0
                 } else {
                     4.0 / 3.0
@@ -2547,23 +2644,55 @@ impl Game {
                 let picture = egui::Rect::from_center_size(available.center(), fit(ratio));
                 // The presenter's picture is placed at its packet's aspect,
                 // not the setting's (`Presenter::picture_display`).
-                let native_picture =
+                let mut native_picture =
                     egui::Rect::from_center_size(available.center(), fit(picture_ratio));
+                // Fit to window with the touch controls in the band below:
+                // the picture sits at the top, where the overlay maps taps.
+                if touch_visible
+                    && let Some(band) = self.touch_overlay.band_picture()
+                {
+                    let scale = ctx.pixels_per_point().max(f32::EPSILON);
+                    native_picture = egui::Rect::from_min_max(
+                        (band.min.to_vec2() / scale).to_pos2(),
+                        (band.max.to_vec2() / scale).to_pos2(),
+                    );
+                }
                 if self.source.is_none() {
                     if self.library.is_none()
                         && let Some(games) = crate::game_library::games_dir()
                     {
                         if let Some(documents) = games.parent() {
                             crate::game_library::adopt_loose(documents, &games);
+                            // Where the smooth text font's files go, shown
+                            // in the Files app (`font_glyphs::app_font_directories`).
+                            let _ = std::fs::create_dir_all(documents.join("Fonts"));
                         }
                         self.library = Some(crate::game_library::scan(&games));
                     }
-                    let library = self.library.as_deref().map(|entries| {
-                        crate::startup_screen::LibraryView {
+                    // Desktop: the games that loaded before, newest first
+                    // (iOS lists its own library instead).
+                    let recent: Vec<crate::game_library::LibraryEntry> = if self.library.is_none() {
+                        self.settings
+                            .recent_games()
+                            .iter()
+                            .filter_map(|path| crate::game_library::entry_for(path))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let library = match self.library.as_deref() {
+                        Some(entries) => Some(crate::startup_screen::LibraryView {
                             entries,
                             confirming: self.library_remove.as_deref(),
-                        }
-                    });
+                            recent: false,
+                        }),
+                        None if !recent.is_empty() => Some(crate::startup_screen::LibraryView {
+                            entries: &recent,
+                            confirming: None,
+                            recent: true,
+                        }),
+                        None => None,
+                    };
                     let actions = crate::startup_screen::show(
                         ui,
                         self.startup_splash.as_ref(),
@@ -2574,16 +2703,19 @@ impl Game {
                     if actions.load_game { choose = Some(source_picker::SourceKind::Iso); }
                     library_play = actions.play;
                     library_remove = actions.remove;
+                    recent_forget = actions.forget;
                     startup_settings = actions.settings;
                     remember_changed = actions.remember_changed;
                 } else {
                     if movie_texture.is_some() {
-                        let display = if self.settings.aspect_ratio == AspectRatio::Wide16x9 {
-                            lycoris_render::view::DisplayMode::SixteenNine
-                        } else {
-                            lycoris_render::view::DisplayMode::FourThree
-                        };
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(picture), |ui| {
+                        // The FMV aspect setting (plan §5.1), in a centred
+                        // frame of its own aspect.
+                        let display = self.settings.movie_display();
+                        let movie = egui::Rect::from_center_size(
+                            available.center(),
+                            fit(display.display_aspect()),
+                        );
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(movie), |ui| {
                             self.movies.central(ui, movie_view::MovieViewMode {
                                 display,
                                 picture_only: true,
@@ -2591,8 +2723,7 @@ impl Game {
                         });
                     } else if !self.logo_visible && let Some(texture) = self.presenter.texture() {
                         let target = self.presenter.display_dimensions();
-                        let content = self.presenter.display_content_rect(picture_ratio);
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(native_picture), |ui| {
+                        let content = self.presenter.display_content_rect(picture_ratio);                        ui.scope_builder(egui::UiBuilder::new().max_rect(native_picture), |ui| {
                             crate::picture_placement::show(
                                 ui,
                                 texture,
@@ -2603,6 +2734,27 @@ impl Game {
                                 egui::Sense::hover(),
                             );
                         });
+                    }
+                    // Fit to window frames the title phase (logo, prologue,
+                    // title menu): its backdrop is staged for the composed
+                    // frame and ends just past it, so the sides are black
+                    // from its first picture, as plan decision 8 has for the
+                    // logo. "Keep events framed" eases bars in over the
+                    // sides while an event holds the camera.
+                    let canvas = self.presenter.picture_canvas();
+                    let fit = self.settings.aspect_ratio.fit_window() && !canvas.is_none();
+                    let level = if fit && !self.field_mode {
+                        self.event_bars.hold(Instant::now())
+                    } else {
+                        let event = fit
+                            && self.settings.keep_events_framed
+                            && self.presenter.picture_event_framing();
+                        self.event_bars.follow(event, Instant::now())
+                    };
+                    if level > 0.0 && !self.logo_visible && movie_texture.is_none() {
+                        for bar in event_bar_rects(native_picture, canvas, level) {
+                            ui.painter().rect_filled(bar, 0.0, egui::Color32::BLACK);
+                        }
                     }
                     if self.logo_visible && let Some(logo) = &self.logo {
                         let scale = picture.height() / 448.0;
@@ -2681,6 +2833,14 @@ impl Game {
             });
             // The picture fills CentralPanel. A label appended underneath can
             // be clipped completely, leaving an unexplained black native fade.
+            // The same text is shown in the window. A capture run, a
+            // playtest log or a hidden window has only the log to go by.
+            if self.error != self.logged_error {
+                if let Some(error) = &self.error {
+                    eprintln!("game.error: {error}");
+                }
+                self.logged_error.clone_from(&self.error);
+            }
             if let Some(error) = &self.error {
                 egui::Area::new(egui::Id::new("game-runtime-error"))
                     .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 48.0))
@@ -2993,6 +3153,17 @@ impl Game {
                 self.library_remove = Some(path);
             }
         }
+        if let Some(path) = recent_forget {
+            // Rows are built from `recent_games`, so the ✕'s path is absolute.
+            self.settings.recent_sources = self
+                .settings
+                .recent_games()
+                .into_iter()
+                .filter(|recent| recent != &path)
+                .collect();
+            self.persist_startup_preferences();
+        }
+        self.follow_change_game();
         if let Some(path) = library_play {
             self.attach(path);
         }
@@ -3045,7 +3216,11 @@ impl ApplicationHandler for Game {
                         Window::default_attributes()
                             .with_title("Lycoris Tales")
                             .with_visible(false)
-                            .with_inner_size(LogicalSize::new(1280.0, 720.0)),
+                            .with_inner_size({
+                                let (width, height) =
+                                    self.initial_window.unwrap_or((1280.0, 720.0));
+                                LogicalSize::new(width, height)
+                            }),
                     )
                     .map_err(|e| e.to_string())?,
             );
@@ -3142,10 +3317,29 @@ impl ApplicationHandler for Game {
                 picture_samples,
             );
             crate::msaa_support::record_sample_ceiling(&surface.render_state().adapter);
-            crate::geometry_view::set_picture_target(
-                self.playback_settings.resolution.size(),
-                picture_samples,
-            );
+            // Fit to window: the window's shape from the first frame, so
+            // the first picture needs no re-layout.
+            let picture_size = if crate::geometry_view::fit_window() {
+                let pixels = window.inner_size();
+                let aspect = pixels.width.max(1) as f32 / pixels.height.max(1) as f32;
+                // The base the window suits, before the first picture.
+                let base = crate::geometry_view::fit_base_for(aspect, None);
+                crate::geometry_view::set_fit_base(base);
+                if let Some(runtime) = &self.runtime
+                    && let Err(error) =
+                        runtime.set_wide_display(self.settings.aspect_ratio.wide_display())
+                {
+                    eprintln!("fit.base: {base:?} could not reach the engine: {error}");
+                }
+                crate::geometry_view::fit_picture_size(
+                    self.playback_settings.resolution.size()[1],
+                    aspect,
+                    base,
+                )
+            } else {
+                self.playback_settings.resolution.size()
+            };
+            crate::geometry_view::set_picture_target(picture_size, picture_samples);
             eprintln!(
                 "game picture: resolution={} anti_aliasing={} picture_samples={picture_samples}",
                 self.playback_settings.resolution.label(),
@@ -4564,10 +4758,20 @@ impl Game {
         if let Some(state) = &self.window {
             // Camp taps hit targets the presenter laid out for the shown
             // picture's own aspect, not the setting's.
-            let aspect = self.presenter.picture_display().display_aspect();
-            self.touch_overlay
-                .resize(touch_screen(&state.window), aspect);
+            // Fit to window: the picture is the canvas and the plane the
+            // composed 16:9 frame inside it.
+            let display = self.presenter.picture_display();
+            let canvas = self.presenter.picture_canvas();
+            self.touch_overlay.resize(
+                touch_screen(&state.window),
+                display.display_aspect(),
+                canvas,
+            );
         }
+        // Fit to window on a tall touch shape: the controls take the band
+        // below the picture, as portrait emulators do (plan §2.5).
+        let band = self.settings.aspect_ratio.fit_window() && self.touch_controls_visible();
+        self.touch_overlay.set_band(band);
         if !self.touch_controls_visible() {
             self.touch_overlay.release();
             return Default::default();
@@ -4625,4 +4829,135 @@ impl Game {
             }
         }
     }
+}
+
+/// Fit to window: the picture target and the base (4:3 or 16:9) follow the
+/// window's shape. A new size rebuilds the 3-D view and a new base switches
+/// the engine, so both are committed only once the window has held that
+/// shape for [`FitTarget::SETTLE`]; until then the old picture is shown
+/// letterboxed at its own shape.
+#[derive(Debug, Default)]
+struct FitTarget {
+    pending: Option<([u32; 2], lycoris_render::view::DisplayMode, Instant)>,
+    committed: bool,
+}
+
+impl FitTarget {
+    const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+
+    /// The new base when this call committed a switch, for the engine.
+    fn follow(
+        &mut self,
+        width: u32,
+        height: u32,
+        resolution_height: u32,
+        now: Instant,
+    ) -> Option<lycoris_render::view::DisplayMode> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let aspect = width as f32 / height as f32;
+        let current_base = crate::geometry_view::fit_base();
+        let base = crate::geometry_view::fit_base_for(aspect, Some(current_base));
+        let wanted = crate::geometry_view::fit_picture_size(resolution_height, aspect, base);
+        let current = crate::geometry_view::CaptureTarget::picture();
+        if [current.width, current.height] == wanted && base == current_base {
+            self.pending = None;
+            self.committed = true;
+            return None;
+        }
+        let settled = match self.pending {
+            Some((size, pending_base, since)) if size == wanted && pending_base == base => {
+                now.duration_since(since) >= Self::SETTLE
+            }
+            _ => {
+                self.pending = Some((wanted, base, now));
+                false
+            }
+        };
+        if !settled && self.committed {
+            return None;
+        }
+        crate::geometry_view::set_picture_target(wanted, current.sample_count);
+        self.pending = None;
+        self.committed = true;
+        (base != current_base).then(|| {
+            crate::geometry_view::set_fit_base(base);
+            base
+        })
+    }
+}
+
+/// "Keep events framed" (plan §5 decision 2): how far the bars have eased in,
+/// 0 (the full canvas) to 1 (the composed 4:3 or 16:9 frame).
+#[derive(Debug, Default)]
+struct EventBars {
+    level: f32,
+    last: Option<Instant>,
+}
+
+impl EventBars {
+    const SECONDS: f32 = 0.5;
+
+    /// Bars fully in at once (the title phase), easing out from there once
+    /// [`Self::follow`] takes over.
+    fn hold(&mut self, now: Instant) -> f32 {
+        self.level = 1.0;
+        self.last = Some(now);
+        1.0
+    }
+
+    fn follow(&mut self, on: bool, now: Instant) -> f32 {
+        let step = self.last.map_or(0.0, |last| {
+            now.duration_since(last).as_secs_f32() / Self::SECONDS
+        });
+        self.last = Some(now);
+        let target = if on { 1.0 } else { 0.0 };
+        self.level = if self.level < target {
+            (self.level + step).min(target)
+        } else {
+            (self.level - step).max(target)
+        };
+        // Smoothstep: the bars start and settle gently.
+        self.level * self.level * (3.0 - 2.0 * self.level)
+    }
+}
+
+/// The bars over `picture` (a Fit to window canvas) at `level`: from each
+/// extended edge in toward the composed frame.
+fn event_bar_rects(
+    picture: egui::Rect,
+    canvas: lycoris_render::view::CanvasExtent,
+    level: f32,
+) -> Vec<egui::Rect> {
+    let [fx0, fy0, fx1, fy1] = canvas.composed_fraction();
+    let size = picture.size();
+    let inner = egui::Rect::from_min_max(
+        picture.min + egui::vec2(size.x * fx0, size.y * fy0),
+        picture.min + egui::vec2(size.x * fx1, size.y * fy1),
+    );
+    let left = (inner.left() - picture.left()) * level;
+    let top = (inner.top() - picture.top()) * level;
+    let mut bars = Vec::new();
+    if left > 0.0 {
+        bars.push(egui::Rect::from_min_max(
+            picture.min,
+            egui::pos2(picture.left() + left, picture.bottom()),
+        ));
+        bars.push(egui::Rect::from_min_max(
+            egui::pos2(picture.right() - left, picture.top()),
+            picture.max,
+        ));
+    }
+    if top > 0.0 {
+        bars.push(egui::Rect::from_min_max(
+            picture.min,
+            egui::pos2(picture.right(), picture.top() + top),
+        ));
+        bars.push(egui::Rect::from_min_max(
+            egui::pos2(picture.left(), picture.bottom() - top),
+            picture.max,
+        ));
+    }
+    bars
 }

@@ -68,49 +68,277 @@ fn the_finish_rule_needs_a_rise_and_a_fall() {
     assert_eq!(window.window_result(), CAMP_RESULT_IDLE);
 }
 
+/// Window 5 with the script's sentinel parameter (x and y -0x8000, frames
+/// 0xFFFF, packet 7), shown on map 163.
+fn map_name_window_shown(mirror: bool, widescreen: bool) -> MapNameWindow {
+    use super::super::window::NameDispParam;
+    let mut window = MapNameWindow {
+        live_map: 163,
+        widescreen,
+        ..MapNameWindow::default()
+    };
+    window.set_name_parameter(
+        &NameDispParam {
+            mirror,
+            x: i16::MIN,
+            y: i16::MIN,
+            frames: 0xFFFF,
+            simple: true,
+            simple_file: 3,
+            simple_packet: 7,
+            ..NameDispParam::default()
+        },
+        MapNameSource::Script,
+    );
+    assert!(window.send(11));
+    window
+}
+
+fn map_name_plate(window: &MapNameWindow) -> (i32, [u8; 2], f32, u8) {
+    let plate = window.snapshot().unwrap_or_else(|| panic!("a live plate"));
+    (
+        plate.width,
+        plate.plate_alpha,
+        plate.text_alpha(),
+        plate.shadow_alpha,
+    )
+}
+
+/// USA CFieldMapNameDispWindow::Show 3906A0 and CNameWindowPrimitive::Process
+/// 2F4A70 at gfSyncCount 1, every value in the EE's truncating arithmetic.
 #[test]
 fn the_map_name_plate_wipes_holds_and_fades() {
+    let mut window = map_name_window_shown(false, false);
+    assert_eq!(
+        (window.plate_x, window.plate_y, window.frames),
+        (
+            MAP_NAME_DEFAULT_X,
+            MAP_NAME_DEFAULT_Y,
+            MAP_NAME_DEFAULT_FRAMES
+        )
+    );
+    // Init 2F63A8: a zero-width sprite with alpha-0 corners.
+    assert_eq!(map_name_plate(&window), (0, [0, 0], 0.0, 0));
+    assert_eq!(window.window_result(), 1, "state 2 answers 1 (390800)");
+    // Run 1: wipe 1 -> 21.333334 texels; left 1 * (120 / 12), right
+    // 1 * ((120 - 8) / 12); the text ramp is still at -7.
+    assert_eq!(window.run(), 0);
+    assert_eq!(map_name_plate(&window), (21, [10, 9], 0.0, 0));
+    for _ in 1..6 {
+        window.run();
+    }
+    assert_eq!(map_name_plate(&window), (128, [60, 36], 0.0, 0));
+    // Run 9: the text ramp reaches 1 -> (128 / 24) * 1 = 5, shadow 0.4 * 5.
+    for _ in 6..9 {
+        window.run();
+    }
+    assert_eq!(map_name_plate(&window), (192, [90, 36], 5.0, 2));
+    for _ in 9..12 {
+        window.run();
+    }
+    assert_eq!(map_name_plate(&window), (256, [120, 24], 21.0, 8));
+    // Run 32: the text ramp reaches 24. (128 / 24) * 24 truncates to 127 on
+    // the EE; the same Run makes the state 3.
+    for _ in 12..31 {
+        window.run();
+    }
+    assert_eq!(window.phase, NamePlatePhase::Entering);
+    window.run();
+    assert_eq!(window.phase, NamePlatePhase::Holding);
+    assert_eq!(map_name_plate(&window), (256, [120, 24], 127.0, 50));
+    assert_eq!(window.window_status(), 1, "SetShow(true) at 2F52A0");
+    // The hold is the parameter's 120 units: Disappear on Run 152.
+    for _ in 32..151 {
+        window.run();
+    }
+    assert_eq!(window.phase, NamePlatePhase::Holding);
+    window.run();
+    assert_eq!(window.phase, NamePlatePhase::Leaving);
+    // Three more calls only count the delay down.
+    for _ in 0..3 {
+        assert_eq!(window.run(), 0);
+        assert_eq!(map_name_plate(&window), (256, [120, 24], 127.0, 50));
+    }
+    // Run 156 arms both ramps at 60 and takes their first step: left
+    // 59 * (120 / 60), right 59 * (24 / 60), text (128 / 60) * 59.
+    window.run();
+    assert_eq!(map_name_plate(&window), (256, [118, 23], 125.0, 50));
+    // Run 185: ramp 30.
+    for _ in 156..185 {
+        window.run();
+    }
+    assert_eq!(map_name_plate(&window), (256, [60, 11], 63.0, 25));
+    // Run 215: the ramp reads 0 and the plate is still live (2F4BFC is a
+    // strict less-than); Run 216 clears it and answers 1.
+    for _ in 185..215 {
+        assert_eq!(window.run(), 0);
+    }
+    assert_eq!(window.phase, NamePlatePhase::Leaving);
+    assert_eq!(map_name_plate(&window), (256, [0, 0], 0.0, 0));
+    assert_eq!(window.run(), 1);
+    assert_eq!(window.phase, NamePlatePhase::Dead);
+    assert!(window.snapshot().is_none());
+    assert_eq!(window.run(), 0, "state 0 answers 0 (3905EC)");
+}
+
+/// USA Show 3906FC..390720 and Init 2F61E8..2F61FC: the mirrored side.
+#[test]
+fn the_map_name_plate_mirrors_its_anchor_and_gradient() {
+    let mut window = map_name_window_shown(true, true);
+    assert_eq!(window.plate_x, 407, "-(-300 - 107)");
+    for _ in 0..12 {
+        window.run();
+    }
+    let plate = window.snapshot().unwrap_or_else(|| panic!("a live plate"));
+    assert_eq!((plate.x, plate.y, plate.mirror), (407, -208, true));
+    assert_eq!(plate.plate_alpha, [24, 120], "base 0x18, slope +8.0");
+    assert_eq!(map_name_window_shown(false, true).plate_x, -407);
+}
+
+/// USA Hide 390650, Disappear 2F54A0 and Process 2F4A84..2F4B98, 2F52B0.
+#[test]
+fn the_map_name_plate_hides_through_the_exit_ramp_and_zero_frames_hold() {
+    use super::super::window::NameDispParam;
+    // A talk's name command (USA _CbNameWindow 2F286C: frames 0) holds
+    // until it is hidden.
+    let mut window = MapNameWindow {
+        live_map: 163,
+        ..MapNameWindow::default()
+    };
+    let mut name = [0u16; 16];
+    name[..3].copy_from_slice(&[0x10, 0x11, 0x12]);
+    window.set_name_parameter(
+        &NameDispParam {
+            character: 17,
+            x: i16::MIN,
+            y: i16::MIN,
+            name: Some(name),
+            ..NameDispParam::default()
+        },
+        MapNameSource::Talk,
+    );
+    assert!(window.send(11));
+    for _ in 0..600 {
+        assert_eq!(window.run(), 0);
+    }
+    assert_eq!(window.phase, NamePlatePhase::Holding);
+    let plate = window.snapshot().unwrap_or_else(|| panic!("a live plate"));
+    assert_eq!((plate.x, plate.y), (-300, -208));
+    assert_eq!(plate.text.source, MapNameSource::Talk);
+    assert_eq!((plate.text.simple, plate.text.character), (false, 17));
+    assert_eq!(plate.text.name, Some(name));
+    // Message 4 hides the sprites and the ramps keep running; 3 shows them.
+    assert!(window.send(4));
+    assert!(window.snapshot().is_none());
+    assert_eq!(window.window_status(), 0);
+    assert!(window.send(3));
+    assert!(window.snapshot().is_some());
+    // Message 8 suspends Run; 9 resumes it.
+    assert!(window.send(8));
+    assert!(window.send(12));
+    assert_eq!(window.phase, NamePlatePhase::Leaving);
+    for _ in 0..10 {
+        assert_eq!(window.run(), 0);
+    }
+    assert_eq!(window.window_status(), 3);
+    assert!(window.send(9));
+    // Message 0x0C: three calls of delay, then the 60-unit ramp.
+    for _ in 0..3 {
+        window.run();
+    }
+    assert_eq!(map_name_plate(&window), (256, [120, 24], 127.0, 50));
+    window.run();
+    assert_eq!(map_name_plate(&window), (256, [118, 23], 125.0, 50));
+    for _ in 0..59 {
+        assert_eq!(window.run(), 0);
+    }
+    assert_eq!(window.run(), 1);
+    assert!(window.snapshot().is_none());
+    // Hidden mid-wipe, the sprite keeps the width it had reached (the width
+    // is written only while the wipe is short of 12, 2F4B08) and the exit
+    // ramp starts from full alpha.
+    let mut window = map_name_window_shown(false, false);
+    for _ in 0..6 {
+        window.run();
+    }
+    assert!(window.send(12));
+    for _ in 0..4 {
+        window.run();
+    }
+    assert_eq!(map_name_plate(&window), (128, [118, 23], 125.0, 50));
+    // Hide in state 0 or 4 is Clear (390680): the plate goes at once.
+    assert!(window.send(12));
+    assert_eq!(window.phase, NamePlatePhase::Dead);
+    assert!(window.snapshot().is_none());
+}
+
+/// USA StartWindowProcess 301604..30160C zeroes x, y and frames, and Show
+/// 3906D4..390750 replaces only the sentinels.
+#[test]
+fn the_map_name_plate_shown_without_a_parameter_keeps_the_constructors_zeroes() {
     let mut window = MapNameWindow {
         live_map: 163,
         ..MapNameWindow::default()
     };
     assert!(window.send(11));
-    assert_eq!(window.plate_y, MAP_NAME_DEFAULT_Y);
-    assert_eq!(window.frames, MAP_NAME_DEFAULT_FRAMES);
-    // The first field: the wipe has moved one unit and the text is still
-    // behind its eight-unit lead-in, so it draws nothing yet.
-    window.process(1.0);
-    let first = window.snapshot().unwrap_or_else(|| panic!("a live plate"));
-    assert_eq!(first.phase, NamePlatePhase::Entering);
-    assert_eq!(first.width, name_plate::WIDTH_PER_UNIT as i32);
+    assert_eq!((window.plate_x, window.plate_y, window.frames), (0, 0, 0));
+    // Maps outside 1..=999 show nothing (3906B4..3906C8).
+    for map in [0, 1000] {
+        let mut window = MapNameWindow {
+            live_map: map,
+            ..MapNameWindow::default()
+        };
+        assert!(window.send(11));
+        assert!(window.snapshot().is_none());
+        assert_eq!(window.phase, NamePlatePhase::Dead);
+    }
+}
+
+/// USA CTalk::_CbNameWindow 2F2940..2F295C (window 5 is sent y -0x8000) and
+/// 2F292C (the Voice Only arm's 0xB8 stands).
+#[test]
+fn the_talk_name_routed_to_window_5_takes_shows_default_y() {
+    use super::super::NameWindow;
+    use super::super::window::NameDispParam;
+    let name = NameWindow {
+        mode: 9,
+        window: 5,
+        y: 96,
+        message: 0,
+        speaker: Some(0),
+        name: None,
+        flipped: false,
+    };
+    let param = NameDispParam {
+        character: 17,
+        x: i16::MIN,
+        y: 96,
+        ..NameDispParam::default()
+    };
+    let mut window = MapNameWindow {
+        live_map: 163,
+        ..MapNameWindow::default()
+    };
+    window.set_talk_name_parameter(&name, param);
+    assert!(window.send(11));
     assert_eq!(
-        first.text_alpha(),
-        0.0,
-        "the initial name plate remains transparent"
+        (window.plate_x, window.plate_y, window.frames),
+        (-300, -208, 0)
     );
-    // The text ramp starts eight units behind zero and ends at +24, so
-    // thirty-two more fields finish both ramps.
-    for _ in 0..32 {
-        window.process(1.0);
-    }
-    let held = window.snapshot().unwrap_or_else(|| panic!("a live plate"));
-    assert_eq!(held.phase, NamePlatePhase::Holding);
-    assert_eq!(held.width, name_plate::FULL_WIDTH);
-    assert_eq!(held.text_alpha(), name_plate::TEXT_ALPHA);
-    // The gradient runs 120 -> 24 across the plate, unmirrored.
-    assert_eq!(held.plate_alpha[0], name_plate::PLATE_ALPHA[0]);
-    assert_eq!(held.plate_alpha[1], 24, "120 + (-8.0 * 12)");
-    // The hold runs the parameter's own duration, then the four-unit
-    // pause, then the sixty-unit exit.
-    for _ in 0..MAP_NAME_DEFAULT_FRAMES {
-        window.process(1.0);
-    }
-    assert_eq!(window.phase, NamePlatePhase::Leaving);
-    for _ in 0..(name_plate::EXIT_PAUSE as u32 + name_plate::EXIT_UNITS as u32) {
-        window.process(1.0);
-    }
-    assert_eq!(window.phase, NamePlatePhase::Dead);
-    assert!(window.snapshot().is_none());
+    assert_eq!(window.text.source, MapNameSource::Talk);
+    let flipped = NameWindow {
+        y: 0xB8,
+        flipped: true,
+        ..name
+    };
+    let mirrored = NameDispParam {
+        mirror: true,
+        y: 0xB8,
+        ..param
+    };
+    window.set_talk_name_parameter(&flipped, mirrored);
+    assert!(window.send(11));
+    assert_eq!((window.plate_x, window.plate_y), (300, 0xB8));
 }
 
 #[test]
@@ -190,6 +418,11 @@ fn reward_cards_keep_their_visible_exit_until_native_completion() {
         if id == 24 {
             assert_eq!(window.take_event_item_grant(), Some((856, 1)));
             window.resolve_event_item_grant(true);
+        }
+        // The card reads nothing until its entry has settled
+        // (USA394AE0..394B0C).
+        for _ in 0..2 {
+            window.run_input(1.0, None, &mut sounds);
         }
         window.run_input(1.0, Some(WindowInput::Confirm), &mut sounds);
         assert_eq!(window.window_result(), CAMP_RESULT_RUNNING);
@@ -482,5 +715,117 @@ fn party_select_opens_on_second_slot_and_shows_the_unlisted_hero() {
     assert_eq!(
         window.party_character_info(1).map(|info| info.level),
         Some(9)
+    );
+}
+
+/// CEvItemGetCard::Work (USA394AD0) and CFrendGetCard::Work (USA391390):
+/// while the entry moves nothing is read and the timer stays; once settled
+/// the held word's Cross (Radi+0x528 & 0x4000) closes the card.
+#[test]
+fn reward_cards_read_held_cross_only_once_settled() {
+    let held = CardPad {
+        held: CARD_SKIP_PAD_BIT,
+        pressed: 0,
+    };
+    for id in [23, 24] {
+        let mut window = CampStyleWindow::for_window(id);
+        window.paf_durations[0] = Some(CampPafDuration { entry: 4, exit: 5 });
+        if id == 24 {
+            window.queue_event_item(856, 1, false);
+        }
+        window.send(11);
+        let mut sounds = Vec::new();
+        for _ in 0..3 {
+            window.run_input(1.0, None, &mut sounds);
+        }
+        if id == 24 {
+            assert_eq!(window.take_event_item_grant(), Some((856, 1)));
+            window.resolve_event_item_grant(true);
+        }
+        // Cross held through the whole entry.
+        while window.card.is_some_and(|card| card.clock() < 4.0) {
+            window.run_input_with_card_pad(1.0, None, &mut sounds, 0, (0, 0), held);
+            let card = window.card.expect("the card is still up");
+            assert!(card.working, "window {id}: no read while the entry moves");
+            assert_eq!(card.dwell(), 0.0, "window {id}: the timer waits too");
+        }
+        // Settled with no button: the timer counts gfSyncCount.
+        window.run_input_with_card_pad(1.0, None, &mut sounds, 0, (0, 0), CardPad::default());
+        assert_eq!(window.card.map(|card| card.dwell()), Some(1.0));
+        assert!(window.accepting_input());
+        // Settled with Cross held, not newly pressed: it closes.
+        window.run_input_with_card_pad(1.0, None, &mut sounds, 0, (0, 0), held);
+        assert!(!window.accepting_input(), "window {id}: held Cross closes");
+        assert!(window.camp_card().is_some_and(|card| card.exiting));
+    }
+}
+
+/// The 600 counts from the settle and is tested before the add
+/// (USA394B24..394B38, 394B60..394B84).
+#[test]
+fn reward_card_dwell_counts_600_from_the_settle() {
+    let mut window = CampStyleWindow::for_window(23);
+    window.paf_durations[0] = Some(CampPafDuration { entry: 4, exit: 5 });
+    window.send(11);
+    let mut sounds = Vec::new();
+    let mut entry_runs = 0;
+    while window.card.is_none_or(|card| card.clock() < 4.0) {
+        window.run_input(1.0, None, &mut sounds);
+        entry_runs += 1;
+        assert!(entry_runs < 32, "the card never settled");
+    }
+    assert_eq!(window.card.map(|card| card.dwell()), Some(0.0));
+    let mut runs = 0;
+    while window.accepting_input() {
+        window.run_input(1.0, None, &mut sounds);
+        runs += 1;
+        assert!(runs < 700, "the dwell never ended");
+    }
+    assert_eq!(runs, 601, "600 adds, then the Run that finds 600");
+    assert_eq!(
+        window.card.map(|card| card.dwell()),
+        Some(CARD_DWELL_FRAMES)
+    );
+}
+
+/// CMoneyWindowBase::Work (USA38CDB0): new-press Cross (Radi+0x54E & 0x4000)
+/// is read only while the shown amount differs from the party's, and snaps
+/// the roll. The held word does nothing.
+#[test]
+fn money_card_snaps_its_roll_on_new_press_cross() {
+    use super::super::camp_windows::money_status;
+    let cross = CardPad {
+        held: CARD_SKIP_PAD_BIT,
+        pressed: CARD_SKIP_PAD_BIT,
+    };
+    let held = CardPad {
+        held: CARD_SKIP_PAD_BIT,
+        pressed: 0,
+    };
+    let mut window = CampStyleWindow::for_window(2);
+    window.paf_durations[0] = Some(CampPafDuration { entry: 2, exit: 2 });
+    window.set_session(&[1, 0, 0, 0, 0], 100);
+    window.send(11);
+    let mut se = Vec::new();
+    // Cross newly pressed on every Run of the entry and the settle changes
+    // nothing: the amounts are equal.
+    for _ in 0..8 {
+        window.run_input_with_card_pad(1.0, None, &mut se, 0, (0, 0), cross);
+    }
+    assert_eq!(
+        (window.money_status, window.money_shown),
+        (money_status::DONE, 100)
+    );
+    window.set_session(&[1, 0, 0, 0, 0], 5000);
+    window.run_input_with_card_pad(1.0, None, &mut se, 0, (0, 0), held);
+    assert_eq!(window.money_status, money_status::ROLLING);
+    assert_ne!(
+        window.money_shown, 5000,
+        "held Cross does not snap the roll"
+    );
+    window.run_input_with_card_pad(1.0, None, &mut se, 0, (0, 0), cross);
+    assert_eq!(
+        (window.money_status, window.money_shown),
+        (money_status::DONE, 5000)
     );
 }

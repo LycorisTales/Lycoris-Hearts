@@ -65,7 +65,13 @@ pub(crate) struct FrameFocus {
     pub console_frame: (u32, u32),
     /// Console rows (of `console_frame.1`) the black bars cover at the top
     /// and at the bottom of the picture; zero when they are hidden or down.
+    /// Under Fit to window they are rows of the composed frame.
     pub covered_rows: f32,
+    /// Fit to window's composed 16:9 frame inside the filtered canvas, in
+    /// target pixels: the optics' radii are 128ths of its width, so a blur
+    /// is as many pixels as 16:9 mode draws at that frame size. `None` when
+    /// the filtered rectangle is the composed frame (4:3, 16:9, exact 16:9).
+    pub composed: Option<[u32; 4]>,
 
     pub plan: DofPlan,
 }
@@ -136,8 +142,16 @@ impl FrameFocus {
                 console_axis(state.window_height),
             ),
             covered_rows: 0.0,
+            composed: None,
             plan,
         })
+    }
+
+    /// The frame the optics measure against: the composed frame under Fit to
+    /// window, otherwise the filtered `rect` itself.
+    #[must_use]
+    pub(crate) fn optics_frame(&self, rect: [u32; 4]) -> [u32; 4] {
+        self.composed.unwrap_or(rect)
     }
 }
 
@@ -303,7 +317,7 @@ impl DofPass {
         if trace {
             let (far, near) = crate::dof_enhanced::side_caps(focus);
             #[expect(clippy::cast_precision_loss, reason = "small whole pixel axis")]
-            let scale = crate::dof_enhanced::pixels_per_unit(width as f32);
+            let scale = crate::dof_enhanced::pixels_per_unit(focus.optics_frame(rect)[2] as f32);
             eprintln!(
                 "dof enhanced: rect {rect:?} D {} native {} far cap {far} ({} px) near cap {near} ({} px)",
                 focus.focus_distance,

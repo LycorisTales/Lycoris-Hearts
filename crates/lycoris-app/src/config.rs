@@ -461,6 +461,9 @@ pub struct AppSettings {
     pub depth_of_field: DepthOfFieldSetting,
     /// Draw the event letterbox (obi) bands over the picture.
     pub black_bars: bool,
+    /// Cut-out Edges: smooth alpha-tested edges at the host resolution
+    /// (`true`) or the console's per-native-pixel test (`false`, default).
+    pub smooth_cutouts: bool,
     /// MSAA samples for the game window; lower is lighter on older GPUs.
     /// Applies at the next launch.
     pub anti_aliasing: AntiAliasing,
@@ -496,6 +499,7 @@ impl PartialEq for AppSettings {
             && self.texture_filtering == other.texture_filtering
             && self.depth_of_field == other.depth_of_field
             && self.black_bars == other.black_bars
+            && self.smooth_cutouts == other.smooth_cutouts
             && self.anti_aliasing == other.anti_aliasing
             && self.resolution == other.resolution
             && self.preload_trigger_map == other.preload_trigger_map
@@ -515,6 +519,7 @@ impl Default for AppSettings {
             texture_filtering: crate::materials::TextureFiltering::default(),
             depth_of_field: DepthOfFieldSetting::default(),
             black_bars: true,
+            smooth_cutouts: false,
             anti_aliasing: AntiAliasing::default(),
             resolution: Resolution::default(),
             preload_trigger_map: true,
@@ -542,6 +547,7 @@ impl AppSettings {
                 texture_filtering: crate::materials::TextureFiltering::default(),
                 depth_of_field: DepthOfFieldSetting::default(),
                 black_bars: true,
+                smooth_cutouts: false,
                 anti_aliasing: AntiAliasing::default(),
                 resolution: Resolution::default(),
                 preload_trigger_map: true,
@@ -560,6 +566,7 @@ impl AppSettings {
             texture_filtering: crate::materials::TextureFiltering::default(),
             depth_of_field: DepthOfFieldSetting::default(),
             black_bars: true,
+            smooth_cutouts: false,
             anti_aliasing: AntiAliasing::default(),
             resolution: Resolution::default(),
             preload_trigger_map: true,
@@ -581,6 +588,7 @@ impl AppSettings {
                 result.texture_filtering = settings.texture_filtering;
                 result.depth_of_field = settings.depth_of_field;
                 result.black_bars = settings.black_bars;
+                result.smooth_cutouts = settings.smooth_cutouts;
                 result.anti_aliasing = settings.anti_aliasing;
                 result.resolution = settings.resolution;
                 result.preload_trigger_map = settings.preload_trigger_map;
@@ -747,6 +755,15 @@ impl AppSettings {
             "black_bars = {}",
             if self.black_bars { "show" } else { "hide" }
         )?;
+        writeln!(
+            handle,
+            "cutout_edges = {}",
+            if self.smooth_cutouts {
+                "smooth"
+            } else {
+                "console"
+            }
+        )?;
         writeln!(handle, "anti_aliasing = {}", self.anti_aliasing.setting())?;
         writeln!(handle, "resolution = {}", self.resolution.setting())?;
         writeln!(
@@ -789,6 +806,7 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
     let mut texture_filtering = crate::materials::TextureFiltering::default();
     let mut depth_of_field = DepthOfFieldSetting::default();
     let mut black_bars = true;
+    let mut smooth_cutouts = false;
     let mut anti_aliasing = AntiAliasing::default();
     let mut resolution = Resolution::default();
     let mut preload_trigger_map = true;
@@ -888,6 +906,11 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
                     depth_of_field = parsed;
                 }
             }
+            "cutout_edges" => match value.trim().to_ascii_lowercase().as_str() {
+                "smooth" => smooth_cutouts = true,
+                "console" => smooth_cutouts = false,
+                _ => {}
+            },
             "black_bars" => match value.trim().to_ascii_lowercase().as_str() {
                 "show" | "on" => black_bars = true,
                 "hide" | "off" => black_bars = false,
@@ -943,6 +966,7 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
         texture_filtering,
         depth_of_field,
         black_bars,
+        smooth_cutouts,
         anti_aliasing,
         resolution,
         preload_trigger_map,

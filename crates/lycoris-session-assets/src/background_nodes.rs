@@ -186,7 +186,8 @@ impl Nodes {
         let locals = tree
             .nodes
             .iter()
-            .map(|node| {
+            .enumerate()
+            .map(|(index, node)| {
                 Ok(if node.category() == 3 {
                     ssf::TransformChannels {
                         rotation: [0.0, 0.0, 0.0, 1.0],
@@ -194,7 +195,7 @@ impl Nodes {
                         scale: [1.0; 3],
                     }
                 } else {
-                    transform::created_transform(node.node_type(), node.local_transform()?)
+                    transform::created_local_transform(&tree, index)?
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;

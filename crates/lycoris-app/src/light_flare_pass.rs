@@ -6,10 +6,39 @@
 //! of mip textures, as retail shares VRAM cache key 0x4C694067.
 use egui_wgpu::wgpu;
 use lycoris_engine::world::background_environment::LightState;
+use lycoris_render::view::{CanvasExtent, FIT_EXTENSION_MAX};
 use std::io;
 
 /// Level k is (256 >> k)^2 (`RegisterTexture` 0x1E0300..0x1E0428).
 const LEVEL_SIZES: [u32; 5] = [256, 128, 64, 32, 16];
+
+/// The texel grid `[width, height]` level 0 spreads over the picture; level
+/// k is this shifted right by k. Retail squashes its 576x416 window into
+/// 256²; a Fit to window canvas `extent` times the composed frame gets
+/// 256 * extent texels on that axis, so a texel covers the same part of the
+/// picture and the glow keeps its retail shape and reach rather than
+/// stretching with the canvas. Whole 16-texel blocks keep the four halvings
+/// exact; held to [`level_room`]. 256x256 without a canvas.
+pub(crate) fn level_grid(canvas: CanvasExtent) -> [u32; 2] {
+    let base = LEVEL_SIZES[0];
+    let blocks = (level_room() / 16) as f32;
+    let axis = |extent: f32| {
+        if !(extent > 1.0) {
+            return base;
+        }
+        let texels = (base as f32 * extent / 16.0).round().min(blocks) as u32 * 16;
+        texels.max(base)
+    };
+    [axis(canvas.x), axis(canvas.y)]
+}
+
+/// Level 0's allocated side: the widest grid [`FIT_EXTENSION_MAX`] allows,
+/// in whole 16-texel blocks. Every pass draws and reads only the frame's
+/// [`level_grid`], so 4:3 and 16:9 see the retail 256² exactly.
+fn level_room() -> u32 {
+    let blocks = (LEVEL_SIZES[0] as f32 * FIT_EXTENSION_MAX.max(1.0) / 16.0).ceil();
+    (blocks.min(256.0) as u32 * 16).max(LEVEL_SIZES[0])
+}
 /// Level count by preset N (0x328D70, read as `0x328D6F + N`).
 const LEVEL_COUNTS: [usize; 4] = [3, 4, 5, 5];
 /// Layer table by preset N (0x328D80, row `0x328D80 + 4N - 4`).
@@ -307,11 +336,12 @@ impl LightFlarePass {
             });
             Level { view, source }
         };
-        let levels: Vec<Level> = LEVEL_SIZES
-            .iter()
-            .map(|&size| make_level(size, "CLightFlare mip level"))
+        // Allocated for the widest Fit to window grid; a frame uses its own.
+        let room = level_room();
+        let levels: Vec<Level> = (0..LEVEL_SIZES.len())
+            .map(|level| make_level(room >> level, "CLightFlare mip level"))
             .collect();
-        let accumulator = make_level(256, "CLightFlare level 0 after the bright pass");
+        let accumulator = make_level(room, "CLightFlare level 0 after the bright pass");
 
         let (texture_type, samples_text, sample_argument) = if samples > 1 {
             (
@@ -587,6 +617,7 @@ impl LightFlarePass {
     /// CLightGlare: the same 256-to-16 chain without a bright pass or gain,
     /// then the layers lerped over the frame (ALPHA44). `frame` is one fresh
     /// destination snapshot; it is both the chain's source and the lerp's Cd.
+    /// `canvas` is the picture's Fit to window canvas ([`level_grid`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode_glare(
         &self,
@@ -597,14 +628,20 @@ impl LightFlarePass {
         resolve: Option<&wgpu::TextureView>,
         viewport: [u32; 4],
         settings: GlareSettings,
+        canvas: CanvasExtent,
     ) -> io::Result<()> {
         let [x, y, width, height] = viewport;
         if width == 0 || height == 0 {
             return Ok(());
         }
+        let grid = level_grid(canvas);
+        let size = |level: usize| [grid[0] >> level, grid[1] >> level];
         let count = GLARE_LEVEL_COUNTS[settings.preset - 1];
         let mut stages = vec![Params {
-            scale: [width as f32 / 256.0, height as f32 / 256.0],
+            scale: [
+                width as f32 / grid[0] as f32,
+                height as f32 / grid[1] as f32,
+            ],
             bias: [0.5, 0.5],
             origin: [x as f32, y as f32],
             limit: [(width - 1) as f32, (height - 1) as f32],
@@ -615,11 +652,11 @@ impl LightFlarePass {
             ..Default::default()
         }];
         for level in 1..count {
-            let previous = LEVEL_SIZES[level - 1] as f32;
+            let [columns, rows] = size(level - 1);
             stages.push(Params {
                 scale: [2.0, 2.0],
                 bias: [1.0, 1.0],
-                limit: [previous - 1.0, previous - 1.0],
+                limit: [columns as f32 - 1.0, rows as f32 - 1.0],
                 modulate: 128.0,
                 ..Default::default()
             });
@@ -637,6 +674,7 @@ impl LightFlarePass {
                 settings,
                 [x as f32, y as f32],
                 [width as f32, height as f32],
+                grid,
             ),
         );
         for (stage, level) in (0..count).enumerate() {
@@ -658,6 +696,9 @@ impl LightFlarePass {
                 depth_stencil_attachment: None,
                 ..Default::default()
             });
+            let [columns, rows] = size(level);
+            pass.set_viewport(0.0, 0.0, columns as f32, rows as f32, 0.0, 1.0);
+            pass.set_scissor_rect(0, 0, columns, rows);
             if level == 0 {
                 pass.set_pipeline(&self.frame);
                 pass.set_bind_group(0, frame, &[]);
@@ -703,6 +744,7 @@ impl LightFlarePass {
     /// Draw the whole effect. `frame` is the GS destination snapshot of the
     /// target as it stands after the transparent list; `viewport` is the
     /// game picture rectangle (the CDB W×H the packet derives everything from).
+    /// `canvas` is the picture's Fit to window canvas ([`level_grid`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(
         &self,
@@ -713,11 +755,14 @@ impl LightFlarePass {
         resolve: Option<&wgpu::TextureView>,
         viewport: [u32; 4],
         settings: FlareSettings,
+        canvas: CanvasExtent,
     ) -> io::Result<()> {
         let [x, y, width, height] = viewport;
         if width == 0 || height == 0 {
             return Ok(());
         }
+        let grid = level_grid(canvas);
+        let size = |level: usize| [grid[0] >> level, grid[1] >> level];
         let count = LEVEL_COUNTS[settings.preset - 1];
         let weights = settings.layer_weights();
         let gain = settings.chain_gain() as f32;
@@ -725,7 +770,10 @@ impl LightFlarePass {
         let mut stages = Vec::new();
         // Level 0 from the frame: UV (0.5,0.5)..(W+0.5,H+0.5) over 256².
         stages.push(Params {
-            scale: [width as f32 / 256.0, height as f32 / 256.0],
+            scale: [
+                width as f32 / grid[0] as f32,
+                height as f32 / grid[1] as f32,
+            ],
             bias: [0.5, 0.5],
             origin: [x as f32, y as f32],
             limit: [(width - 1) as f32, (height - 1) as f32],
@@ -742,30 +790,33 @@ impl LightFlarePass {
         // Levels 1.. from the thresholded level 0, then each previous one:
         // UV (1,1)..(prev+1,prev+1), gain k.
         for level in 1..count {
-            let previous = LEVEL_SIZES[level - 1] as f32;
+            let [columns, rows] = size(level - 1);
             stages.push(Params {
                 scale: [2.0, 2.0],
                 bias: [1.0, 1.0],
-                limit: [previous - 1.0, previous - 1.0],
+                limit: [columns as f32 - 1.0, rows as f32 - 1.0],
                 modulate: gain,
                 ..Default::default()
             });
         }
         // The chosen layers, each stretched over 256² with UV 0..size.
         for &(level, weight) in &weights {
-            let size = LEVEL_SIZES[level] as f32;
+            let [columns, rows] = size(level).map(|texels| texels as f32);
             stages.push(Params {
-                scale: [size / 256.0, size / 256.0],
-                limit: [size - 1.0, size - 1.0],
+                scale: [columns / grid[0] as f32, rows / grid[1] as f32],
+                limit: [columns - 1.0, rows - 1.0],
                 modulate: weight as f32,
                 ..Default::default()
             });
         }
         // Level 0 stretched over the picture with UV 0..256.
         stages.push(Params {
-            scale: [256.0 / width as f32, 256.0 / height as f32],
+            scale: [
+                grid[0] as f32 / width as f32,
+                grid[1] as f32 / height as f32,
+            ],
             origin: [x as f32, y as f32],
-            limit: [255.0, 255.0],
+            limit: [grid[0] as f32 - 1.0, grid[1] as f32 - 1.0],
             alpha: settings.composite_alpha() as f32,
             masked,
             ..Default::default()
@@ -784,8 +835,10 @@ impl LightFlarePass {
         let offset = |stage: usize| (stage as u64 * PARAM_STRIDE) as u32;
 
         let mut stage = 0;
+        // `texels`: the part of `target` this frame's grid uses.
         let draw = |encoder: &mut wgpu::CommandEncoder,
                     target: &wgpu::TextureView,
+                    texels: [u32; 2],
                     clear: Option<wgpu::Color>,
                     pipeline: &wgpu::RenderPipeline,
                     source: &wgpu::BindGroup,
@@ -804,6 +857,9 @@ impl LightFlarePass {
                 depth_stencil_attachment: None,
                 ..Default::default()
             });
+            let [columns, rows] = texels;
+            pass.set_viewport(0.0, 0.0, columns as f32, rows as f32, 0.0, 1.0);
+            pass.set_scissor_rect(0, 0, columns, rows);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, source, &[]);
             pass.set_bind_group(1, &self.params_bind, &[offset(stage)]);
@@ -814,6 +870,7 @@ impl LightFlarePass {
         draw(
             encoder,
             &self.levels[0].view,
+            grid,
             Some(wgpu::Color::TRANSPARENT),
             &self.frame,
             frame,
@@ -823,6 +880,7 @@ impl LightFlarePass {
         draw(
             encoder,
             &self.accumulator.view,
+            grid,
             None,
             &self.bright,
             &self.levels[0].source,
@@ -838,6 +896,7 @@ impl LightFlarePass {
             draw(
                 encoder,
                 &self.levels[level].view,
+                size(level),
                 None,
                 &self.level,
                 source,
@@ -849,6 +908,7 @@ impl LightFlarePass {
             draw(
                 encoder,
                 &self.accumulator.view,
+                grid,
                 None,
                 &self.accumulate,
                 &self.levels[level].source,
@@ -880,9 +940,15 @@ impl LightFlarePass {
     }
 }
 
-/// `light_glare.wgsl` `GlareParams`: origin, size, colour, five layers,
+/// `light_glare.wgsl` `GlareParams`: origin, size, colour, five layers
+/// (index, alpha, and the level's width and height in this frame's `grid`),
 /// count, masked.
-fn glare_uniform(settings: GlareSettings, origin: [f32; 2], size: [f32; 2]) -> Vec<u8> {
+fn glare_uniform(
+    settings: GlareSettings,
+    origin: [f32; 2],
+    size: [f32; 2],
+    grid: [u32; 2],
+) -> Vec<u8> {
     let mut words = vec![0u32; GLARE_UNIFORM_BYTES / 4];
     words[0] = origin[0].to_bits();
     words[1] = origin[1].to_bits();
@@ -897,7 +963,8 @@ fn glare_uniform(settings: GlareSettings, origin: [f32; 2], size: [f32; 2]) -> V
         let at = 8 + index * 4;
         words[at] = (level as f32).to_bits();
         words[at + 1] = (alpha as f32).to_bits();
-        words[at + 2] = (LEVEL_SIZES[level] as f32).to_bits();
+        words[at + 2] = ((grid[0] >> level) as f32).to_bits();
+        words[at + 3] = ((grid[1] >> level) as f32).to_bits();
     }
     words[28] = layers.len() as u32;
     words[29] = u32::from(settings.masked);
@@ -964,8 +1031,21 @@ mod tests {
         })
         .unwrap_or_else(|| unreachable!());
         assert_eq!(glare.layer_alphas(), vec![(1, 42), (2, 35), (3, 29)]);
-        let uniform = glare_uniform(glare, [0.0, 0.0], [640.0, 448.0]);
+        let uniform = glare_uniform(glare, [0.0, 0.0], [640.0, 448.0], [256, 256]);
         assert_eq!(uniform.len(), GLARE_UNIFORM_BYTES);
         assert_eq!(uniform[112], 3, "layer count");
+        // Fit to window: 256 texels per composed span, in 16-texel blocks.
+        assert_eq!(level_grid(CanvasExtent::NONE), [256, 256]);
+        assert_eq!(
+            level_grid(CanvasExtent {
+                x: 4.0 / 3.0,
+                y: 1.0
+            }),
+            [336, 256]
+        );
+        assert_eq!(
+            level_grid(CanvasExtent { x: 1.0, y: 2.0 }),
+            [256, level_room()]
+        );
     }
 }

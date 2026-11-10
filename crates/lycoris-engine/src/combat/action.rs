@@ -460,7 +460,8 @@ pub struct ActionState {
     pub charge_elapsed: f32,
     pub charge_needed: f32,
     pub miracle_cooldown: f32,
-    pub prayer_count: u8,
+    /// Action+2E0, a 32-bit count (USA 0x397430 `lw`, 0x39744C `sw`).
+    pub prayer_count: u32,
     pub item_state: u8,
     pub item: Option<ItemUse>,
     pub backstep_state: u8,
@@ -856,7 +857,11 @@ impl ActionState {
         if matches!(old, 9 | 10) {
             self.charge_state = if new == 11 { 5 } else { 0 };
             if new == 11 && self.prayer {
-                self.prayer_count = self.prayer_count.saturating_add(1);
+                // USA ChangeStatus 0x397430..39744C: +2E0 is a word (lw/sw)
+                // that counts up only while unsigned-below 0x7FFFFFFF.
+                if self.prayer_count < 0x7fff_ffff {
+                    self.prayer_count += 1;
+                }
                 self.miracle_cooldown = 210.0;
             }
         }
@@ -1776,6 +1781,8 @@ impl ActionState {
             2 => 0,
             value => value,
         };
+        // USA 0x3985F0..398604: `lbu` +2C5, decrement and `sb` only while
+        // 0 < value, so the byte stops at 0.
         self.guard_latch = self.guard_latch.saturating_sub(1);
         if !self.guard_refreshed {
             self.guard_succeeded = false;
@@ -2106,7 +2113,11 @@ impl ActionState {
             self.charge_state,
             self.magic_level,
             self.prayer_id,
-            self.prayer_count,
+        ] {
+            fold(u32::from(value));
+        }
+        fold(self.prayer_count);
+        for value in [
             self.item_state,
             self.backstep_state,
             self.revive_state,

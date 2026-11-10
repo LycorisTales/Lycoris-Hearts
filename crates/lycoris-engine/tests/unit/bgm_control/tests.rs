@@ -860,3 +860,50 @@ fn playtest3_bgm_nonzero_start_is_native_fade_duration() {
         }
     )));
 }
+
+#[test]
+fn bgm_control_stop_music_selector_stops_only_the_matching_slot() {
+    // CSoundManager::StopMusic 12F1E0..12F220: a2 matches slot word +0x24.
+    let mut controller = settled();
+    let slot = controller.state.manager.slots[0].clone();
+    assert_eq!(slot.word, 6);
+    assert!(!controller.manager_stop(7, 0, origin(9, 0)).unwrap());
+    assert_eq!(controller.state.manager.slots.len(), 1);
+    assert!(controller.state.commands.is_empty());
+    assert!(controller.manager_stop(6, 30, origin(9, 1)).unwrap());
+    assert!(controller.state.manager.slots.is_empty());
+    assert_eq!(controller.state.manager.pending_count, 0);
+    assert_eq!(controller.state.manager.selected_slot, -1);
+    let stop = BgmSourceCommand::Stop {
+        token: slot.token,
+        handle: 1,
+        fade: 30,
+    };
+    assert_eq!(controller.state.commands.last().unwrap().command, stop);
+    let accepted = BgmEffect::StopAccepted {
+        selector: 6,
+        fade: 30,
+    };
+    assert_eq!(controller.state.effects.last().unwrap().effect, accepted);
+}
+
+#[test]
+fn bgm_control_pause_without_a_stream_still_pauses_and_stops_the_bank() {
+    // CSoundManager::PushMusic 12E128..12E13C, CRadiSound::PauseBgm 2DEC64..2DEC98.
+    let mut controller = settled();
+    controller.clear_slot(0).unwrap();
+    assert_eq!(controller.playing(), 0);
+    let outcome = controller
+        .request(BgmRequest::Pause { bank: 0, fade: 30 }, origin(9, 0))
+        .unwrap();
+    assert_eq!(outcome, BgmCommandOutcome::Accepted);
+    assert!(controller.bank(0).unwrap().paused);
+    assert!(controller.state.manager.retained.is_none());
+    assert_eq!(controller.pending().map(|pending| pending.music), Some(0));
+    let pushed = controller
+        .state
+        .commands
+        .iter()
+        .any(|entry| matches!(entry.command, BgmSourceCommand::Push { .. }));
+    assert!(!pushed);
+}

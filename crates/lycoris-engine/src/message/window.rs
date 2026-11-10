@@ -1099,6 +1099,33 @@ impl MessageBoxWindow {
     }
 
     pub fn run(&mut self, sync: f32, input: Option<WindowInput>, se: &mut Vec<WindowSe>) -> bool {
+        self.run_with_pad(sync, input, (0, 0), se)
+    }
+
+    /// `pad` is the Run's (new-press, repeat) pair, Radi+0x54E and +0x54C,
+    /// which CMessageBoxWindow::Run tests itself. `input` stays for the
+    /// queued and policy press.
+    pub fn run_with_pad(
+        &mut self,
+        sync: f32,
+        input: Option<WindowInput>,
+        pad: (u16, u16),
+        se: &mut Vec<WindowSe>,
+    ) -> bool {
+        self.run_with_stick_dpad(sync, input, pad, se, &mut Vec::new())
+    }
+
+    /// [`Self::run_with_pad`], also reporting in `stick_dpad` each value this
+    /// Run stored to Radi+0x580 (the byte that makes CRadiPad::ReadPad fold
+    /// the left stick into the pad words), in order.
+    pub fn run_with_stick_dpad(
+        &mut self,
+        sync: f32,
+        input: Option<WindowInput>,
+        pad: (u16, u16),
+        se: &mut Vec<WindowSe>,
+        stick_dpad: &mut Vec<u8>,
+    ) -> bool {
         if self.suspended() {
             return false;
         }
@@ -1132,12 +1159,27 @@ impl MessageBoxWindow {
             }
             box_stage::ACTIVE => {
                 self.advance_cursor_motion(sync);
-                let delivered = input.filter(|_| self.cursor_motion.is_none());
+                // USA2FFF70..2FFF74: no pad word is read while the cursor
+                // slide (+0x44) is live.
+                let delivered = if self.cursor_motion.is_none() {
+                    self.pad_action(pad.0, pad.1).or(input)
+                } else {
+                    None
+                };
                 if self.cursor_motion.is_none() {
                     self.cursor_line_clock_bits =
                         (f32::from_bits(self.cursor_line_clock_bits) + sync).to_bits();
+                    // USA2FFD90..2FFD94, 2FFF7C..2FFF88: the choice box
+                    // (+0x7A == 2) writes Radi+0x580 = 1 on every Run it
+                    // reads the pad.
+                    if self.kind == box_kind::CHOICE {
+                        stick_dpad.push(1);
+                    }
                 }
                 if self.step_active(sync, delivered, se) {
+                    // USA3001D8..3001E8: a decided or timed-out box of either
+                    // kind clears Radi+0x580 (no saved copy) as it leaves.
+                    stick_dpad.push(0);
                     self.clock_bits = 0f32.to_bits();
                     self.stage = box_stage::CLOSING;
                 }
@@ -1196,6 +1238,34 @@ impl MessageBoxWindow {
             false
         } else {
             true
+        }
+    }
+
+    /// The one arm CMessageBoxWindow::Run takes from the real pad words.
+    /// The single-button box (+0x7A == 1) tests new-press Cross alone
+    /// (USA2FFD38..2FFD54). The choice box (2FFFEC..3000A4) tests repeat Up
+    /// only above row 0, else repeat Down only above the last row, else
+    /// new-press Cross, else new-press Circle when +0x10 bit 2 allows it.
+    fn pad_action(&self, pressed: u16, repeated: u16) -> Option<WindowInput> {
+        match self.kind {
+            box_kind::PLAIN => (pressed & pad::CONFIRM != 0).then_some(WindowInput::Confirm),
+            box_kind::CHOICE => {
+                if repeated & pad::UP != 0 && self.cursor > 0 {
+                    Some(WindowInput::Up)
+                } else if repeated & pad::DOWN != 0
+                    && self.rows > 0
+                    && u32::from(self.cursor) + 1 < self.rows
+                {
+                    Some(WindowInput::Down)
+                } else if pressed & pad::CONFIRM != 0 {
+                    Some(WindowInput::Confirm)
+                } else if pressed & pad::CANCEL != 0 && self.cancelable() {
+                    Some(WindowInput::Cancel)
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 
@@ -1308,16 +1378,467 @@ impl MessageBoxWindow {
     }
 }
 
+/// `CNameWindowPrimitive`'s literals as window 6 (`CCharaNameDispWindow`)
+/// drives them.
+pub mod name_disp {
+    /// USA `Appear` 2F54E8 (`lui 0x4140`): the plate ramp's target, and the
+    /// wipe's length in `gfSyncCount` units (`Process` 2F4AFC).
+    pub const WIPE_UNITS: f32 = 12.0;
+    /// USA `Process` 2F4B30 (`0x41AAAAAB`): sprite texels per wipe unit.
+    pub const WIDTH_PER_UNIT: f32 = 21.333334;
+    /// USA `Init` 2F648C, `+0x18C`.
+    pub const FULL_WIDTH: i32 = 256;
+    /// USA `Init` 2F6318, the sprite's `+0x3A`.
+    pub const HEIGHT: i32 = 30;
+    /// USA `Init` 2F61CC / 2F61E8, `+0x1B0`: plain, then mirrored.
+    pub const PLATE_ALPHA: [u8; 2] = [0x78, 0x18];
+    /// USA `Init` 2F61D0 / 2F61F0, `+0x1A4`: plain, then mirrored.
+    pub const PLATE_ALPHA_SLOPE: [f32; 2] = [-8.0, 8.0];
+    /// USA `Show` 2F44D8 / 2F44CC (and `Init` 2F61D8 / 2F61F8).
+    pub const DEFAULT_X: [i16; 2] = [-300, 300];
+    /// USA `Show` 2F44EC.
+    pub const DEFAULT_Y: i16 = 0x5C;
+    /// USA `Appear` 2F5514 (`lui 0xC100`), where the text ramp starts.
+    pub const TEXT_RAMP_START: f32 = -8.0;
+    /// USA `Show` 2F45A8 (`param+0x24`, `lui 0x41C0`), where it ends.
+    pub const TEXT_RAMP_END: f32 = 24.0;
+    /// USA `Show` 2F45AC (`param+0x28`, `lui 0x4040`): the exit ramp.
+    pub const EXIT_UNITS: f32 = 3.0;
+    /// USA `Disappear` 2F54B8: `Process` calls before the exit ramp starts.
+    pub const EXIT_DELAY: u32 = 4;
+    /// USA `Process` 2F4EA0 (`lui 0x4300`).
+    pub const TEXT_ALPHA: f32 = 128.0;
+    /// USA `Process` 2F4EF8 (`0x3ECCCCCD`), the shadow sprites' share.
+    pub const TEXT_SHADOW_SHARE: f32 = 0.4;
+    /// USA `RefreshPrimPosition` 2F564C / 2F5654: the shadow sprites sit two
+    /// plane units right of and below their glyphs.
+    pub const TEXT_SHADOW_OFFSET: [i32; 2] = [2, 2];
+    /// USA `_SetText` 2F59D8: a name wider than `FULL_WIDTH` less this
+    /// stretches the plate to the name's width plus this.
+    pub const TEXT_MARGIN: i32 = 0x3C;
+    /// USA `Show` 2F45A0, `param+0x1C`.
+    pub const TEXT_COLOUR: u32 = 0x8021_5A80;
+
+    /// `CNameWindowPrimitive+0x14`.
+    pub mod state {
+        /// `Clear` 2F6698.
+        pub const DEAD: i32 = 0;
+        /// `Init` 2F64A0.
+        pub const READY: i32 = 1;
+        /// `Appear` 2F5550.
+        pub const APPEAR: i32 = 2;
+        /// `Process` 2F5298.
+        pub const SHOWN: i32 = 3;
+        /// `Disappear` 2F54B8.
+        pub const DISAPPEAR: i32 = 4;
+    }
+}
+
+/// `CNameWindowParam`, the kind-5 parameter `CCharaNameDispWindow::SendMessage`
+/// (USA 2F47F8) copies to `+0x370`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct NameDispParam {
+    /// `+0x04`/`+0x06`, the character `SetTextCharaName` names.
+    pub character: u16,
+    pub variant: u8,
+    /// `+0x07`, the side flag: the plate hangs from x 300 instead of -300.
+    pub mirror: bool,
+    /// `+0x08`/`+0x0A`; `i16::MIN` asks `Show` for its default.
+    pub x: i16,
+    pub y: i16,
+    /// `+0x0C`, the hold in `gfSyncCount` units; 0 holds until `Hide`.
+    pub frames: u32,
+    /// `+0x10`: the text is `SetTextSimple(+0x12, +0x14)`.
+    pub simple: bool,
+    pub simple_file: u16,
+    pub simple_packet: u16,
+    /// `+0x16`: `_SetText` 2F5A30 replaces the name with three `？`.
+    pub anonymous: bool,
+    /// The words `SetTextCharaName` 2F5DB0 reads from the speaker's personal
+    /// record, copied when the talk command ran.
+    pub name: Option<[u16; 16]>,
+}
+
+impl NameDispParam {
+    /// USA `CTalk::_CbNameWindow` 2F282C..2F299C: the parameter the talk
+    /// command sends window 6. `bustup_slot` is `SearchBustup`'s
+    /// `(bustup+0x10 >> 6) & 3`, `None` when the speaker has no bust-up;
+    /// `file_slot` is `CTalk+0xB5`.
+    #[must_use]
+    pub fn from_talk(
+        name: &super::NameWindow,
+        entry: super::SpeakerEntry,
+        bustup_slot: Option<u8>,
+        file_slot: i8,
+    ) -> Self {
+        // 2F28D0..2F28E4 sets `param+7 = slot != 1`; the two Voice Only
+        // display modes invert it again (2F2928..2F2934).
+        let mirror = bustup_slot.is_some_and(|slot| slot != 1) ^ name.flipped;
+        let roster = name.mode & 3 == 1;
+        Self {
+            character: if roster { entry.character } else { 0 },
+            variant: if roster { entry.variant as u8 } else { 0 },
+            mirror,
+            x: i16::MIN,
+            y: name.y,
+            frames: 0,
+            simple: !roster,
+            simple_file: if roster {
+                0
+            } else {
+                i16::from(file_slot) as u16
+            },
+            simple_packet: if roster { 0 } else { name.message },
+            anonymous: name.mode & 4 != 0,
+            name: name.name,
+        }
+    }
+
+    /// USA `CRadiScript::Command_1b` 2CA858..2CA95C: the parameter a script
+    /// sends windows 5 and 6. `AttachMessageData`'s slot (`+0x12`) is not
+    /// carried by [`WindowParam::Name`]; the attach mode stands in for it.
+    #[must_use]
+    pub fn from_script(param: &WindowParam) -> Option<Self> {
+        let WindowParam::Name {
+            character,
+            variant,
+            flag_1,
+            attach_mode,
+            flag_7,
+            words,
+            ..
+        } = param
+        else {
+            return None;
+        };
+        Some(Self {
+            character: *character,
+            variant: *variant as u8,
+            mirror: *flag_1,
+            x: words[0] as u16 as i16,
+            y: (words[0] >> 16) as u16 as i16,
+            frames: words[1] >> 16,
+            simple: true,
+            simple_file: u16::from(*attach_mode),
+            simple_packet: words[1] as u16,
+            anonymous: *flag_7,
+            name: None,
+        })
+    }
+}
+
+/// One `CNameWindowPrimitive` (0x1B4 bytes): the plate sprite's wipe and the
+/// plate and text alpha ramps `Process` (USA 2F4A70) advances every Run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct NamePlatePrimitive {
+    /// `+0x14`, a [`name_disp::state`] word.
+    pub state: i32,
+    /// `+0x198`, the `Process` calls `Disappear` waits before its ramp.
+    pub exit_delay: u32,
+    /// `+0x17C`/`+0x180`.
+    pub x: i32,
+    pub y: i32,
+    /// `+0x1B1` bit 0.
+    pub mirror: bool,
+    /// `+0x1B1` bit 3, `SetShow` 2F5370.
+    pub shown: bool,
+    /// The sprite's `+0x38`: its width in texels.
+    pub width: u16,
+    /// The alpha `Process` last wrote to the sprite's left and right corners.
+    pub plate_alpha: [u8; 2],
+    /// The alpha `Process` last wrote to the glyph sprites and their shadows.
+    pub text_alpha: u8,
+    pub shadow_alpha: u8,
+    /// The parameter `Disp` drew its text from.
+    pub text: NameDispParam,
+    /// `+0x1B0`.
+    alpha_base: u8,
+    /// `+0x1A4`.
+    slope_bits: u32,
+    /// `+0x168`.
+    wipe_bits: u32,
+    /// `+0x16C` chasing `+0x170`.
+    plate_ramp_bits: u32,
+    plate_target_bits: u32,
+    /// `+0x174` chasing `+0x178`.
+    text_ramp_bits: u32,
+    text_target_bits: u32,
+    /// `+0x19C`, the text ramp's end.
+    text_end_bits: u32,
+    /// `+0x1A0`, the exit ramp's length.
+    exit_bits: u32,
+    /// `+0x1AC`, the hold countdown.
+    hold_bits: u32,
+}
+
+/// One ramp of USA `CNameWindowPrimitive::Process` (the plate's at 2F4BA0, the
+/// text's at 2F4E18): a positive target is climbed to; a negative one is its
+/// span counted down to zero. Either end zeroes the target. Returns the ramp
+/// and the span its alpha divides by.
+fn name_plate_chase(ramp_bits: &mut u32, target_bits: &mut u32, sync: f32) -> (f32, f32) {
+    let target = f32::from_bits(*target_bits);
+    let mut ramp = f32::from_bits(*ramp_bits);
+    let span = if target > 0.0 {
+        ramp += sync;
+        if ramp >= target {
+            ramp = target;
+            *target_bits = 0f32.to_bits();
+        }
+        target
+    } else {
+        ramp -= sync;
+        if ramp < 0.0 {
+            ramp = 0.0;
+            *target_bits = 0f32.to_bits();
+        }
+        -target
+    };
+    *ramp_bits = ramp.to_bits();
+    (ramp, span)
+}
+
+impl NamePlatePrimitive {
+    /// USA `CNameWindowPrimitive::Clear` 2F65D0: the helper and the text are
+    /// released and the state word returns to 0.
+    fn clear(&mut self) {
+        self.shown = false;
+        self.x = 0;
+        self.y = 0;
+        self.plate_target_bits = 0f32.to_bits();
+        self.text_target_bits = 0f32.to_bits();
+        self.state = name_disp::state::DEAD;
+        self.exit_delay = 0;
+    }
+
+    /// USA `CNameWindowPrimitive::Init` 2F6180.
+    fn init(&mut self, mirror: bool, hold: f32) {
+        self.clear();
+        let side = usize::from(mirror);
+        self.alpha_base = name_disp::PLATE_ALPHA[side];
+        self.slope_bits = name_disp::PLATE_ALPHA_SLOPE[side].to_bits();
+        self.x = i32::from(name_disp::DEFAULT_X[side]);
+        self.mirror = mirror;
+        self.hold_bits = hold.to_bits();
+        // 2F63A8 and 2F63E8..2F6448: a zero-width sprite whose four corners
+        // carry alpha 0; 2F6200 masks the text colour's alpha off too.
+        self.width = 0;
+        self.plate_alpha = [0; 2];
+        self.text_alpha = 0;
+        self.shadow_alpha = 0;
+        self.state = name_disp::state::READY;
+    }
+
+    /// USA `CNameWindowPrimitive::Disp` 2F64D0.
+    fn disp(&mut self, param: &NameDispParam, text_end: f32, exit: f32) {
+        self.init(param.mirror, param.frames as f32);
+        self.text_end_bits = text_end.to_bits();
+        self.exit_bits = exit.to_bits();
+        // SetPosition 2F5870.
+        self.x = i32::from(param.x);
+        self.y = i32::from(param.y);
+        self.text = *param;
+        self.appear();
+    }
+
+    /// USA `CNameWindowPrimitive::Appear` 2F54D0.
+    fn appear(&mut self) {
+        use name_disp::state;
+        if self.state != state::READY && self.state != state::DISAPPEAR {
+            return;
+        }
+        let leaving = f32::from_bits(self.plate_target_bits);
+        self.plate_target_bits = name_disp::WIPE_UNITS.to_bits();
+        self.text_target_bits = self.text_end_bits;
+        if self.state != state::DISAPPEAR {
+            self.wipe_bits = 0f32.to_bits();
+            self.plate_ramp_bits = 0f32.to_bits();
+            self.text_ramp_bits = name_disp::TEXT_RAMP_START.to_bits();
+        } else if leaving == -f32::from_bits(self.exit_bits) {
+            // 2F5528: the exit ramp had started, so the plate returns whole.
+            self.wipe_bits = name_disp::WIPE_UNITS.to_bits();
+            self.plate_ramp_bits = self.plate_target_bits;
+            self.text_ramp_bits = self.text_target_bits;
+        }
+        self.state = state::APPEAR;
+        self.exit_delay = 0;
+    }
+
+    /// USA `CNameWindowPrimitive::Disappear` 2F54A0.
+    fn disappear(&mut self) {
+        use name_disp::state;
+        if self.state == state::APPEAR || self.state == state::SHOWN {
+            self.state = state::DISAPPEAR;
+            self.exit_delay = name_disp::EXIT_DELAY;
+        }
+    }
+
+    /// USA `CNameWindowPrimitive::Process` 2F4A70, one Run. `sync` is
+    /// `gfSyncCount`.
+    pub fn process(&mut self, sync: f32) {
+        use name_disp::state;
+        // 2F4A84..2F4AD8: the exit delay counts calls, not `gfSyncCount`,
+        // and nothing else runs until it ends; its last call arms the exit
+        // ramps from the full wipe.
+        if self.exit_delay != 0 {
+            self.exit_delay -= 1;
+            if self.exit_delay != 0 {
+                return;
+            }
+            let exit = f32::from_bits(self.exit_bits);
+            self.wipe_bits = name_disp::WIPE_UNITS.to_bits();
+            self.plate_ramp_bits = exit.to_bits();
+            self.text_ramp_bits = exit.to_bits();
+            self.plate_target_bits = (-exit).to_bits();
+            self.text_target_bits = (-exit).to_bits();
+        }
+        // 2F4AE0..2F4DFC: the wipe and the plate's corner alphas.
+        if f32::from_bits(self.plate_target_bits) != 0.0 {
+            let mut wipe = f32::from_bits(self.wipe_bits);
+            if wipe < name_disp::WIPE_UNITS {
+                wipe += sync;
+                if wipe >= name_disp::WIPE_UNITS {
+                    wipe = name_disp::WIPE_UNITS;
+                }
+                self.width = (name_disp::WIDTH_PER_UNIT * wipe) as i32 as u16;
+            } else {
+                wipe = name_disp::WIPE_UNITS;
+            }
+            self.wipe_bits = wipe.to_bits();
+            let (ramp, span) =
+                name_plate_chase(&mut self.plate_ramp_bits, &mut self.plate_target_bits, sync);
+            // Corners 0 and 2 take `ramp * (base / span)`; corners 1 and 3
+            // take the base moved by the slope over the wipe so far.
+            let base = f32::from(self.alpha_base);
+            let left = ramp * (base / span);
+            let right = ramp * ((base + f32::from_bits(self.slope_bits) * wipe) / span);
+            self.plate_alpha = [left as i32 as u8, right as i32 as u8];
+        }
+        // 2F4E00..2F519C: the glyph sprites' alpha and their shadows' share.
+        if f32::from_bits(self.text_target_bits) != 0.0 {
+            let (ramp, span) =
+                name_plate_chase(&mut self.text_ramp_bits, &mut self.text_target_bits, sync);
+            let level = if ramp < 0.0 { 0.0 } else { ramp };
+            let alpha = ((name_disp::TEXT_ALPHA / span) * level) as i32;
+            self.text_alpha = alpha as u8;
+            self.shadow_alpha = (name_disp::TEXT_SHADOW_SHARE * alpha as f32) as i32 as u8;
+        }
+        // 2F5248..2F5328.
+        let settled = f32::from_bits(self.plate_target_bits) == 0.0
+            && f32::from_bits(self.text_target_bits) == 0.0;
+        match self.state {
+            state::APPEAR if settled => {
+                self.state = state::SHOWN;
+                self.shown = true;
+            }
+            state::SHOWN => {
+                // 2F52B0: a hold of zero never leaves by itself.
+                let hold = f32::from_bits(self.hold_bits);
+                if hold > 0.0 {
+                    let hold = hold - sync;
+                    self.hold_bits = hold.to_bits();
+                    if hold <= 0.0 {
+                        self.disappear();
+                    }
+                }
+            }
+            state::DISAPPEAR if settled => self.clear(),
+            _ => {}
+        }
+    }
+
+    /// `+0x168`, the wipe so far in `gfSyncCount` units.
+    #[must_use]
+    pub fn wipe(&self) -> f32 {
+        f32::from_bits(self.wipe_bits)
+    }
+
+    fn snapshot(&self) -> Option<NamePlateSnapshot> {
+        (self.state != name_disp::state::DEAD && self.shown).then_some(NamePlateSnapshot {
+            state: self.state,
+            x: self.x,
+            y: self.y,
+            mirror: self.mirror,
+            width: self.width,
+            plate_alpha: self.plate_alpha,
+            text_alpha: self.text_alpha,
+            shadow_alpha: self.shadow_alpha,
+            text: self.text,
+        })
+    }
+}
+
+/// One live `CNameWindowPrimitive` as the overlay consumes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct NamePlateSnapshot {
+    /// `+0x14`, a [`name_disp::state`] word.
+    pub state: i32,
+    /// `+0x17C`/`+0x180`: the plate's anchor. A mirrored plate ends here.
+    pub x: i32,
+    pub y: i32,
+    pub mirror: bool,
+    /// The wipe's width in texels, `0..=256`.
+    pub width: u16,
+    /// The sprite's left and right corner alphas.
+    pub plate_alpha: [u8; 2],
+    /// The glyph sprites' alpha, `0..=128`, and their shadows'.
+    pub text_alpha: u8,
+    pub shadow_alpha: u8,
+    /// What the plate's text was drawn from.
+    pub text: NameDispParam,
+}
+
+/// Window 6's two plates. A new name appears on the other record while the
+/// old one leaves, so both can be live for a few Runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct NameDispSnapshot {
+    /// `+0x3D0`, the record the last `Show` drew.
+    pub record: u32,
+    pub plates: [Option<NamePlateSnapshot>; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct NameDispWindow {
     /// `+0x3D0`, the live record index (0 or 1).
     pub record: u32,
     /// `+0x3D4`, the suspend byte.
     pub suspended: bool,
-
+    /// The live record's state word (`+0x1C + record * 0x1B4`) as of the last
+    /// message or Run.
     pub countdown: i32,
+    /// `Run` returned 1: the live record reached state 0.
     pub finished: bool,
+    /// `+0x008` and `+0x1BC`, the two `CNameWindowPrimitive` records.
+    pub plates: [NamePlatePrimitive; 2],
+    /// `+0x370`, the parameter message 7 stored.
+    pub param: NameDispParam,
+    /// `+0x3A0`, the parameter the last `Show` drew.
+    pub shown_param: NameDispParam,
+}
+
+impl Default for NameDispWindow {
+    /// USA `CCharaNameDispWindow::CCharaNameDispWindow` 2F4940: both
+    /// parameters zeroed, then `+0x3A4` and `+0x3B4` set to 0xFFFF
+    /// (2F4A44, 2F4A4C) so the first `Show` matches no earlier name.
+    fn default() -> Self {
+        Self {
+            record: 0,
+            suspended: false,
+            countdown: 0,
+            finished: false,
+            plates: [NamePlatePrimitive::default(); 2],
+            param: NameDispParam::default(),
+            shown_param: NameDispParam {
+                character: 0xFFFF,
+                simple_packet: 0xFFFF,
+                ..NameDispParam::default()
+            },
+        }
+    }
 }
 
 impl NameDispWindow {
@@ -1326,13 +1847,148 @@ impl NameDispWindow {
         false
     }
 
+    const fn live(&self) -> usize {
+        (self.record & 1) as usize
+    }
+
+    /// USA `CCharaNameDispWindow::OnGetWindowResult` 2F4190: the live
+    /// record's state word, less one when it is positive.
     #[must_use]
     pub const fn result(&self) -> i32 {
-        if self.countdown < 0 {
-            self.countdown
-        } else {
-            self.countdown - 1
+        let state = self.plates[self.live()].state;
+        if state > 0 { state - 1 } else { state }
+    }
+
+    /// USA `CCharaNameDispWindow::OnGetWindowStatus` 2F4280: bit 0 is the
+    /// live record's shown bit (`+0x1B1` bit 3), bit 1 the suspend byte.
+    #[must_use]
+    pub const fn window_status(&self) -> i32 {
+        (self.plates[self.live()].shown as i32) | ((self.suspended as i32) << 1)
+    }
+
+    /// Message 7 (USA 2F47F8): the parameter the next `Show` reads.
+    pub fn set_parameter(&mut self, param: NameDispParam) {
+        self.param = param;
+    }
+
+    /// USA `CCharaNameDispWindow::Show` 2F44A0.
+    pub fn show(&mut self) {
+        // 2F44B8..2F4508 resolve the sentinels in `+0x370` itself.
+        if self.param.x == i16::MIN {
+            self.param.x = name_disp::DEFAULT_X[usize::from(self.param.mirror)];
         }
+        if self.param.y == i16::MIN {
+            self.param.y = name_disp::DEFAULT_Y;
+        }
+        if self.param.frames == 0xFFFF {
+            self.param.frames = 0;
+        }
+        let param = self.param;
+        let shown = self.shown_param;
+        // 2F4510..2F4558: the same name is the same character, anonymity,
+        // side and simple packet.
+        let same_name = shown.character == param.character
+            && shown.anonymous == param.anonymous
+            && shown.mirror == param.mirror
+            && shown.simple_file == param.simple_file
+            && shown.simple_packet == param.simple_packet;
+        if same_name {
+            // 2F45F0..2F4638: a plate on its way out returns; one that moved
+            // is redrawn on the other record.
+            let live = self.live();
+            if self.plates[live].state == name_disp::state::DISAPPEAR {
+                self.plates[live].appear();
+            }
+            if shown.x != param.x || shown.y != param.y {
+                self.redraw(&param);
+            }
+        } else {
+            self.redraw(&param);
+        }
+        let live = self.live();
+        self.plates[live].shown = true;
+        self.shown_param = param;
+        self.finished = false;
+        self.countdown = self.plates[live].state;
+    }
+
+    /// USA 2F4560..2F45E0 (and 2F4640..2F46C0): the live record leaves, the
+    /// other one draws the name with the text ramp ending at 24 and the exit
+    /// ramp 3 long.
+    fn redraw(&mut self, param: &NameDispParam) {
+        let live = self.live();
+        self.plates[live].disappear();
+        self.record = (self.record + 1) & 1;
+        let live = self.live();
+        self.plates[live].disp(param, name_disp::TEXT_RAMP_END, name_disp::EXIT_UNITS);
+    }
+
+    /// USA `CCharaNameDispWindow::Hide` 2F4470.
+    pub fn hide(&mut self) {
+        let live = self.live();
+        self.plates[live].disappear();
+        self.countdown = self.plates[live].state;
+    }
+
+    /// USA `CCharaNameDispWindow::SendMessage` 2F4780 (jump table 373120).
+    /// Messages 6 and 10, and any outside 3..=13, answer 0 (2F4918).
+    pub fn send(&mut self, message_number: i32, param: Option<&WindowParam>) -> bool {
+        let live = self.live();
+        match message_number {
+            // OnShow 2F41C0 and OnHide 2F41F0: SetShow on the live record.
+            message::SHOW => self.plates[live].shown = true,
+            message::HIDE => self.plates[live].shown = false,
+            message::PUBLISH_RESULT | message::WINDOW_STATUS => {}
+            message::SET_PARAMETER => {
+                if let Some(param) = param.and_then(NameDispParam::from_script) {
+                    self.set_parameter(param);
+                }
+            }
+            // OnStop 2F4220 and OnRuning 2F4230.
+            message::SUSPEND => self.suspended = true,
+            message::RESUME => self.suspended = false,
+            // OnFrameIn 2F4240 and OnFrameOut 2F4260.
+            message::OPEN => self.show(),
+            message::CLOSE => self.hide(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// USA `CCharaNameDispWindow::Run` 2F43C0: both records run `Process`;
+    /// once the live one is back at state 0 the last-shown name is forgotten
+    /// (`+0x3A4`, `+0x3B4`), `OnHide` runs and the window answers 1.
+    pub fn run(&mut self, sync: f32) -> bool {
+        if self.suspended {
+            return false;
+        }
+        for plate in &mut self.plates {
+            plate.process(sync);
+        }
+        let live = self.live();
+        let closed = self.plates[live].state == name_disp::state::DEAD;
+        if closed {
+            self.shown_param.character = 0xFFFF;
+            self.shown_param.simple_packet = 0xFFFF;
+            self.plates[live].shown = false;
+            self.finished = true;
+        }
+        self.countdown = self.plates[live].state;
+        closed
+    }
+
+    /// The plates as the overlay consumes them: every record whose helper is
+    /// live and shown.
+    #[must_use]
+    pub fn snapshot(&self) -> Option<NameDispSnapshot> {
+        let plates = [self.plates[0].snapshot(), self.plates[1].snapshot()];
+        plates
+            .iter()
+            .any(Option::is_some)
+            .then_some(NameDispSnapshot {
+                record: self.record & 1,
+                plates,
+            })
     }
 }
 
@@ -1574,6 +2230,11 @@ pub struct WindowsSnapshot {
 
     pub map_name: Option<super::window_camp::MapNameSnapshot>,
     pub warp: Option<super::warp::WarpSnapshot>,
+    /// Window 6's live name plates (`CCharaNameDispWindow`).
+    pub name_disp: Option<NameDispSnapshot>,
+    /// Whether a talk name command has reached window 6 through the manager
+    /// this session, so the overlay draws talk plates from `name_disp` alone.
+    pub name_disp_routed: bool,
 }
 
 impl WindowsSnapshot {
@@ -2099,3 +2760,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../../tests/unit/message/window/regional_choice_tests.rs"]
 mod regional_choice_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/message/window/name_disp_tests.rs"]
+mod name_disp_tests;

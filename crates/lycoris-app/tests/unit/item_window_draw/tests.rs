@@ -81,6 +81,81 @@ fn camp_runs_keep_identical_local_glyph_ids_in_separate_resources() -> io::Resul
     Ok(())
 }
 
+/// A talk name routed to window 5 (USA CTalk::_CbNameWindow 2F2814 ->
+/// CFieldMapNameDispWindow::Show 3906A0 -> Disp 2F6574 SetTextCharaName)
+/// draws the speaker's words on the map-name plate: 20 right of the anchor
+/// (RefreshPrimPosition 2F561C), each glyph behind its shadow at (+2, +2),
+/// with the alphas Process 2F4E00.. left after the 32nd Run.
+#[test]
+fn talk_routed_map_name_plate_draws_the_speakers_words() -> io::Result<()> {
+    use lycoris_engine::message::window::NameDispParam;
+    use lycoris_engine::message::window_camp::{MapNameSource, MapNameWindow};
+    use lycoris_formats::font;
+    let mut file = Vec::from(*b"Kods");
+    file.extend_from_slice(&1_u32.to_le_bytes());
+    file.extend_from_slice(&u32::MAX.to_le_bytes());
+    let mut colours = [0x8080_8080; font::CLUT_ENTRIES];
+    for bank in 0..font::CLUT_ENTRIES / 16 {
+        colours[bank * 16 + 1] = 0x8000_00ff;
+    }
+    let font = Font::parse(&file, GameBuild::Japan, &Default::default())?
+        .with_clut(font::Clut::from_words(colours), None);
+    let tiles = font::TilePage::new(
+        0,
+        0,
+        font::TileOrigin::MessageLocalBlock,
+        &[0x11; font::TILE_BYTES],
+        &Default::default(),
+    )?;
+    let mut name = [0u16; 16];
+    name[..2].copy_from_slice(&[0x8010, 0x8010]);
+    assert_eq!(map_name_words(&name), &[0x8010, 0x8010]);
+
+    let mut window = MapNameWindow::default();
+    window.live_map = 163;
+    window.set_name_parameter(
+        &NameDispParam {
+            character: 17,
+            x: i16::MIN,
+            y: i16::MIN,
+            name: Some(name),
+            ..NameDispParam::default()
+        },
+        MapNameSource::Talk,
+    );
+    assert!(window.send(11));
+    for _ in 0..32 {
+        window.run();
+    }
+    let plate = window.snapshot().ok_or_else(|| other("a live plate"))?;
+    assert_eq!((plate.x, plate.y, plate.text.simple), (-300, -208, false));
+
+    let mut items = Vec::new();
+    let mut images = Vec::new();
+    let drawn = draw_map_name_run(
+        &mut items,
+        &mut images,
+        &font,
+        MapNameRun::Words(map_name_words(&name)),
+        Some(&tiles),
+        &plate,
+        None,
+    )?;
+    assert_eq!(drawn, 2);
+    assert_eq!(items.len(), 4, "a shadow before each glyph");
+    assert_eq!(items[0].corners[0] >> 24, 50, "0.4 * 127, truncated");
+    assert_eq!(items[1].corners[0] >> 24, 127, "(128 / 24) * 24 on the EE");
+    assert_eq!(items[1].rect[0], -280.0, "anchor -300 + 20");
+    assert_eq!(items[0].rect[0], items[1].rect[0] + 2.0);
+    assert_eq!(items[0].rect[1], items[1].rect[1] + 2.0);
+    // The name is measured for the plate's width as a packet would be.
+    assert_eq!(
+        map_name_run_full_width(&font, MapNameRun::Words(map_name_words(&name)), 0)?,
+        256
+    );
+    Ok(())
+}
+
 /// Source-backed: `LYCORIS_GAME_PATH=<iso> cargo test -p lycoris-app shop_param -- --ignored`.
 #[test]
 #[ignore = "reads the game source"]

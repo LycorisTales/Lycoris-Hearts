@@ -64,3 +64,58 @@ fn native_vu_zero_basis_and_zero_quaternion_stay_finite() -> io::Result<()> {
     assert_eq!(normalize(q).map(f32::to_bits), q.map(f32::to_bits));
     Ok(())
 }
+
+#[test]
+fn clip_out_grace_runs_culled_then_freezes_engine_and_emitters() {
+    use crate::particles::clip_out::EngineClipOut;
+    let mut gate = EngineClipOut {
+        freeze: true,
+        grace: 0.5,
+        culled: true,
+        ..EngineClipOut::default()
+    };
+    assert!(gate.admits_run(0.25));
+    assert!(!gate.holds_emission());
+    assert!(gate.admits_run(0.25));
+    assert!(gate.holds_emission());
+    assert!(!gate.admits_run(0.25));
+    gate.culled = false;
+    assert!(!gate.holds_emission());
+    assert!(gate.admits_run(0.25));
+}
+
+#[test]
+fn facing_gate_rejects_away_fades_near_edge_and_reads_the_parent() {
+    use crate::particles::clip_out::{EngineClipOut, facing_view};
+    let view = facing_view(&crate::particles::math::IDENTITY);
+    // Column layout: local +Z in column 2, the origin 10 ahead in column 3.
+    let engine = |z: [f32; 3]| -> crate::particles::Matrix {
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [z[0], z[1], z[2], 0.0],
+            [0.0, 0.0, 10.0, 1.0],
+        ]
+    };
+    let mut gate = EngineClipOut::default();
+    assert_eq!(
+        gate.facing(0x2, &engine([0.0, 0.0, 1.0]), &view),
+        Some(false)
+    );
+    // Coefficient -9/41, inside the 0.25 fade range: rate 4 * 9/41.
+    assert_eq!(
+        gate.facing(0x802, &engine([0.0, 40.0, -9.0]), &view),
+        Some(true)
+    );
+    let rate = gate.auto_transparent.unwrap();
+    assert!((rate - 36.0 / 41.0).abs() < 1.0e-6, "{rate}");
+    gate.parent_world = Some(engine([0.0, 0.0, 1.0]));
+    assert_eq!(
+        gate.facing(0x4002, &engine([0.0, 0.0, -1.0]), &view),
+        Some(false)
+    );
+    assert_eq!(
+        gate.facing(0x2, &engine([0.0, 0.0, -1.0]), &view),
+        Some(true)
+    );
+}

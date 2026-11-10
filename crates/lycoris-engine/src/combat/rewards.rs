@@ -893,6 +893,12 @@ impl Acquisition {
                     table,
                 )?;
             } else if deleted.identity.character >= 305 && !deleted.stolen_item {
+                // USA AddNormal 0x383C20: a person (id < 0x131, 0x383C4C) or
+                // a stolen-from dropper (0x383C60) returns before any draw.
+                // Otherwise the u8 drop rate doubles while acquisition+248 is
+                // positive (0x383CA0..383CB0) and one Random(100) drops the
+                // row when unsigned-below it (0x383CB8..383CC0). AddDropItem
+                // 0x3BC260/0x3BC400 calls this per kept row in storage order.
                 let rate = u32::from(deleted.normal_drop_rate)
                     * if self.revisions.item > 0 { 2 } else { 1 };
                 if random.draw_modulo(100) < rate {

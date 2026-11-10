@@ -591,7 +591,7 @@ fn edge_slide(
 
 /// __ieee754_atan2f 11F0B8 as LIBM.A ships it: no NaN/Inf arms, so every EE
 /// word takes the integer tests (a zero or denormal word counts as zero).
-fn atan2f(y: f32, x: f32) -> f32 {
+pub(super) fn atan2f(y: f32, x: f32) -> f32 {
     use crate::fall_control::ee::{div, sub};
     const PI: f32 = f32::from_bits(0x4049_0fda);
     const PI_LO: f32 = f32::from_bits(0x3422_2168);
@@ -707,7 +707,7 @@ fn atanf(x: f32) -> f32 {
 
 /// __ieee754_fmodf 11F4F0 as LIBM.A ships it: no NaN arms; the remainder is
 /// formed on the integer significands, so any EE word has its exact answer.
-fn fmodf(x: f32, y: f32) -> f32 {
+pub(super) fn fmodf(x: f32, y: f32) -> f32 {
     use crate::fall_control::ee::{div, mul};
     // 14D6A0: Zero[] = {+0, -0}, by the sign of x.
     let zero = |sign: i32| f32::from_bits(if sign == 0 { 0 } else { 0x8000_0000 });

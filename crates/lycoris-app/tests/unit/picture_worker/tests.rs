@@ -110,6 +110,7 @@ fn snapshot(tick: u64) -> TickSnapshot {
             selected: None,
             widescreen: false,
             rail_busy: false,
+            event_framing: false,
         },
         camp_menu: None,
         camp_presentation: None,

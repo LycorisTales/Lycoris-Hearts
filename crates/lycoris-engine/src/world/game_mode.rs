@@ -1656,6 +1656,13 @@ impl CampMenu {
         {
             return;
         }
+        // The unused book hides every camp window (the idle bar is one), so
+        // the bar is not started while it is open, and the wait starts over
+        // once it closes.
+        if self.items_book.is_some() {
+            self.idle_clock_bits = 0.0f32.to_bits();
+            return;
+        }
         let clock = f32::from_bits(self.idle_clock_bits);
         if held == 0 {
             if clock == f32::MAX {

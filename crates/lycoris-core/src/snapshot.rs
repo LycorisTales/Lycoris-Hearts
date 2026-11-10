@@ -18,6 +18,10 @@
 //! hands every reference with that id the same new `Arc`. Sharing and pointer
 //! identity inside the snapshot therefore survive a save and load.
 //!
+//! A byte buffer read from the disc is not stored at all: [`SharedBytes`]
+//! writes the [`disc::DiscKey`] its reader recorded, and the load reads it
+//! back from the same source ([`disc`]).
+//!
 //! Field annotations use `serde_with`:
 //!
 //! ```ignore
@@ -47,6 +51,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+pub mod disc;
 mod msgpack;
 
 #[derive(Default)]
@@ -268,23 +273,94 @@ impl<'de> Deserialize<'de> for ByteBuf {
     }
 }
 
-/// `Arc<[u8]>` or `Arc<Vec<u8>>` written once per allocation, as a binary
-/// blob. Use this rather than [`Shared`] for every byte buffer.
+/// `Arc<[u8]>` or `Arc<Vec<u8>>` written once per allocation: `[id]` after
+/// the first time, `[id, bytes]` for a buffer stored in the state, and
+/// `[id, empty, key, length, hash]` for one the disc supplies ([`disc`]); the
+/// trailing elements tell the two first forms apart. Use this rather than
+/// [`Shared`] for every byte buffer.
 pub struct SharedBytes;
+
+fn serialize_bytes<S: Serializer>(
+    serializer: S,
+    id: u32,
+    first: bool,
+    bytes: &[u8],
+    disc: Option<disc::DiscKey>,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let length = match (first, &disc) {
+        (false, _) => 1,
+        (true, None) => 2,
+        (true, Some(_)) => 5,
+    };
+    let mut seq = serializer.serialize_seq(Some(length))?;
+    seq.serialize_element(&id)?;
+    if first {
+        match disc {
+            None => seq.serialize_element(&BytesRef(bytes))?,
+            Some(key) => {
+                seq.serialize_element(&BytesRef(&[]))?;
+                seq.serialize_element(&key)?;
+                seq.serialize_element(&(bytes.len() as u64))?;
+                seq.serialize_element(&disc::content_hash(bytes))?;
+            }
+        }
+    }
+    seq.end()
+}
+
+enum BytesPayload {
+    Stored(Vec<u8>),
+    Disc(Arc<[u8]>),
+}
+
+fn deserialize_bytes<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(u32, Option<BytesPayload>), D::Error> {
+    struct BytesSeq;
+    impl<'de> Visitor<'de> for BytesSeq {
+        type Value = (u32, Option<BytesPayload>);
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            formatter.write_str("a shared byte buffer")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let id = seq
+                .next_element()?
+                .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+            let Some(ByteBuf(bytes)) = seq.next_element()? else {
+                return Ok((id, None));
+            };
+            let Some(key) = seq.next_element::<disc::DiscKey>()? else {
+                return Ok((id, Some(BytesPayload::Stored(bytes))));
+            };
+            let missing = |at| de::Error::invalid_length(at, &"a complete disc reference");
+            let length: u64 = seq.next_element()?.ok_or_else(|| missing(3))?;
+            let hash: u64 = seq.next_element()?.ok_or_else(|| missing(4))?;
+            let bytes = disc::resolve(&key, length, hash).map_err(de::Error::custom)?;
+            Ok((id, Some(BytesPayload::Disc(bytes))))
+        }
+    }
+    deserializer.deserialize_seq(BytesSeq)
+}
 
 impl SerializeAs<Arc<[u8]>> for SharedBytes {
     fn serialize_as<S: Serializer>(source: &Arc<[u8]>, serializer: S) -> Result<S::Ok, S::Error> {
         let (id, first) = write_id(address(source));
-        serialize_shared(serializer, id, first.then_some(&BytesRef(source)))
+        let key = if first { disc::key_of(source) } else { None };
+        serialize_bytes(serializer, id, first, source, key)
     }
 }
 
 impl<'de> DeserializeAs<'de, Arc<[u8]>> for SharedBytes {
     fn deserialize_as<D: Deserializer<'de>>(deserializer: D) -> Result<Arc<[u8]>, D::Error> {
-        let (id, value): (u32, Option<ByteBuf>) = deserialize_shared(deserializer)?;
+        let (id, value) = deserialize_bytes(deserializer)?;
         match value {
-            Some(ByteBuf(bytes)) => {
+            Some(BytesPayload::Stored(bytes)) => {
                 let value: Arc<[u8]> = Arc::from(bytes);
+                remember(id, &value);
+                Ok(value)
+            }
+            Some(BytesPayload::Disc(value)) => {
                 remember(id, &value);
                 Ok(value)
             }
@@ -299,16 +375,21 @@ impl SerializeAs<Arc<Vec<u8>>> for SharedBytes {
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         let (id, first) = write_id(address(source));
-        serialize_shared(serializer, id, first.then_some(&BytesRef(source)))
+        serialize_bytes(serializer, id, first, source, None)
     }
 }
 
 impl<'de> DeserializeAs<'de, Arc<Vec<u8>>> for SharedBytes {
     fn deserialize_as<D: Deserializer<'de>>(deserializer: D) -> Result<Arc<Vec<u8>>, D::Error> {
-        let (id, value): (u32, Option<ByteBuf>) = deserialize_shared(deserializer)?;
+        let (id, value) = deserialize_bytes(deserializer)?;
         match value {
-            Some(ByteBuf(bytes)) => {
+            Some(BytesPayload::Stored(bytes)) => {
                 let value = Arc::new(bytes);
+                remember(id, &value);
+                Ok(value)
+            }
+            Some(BytesPayload::Disc(bytes)) => {
+                let value = Arc::new(bytes.to_vec());
                 remember(id, &value);
                 Ok(value)
             }

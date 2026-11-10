@@ -112,9 +112,35 @@ fn a_positional_light_aims_at_the_receiving_object() -> io::Result<()> {
 
     assert_eq!(aiming.direction([0., 0., 10.])?, [0., 0., 1.]);
     assert_eq!(fixed.direction([0., 0., 10.])?, [0., 1., 0.]);
-    // A coincident object has no direction; the engine's exceptional
-    // reciprocal square root is not reproduced.
-    assert!(aiming.direction([0.; 3]).is_err());
+    // A coincident object: the EE's rsqrt(0) is MAX and 0 * MAX is 0, so the
+    // console lights it along a zero direction instead of stopping.
+    assert_eq!(aiming.direction([0.; 3])?, [0.; 3]);
+    Ok(())
+}
+
+/// Event 659/1 put an object exactly on a spot light: the console's 1/0 is
+/// MAX, the cone factor comes out 0, and the picture carries on. Equal cone
+/// angles and a zero attenuation denominator saturate the same way.
+#[test]
+fn spot_and_attenuation_saturate_like_the_ee_instead_of_refusing() -> io::Result<()> {
+    let cache = BaseParameters {
+        position: [0., 0., 0., 1.],
+        direction: [0., 0., 1., 1.],
+    };
+    let cone = SpotCoefficients::from_angles(30., 60.)?;
+    assert_eq!(cone.intensity(cache, [0.; 3])?, 0.);
+    let hard_edge = SpotCoefficients::from_angles(40., 40.)?;
+    assert_eq!(hard_edge.inverse_cosine_square_span, f32::MAX);
+    assert_eq!(hard_edge.intensity(cache, [0., 0., 10.])?, 1.);
+    let attenuation = lycoris_assets::lights::DistanceAttenuation {
+        start: 0.,
+        cutoff: 0.,
+        kind: 1,
+        enabled: true,
+        cull: false,
+    };
+    let at_light = lycoris_assets::lights::AttenuationDistance::PositionalSquared(0.);
+    assert_eq!(attenuation.factor(at_light)?, f32::MAX);
     Ok(())
 }
 

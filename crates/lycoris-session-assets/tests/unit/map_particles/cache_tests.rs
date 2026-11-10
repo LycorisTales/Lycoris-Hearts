@@ -159,7 +159,7 @@ fn pack(map: u32) -> Arc<MapParticlePack> {
         map,
         source_address: String::new(),
         content_digest: String::new(),
-        package: Arc::new(Vec::new()),
+        package: Arc::from(Vec::new()),
         animation: None,
         tree: Vec::new(),
         names: Vec::new(),

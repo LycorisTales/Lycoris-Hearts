@@ -1,6 +1,7 @@
 //! Shared identifiers and diagnostics. No game state, window or device ownership.
 pub mod digest;
 pub mod file;
+pub mod frustum;
 pub mod snapshot;
 use serde::{Deserialize, Serialize};
 

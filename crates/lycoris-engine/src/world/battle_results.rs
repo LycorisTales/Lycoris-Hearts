@@ -40,9 +40,7 @@ impl ResultsPresentationHost for ResultsBridge<'_> {
     }
     fn execute(&mut self, command: ResultsCommand) -> io::Result<()> {
         match command {
-            ResultsCommand::PauseByte(value) => {
-                self.world.application.battle_tactics_pause_byte = value
-            }
+            ResultsCommand::PauseByte(value) => *self.world.stick_as_dpad_mut() = value,
             ResultsCommand::Recover { character, hp_max } => self
                 .world
                 .battle_results_recover_character(self.assets, character, hp_max)?,
@@ -384,7 +382,8 @@ impl World {
                 // No exit or cached texture page survives that destructor.
                 self.battle_clear_results_sources(manager.detach_face_icons())?;
                 self.battle.sources.face_icons_requested = false;
-                self.application.battle_tactics_pause_byte = manager.saved_pause_byte();
+                // Clear USA3F7420..3F7428 (step2_01).
+                *self.stick_as_dpad_mut() = manager.saved_pause_byte();
                 self.application.flags_176 =
                     (self.application.flags_176 & !0x20) | (u8::from(manager.resume_time) << 5);
             }
@@ -400,7 +399,8 @@ impl World {
             if result.is_ok() {
                 manager.retain_exit_textures(self.battle_prepared_window_textures());
                 self.battle_clear_results_sources(false)?;
-                self.application.battle_tactics_pause_byte = manager.saved_pause_byte();
+                // winFrameOut 3F7658 calls Clear (3F7420..3F7428).
+                *self.stick_as_dpad_mut() = manager.saved_pause_byte();
                 self.application.flags_176 =
                     (self.application.flags_176 & !0x20) | (u8::from(manager.resume_time) << 5);
             }
@@ -507,7 +507,8 @@ impl World {
                 let facts = self.battle_results_facts(assets)?;
                 manager.admit(tables.results_window_native.clone(), text)?;
                 manager.admit_ailment_icons(tables.battle_window_native.clone())?;
-                let pause_byte = self.application.battle_tactics_pause_byte;
+                // winFrameIn USA3F7710..3F7720 saves this and writes 1.
+                let pause_byte = *self.stick_as_dpad_mut();
                 manager.frame_in(
                     facts,
                     pause_byte,

@@ -317,6 +317,30 @@ impl Tree<'_> {
         Ok(contexts)
     }
 
+    /// A node's authored child list, as CSsfHandler::GetChildArray (USA
+    /// 238D00) finds it: the `i16` count at `+0x0C`, the `u32` array at
+    /// `+u16(+0x02)`, past the 16-byte name when the tree has names (flag bit
+    /// 0). Entries keep their stored order and are never checked against the
+    /// child's parent word. A negative count lists nothing (the native loops
+    /// test `0 < count`); an entry outside the record or the node array names
+    /// no node and is dropped.
+    pub fn child_array(&self, index: usize) -> Vec<usize> {
+        let Some(node) = self.nodes.get(index) else {
+            return Vec::new();
+        };
+        let reader = Reader::new(node.data);
+        let (Ok(count), Ok(offset)) = (reader.u16(0x0c), reader.u16(2)) else {
+            return Vec::new();
+        };
+        let count = usize::try_from(count as i16).unwrap_or(0);
+        let start = usize::from(offset) + if self.flags & 1 != 0 { 0x10 } else { 0 };
+        (0..count)
+            .filter_map(|slot| reader.u32(start + 4 * slot).ok())
+            .filter_map(|child| usize::try_from(child).ok())
+            .filter(|&child| child < self.nodes.len())
+            .collect()
+    }
+
     pub fn hierarchy(&self) -> io::Result<Hierarchy> {
         let mut parents = Vec::new();
         parents

@@ -18,6 +18,7 @@
 struct Camera {
     clip_rows: array<vec4<f32>, 4>,
     view_rows: array<vec4<f32>, 4>,
+    // x, y: fog A and B; z: fog on; w: Settings' Cut-out Edges (1 = Smooth).
     fog: vec4<f32>,
     fog_colour: vec4<f32>,
     // xyz eye; w native camera far plane (0 for inspection).
@@ -59,9 +60,19 @@ const FLAG_SCREEN_CAPTURE: u32 = 512u;
 
 // 128 is the GS 1.0. 255 is the byte ceiling every stage clamps to.
 const GS_ONE: f32 = 128.0;
+// Smooth cut-outs (Settings' Cut-out Edges, a host presentation choice): the
+// edge is where the filtered alpha falls to this fraction of the most opaque of
+// the four texels it filters. A region of any even, nonzero alpha (a faint
+// glass fill, a crystal drawn opaque from low alpha) stays whole, as under the
+// console's `alpha > 0`; only a falling edge moves. A quarter keeps shapes close
+// to the console's, which reach a whole texel past the last opaque one.
+const SMOOTH_CUTOUT_FRACTION: f32 = 0.25;
 // The native draw grid, the one the particle POINT snap below also uses.
 const NATIVE_DRAW: vec2<f32> = vec2(576.0, 416.0);
 const GS_MAX: f32 = 255.0;
+
+// How much of this pixel a smooth cut-out's edge covers; 1 everywhere else.
+var<private> cutout_coverage: f32 = 1.0;
 
 struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
@@ -185,6 +196,8 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
     let native_step = vec2(dpdx(native.x), dpdy(native.y));
     var rgb: vec3<f32>;
     var alpha_byte: f32;
+    // The texture's own alpha at the base level, for smooth cut-outs.
+    var texture_alpha = 0.0;
     if (input.flags & FLAG_TEXTURED) != 0u {
         // Rgba8Unorm sampling returns byte/255; multiplying back recovers the
         // exact stored byte for every value a texel can hold.
@@ -199,6 +212,7 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
             if texel.a < base.a || base.a < 1.0 {
                 texel = base;
             }
+            texture_alpha = base.a;
         }
         if (input.flags & FLAG_SCREEN_CAPTURE) != 0u {
             texel = round(textureLoad(image, vec2<i32>(input.clip.xy), 0) * GS_MAX);
@@ -239,9 +253,31 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
     // (2271), whose last texel column is clear. Colour stays filtered at the
     // host pixel and minified draws keep the filtered test.
     var test_alpha = alpha_byte;
-    if (input.flags & (FLAG_TEXTURED | FLAG_ALPHA_TEST | FLAG_SCREEN_CAPTURE))
-            == (FLAG_TEXTURED | FLAG_ALPHA_TEST)
-        && max(texel_footprint.x, texel_footprint.y) < 1.0 {
+    let cut_out = (input.flags & (FLAG_TEXTURED | FLAG_ALPHA_TEST | FLAG_SCREEN_CAPTURE))
+        == (FLAG_TEXTURED | FLAG_ALPHA_TEST);
+    if cut_out && camera.fog.w != 0.0 {
+        // Smooth: the edge is where the base texture's filtered alpha crosses
+        // its threshold (SMOOTH_CUTOUT_FRACTION) at this host pixel, not the
+        // native pixel's sample, so it is a clean line at any resolution. Its coverage of
+        // the pixel (the alpha's distance from the threshold over its change
+        // across one pixel) keeps that many MSAA samples. The change is taken
+        // from explicit-level samples one pixel over, so no derivative runs
+        // in this branch.
+        let dimensions = vec2<f32>(textureDimensions(image));
+        let here = textureSampleLevel(image, image_sampler, texel_position / dimensions, 0.0).a;
+        let across = textureSampleLevel(
+            image, image_sampler, (texel_position + texel_dx) / dimensions, 0.0).a;
+        let down = textureSampleLevel(
+            image, image_sampler, (texel_position + texel_dy) / dimensions, 0.0).a;
+        let width = max((abs(across - here) + abs(down - here)) * GS_MAX, 1.0);
+        let texels = textureGather(3, image, image_sampler, texel_position / dimensions) * GS_MAX;
+        let threshold = max(
+            1.0, SMOOTH_CUTOUT_FRACTION * max(max(texels.x, texels.y), max(texels.z, texels.w)));
+        cutout_coverage = clamp((texture_alpha - threshold) / width + 0.5, 0.0, 1.0);
+        if cutout_coverage <= 0.0 {
+            discard;
+        }
+    } else if cut_out && max(texel_footprint.x, texel_footprint.y) < 1.0 {
         var sample = texel_position;
         if native_step.x != 0.0 && native_step.y != 0.0 {
             let to_sample = floor(native) - native;
@@ -280,8 +316,26 @@ fn framebuffer_alpha(source_alpha: f32, flags: u32) -> f32 {
     return f32(byte) / GS_MAX;
 }
 
+// The samples a smooth cut-out's edge covers, lowest first; every sample
+// elsewhere. One sample keeps the pixel at half coverage, the threshold.
+fn cutout_mask() -> u32 {
+    let samples = GS_SAMPLE_COUNT;
+    var mask = 0u;
+    for (var sample = 0u; sample < samples; sample += 1u) {
+        if cutout_coverage > (f32(sample) + 0.5) / f32(samples) {
+            mask |= 1u << sample;
+        }
+    }
+    return mask;
+}
+
+struct SceneOutput {
+    @location(0) colour: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+}
+
 @fragment
-fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_main(input: VertexOutput) -> SceneOutput {
     let source = shade_fragment(input);
     // Source alpha is the RGB coefficient, independent of the stored byte.
     let source_alpha = source.a / GS_ONE;
@@ -300,11 +354,11 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             out_rgb = out_rgb * source_alpha;
         }
     }
-    return vec4(out_rgb, framebuffer_alpha(source.a, input.flags));
+    return SceneOutput(vec4(out_rgb, framebuffer_alpha(source.a, input.flags)), cutout_mask());
 }
 
 @fragment
-fn fs_feedback(input: VertexOutput GS_SAMPLE_PARAM) -> @location(0) vec4<f32> {
+fn fs_feedback(input: VertexOutput GS_SAMPLE_PARAM) -> SceneOutput {
     let source = shade_fragment(input);
     let previous = textureLoad(destination, vec2<i32>(input.clip.xy), GS_SAMPLE_INDEX);
     // Rgba8Unorm stores whole destination bytes. Round only the normalized
@@ -314,5 +368,8 @@ fn fs_feedback(input: VertexOutput GS_SAMPLE_PARAM) -> @location(0) vec4<f32> {
     let alpha = i32(source.a);
     let product = (cs - cd) * vec3<i32>(alpha);
     let rgb = clamp((product >> vec3<u32>(7u)) + cd, vec3<i32>(0), vec3<i32>(255));
-    return vec4(vec3<f32>(rgb) / GS_MAX, framebuffer_alpha(source.a, input.flags));
+    return SceneOutput(
+        vec4(vec3<f32>(rgb) / GS_MAX, framebuffer_alpha(source.a, input.flags)),
+        cutout_mask(),
+    );
 }

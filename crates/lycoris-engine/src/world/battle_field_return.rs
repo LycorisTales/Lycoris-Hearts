@@ -134,7 +134,7 @@ impl World {
                         dimensions.draw[1] as i16,
                     );
                 // 384F24 clears Radi+0x580, 384F4C Radi+0x177 bit1.
-                self.application.battle_tactics_pause_byte = 0;
+                *self.stick_as_dpad_mut() = 0;
                 self.system_parameters =
                     system_parameters::SystemParameterState::from_app_flags_177(
                         self.system_parameters.app_flags_177() & !2,

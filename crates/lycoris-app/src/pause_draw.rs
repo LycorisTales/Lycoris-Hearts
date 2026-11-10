@@ -50,6 +50,7 @@ impl PauseArtwork {
         .map(|point| point.map(f64::to_bits));
         Ok((
             OverlayItem {
+                reach: lycoris_render::overlay::Reach::Layout,
                 helper_priority: None,
                 kind: OverlayKind::ScriptSprite {
                     points,
@@ -58,6 +59,7 @@ impl PauseArtwork {
                     // TEX1_2=0x61: MMAG=LINEAR and MMIN=LINEAR.
                     filter: 3,
                     alpha_fix: None,
+                    window: None,
                 },
                 priority: 5,
                 sequence,

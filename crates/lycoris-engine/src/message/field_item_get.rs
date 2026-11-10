@@ -176,7 +176,10 @@ impl ItemGetWindow {
     pub const fn window_status(&self) -> i32 {
         self.visible as i32 | ((self.suspended as i32) << 1)
     }
-    pub fn run(&mut self, sync: f32, input: Option<WindowInput>) {
+    /// `cross_held` is Cross in the Run's held pad word: CItemGetCard::Work
+    /// (USA392A20) reads Radi+0x528 & 0x4000 itself, so a press another
+    /// window also reads (the money card snapping its roll) still closes it.
+    pub fn run(&mut self, sync: f32, input: Option<WindowInput>, cross_held: bool) {
         if self.suspended {
             return;
         }
@@ -200,6 +203,7 @@ impl ItemGetWindow {
             }
             ItemGetPhase::Active => {
                 if input == Some(WindowInput::Confirm)
+                    || cross_held
                     || f32::from_bits(self.dwell_bits) >= DWELL_FRAMES
                 {
                     self.phase = ItemGetPhase::Exiting;

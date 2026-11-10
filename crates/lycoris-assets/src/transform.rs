@@ -3,20 +3,7 @@ use crate::skin::MatrixRows;
 use lycoris_formats::ssf::TransformChannels;
 use std::io;
 
-pub fn bounding_radius_scale(world: &MatrixRows) -> io::Result<f32> {
-    let mut squared = [0.; 3];
-    for (column, output) in squared.iter_mut().enumerate() {
-        *output = (world[0][column] * world[0][column] + world[1][column] * world[1][column])
-            + world[2][column] * world[2][column];
-    }
-    if !squared.into_iter().all(f32::is_finite) {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "nonfinite bounding radius scale",
-        ));
-    }
-    Ok(squared[0].max(squared[1]).max(squared[2]).sqrt())
-}
+pub use lycoris_core::frustum::bounding_radius_scale;
 
 pub const INHERIT_SCALE_FLAGS: u16 = 0x01c0;
 
@@ -70,6 +57,101 @@ pub fn created_transform(node_type: u8, authored: TransformChannels) -> Transfor
         },
         _ => authored,
     }
+}
+
+/// CSsfHandler::CreateTree's position rule for a CLodGroup and its
+/// CLodObject members (USA 23B7C8..23B868):
+/// - a type-8 member is first SetPosition'd to its authored `+0x34`; while
+///   its parent's `+0x210` is still 0 the parent absorbs that position
+///   (CLodGroup::AbsorbPosition 1E6C10: `+0x20 += p`, `+0x210 = 1`), so the
+///   group carries its first member's offset in node order;
+/// - the member's `+0x820` is then its own authored position, and
+///   SetStandardParameter's SetPosition stores `+0x20 = p - +0x820`
+///   (CLodObject::SetPosition 23F810/23FBE0): every member sits at the
+///   group's origin, whatever position it was authored at.
+///
+/// Later SetPosition writes (animation channels) keep the same rule: a member
+/// subtracts its authored position from the value, and a group's write
+/// replaces `+0x20`, absorbed offset included (CBaseObject::SetPosition).
+/// On the USA disc only maps 20 and 940 have groups; 940's two members are
+/// authored 3,100 units apart and both draw at the first one's spot.
+/// Only a CLodGroup parent absorbs here: the native check reads `+0x210` of
+/// any parent, a field no other class's member ever reaches on the disc.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LodPlacement {
+    None,
+    /// A CLodObject (category 0/2, type 8).
+    Member,
+    /// A CLodGroup and the authored position of its first member.
+    Group([f32; 3]),
+}
+
+impl LodPlacement {
+    pub fn of(tree: &lycoris_formats::ssf::Tree<'_>, index: usize) -> io::Result<Self> {
+        let Some(node) = tree.nodes.get(index) else {
+            return Ok(Self::None);
+        };
+        if is_lod_member(node.category(), node.node_type()) {
+            return Ok(Self::Member);
+        }
+        if (node.category(), node.node_type()) != (1, 7) {
+            return Ok(Self::None);
+        }
+        for member in &tree.nodes {
+            if is_lod_member(member.category(), member.node_type())
+                && usize::try_from(member.parent()?).ok() == Some(index)
+            {
+                return Ok(Self::Group(member.local_transform()?.position));
+            }
+        }
+        Ok(Self::None)
+    }
+
+    /// The node's local channels from `authored` (as CreateTree reads them),
+    /// with `pose` writing any later channels on top.
+    pub fn apply(
+        self,
+        authored: TransformChannels,
+        pose: impl FnOnce(TransformChannels) -> TransformChannels,
+    ) -> TransformChannels {
+        match self {
+            Self::None => pose(authored),
+            Self::Member => {
+                let mut posed = pose(authored);
+                for (value, own) in posed.position.iter_mut().zip(authored.position) {
+                    *value -= own;
+                }
+                posed
+            }
+            Self::Group(absorbed) => {
+                let mut created = authored;
+                for (value, offset) in created.position.iter_mut().zip(absorbed) {
+                    *value += offset;
+                }
+                pose(created)
+            }
+        }
+    }
+}
+
+fn is_lod_member(category: u8, node_type: u8) -> bool {
+    matches!(category, 0 | 2) && node_type == 8
+}
+
+/// [`created_transform`] of the node's authored local channels, with the
+/// [`LodPlacement`] rule.
+pub fn created_local_transform(
+    tree: &lycoris_formats::ssf::Tree<'_>,
+    index: usize,
+) -> io::Result<TransformChannels> {
+    let node = tree
+        .nodes
+        .get(index)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "FSS node out of range"))?;
+    Ok(LodPlacement::of(tree, index)?.apply(
+        created_transform(node.node_type(), node.local_transform()?),
+        |local| local,
+    ))
 }
 
 /// CSsfHandler::CreateTree USA 23A854 gives a CLodGroup (category 1,
@@ -132,7 +214,7 @@ pub fn evaluate_tree(
         };
         result[index] = Some(
             compose_node(
-                created_transform(node.node_type(), node.local_transform()?),
+                created_local_transform(tree, index)?,
                 created_transform(node.node_type(), node.pivot_transform()?),
                 parent.as_ref(),
                 node.authored_render_flags()?,

@@ -84,6 +84,7 @@ pub mod camp_window_status;
 pub mod card_cursor_layout;
 pub mod chara_put_groups;
 mod character_halt;
+mod clip_out;
 pub mod clock;
 mod conditions;
 #[cfg(feature = "step2-debug")]
@@ -115,6 +116,7 @@ pub mod ground;
 mod ground_effect_audio;
 mod ground_type_effects;
 mod ground_water_effects;
+pub mod hero_door_hit;
 pub mod item_parameters;
 mod kick_runtime;
 pub mod line_of_sight;
@@ -134,12 +136,14 @@ mod native_bgm;
 mod native_save;
 mod normal_save;
 pub mod object_registration;
+mod occlusion;
 mod p10_digest;
 #[cfg(test)]
 #[path = "../tests/unit/world/p10_eye_rng_tests.rs"]
 mod p10_eye_rng_tests;
 pub mod packing_files;
 pub mod pad;
+mod particle_culling;
 mod particle_frames;
 pub mod party;
 pub mod pause;
@@ -160,8 +164,10 @@ mod shop_equipment;
 pub mod spatial_audio;
 pub mod special_effects;
 pub mod stages;
+mod stairs_check;
 mod stand_routes;
 mod status_effects;
+pub mod stick_rotate;
 pub mod system_parameters;
 pub mod tail_effects;
 pub mod talk;
@@ -604,6 +610,15 @@ pub type PreparedBattleAlgorithms =
 /// simulation calls these only for the small, bounded lookups a nested start
 /// and a character creation need.
 pub trait EventAssets {
+    /// Read back a byte buffer a saved state names by its disc provenance
+    /// (`lycoris_core::snapshot::disc`) instead of storing it. `Ok(None)`:
+    /// this provider has no disc to read it from.
+    fn read_disc(
+        &mut self,
+        _key: &lycoris_core::snapshot::disc::DiscKey,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        Ok(None)
+    }
     /// Validate the native disc205 face archive outside the simulation Run.
     fn prepare_battle_face_icons(&mut self) -> io::Result<Option<[u8; 32]>> {
         Ok(None)
@@ -1978,6 +1993,26 @@ pub trait EventAssets {
         Ok(None)
     }
 
+    /// The map's scene tree package (archive attachment 3), whose FSS
+    /// type-0x1F nodes CreateTree turns into occluders. None: this provider
+    /// has no map bytes, so no occluder is attached.
+    fn map_scene_package(&mut self, map: u32) -> io::Result<Option<Arc<Vec<u8>>>> {
+        let _ = map;
+        Ok(None)
+    }
+
+    /// MakeClipOutList's mesh objects and their authored spheres for the
+    /// selected model allocation. None means this provider has no model
+    /// bytes, so no clip-out record is built.
+    fn actor_clip_out_model(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::clip_out_model::ClipOutModel>>> {
+        let _ = (disk, selector);
+        Ok(None)
+    }
+
     /// Colour destination identities from the selected model allocation.
     /// None means this provider does not qualify model-object colour targets.
     fn actor_colour_layout(
@@ -2282,7 +2317,7 @@ pub struct MapParticlePack {
     pub source_address: String,
     pub content_digest: String,
     #[serde_as(as = "crate::snapshot::SharedBytes")]
-    pub package: Arc<Vec<u8>>,
+    pub package: Arc<[u8]>,
     /// Map slot-4 SAF, absent for actor packages and maps without animation.
     #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub animation: Option<Arc<map_particles::PreparedAnimation>>,
@@ -2308,7 +2343,7 @@ impl MapParticlePack {
         std::mem::size_of::<Self>()
             + std::mem::size_of::<Vec<u8>>()
             + 2 * ESTIMATED_ARC_HEADER
-            + self.package.capacity()
+            + self.package.len()
             + self.animation.as_ref().map_or(0, |animation| {
                 animation.retained_bytes() + ESTIMATED_ARC_HEADER
             })
@@ -3230,6 +3265,9 @@ pub struct World {
     /// from the parent's pose every Run, so it is deliberately outside the
     /// checkpoint.
     pub attach_graphs: Vec<AttachNodeGraph>,
+    /// Occluders per attached map scene and Root shift, built once
+    /// (`world/occlusion.rs`). A cache: rebuilt from the provider on demand.
+    pub(crate) occluder_cache: Vec<occlusion::OccluderCacheEntry>,
     pub particle_observed_map: Option<u32>,
     /// What the Dynamics and Particles stages produced.
     pub subsystems: SubsystemStats,
@@ -3269,6 +3307,9 @@ pub struct World {
     pub global_visual: global_visual::GlobalVisualState,
 
     pub background_query: fall_ground::BackgroundQueryState,
+    /// CChrCollisionManager+0x20 (CHeroDoorHit): the map's EVA_DOOR rows and
+    /// the hero's last pushed X/Z.
+    pub(crate) hero_door_hit: hero_door_hit::HeroDoorHit,
 
     pub game_speed: f32,
 
@@ -3656,6 +3697,7 @@ impl World {
             map_wind: world_wind::MapWindOwner::default(),
             actor_particle_owners: Vec::new(),
             attach_graphs: Vec::new(),
+            occluder_cache: Vec::new(),
             particle_observed_map: None,
             subsystems: SubsystemStats::default(),
             audio: AudioState::default(),
@@ -3676,6 +3718,7 @@ impl World {
             script_sprites: crate::script_sprites::State::default(),
             global_visual: global_visual::GlobalVisualState::default(),
             background_query: fall_ground::BackgroundQueryState::default(),
+            hero_door_hit: hero_door_hit::HeroDoorHit::default(),
             game_speed: 1.0,
             event_file: None,
             event_file_ready_tick: 0,
@@ -6182,8 +6225,12 @@ impl World {
                             }
                             // CAutoRate::Run 270E58 inverts the ancestor's +0xD0,
                             // which carries the handler's body slope.
-                            let root_rotation = actor.world_quaternion();
-                            actor.billboards.compensate(root_rotation);
+                            // CCharaCompBillBoardManager 0x6000B000 skips a
+                            // clipped-out character (283698..2836A4).
+                            if !actor.clip_out_skips_managers() {
+                                let root_rotation = actor.world_quaternion();
+                                actor.billboards.compensate(root_rotation);
+                            }
                         }
                         self.move_stage(assets, sync)?;
                     }
@@ -6321,6 +6368,13 @@ impl World {
                 let admitted = self.actors.get(id).is_some_and(|actor| {
                     actor.data_attached && !actor.render.no_render && actor.halt_mask == 0
                 });
+                // Mask bit 0x20000000 (28368C..2836A4), captured with it: the
+                // 0x7000xxxx managers below skip a clipped-out character
+                // without a clone chain.
+                let clipped = self
+                    .actors
+                    .get(id)
+                    .is_some_and(crate::actors::Actor::clip_out_skips_managers);
                 self.shared_model_load_check_actor_with_scripts(
                     assets,
                     interpreter.as_deref_mut(),
@@ -6345,9 +6399,8 @@ impl World {
                     {
                         self.battle_actor_run(assets, interpreter.as_deref_mut(), id, sync)?;
                     }
-                    // CCharaFixObjectManager (priority 0x9400) has a zero
-                    // high byte, so CharacterRun 284A40 needs no admission.
-                    self.fix_object_run(assets, id, sync)?;
+                    // CCharaFixObjectManager's GetPriority 284980 returns
+                    // 0x70009400, so CharacterRun 284A40 needs the admission.
                     continue;
                 }
                 if self.character_life_run_timed(
@@ -6372,8 +6425,14 @@ impl World {
                     ));
                 };
                 auto_rate_colour::run(actor, sync, self.tick)?;
-                let root_rotation = actor.world_quaternion();
-                actor.billboards.compensate(root_rotation);
+                // CompensationBillBoard's rates belong to the billboard
+                // manager's CAutoRateManager (CCharaCompBillBoardManager
+                // AttachData 284EF0..284FA4), whose priority 0x6000B000
+                // carries the clip-out bit.
+                if !clipped {
+                    let root_rotation = actor.world_quaternion();
+                    actor.billboards.compensate(root_rotation);
+                }
                 self.battle_actor_run(assets, interpreter.as_deref_mut(), id, sync)?;
                 if self.actors.get(id).is_none() {
                     continue;
@@ -6384,13 +6443,16 @@ impl World {
                 // Native priorities: Rotate6000, GroundEffect6800,
                 // Option7000, Collision8000, SpeedFromDiffer8800, Reflect9000.
                 // Ground effects consume this actor's pending differ before
-                // Collision replaces it and Reflect clears it.
-                self.ground_effects_stage_selected(
-                    assets,
-                    interpreter.as_deref_mut(),
-                    sync,
-                    Some(id),
-                )?;
+                // Collision replaces it and Reflect clears it. Priority
+                // 0x70006800 (GetPriority 294160) carries the clip-out bit.
+                if !clipped {
+                    self.ground_effects_stage_selected(
+                        assets,
+                        interpreter.as_deref_mut(),
+                        sync,
+                        Some(id),
+                    )?;
+                }
                 self.head_look_stage_selected(assets, sync, Some(id))?;
                 // USA29CE50 applies IK before Face/Eye/Fall in this Option.
                 self.head_look_apply_stage_selected(Some(id));
@@ -6413,6 +6475,11 @@ impl World {
                     },
                     |scripts| scripts.flags.get(220),
                 );
+                // CHeroDoorHit::Run 2A1298..2A12C8 reads config event flags 0
+                // and 99 on the walk's first field Collision call.
+                collision.door_event = interpreter
+                    .as_deref()
+                    .map(|scripts| scripts.flags.get(0) || scripts.flags.get(99));
                 self.floor_stage_selected_mode(
                     assets,
                     sync,
@@ -6432,8 +6499,20 @@ impl World {
                     }
                 }
                 self.animation.reflect_actor_differ(&mut self.actors, id);
-                // Fix object 0x9400 follows Reflect 0x9000 (CharacterRun 284A40).
-                self.fix_object_run(assets, id, sync)?;
+                // Fix object 0x70009400 follows Reflect 0x9000 (CharacterRun
+                // 284A40) and carries the clip-out bit.
+                if !clipped {
+                    self.fix_object_run(assets, id, sync)?;
+                }
+                // Stairs check 0x70009800 (CharacterRun 381DC0) follows Fix
+                // object 0x9400 and carries the clip-out bit. Only the field
+                // task registers it (Step0 384F50; TaskEnd 385500 removes it).
+                if !clipped
+                    && self.field_active
+                    && let Some(actor) = self.actors.get_mut(id)
+                {
+                    stairs_check::character_run(actor)?;
+                }
             }
             Ok(())
         })();
@@ -9090,14 +9169,6 @@ impl World {
                 .into_error());
             }
         }
-        if self.session_seed.is_some() && request.update_inventory_equipment && request.item == 0 {
-            self.note_once(
-                "session.equipment.zero_item_gate_unowned",
-                "reflect armor modeling type's item-zero virtual predicate is not recovered; opcode 0x1A item 0 is retained as an explicit gap instead of choosing its branch"
-                    .to_owned(),
-                Some(0x1a),
-            );
-        }
         if request.update_inventory_equipment {
             self.require_field_effect_context()?;
         }
@@ -9182,6 +9253,42 @@ impl World {
                 {
                     person.model = model;
                 }
+            } else if request.update_inventory_equipment && character < 305 {
+                // Command_1a 2CB618 with item 0: SearchItemInfo 292920..2929E8
+                // ends each bank at its first zero id before the compare, so
+                // the index is -1 and SetEquipedItemByIndex is skipped
+                // (2CB624). ReflectArmorModelingType 2967DC..296814 then asks
+                // CharaParaCode_023 288710 (pfnParamTbl +0x114, getter): the
+                // first equipped entry (+3 bit 0, 2887C8) whose item record is
+                // kind 2 (2887FC..288808). The answer only gates: 296820
+                // still indexes record 0. No item table ends the call (2967D4).
+                let table = lycoris_formats::item_parameters::ItemParameters::parse(
+                    &seed.resources.item_parameters,
+                    1024,
+                )
+                .ok();
+                let armor_equipped = table.as_ref().is_some_and(|table| {
+                    seed.state.people.get(character).is_some_and(|person| {
+                        person.inventory.entries().any(|entry| {
+                            entry.0[3] & 1 != 0
+                                && table
+                                    .record(u32::from(entry.item()))
+                                    .is_ok_and(|record| record.kind() == 2)
+                        })
+                    })
+                });
+                let people = &mut seed.state.people;
+                crate::equipment::reflect_armor_model(
+                    table.as_ref(),
+                    0,
+                    || Ok(armor_equipped),
+                    |model| {
+                        if let Some(person) = people.get_mut(character) {
+                            person.set_armor_model(model);
+                        }
+                        Ok(())
+                    },
+                )?;
             }
             if let Some(person) = self
                 .persons
@@ -10393,6 +10500,13 @@ impl World {
                 .after_wld_fog
                 .merge(values.fog);
         }
+        // CRLHCamera::Run USA2C0B48..2C0CCC reads the right stick
+        // (Radi+0x534/0x538) and the new-press word when its flag bit 31 is
+        // set; the orbit ignores both otherwise.
+        self.camera_system
+            .system
+            .orbit
+            .set_field_pad(self.right_stick_axis.map(i32::from), self.pad.edge);
         let map_state = &mut self.map;
         match self
             .camera_system
@@ -10551,11 +10665,14 @@ impl World {
             }
             actor.camera_fade.value = actor.auto_rate.transparency(2);
             // CCharacterManager::Run283500 dispatches CharacterRun292160 only
-            // when the character satisfies GetPriority291B50's 0x7000_0000 mask:
-            // data attached and drawn (+0x0A bit 0 clear) and not halted
-            // (+0x09 zero). A no-render actor is never tested against the
-            // camera, so a camera passing through it starts no fade.
+            // when the character satisfies GetPriority291B50's 0x7000_A000 mask:
+            // data attached and drawn (+0x0A bit 0 clear), not clipped out
+            // (+0x0A bit 5) unless it has a clone chain (+0x54), and not
+            // halted (+0x09 zero). A no-render or clipped-out actor is never
+            // tested against the camera, so a camera passing through it
+            // starts no fade, and its instant bit stays pending.
             if !actor.display_manager_runs()
+                || actor.clip_out_skips_managers()
                 || matches!(
                     actor.attachment,
                     Some(crate::placement::Attachment::CharacterBone { .. })
@@ -11731,6 +11848,12 @@ impl World {
         if self.debug_menu.is_open() {
             return InputContext::Menus;
         }
+        // The debug menu's Add Item holds the player as an item event does,
+        // from its first send to its window's STOP.
+        #[cfg(feature = "step2-debug")]
+        if self.debug_runtime.item_event.is_some() {
+            return InputContext::DialogueEvents;
+        }
         if self.game_mode.menu.active && self.game_mode.menu.map.is_some()
             || self.messages.windows.get(18).is_some_and(|process| {
                 matches!(&process.state, crate::message::WindowProcessState::CampStyle(window)
@@ -12056,11 +12179,21 @@ impl World {
             })
             .unwrap_or(0);
         self.talk.runtime.set_balloon_mirror(mirror);
-        let input = if self.talk.runtime.balloon_accepting_input() {
+        let accepting = self.talk.runtime.balloon_accepting_input();
+        let input = if accepting {
             self.run_input.take()
         } else {
             None
         };
+        // _CbWaitSelect (USA2F23C4..2F23CC, 2F2420) and _CbWaitSelect2
+        // (2F1E90, 2F1EFC, 2F1F40) read the repeat word and the new-press
+        // latch themselves, so a direction and a button of one Run both act.
+        let (pressed, repeated) = if accepting {
+            self.messages.windows.run_pad_words()
+        } else {
+            (0, 0)
+        };
+        self.talk.runtime.set_balloon_pad(pressed, repeated);
         self.talk
             .runtime
             .set_balloon_input(input, self.policy.window_auto_confirm);
@@ -12529,6 +12662,15 @@ impl World {
                 },
                 |interpreter| interpreter.flags.get(0) || interpreter.flags.get(99),
             );
+        // Retail always holds a manager: CCharacterManager::Initialize 283AB0
+        // builds an empty one at 284308..2843B8 (+0x60) from Startup 2B6500
+        // and ResetParameter 2B4C94, and CRadiApp::AddParty 2774A4 refills
+        // it. Its readers answer a null and an empty one alike:
+        // CLotteryCard::Init 392128/3921D8 keeps four faces and
+        // CShopWindowBase::UpdateItemData 2FA8C8/2FA94C keeps 100, which is
+        // what `lottery_lucky_effect` and `shop_discount_percent` return for
+        // `None`. So after a native reset the values are retail's; the note
+        // is for a seed whose party equipment never installed a manager.
         if self.special_effects.is_none()
             && (self.messages.windows.get(12).is_some()
                 || self
@@ -12589,6 +12731,7 @@ impl World {
             return Err(crate::accuracy::UnsupportedBehavior::new("WG08",
                 "P05 event-party notice needs P16 check anim moving and card target-state receipt",tick).into_error());
         }
+        self.messages.windows.set_held_pad(self.pad.held);
         self.messages
             .windows
             .run_with_random(tick, sync, input, auto, Some(random));
@@ -13470,7 +13613,11 @@ impl World {
     ) -> io::Result<()> {
         let auto = self.policy.message_auto_advance;
 
-        let session_confirm = matches!(self.run_input, Some(crate::message::WindowInput::Confirm));
+        // CTalk::Process USA2EB310..2EB314 latches Radi+0x54E and tests Cross
+        // on that copy (2EB354, _CbWaitTime 2F2750): no direction or shoulder
+        // of the same Run takes the press away.
+        let session_confirm =
+            talk::session_trigger(self.run_input, self.messages.windows.run_pad_words().0);
         let tick = self.tick;
 
         if self.talk.packet_bytes.is_some()
@@ -13496,6 +13643,17 @@ impl World {
             .map_or(self.talk.runtime.config.message_speed, |seed| {
                 (seed.state.config.bytes()[0] >> 4) & 3
             });
+        // CRadiSceneAfter::Run USA2C4CE0..2C4D68: the window list runs before
+        // CTalk::Process (2C4D80) and PutText (2C4DDC).
+        self.run_obi(sync);
+        // CTalk::Process USA2EB460..2EB48C: an ended talk (+0x28 == 1) sends
+        // window 0x19 message 5 and reads the result it published before
+        // RmfExit.
+        if self.talk.runtime.window_state() == crate::message::WindowState::Ended {
+            self.obi_send(crate::message::obi::message::PUBLISH_RESULT);
+            let result = self.messages.obi_window_result;
+            self.talk.runtime.set_exit_obi_result(result);
+        }
         let mut resume_target: Option<Option<u32>> = None;
         let mut jump_count = 0usize;
         loop {
@@ -13545,6 +13703,12 @@ impl World {
             }
 
             self.drain_message_events();
+            // CTalk::_CbWaitSelect / _CbWaitSelect2 store Radi+0x580 here in
+            // the Run (USA2F2360, 2F248C, 2F1E18, 2F1FE4), ahead of the
+            // windows that run after the talk.
+            self.messages
+                .windows
+                .push_stick_dpad_stores(self.talk.runtime.take_stick_dpad_stores());
             let diagnostics = std::mem::take(&mut self.talk.diagnostics);
             for diagnostic in diagnostics {
                 self.note_message(diagnostic);
@@ -13594,7 +13758,9 @@ impl World {
         for note in notes {
             self.note_audio(note);
         }
-        self.run_obi(sync);
+        // The talk step rebuilt its snapshot after the obi's Run above, and
+        // may have sent the obi a message since.
+        self.talk.snapshot.obi = self.messages.obi.publish();
 
         self.run_bustup_anchors(assets)?;
         self.fold_bustup_children(assets)?;
@@ -13765,18 +13931,39 @@ impl World {
                     self.faces.rmf_start_speaking_cycle(target);
                 }
             }
-            // USA _CbNameWindow 2F2920: SearchBustup runs when the command
-            // does, after the page's earlier bust-up commands.
-            Event::NameWindow(window) if window.flipped => {
-                let present = window
+            // USA _CbNameWindow 2F27C0: SearchBustup runs when the command
+            // does, after the page's earlier bust-up commands; window 6 then
+            // gets START, its parameter and OPEN (2F29A0..2F29E4), CLOSE
+            // (2F29F0), or nothing (2F2920).
+            Event::NameWindow(window) => {
+                let entry = window
                     .speaker
-                    .and_then(|index| self.talk.speakers.get(index).copied())
-                    .is_some_and(|entry| self.messages.bustup.search(entry).is_some());
-                if !present {
+                    .and_then(|index| self.talk.speakers.get(index).copied());
+                let slot = entry
+                    .and_then(|entry| self.messages.bustup.search(entry))
+                    .map(|(_, bustup)| bustup.slot());
+                let (tick, file_slot) = (self.tick, self.talk.snapshot.file_slot);
+                self.messages.windows.result = self.messages.obi_window_result;
+                let sent = self
+                    .messages
+                    .windows
+                    .talk_name_command(tick, window, entry, slot, file_slot);
+                self.messages.obi_window_result = self.messages.windows.result;
+                self.window_list_changed();
+                if !sent {
                     self.talk.snapshot.name_window = self.talk.runtime.refuse_flipped_name_window();
                 }
             }
+            // USA _CbEnd 2F31E4: the dialogue's end hides the name plate.
+            Event::MessageEnded => {
+                self.window_send(6, crate::message::window::message::CLOSE, None);
+            }
             Event::WindowClosed => {
+                // RmfExit 2EBE60 calls _CbEnd itself when the stream never
+                // reached its end command.
+                if self.messages.windows.get(6).is_some() {
+                    self.window_send(6, crate::message::window::message::CLOSE, None);
+                }
                 let speakers: Vec<crate::message::SpeakerEntry> = self.talk.speakers.clone();
                 for (index, character) in speakers.into_iter().enumerate() {
                     let delay = self
@@ -14681,7 +14868,14 @@ impl World {
             return;
         };
         for actor in self.actors.iter_mut() {
-            if actor.data_attached && actor.specified_camera.is_none() {
+            // CCharaCompBillBoardManager's GetPriority 284FF0 returns
+            // 0x6000B000: CharacterRun 285190 needs the handler attached and
+            // drawn (mask 0x40000000) and the character not clipped out
+            // unless it has a clone chain (0x20000000). It runs halted.
+            if actor.render.drawn(actor.data_attached)
+                && !actor.clip_out_skips_managers()
+                && actor.specified_camera.is_none()
+            {
                 actor
                     .billboards
                     .run(&camera, &actor.animation.pose, &mut actor.overrides);
@@ -15150,10 +15344,14 @@ impl World {
         let bone = match node.name {
             MoveSourceNodeName::Operand(bytes) => bytes,
             MoveSourceNodeName::CharacterRoot => [0u8; 16],
+            // Command_54 2D6AF8..2D6B0C: name mode 2 is SCR_DATA+0x14 while
+            // SCR_DATA+0x00 bit 7 is set, else null (the root, +0x5C).
+            // `resolve_camera_move_source` makes that choice for every script
+            // request, so only a caller that skipped it arrives here.
             MoveSourceNodeName::ScriptObjectName => {
                 self.note_once(
                     "session.camera.move_source_script_name",
-                    "opcode 0x54 source selector 3 with (flags >> 1) & 3 == 2 takes the node name from script state+0x14 under script state+0x00 bit 7; the interpreter owns that name and publishes no row for it, so the node is not searched"
+                    "opcode 0x54 source selector 3 with (flags >> 1) & 3 == 2 takes the node name from script state+0x14 under script state+0x00 bit 7; resolve camera move source reads it for a script request, and this request reached resolve camera node without that step, so the node is not searched"
                         .to_owned(),
                     Some(0x54),
                 );

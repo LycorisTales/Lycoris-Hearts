@@ -254,11 +254,66 @@ impl World {
         Ok(())
     }
 
+    /// Add Item's event, one step a Run: the sends and result waits of the
+    /// disc's item events around `0x1b` window 24 (408/4 0x3754..0x37CC),
+    /// whose `0x0f` waits put each send in its own frame. SET_PARAMETER
+    /// prepares the item exactly as the script dispatch does, and the grant
+    /// follows below in `apply_event_item_grant`. A window that vanishes
+    /// ends the event.
+    #[cfg(feature = "step2-debug")]
+    pub(super) fn run_debug_item_event(&mut self) -> io::Result<()> {
+        use crate::debug_actions::{DebugItemEvent, DebugItemStage};
+        use crate::message::window::{WindowParam, message};
+        const EVENT_ITEM: u32 = 24;
+        let Some(DebugItemEvent { item, stage }) = self.debug_runtime.item_event else {
+            return Ok(());
+        };
+        if stage != DebugItemStage::Start && self.messages.windows.get(EVENT_ITEM).is_none() {
+            self.debug_runtime.item_event = None;
+            return Ok(());
+        }
+        let result = |world: &mut Self| {
+            world.window_send(EVENT_ITEM, message::PUBLISH_RESULT, None);
+            world.messages.windows.result
+        };
+        let next = match stage {
+            DebugItemStage::Start => {
+                self.window_send(EVENT_ITEM, message::START, None);
+                self.window_send(
+                    EVENT_ITEM,
+                    message::SET_PARAMETER,
+                    Some(&WindowParam::EventItemGet { item, field_06: 1 }),
+                );
+                self.prepare_event_item_parameter()?;
+                Some(DebugItemStage::Ready)
+            }
+            DebugItemStage::Ready if result(self) != -1 => {
+                self.window_send(EVENT_ITEM, message::OPEN, None);
+                Some(DebugItemStage::Shown)
+            }
+            DebugItemStage::Shown if result(self) == 1 => {
+                self.window_send(EVENT_ITEM, message::CLOSE, None);
+                Some(DebugItemStage::Closed)
+            }
+            DebugItemStage::Closed if result(self) == -1 => {
+                self.window_send(EVENT_ITEM, message::STOP, None);
+                None
+            }
+            waiting => Some(waiting),
+        };
+        self.debug_runtime.item_event = next.map(|stage| DebugItemEvent { item, stage });
+        Ok(())
+    }
+
     /// After the camp windows' Run, before publishing this Run's world state.
     pub(super) fn run_field_window_effects(
         &mut self,
         assets: &mut dyn EventAssets,
     ) -> io::Result<()> {
+        // The debug menu's Add Item, played as an item event script plays
+        // window 24.
+        #[cfg(feature = "step2-debug")]
+        self.run_debug_item_event()?;
         self.apply_event_item_grant()?;
         self.apply_event_item_replacement()?;
         if let Some(mission) = self.messages.windows.take_mission_change() {

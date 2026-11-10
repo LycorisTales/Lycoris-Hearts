@@ -68,6 +68,27 @@ pub struct WindowTransition {
     pub to: u32,
 }
 
+/// One store a window made to Radi+0x580, the byte that lets
+/// CRadiPad::ReadPad OR the left stick's directions into the held word
+/// (USA2BE0F8..2BE188). The byte is the world's; the stores wait here in
+/// order until [`WindowRuntime::settle_stick_as_dpad`] applies them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum StickDpadWrite {
+    /// winFrameIn (or the memory card's winInit) copies the byte into its
+    /// manager and, when `set`, writes 1.
+    Save {
+        window: u32,
+        opened_tick: u64,
+        set: bool,
+    },
+    /// winFrameOut (or the memory card's Clear) writes the manager's copy
+    /// back.
+    Restore { window: u32, opened_tick: u64 },
+    /// A plain store: CMessageBoxWindow::Run 2FFF88 / 3001E8 and
+    /// CTalk::_CbWaitSelect 2F2360 / 2F248C, _CbWaitSelect2 2F1E18 / 2F1FE4.
+    Store(u8),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct WindowRuntime {
@@ -77,6 +98,19 @@ pub struct WindowRuntime {
     /// Radi's single pad/repeat sample remains readable by native overlay
     /// bodies after generic windows consume the queued delivery.
     delivered_save_load_pad: (u16, u16),
+    /// The Run's held pad word (Radi+0x528), for window bodies that read it
+    /// directly. Set before each Run and consumed by it.
+    #[serde(skip)]
+    held_pad: u16,
+    /// Radi+0x580 stores the windows made and the world has not applied yet,
+    /// oldest first.
+    stick_dpad_writes: Vec<StickDpadWrite>,
+    /// `(window, opened tick)` of each manager between the store that saved
+    /// Radi+0x580 and the one that writes it back.
+    stick_dpad_holders: Vec<(u32, u64)>,
+    /// `(window, opened tick, saved byte)`: the manager's copy, once its save
+    /// has been applied.
+    stick_dpad_saved: Vec<(u32, u64, u8)>,
     /// Native overlay numbers 0..=5. Resident (0) is always available.
     /// The application task owner changes the other bits at load/release.
     running_overlays: u8,
@@ -149,6 +183,10 @@ pub struct WindowRuntime {
     pub session_clock_can_frame: bool,
     pub session_clock_invalidated: bool,
     pub lottery_effects: Vec<lottery_window::LotteryEffects>,
+    /// Set by the first [`Self::talk_name_command`]: the talk's name
+    /// commands reach window 6 through this manager.
+    #[serde(default)]
+    pub talk_name_routed: bool,
 }
 
 impl WindowRuntime {
@@ -458,6 +496,14 @@ impl WindowRuntime {
                     WindowProcessState::MapName(window) => window.snapshot(),
                     _ => None,
                 }),
+            name_disp: self
+                .processes
+                .iter()
+                .find_map(|process| match &process.state {
+                    WindowProcessState::NameDisp(window) => window.snapshot(),
+                    _ => None,
+                }),
+            name_disp_routed: self.talk_name_routed,
         }
     }
 
@@ -1030,6 +1076,62 @@ impl WindowRuntime {
     pub fn set_save_load_pad(&mut self, pressed: u16, repeated: u16) {
         self.save_load_pad = (pressed, repeated);
     }
+    /// The Run's held pad word (Radi+0x528).
+    pub fn set_held_pad(&mut self, held: u16) {
+        self.held_pad = held;
+    }
+
+    /// Apply the queued Radi+0x580 stores to `byte`, oldest first. The world
+    /// calls it before ReadPad and before any of its own managers reads or
+    /// writes the byte, so every store lands in the order it was made.
+    pub fn settle_stick_as_dpad(&mut self, byte: &mut u8) {
+        for write in std::mem::take(&mut self.stick_dpad_writes) {
+            match write {
+                StickDpadWrite::Save {
+                    window,
+                    opened_tick,
+                    set,
+                } => {
+                    self.stick_dpad_saved
+                        .retain(|saved| (saved.0, saved.1) != (window, opened_tick));
+                    self.stick_dpad_saved.push((window, opened_tick, *byte));
+                    if set {
+                        *byte = 1;
+                    }
+                }
+                StickDpadWrite::Restore {
+                    window,
+                    opened_tick,
+                } => {
+                    if let Some(at) = self
+                        .stick_dpad_saved
+                        .iter()
+                        .position(|saved| (saved.0, saved.1) == (window, opened_tick))
+                    {
+                        *byte = self.stick_dpad_saved.remove(at).2;
+                    }
+                }
+                StickDpadWrite::Store(value) => *byte = value,
+            }
+        }
+        // A manager destroyed without its winFrameOut wrote nothing back.
+        let holders = &self.stick_dpad_holders;
+        self.stick_dpad_saved
+            .retain(|saved| holders.contains(&(saved.0, saved.1)));
+    }
+
+    /// Plain Radi+0x580 stores made outside the windows this Run (the talk
+    /// selection callbacks), queued behind the stores already waiting.
+    pub fn push_stick_dpad_stores(&mut self, stores: Vec<u8>) {
+        self.stick_dpad_writes
+            .extend(stores.into_iter().map(StickDpadWrite::Store));
+    }
+
+    /// Whether any Radi+0x580 store is still waiting for the world.
+    #[must_use]
+    pub fn stick_dpad_pending(&self) -> bool {
+        !self.stick_dpad_writes.is_empty()
+    }
 
     pub fn fold_pad_digest(&self, mut word: impl FnMut(u32)) {
         for value in [
@@ -1045,6 +1147,13 @@ impl WindowRuntime {
     /// The single repeat sample shared by native window consumers this Run.
     pub fn current_save_load_pad(&self) -> (u16, u16) {
         self.delivered_save_load_pad
+    }
+    /// The Run's (new-press, repeat) words (Radi+0x54E, Radi+0x54C) before
+    /// the window Run takes them, for the owners that read Radi earlier in
+    /// the Run: CTalk::Process (USA2EB310) and its selection callbacks.
+    #[must_use]
+    pub fn run_pad_words(&self) -> (u16, u16) {
+        self.save_load_pad
     }
     /// Actual physical shoulders, not semantic viewer input. Party sort uses
     /// 400/800 (3A21CC/3A2218). The Mission, Training, item-select/shop and
@@ -1372,6 +1481,25 @@ impl WindowRuntime {
             message::START => false,
 
             message::STOP => {
+                // The memory card's destructor calls Clear (USA3AED1C ->
+                // 3AD934..3AD944), which writes the saved Radi+0x580 back.
+                // The other managers restore only in winFrameOut, which the
+                // window destructor (317BB8..317BEC: winEnd, then delete)
+                // does not call, so their store is simply never made.
+                let key = (id, self.processes[index].opened_tick);
+                if let Some(at) = self
+                    .stick_dpad_holders
+                    .iter()
+                    .position(|holder| *holder == key)
+                {
+                    self.stick_dpad_holders.remove(at);
+                    if matches!(self.processes[index].state, WindowProcessState::SaveLoad(_)) {
+                        self.stick_dpad_writes.push(StickDpadWrite::Restore {
+                            window: key.0,
+                            opened_tick: key.1,
+                        });
+                    }
+                }
                 self.processes.remove(index);
                 self.card_cursors.retain(|owner| owner.window != id);
                 self.closed = self.closed.saturating_add(1);
@@ -1403,6 +1531,11 @@ impl WindowRuntime {
                 let handled = deliver(&mut self.processes[index], message_number, param);
                 let after = stage_of(&self.processes[index]);
                 self.note_transition(tick, id, before, after);
+                note_stick_dpad(
+                    &self.processes[index],
+                    &mut self.stick_dpad_holders,
+                    &mut self.stick_dpad_writes,
+                );
 
                 if message_number == message::PUBLISH_RESULT {
                     self.result = self.processes[index].result();
@@ -1424,6 +1557,56 @@ impl WindowRuntime {
                 handled
             }
         }
+    }
+
+    /// USA `CTalk::_CbNameWindow` 2F27C0 for window 6 (`cmd[4]` bit 3
+    /// clear). A command with source 0, or whose speaker `GetCharaNo` does
+    /// not find, sends CLOSE (2F29F0). Otherwise START, SET_PARAMETER and
+    /// OPEN follow (2F29A0..2F29E4), except under the two Voice Only display
+    /// modes with no bust-up for the speaker: nothing is sent then and the
+    /// answer is `false` (2F2920). `bustup_slot` is `SearchBustup`'s
+    /// `(bustup+0x10 >> 6) & 3`; `file_slot` is `CTalk+0xB5`.
+    pub fn talk_name_command(
+        &mut self,
+        tick: u64,
+        name: &super::NameWindow,
+        entry: Option<super::SpeakerEntry>,
+        bustup_slot: Option<u8>,
+        file_slot: i8,
+    ) -> bool {
+        const NAME_DISP: u32 = 6;
+        let wanted = entry.filter(|_| name.mode & 3 != 0);
+        if wanted.is_some() && name.flipped && bustup_slot.is_none() {
+            return false;
+        }
+        if u32::from(name.window) != NAME_DISP {
+            // Window 5 (`cmd[4]` bit 3) is not routed here.
+            return true;
+        }
+        self.talk_name_routed = true;
+        let Some(entry) = wanted else {
+            self.send(tick, NAME_DISP, message::CLOSE, None);
+            return true;
+        };
+        let param = window::NameDispParam::from_talk(name, entry, bustup_slot, file_slot);
+        self.send(tick, NAME_DISP, message::START, None);
+        let mut delivered = false;
+        for process in &mut self.processes {
+            if process.id == NAME_DISP
+                && let WindowProcessState::NameDisp(window) = &mut process.state
+            {
+                window.set_parameter(param);
+                delivered = true;
+            }
+        }
+        if delivered {
+            self.send(tick, NAME_DISP, message::OPEN, None);
+        } else {
+            // Messages 7 and 0x0B to a window that could not start (USA
+            // 301348).
+            self.result = WINDOW_RESULT_ABSENT;
+        }
+        true
     }
 
     fn start_process(&mut self, tick: u64, id: u32, param: Option<&WindowParam>) -> bool {
@@ -1581,6 +1764,7 @@ impl WindowRuntime {
     ) {
         let save_load_pad = std::mem::take(&mut self.save_load_pad);
         self.delivered_save_load_pad = save_load_pad;
+        let held_pad = std::mem::take(&mut self.held_pad);
         let mut input = input;
         // Which of the two supplied it, so the report can say whether the run
         // completed on a player or on the knob.
@@ -1658,7 +1842,7 @@ impl WindowRuntime {
                     let delivered = input.filter(|button| {
                         window.accepting_input() && *button == WindowInput::Confirm
                     });
-                    window.run(sync, delivered);
+                    window.run(sync, delivered, held_pad & crate::pad::CROSS != 0);
                     for id in window.take_sounds() {
                         se.push(WindowSe {
                             bank: 0,
@@ -1749,7 +1933,12 @@ impl WindowRuntime {
                         let delivered = input.filter(|button| {
                             window.accepting_input() && *button == WindowInput::Confirm
                         });
-                        let effects = window.run(sync, delivered, random);
+                        // CLotteryCard::Work USA391C64 reads Radi+0x54E &
+                        // 0x4000 itself, so no earlier window can take the
+                        // press from it.
+                        let cross_pressed =
+                            window.accepting_input() && save_load_pad.0 & crate::pad::CROSS != 0;
+                        let effects = window.run_with_cross(sync, delivered, cross_pressed, random);
                         if let Some(sound) = effects.sound {
                             let (id, reason) = match sound {
                                 lottery_window::LotterySound::Open => {
@@ -1896,12 +2085,28 @@ impl WindowRuntime {
                     } else {
                         None
                     };
-                    window.run(sync, delivered, &mut se);
+                    // CMessageBoxWindow::Run reads Radi+0x54C and +0x54E
+                    // itself (USA2FFD4C, 2FFFEC..2FFFFC).
+                    let pad = if window.accepting_input() {
+                        save_load_pad
+                    } else {
+                        (0, 0)
+                    };
+                    // Its Radi+0x580 stores (USA2FFF88, 3001E8) are plain
+                    // writes with no saved copy.
+                    let mut stick_dpad = Vec::new();
+                    window.run_with_stick_dpad(sync, delivered, pad, &mut se, &mut stick_dpad);
+                    self.stick_dpad_writes
+                        .extend(stick_dpad.into_iter().map(StickDpadWrite::Store));
                     if delivered.is_some() {
                         input = None;
                     }
                 }
-                WindowProcessState::NameDisp(_) => {}
+                // USA CCharaNameDispWindow::Run 2F43C0: both plates run
+                // CNameWindowPrimitive::Process 2F4A70 every Run.
+                WindowProcessState::NameDisp(window) => {
+                    window.run(sync);
+                }
                 WindowProcessState::CampStyle(window) => {
                     let delivered = input.filter(|button| {
                         !cursor_moving && window.accepting_input() && window.accepts_input(*button)
@@ -1912,7 +2117,22 @@ impl WindowRuntime {
                     } else {
                         (0, 0)
                     };
-                    window.run_input_with_pads(sync, delivered, &mut se, save_load_pad.0, list_pad);
+                    // Windows 24, 23 and 2 read the held and new-press words
+                    // from Radi themselves and clear nothing (USA394B14,
+                    // 3913D4, 38CEAC), so the Run's input stays for the
+                    // windows after them.
+                    let reads_pad_words = window.card_reads_pad_words();
+                    window.run_input_with_card_pad(
+                        sync,
+                        delivered,
+                        &mut se,
+                        save_load_pad.0,
+                        list_pad,
+                        window_camp::CardPad {
+                            held: held_pad,
+                            pressed: save_load_pad.0,
+                        },
+                    );
                     if process.id == 18 {
                         if let Some(base) = &mut window.warp_base {
                             if window.frame == window_camp::camp_state::ON
@@ -1947,12 +2167,14 @@ impl WindowRuntime {
                         }
                     }
                     if delivered.is_some() {
-                        input = None;
+                        if !reads_pad_words {
+                            input = None;
+                        }
                         window.closed_by_policy = from_policy;
                     }
                 }
                 WindowProcessState::MapName(window) => {
-                    window.run();
+                    window.run_sync(sync);
                 }
                 WindowProcessState::Opaque(window) => {
                     window.runs = window.runs.saturating_add(1);
@@ -1962,6 +2184,11 @@ impl WindowRuntime {
             if before != after {
                 transitions.push((process.id, before, after));
             }
+            note_stick_dpad(
+                process,
+                &mut self.stick_dpad_holders,
+                &mut self.stick_dpad_writes,
+            );
             for request in se.drain(..) {
                 sounds.push((process.id, request));
             }
@@ -2087,25 +2314,10 @@ fn deliver(process: &mut WindowProcess, message_number: i32, param: Option<&Wind
             }
             window.send(message_number)
         }
-        WindowProcessState::NameDisp(window) => match message_number {
-            3 => {
-                window.suspended = false;
-                true
-            }
-            4 => {
-                window.suspended = true;
-                true
-            }
-            message::SUSPEND => {
-                window.suspended = true;
-                true
-            }
-            message::RESUME => {
-                window.suspended = false;
-                true
-            }
-            _ => true,
-        },
+        // USA CCharaNameDispWindow::SendMessage 2F4780: 3 and 4 are SetShow on
+        // the live plate, 7 stores the parameter, 8 and 9 the suspend byte,
+        // 0x0B is Show and 0x0C is Hide.
+        WindowProcessState::NameDisp(window) => window.send(message_number, param),
 
         WindowProcessState::CampStyle(window) => {
             if message_number == message::SET_PARAMETER {
@@ -2142,6 +2354,105 @@ fn deliver(process: &mut WindowProcess, message_number: i32, param: Option<&Wind
     }
 }
 
+/// Whether this window's manager is between the store that saved Radi+0x580
+/// and the one that writes it back, and whether the save also wrote 1.
+/// Every manager here saves in winFrameIn and restores in winFrameOut, both
+/// called by CCampStyleWindowBase when its frame state (+0x10) reaches 2 and
+/// -2 (OnFrameIn USA317468..31747C, OnFrameOut 3172F0..317300); the memory
+/// card saves in winInit and restores in Clear. Money (2), item get (10),
+/// lottery (12), warp (18), frend get (23), clock (26), map name and chara
+/// name have no such store.
+fn stick_dpad_hold(process: &WindowProcess) -> Option<bool> {
+    match &process.state {
+        // Field_McWindow::CMemoryCardWindowManager::winInit USA3AE918..3AE938
+        // (Title_McWindow 389328..389348); Clear 3AD934..3AD944 (388304) runs
+        // when state_exit2 publishes the result (3ADC30) and in the
+        // destructor (3AED1C).
+        WindowProcessState::SaveLoad(window) => (window.result == 0).then_some(true),
+        // CMissionManager::winFrameIn USA38F438..38F44C saves always and
+        // writes 1 only for the list (config+0x45C == 0, 38F43C); winFrameOut
+        // 38F380..38F388 restores either way.
+        WindowProcessState::Mission(window) => matches!(
+            window.phase,
+            mission_window::MissionPhase::Entering | mission_window::MissionPhase::Active
+        )
+        .then_some(window.current_mission == 0),
+        // CShopWindowBase::winFrameIn USA2FB7CC..2FB7D8 / winFrameOut
+        // 2FB794..2FB79C; CPresentWindowManagerBase (present, bookshelf,
+        // library, gramophone) winFrameIn 39B9C4..39B9D4 / winFrameOut
+        // 39B960..39B96C.
+        WindowProcessState::ItemSelect(window) => matches!(
+            window.phase,
+            item_select_window::ItemSelectPhase::Entering
+                | item_select_window::ItemSelectPhase::Active
+                | item_select_window::ItemSelectPhase::Decided
+        )
+        .then_some(true),
+        // CTrainingWindowManager::winFrameIn USA3A3AE8..3A3AFC / winFrameOut
+        // 3A3A60..3A3A68.
+        WindowProcessState::Training(window) => matches!(
+            window.phase,
+            training_window::TrainingPhase::Entering | training_window::TrainingPhase::Active
+        )
+        .then_some(true),
+        // CFrendDictionaryWindowManager::winFrameIn USA3AB884..3AB890 /
+        // winFrameOut 3AB840..3AB848.
+        WindowProcessState::FriendDictionary(window) => matches!(
+            window.phase,
+            friend_dictionary_window::DictionaryPhase::Entering
+                | friend_dictionary_window::DictionaryPhase::List
+                | friend_dictionary_window::DictionaryPhase::Detail
+                | friend_dictionary_window::DictionaryPhase::Complete
+        )
+        .then_some(true),
+        // CPartySelectWindowManager::winFrameIn USA3A1C4C..3A1C58 /
+        // winFrameOut 3A1B60..3A1B68; CEventChrInOutWindowManager
+        // 39FED0..39FEDC / 39FE70..39FE7C; CEvItemGetWindowManager
+        // 3976A4..3976B4 / 397660..39766C.
+        WindowProcessState::CampStyle(window) => (window.frame == window_camp::camp_state::ON
+            && window
+                .program
+                .is_some_and(|row| matches!(row.window, 13 | 20 | 24)))
+        .then_some(true),
+        WindowProcessState::FieldItemGet(_)
+        | WindowProcessState::MessageBox(_)
+        | WindowProcessState::Lottery(_)
+        | WindowProcessState::Clock(_)
+        | WindowProcessState::NameDisp(_)
+        | WindowProcessState::MapName(_)
+        | WindowProcessState::Opaque(_) => None,
+    }
+}
+
+/// Queue the Radi+0x580 store a manager made when it crossed its saving or
+/// restoring call since the last look.
+fn note_stick_dpad(
+    process: &WindowProcess,
+    holders: &mut Vec<(u32, u64)>,
+    writes: &mut Vec<StickDpadWrite>,
+) {
+    let key = (process.id, process.opened_tick);
+    let held = holders.contains(&key);
+    match stick_dpad_hold(process) {
+        Some(set) if !held => {
+            holders.push(key);
+            writes.push(StickDpadWrite::Save {
+                window: key.0,
+                opened_tick: key.1,
+                set,
+            });
+        }
+        None if held => {
+            holders.retain(|holder| *holder != key);
+            writes.push(StickDpadWrite::Restore {
+                window: key.0,
+                opened_tick: key.1,
+            });
+        }
+        _ => {}
+    }
+}
+
 fn stage_of(process: &WindowProcess) -> u32 {
     match &process.state {
         WindowProcessState::SaveLoad(window) => window.stage(),
@@ -2173,7 +2484,10 @@ fn window_status(process: &WindowProcess) -> i32 {
         WindowProcessState::Lottery(window) => window.window_status(),
         WindowProcessState::Training(window) => window.window_status(),
         WindowProcessState::Clock(window) => window.window_status(),
-        WindowProcessState::NameDisp(_) | WindowProcessState::MapName(_) => 0,
+        // USA CCharaNameDispWindow::OnGetWindowStatus 2F4280.
+        WindowProcessState::NameDisp(window) => window.window_status(),
+        // USA390928..390998.
+        WindowProcessState::MapName(window) => window.window_status(),
 
         WindowProcessState::CampStyle(window) => window.window_status(),
         WindowProcessState::Opaque(window) => i32::from(window.flags & 3),
@@ -2203,3 +2517,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../../tests/unit/message/window_manager/message_box_display_tests.rs"]
 mod message_box_display_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/message/window_manager/stick_dpad_tests.rs"]
+mod stick_dpad_tests;

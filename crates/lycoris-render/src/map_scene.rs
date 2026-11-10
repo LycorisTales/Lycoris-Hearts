@@ -359,33 +359,43 @@ pub struct Placement {
 
 /// One CLodGroup. CSsfHandler::CreateTree USA 23A864..23A8A0 copies the
 /// `LGRP` payload's level count and per-level `[min, max)` screen ratios
-/// (`+0x04`/`+0x24`); 23EB68..23EBD8 registers each child subtree, in child
-/// order, as one level whose members start hidden (SetLodMember 238C30).
+/// (`+0x04`/`+0x24`); 23EB68..23EBD8 then registers each child of the
+/// group's authored child array, in that order, as one level: the level
+/// starts at the member count so far and SetLodMember 238C30 adds the
+/// child's subtree, every member hidden (`+0x6C` 0x08).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LodGroup {
     pub node_index: u32,
+    /// The group's `+0x20` as CreateTree leaves it: its authored position
+    /// plus its first member's (`lycoris_assets::transform::LodPlacement`).
+    /// CLodGroup::Run 1E6A30 takes this local position through the view
+    /// matrix as if it were a world point.
+    pub point: [f32; 3],
     pub levels: Vec<LodLevel>,
+    /// Members past CLodGroup::AddChild's 64 slots (1E6BE0): SetLodMember
+    /// still hid them, and Run never shows them again.
+    pub never_shown: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LodLevel {
     pub min: f32,
     pub max: f32,
-    /// The level's child node and every descendant, in node order.
+    /// The level's members, in SetLodMember's pre-order walk.
     pub nodes: Vec<u32>,
 }
 
 /// The eight-slot `LGRP` record: count, then `min[8]`, then `max[8]`.
 const LGRP_LEVEL_SLOTS: usize = 8;
 
-fn lod_groups(
-    tree: &ssf::Tree<'_>,
-    parents: &[Option<usize>],
-    segments: &[Segment<'_>],
-) -> io::Result<Vec<LodGroup>> {
+/// CLodGroup::AddChild 1E6BE0: `slti at, v1, 0x40`.
+const LOD_MEMBER_SLOTS: usize = 64;
+
+fn lod_groups(tree: &ssf::Tree<'_>, segments: &[Segment<'_>]) -> io::Result<Vec<LodGroup>> {
     let mut groups = Vec::new();
     for (index, node) in tree.nodes.iter().enumerate() {
-        if !matches!(node.category(), 0 | 1 | 2) || node.node_type() != 7 {
+        // CreateTree builds a CLodGroup for category 1, type 7 (23A750).
+        if node.category() != 1 || node.node_type() != 7 {
             continue;
         }
         let Some(segment) = node.referenced_segment(segments)? else {
@@ -401,40 +411,73 @@ fn lod_groups(
         let count = usize::try_from(word(0)?)
             .map_err(io::Error::other)?
             .min(LGRP_LEVEL_SLOTS);
-        let children: Vec<usize> = (0..tree.nodes.len())
-            .filter(|child| parents[*child] == Some(index))
-            .collect();
+        let mut members = Vec::new();
+        let mut never_shown = Vec::new();
+        let mut boundaries = Vec::new();
+        for child in tree.child_array(index) {
+            boundaries.push(members.len());
+            lod_members(tree, child, &mut members, &mut never_shown, 0)?;
+        }
+        boundaries.push(members.len());
         let mut levels = Vec::new();
-        for (level, &child) in children.iter().enumerate() {
+        for (level, range) in boundaries.windows(2).enumerate() {
             let (min, max) = if level < count {
                 (
                     f32::from_bits(word(4 + 4 * level)?),
                     f32::from_bits(word(0x24 + 4 * level)?),
                 )
             } else {
-                // Run 1E6AC8 tests only `count` ranges; a later member can
+                // Run 1E6AC8 tests only `count` ranges; a later child can
                 // never be selected.
                 (f32::INFINITY, f32::INFINITY)
             };
-            let mut nodes = Vec::new();
-            for candidate in 0..tree.nodes.len() {
-                let mut current = Some(candidate);
-                while let Some(at) = current {
-                    if at == child {
-                        nodes.push(u32::try_from(candidate).map_err(io::Error::other)?);
-                        break;
-                    }
-                    current = parents[at];
-                }
-            }
-            levels.push(LodLevel { min, max, nodes });
+            levels.push(LodLevel {
+                min,
+                max,
+                nodes: members[range[0]..range[1]].to_vec(),
+            });
         }
         groups.push(LodGroup {
             node_index: u32::try_from(index).map_err(io::Error::other)?,
+            point: lycoris_assets::transform::created_local_transform(tree, index)?.position,
             levels,
+            never_shown,
         });
     }
     Ok(groups)
+}
+
+/// CSsfHandler::SetLodMember 238C30: a modifier record (handler byte 0, set
+/// only by CreateTree's modifier branch for category 0/2 types 0x40..0x47)
+/// stops the walk with its subtree; any other node joins (AddChild, up to 64)
+/// and the walk recurses over its authored child array.
+fn lod_members(
+    tree: &ssf::Tree<'_>,
+    index: usize,
+    members: &mut Vec<u32>,
+    never_shown: &mut Vec<u32>,
+    depth: usize,
+) -> io::Result<()> {
+    // The native walk has no guard; a cyclic child list would never end.
+    if depth > tree.nodes.len() {
+        return Ok(());
+    }
+    let Some(node) = tree.nodes.get(index) else {
+        return Ok(());
+    };
+    if matches!(node.category(), 0 | 2) && (0x40..=0x47).contains(&node.node_type()) {
+        return Ok(());
+    }
+    let id = u32::try_from(index).map_err(io::Error::other)?;
+    if members.len() < LOD_MEMBER_SLOTS {
+        members.push(id);
+    } else {
+        never_shown.push(id);
+    }
+    for child in tree.child_array(index) {
+        lod_members(tree, child, members, never_shown, depth + 1)?;
+    }
+    Ok(())
 }
 
 /// One RLF2 group of the slot-5 landscape.
@@ -835,7 +878,7 @@ fn place_tree<'a>(
         .ok_or_else(|| invalid("map scene tree index out of range"))?;
     let tree = ssf::parse(segment, limits.nodes, limits.commands)?;
     let hierarchy = tree.hierarchy()?;
-    let lod_groups = lod_groups(&tree, &hierarchy.parents, segments)?;
+    let lod_groups = lod_groups(&tree, segments)?;
     let mut visibility_nodes = Vec::new();
     visibility_nodes
         .try_reserve_exact(tree.nodes.len())

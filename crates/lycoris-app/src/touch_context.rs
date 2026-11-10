@@ -62,6 +62,10 @@ pub struct BattleTouch {
     pub can_pause: bool,
     /// L1 opens Orders (Jack leads, orders unlocked), else Items.
     pub order_list: bool,
+    /// The paused window is choosing an Orders recipient and items are not
+    /// restricted, so L1 switches it to the Items list (`TacticsPresentation`
+    /// sub-mode `Recipient`; from Items, Back returns to Orders).
+    pub items_switch: bool,
     pub item_restriction: u8,
     /// A learned formation, formations not restricted, no analysis.
     pub formations_available: bool,
@@ -76,6 +80,9 @@ pub struct BattleTouch {
 pub struct CampTouch {
     pub kind: u8,
     pub page: lycoris_engine::world::game_mode::CampPage,
+    /// The camp map shows the region with floors (region 2), where the
+    /// D-pad's Up and Down step them (`run_map_camp`).
+    pub floors: bool,
 }
 
 /// Everything the touch layout reads from a Run.
@@ -217,6 +224,7 @@ pub(crate) fn facts(world: &lycoris_engine::world::World) -> TouchFacts {
         camp: menu.active.then_some(CampTouch {
             kind: menu.kind,
             page: menu.page,
+            floors: menu.map.as_ref().is_some_and(|map| map.region == Some(2)),
         }),
         movie_skippable: movie.state_4c.then_some(movie.skippable),
         talk_disabled: flag(BUTTON_CONFIG_FLAG_A),
@@ -229,8 +237,9 @@ pub(crate) fn facts(world: &lycoris_engine::world::World) -> TouchFacts {
 /// them (`world/battle_tactics.rs`, `world/battle_control.rs`).
 fn battle(world: &lycoris_engine::world::World, flag: &dyn Fn(u32) -> bool) -> Option<BattleTouch> {
     use lycoris_engine::combat::{
-        results_presentation::ResultsWindowManager, runtime::BattlePhase,
-        tactics_presentation::TacticsMode,
+        results_presentation::ResultsWindowManager,
+        runtime::BattlePhase,
+        tactics_presentation::{TacticsMode, TacticsSubMode},
     };
     let battle = &world.battle;
     if !battle.active() {
@@ -268,6 +277,12 @@ fn battle(world: &lycoris_engine::world::World, flag: &dyn Fn(u32) -> bool) -> O
     let item_restriction = u8::from(flag(0x1b9)) | u8::from(flag(0x1ba)) << 1;
     let formation_restriction = u8::from(flag(0x1bb)) | u8::from(flag(0x1bc)) << 1;
     let learned = (1..=10).any(|id| flag(0x6a3 + id));
+    let items_switch = item_restriction == 0
+        && presentation.tactics.as_ref().is_some_and(|manager| {
+            manager.paused
+                && manager.mode == TacticsMode::Tactics
+                && matches!(manager.sub_mode, None | Some(TacticsSubMode::Recipient))
+        });
     let tactics = match &presentation.tactics {
         Some(manager) if manager.paused => TacticsTouch::Paused,
         Some(manager) if manager.mode == TacticsMode::Formation => TacticsTouch::Quick,
@@ -304,6 +319,7 @@ fn battle(world: &lycoris_engine::world::World, flag: &dyn Fn(u32) -> bool) -> O
         disable_mask: pad.map_or(0, |(_, mask)| mask),
         can_pause,
         order_list,
+        items_switch,
         item_restriction,
         formations_available: learned && formation_restriction != 3 && !analysis,
         volty,

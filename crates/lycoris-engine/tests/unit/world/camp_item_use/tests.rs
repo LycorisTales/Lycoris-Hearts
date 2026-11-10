@@ -428,3 +428,20 @@ fn usa_846_evasion_berry_is_a_field_only_grow_use_with_the_native_target_rule() 
     assert_eq!((prefix_i16(&world, 1, 0x1c), quantity(&world, 0)), (42, 1));
     Ok(())
 }
+
+#[test]
+fn battle_item_use_mode_follows_the_retail_branches() {
+    // USA CRadiCampBasic::BtlItemUse 40ED80..40EE98.
+    const NONE: u32 = u32::MAX;
+    // Byte +0x15 bits 3..5 of 4 or 5: s3 = 2 for target -1, else 1.
+    assert_eq!(battle_item_use_target_type(4, 0x9016, NONE), 2);
+    assert_eq!(battle_item_use_target_type(5, 0x9016, 1), 1);
+    assert_eq!(battle_item_use_target_type(5, 0x907c, 1), 1);
+    // Any other form is 3; 40EE90 `andi v1, s4, 0xfff` == 0x7C makes it 4.
+    assert_eq!(battle_item_use_target_type(0, 0x9016, 1), 3);
+    assert_eq!(battle_item_use_target_type(0, 0x907c, 1), 4);
+    assert_eq!(battle_item_use_target_type(3, 0xb07c, 0), 4);
+    // 40EDC0..40EE08: target -1 branches to 40EED8 without the 0x7C test.
+    assert_eq!(battle_item_use_target_type(0, 0x907c, NONE), 3);
+    assert_eq!(battle_item_use_target_type(0, 0x9016, NONE), 3);
+}

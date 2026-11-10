@@ -291,6 +291,10 @@ pub fn draw(
     };
     let before = items.len();
     let mut sequence = 0x1A000;
+    // The map planes are one picture, not a repeating texture: in Fit to
+    // window the sides are black (decision 8). 1000 is the maps' deepest
+    // layer, their edge strips.
+    crate::camp_menu_draw::push_side_bars(items, 1000, &mut sequence);
     let map = &source.maps[region];
     let base_end = match region {
         0 => 7,

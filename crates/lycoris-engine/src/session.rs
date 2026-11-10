@@ -289,6 +289,10 @@ pub enum RunPhase {
     CharacterTails,
     /// CModifierManager's level-11 tasks: wave modifiers' PrepareModifier.
     Modifiers,
+    /// Clip-out: CObjectManagerKicker's view culling (level 10, after the
+    /// camera) and CCharaDispManager::Run (level 12). Both keep running
+    /// while the scene is paused, as the picture does.
+    ClipOut,
     /// Myopia cure emitter's level12 task continues while the scene is paused.
     BattleVisualTail,
     /// Copy the dynamic presentation inputs into a `TickSnapshot`.
@@ -326,6 +330,7 @@ impl RunPhase {
             | Self::BattleVisuals
             | Self::CharacterTails
             | Self::Modifiers
+            | Self::ClipOut
             | Self::BattleVisualTail => RunStage::ScriptWorld,
             Self::Actors => RunStage::AnimationDynamics,
             Self::Publication => RunStage::Publication,
@@ -334,7 +339,7 @@ impl RunPhase {
 }
 
 /// The Run order, walked by index.
-pub const RUN_ORDER: [RunPhase; 21] = [
+pub const RUN_ORDER: [RunPhase; 22] = [
     RunPhase::Sync,
     RunPhase::BattleScene,
     RunPhase::EquipmentEffects,
@@ -354,6 +359,7 @@ pub const RUN_ORDER: [RunPhase; 21] = [
     RunPhase::BattleVisuals,
     RunPhase::CharacterTails,
     RunPhase::Modifiers,
+    RunPhase::ClipOut,
     RunPhase::BattleVisualTail,
     RunPhase::Publication,
 ];
@@ -1733,6 +1739,11 @@ pub struct CameraPresentation {
     /// `CameraState::widescreen`, which only a camera frame refreshes.
     pub widescreen: bool,
     pub rail_busy: bool,
+    /// Event flag 0, the event mode scripts hold for a cutscene's duration
+    /// (config byte 2 bit 0), outside battles: when Fit to window's "Keep
+    /// events in 16:9" eases bars in. Presentation only, not in the digest.
+    #[serde(default)]
+    pub event_framing: bool,
 }
 
 /// The message half of a snapshot, as the pre-runtime session published it.
@@ -5303,6 +5314,15 @@ impl PlaybackSession {
                 sync,
                 &mut self.interpreter.random,
             )?,
+            RunPhase::ClipOut => {
+                let Self {
+                    world,
+                    assets,
+                    interpreter,
+                    ..
+                } = self;
+                world.run_clip_out(assets.as_mut(), interpreter)?;
+            }
             RunPhase::BattleVisualTail => self.world.battle_myopia_cure_run()?,
             RunPhase::Sync | RunPhase::Script | RunPhase::Sound | RunPhase::Publication => {}
         }
@@ -5697,6 +5717,7 @@ impl PlaybackSession {
                         | RunPhase::FormationPause
                         | RunPhase::BattleVisuals
                         | RunPhase::CharacterTails
+                        | RunPhase::ClipOut
                         | RunPhase::BattleVisualTail
                         | RunPhase::Publication
                 )
@@ -5921,13 +5942,21 @@ impl PlaybackSession {
                         let [rx, ry] = self.world.right_stick_axis.map(i32::from);
                         pad.zero_sign_flips([lx, ly, rx, ry]);
                         self.field_pad = pad;
-                        let directions = pad.native_direction_bits();
+                        // CRadiPad::ReadPad USA2BE0F8..2BE188 ORs the left
+                        // stick's directions into the held word only while
+                        // pad+0x58 (Radi+0x580) is non-zero; with the byte
+                        // clear (2BE0FC) the stick sets no direction bit, so
+                        // the new-press and repeat words carry none either.
+                        let directions = if *self.world.stick_as_dpad_mut() != 0 {
+                            pad.native_direction_bits()
+                        } else {
+                            0
+                        };
                         // ReadPad's edge word (2BE244..2BE260) is held & !the
-                        // previous Run's held, which carried that Run's stick
-                        // directions (2BE180..2BE188).
-                        let previous_directions = crate::pad::Ps2PadState::direction_bits_of(
-                            self.world.warp_axis.map(f32::from),
-                        );
+                        // previous Run's held, which carried the directions
+                        // that Run folded (2BE180..2BE188), if any.
+                        let previous_directions =
+                            std::mem::replace(&mut self.world.pad.stick_directions, directions);
                         let pressed = pad.pressed | (directions & !previous_directions);
                         self.world.pad.held |= pad.held | directions;
                         self.world.pad.edge |= pressed;
@@ -5935,7 +5964,6 @@ impl PlaybackSession {
                             .world
                             .pad
                             .window_repeat_edges(pad.held | directions, pressed);
-                        let window_directions = window_repeat & 0x00f0;
                         self.world
                             .messages
                             .windows
@@ -5946,24 +5974,19 @@ impl PlaybackSession {
                             window_repeat & (0x00f0 | crate::pad::L2 | crate::pad::R2);
                         camp_window_edges = pressed & 0x00f0;
                         if self.world.run_input.is_none() {
-                            use crate::message::WindowInput;
-                            self.world.run_input = if window_directions & crate::pad::UP != 0 {
-                                Some(WindowInput::Up)
-                            } else if window_directions & crate::pad::DOWN != 0 {
-                                Some(WindowInput::Down)
-                            } else if let Some(shoulder) =
-                                self.world.messages.windows.shoulder_input(pressed)
-                            {
-                                Some(shoulder)
-                            } else if pressed & crate::pad::CROSS != 0 {
-                                Some(WindowInput::Confirm)
-                            } else if pressed & crate::pad::CIRCLE != 0 {
-                                Some(WindowInput::Cancel)
-                            } else {
-                                None
-                            };
+                            // A newly pressed button drops the directions
+                            // (CCampCursor::Run USA31EF60..31EF78).
+                            let shoulder = self.world.messages.windows.shoulder_input(pressed);
+                            self.world.run_input = crate::world::pad::window_input_from_words(
+                                pressed,
+                                window_repeat,
+                                shoulder,
+                            );
                         }
-                        input.buttons |= pad.held;
+                        // CMovieManager::Run USA2BDC48..2BDC5C stops a
+                        // skippable movie on the repeat word (Radi+0x54C &
+                        // 0x6008), not the held one.
+                        input.buttons |= window_repeat;
                     }
                     self.world.warp_axis = self
                         .field_pad
@@ -6621,6 +6644,7 @@ impl PlaybackSession {
                 &self.world.camera,
                 &self.world.camera_system.system,
                 self.world.display_option(),
+                self.interpreter.flags.get(0) && !self.world.battle.active(),
             ),
             camera_frame: self.world.camera_system.frame,
             message,
@@ -7128,6 +7152,7 @@ fn camera(
     state: &CameraState,
     system: &crate::camera_runtime::CameraSystem,
     display: crate::world::camera::DisplayOption,
+    event_framing: bool,
 ) -> CameraPresentation {
     CameraPresentation {
         position: state.position,
@@ -7138,6 +7163,7 @@ fn camera(
         // the next camera frame runs and is cleared by a title reset.
         widescreen: display.widescreen(),
         rail_busy: system.rail_busy(),
+        event_framing,
     }
 }
 
@@ -7900,6 +7926,10 @@ mod settings_tests;
 #[cfg(test)]
 #[path = "../tests/unit/session_native_controls.rs"]
 mod native_controls_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/session_stick_dpad.rs"]
+mod stick_dpad_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/session/battle_digest_publication_tests.rs"]

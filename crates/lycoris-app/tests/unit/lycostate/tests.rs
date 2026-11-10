@@ -48,7 +48,7 @@ fn noise(count: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
-fn fixture(snapshot: Vec<u8>, host_aa_pixels: Option<Vec<u8>>) -> io::Result<LycoState> {
+fn fixture(snapshot: Vec<u8>) -> io::Result<LycoState> {
     Ok(LycoState {
         format_version: FORMAT_VERSION,
         application_build: executable_identity()?,
@@ -66,9 +66,8 @@ fn fixture(snapshot: Vec<u8>, host_aa_pixels: Option<Vec<u8>>) -> io::Result<Lyc
         media: serde_json::json!({
             "field_mode": true,
             "black": 0.25,
-            "media": {"host_aa": {"cut_tick": 12, "pixels": {"schema": 1, "dimensions": [4, 2], "pixels": []}}}
+            "media": {"persistence": null}
         }),
-        host_aa_pixels: host_aa_pixels.map(RawBytes),
         snapshot: RawBytes(snapshot),
         loaded_from: None,
     })
@@ -102,8 +101,7 @@ fn position(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[test]
 fn snapshot_state_round_trips_with_raw_binary_fields() -> io::Result<()> {
     let snapshot = noise(256 * 1024, 7);
-    let pixels = noise(4 * 2 * 4, 11);
-    let state = fixture(snapshot.clone(), Some(pixels.clone()))?;
+    let state = fixture(snapshot.clone())?;
     let path = temporary("codec");
     let _ = fs::remove_file(&path);
     write(&path, &state)?;
@@ -121,15 +119,13 @@ fn snapshot_state_round_trips_with_raw_binary_fields() -> io::Result<()> {
     let mut body = Vec::new();
     GzDecoder::new(&file[HEADER_BYTES..]).read_to_end(&mut body)?;
     assert_eq!(body.len() as u64, decoded_len);
-    // Named fields, and both buffers stored verbatim as MessagePack binary
-    // (bin32 for the snapshot, bin8 for the pixels), not as number arrays.
+    // Named fields, and the snapshot stored verbatim as MessagePack binary
+    // (bin32), not as a number array. No AA history is saved.
     assert!(position(&body, b"saved_digest").is_some());
-    assert!(position(&body, b"host_aa_pixels").is_some());
+    assert!(position(&body, b"host_aa").is_none());
     let at = position(&body, &snapshot).ok_or_else(|| invalid("snapshot is not raw"))?;
     assert_eq!(body[at - 5], 0xc6);
     assert_eq!(body[at - 4..at], (snapshot.len() as u32).to_be_bytes());
-    let at = position(&body, &pixels).ok_or_else(|| invalid("pixels are not raw"))?;
-    assert_eq!(body[at - 2..at], [0xc4, pixels.len() as u8]);
 
     let mut restored = read(&path)?;
     assert_eq!(restored.loaded_from.as_deref(), Some(path.as_path()));
@@ -138,7 +134,6 @@ fn snapshot_state_round_trips_with_raw_binary_fields() -> io::Result<()> {
     assert_eq!(restored.saved_generation(), 7);
     assert_eq!(restored.media(), state.media());
     assert_eq!(restored.snapshot_bytes(), snapshot.as_slice());
-    assert_eq!(restored.host_aa_pixels(), Some(pixels.as_slice()));
     assert_eq!(restored.launch.dialogue_mode, 2);
     assert_eq!(restored.launch.sound_output, 3);
     assert_eq!(
@@ -149,8 +144,6 @@ fn snapshot_state_round_trips_with_raw_binary_fields() -> io::Result<()> {
         &restored.launch.session_seed,
         SeedDto::Ready(RawBytes(bytes)) if bytes == &[0x81, 0x02, 0xff]
     ));
-    assert_eq!(restored.take_host_aa_pixels(), Some(pixels));
-    assert_eq!(restored.take_host_aa_pixels(), None);
     let taken = restored.take_session_snapshot();
     assert_eq!(
         (taken.tick, taken.digest.as_str(), taken.generation),
@@ -174,7 +167,7 @@ fn snapshot_state_round_trips_with_raw_binary_fields() -> io::Result<()> {
 
 #[test]
 fn older_container_versions_are_refused() -> io::Result<()> {
-    let state = fixture(vec![1, 2, 3], None)?;
+    let state = fixture(vec![1, 2, 3])?;
     let body = rmp_serde::to_vec_named(&state).map_err(io::Error::other)?;
     let path = temporary("version");
     fs::write(&path, container(1, &body)?)?;
@@ -192,13 +185,12 @@ fn older_container_versions_are_refused() -> io::Result<()> {
 
 #[test]
 fn absent_optional_fields_load_as_defaults_and_unknown_fields_are_ignored() -> io::Result<()> {
-    let state = fixture(vec![9; 16], Some(vec![5; 32]))?;
+    let state = fixture(vec![9; 16])?;
     let mut value = serde_json::to_value(&state).map_err(io::Error::other)?;
     let object = value
         .as_object_mut()
         .ok_or_else(|| invalid("state is not a map"))?;
     object.remove("saved_generation");
-    object.remove("host_aa_pixels");
     object.insert("a_later_field".into(), serde_json::json!({"kept": false}));
     if let Some(launch) = object.get_mut("launch").and_then(Value::as_object_mut) {
         launch.remove("dialogue_mode");
@@ -213,7 +205,6 @@ fn absent_optional_fields_load_as_defaults_and_unknown_fields_are_ignored() -> i
     let restored = read(&path)?;
     fs::remove_file(path)?;
     assert_eq!(restored.saved_generation(), 0);
-    assert_eq!(restored.host_aa_pixels(), None);
     assert_eq!(restored.snapshot_bytes(), &[9; 16]);
     assert_eq!(restored.launch.dialogue_mode, 0);
     assert_eq!(restored.launch.sound_output, 0);
@@ -223,11 +214,11 @@ fn absent_optional_fields_load_as_defaults_and_unknown_fields_are_ignored() -> i
 
 #[test]
 fn malformed_envelopes_are_refused() -> io::Result<()> {
-    let mut state = fixture(vec![1], None)?;
+    let mut state = fixture(vec![1])?;
     state.saved_digest = "not a digest".into();
     let path = temporary("malformed");
     assert!(write(&path, &state).is_err());
-    let mut state = fixture(Vec::new(), None)?;
+    let mut state = fixture(Vec::new())?;
     assert!(write(&path, &state).is_err());
     state.snapshot = RawBytes(vec![1]);
     state.format_version = FORMAT_VERSION + 1;
@@ -336,7 +327,6 @@ fn snapshot_round_trip_continues_like_an_uninterrupted_run() -> io::Result<()> {
                 bytes: export.bytes,
             },
             serde_json::json!({"fixture": name}),
-            None,
         )?;
         let path = temporary(&format!("round-trip-{name}"));
         let _ = fs::remove_file(&path);

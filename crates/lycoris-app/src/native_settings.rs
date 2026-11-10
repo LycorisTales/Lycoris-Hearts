@@ -38,6 +38,8 @@ pub(crate) enum NativeSettingsAction {
     KeepDisplay,
     RevertDisplay,
     ResetAll,
+    /// Close Settings and unload the game for the startup screen's list.
+    ChangeGame,
     Pick(NativeSettingsPicker),
     RefreshAudioOutputs,
     BlockInputUntilRelease,
@@ -313,6 +315,16 @@ impl NativeSettings {
         }
         Ok(())
     }
+    /// Follow the session's text font (the Smooth font travels with the
+    /// overlay assets).
+    pub(crate) fn set_glyphs(
+        &mut self,
+        glyphs: Option<std::sync::Arc<crate::live_message::OverlayAssets>>,
+    ) {
+        if let Some(art) = &mut self.artwork {
+            art.set_glyphs(glyphs);
+        }
+    }
     pub(crate) fn render_art(
         &mut self,
         render: &egui_wgpu::RenderState,
@@ -499,7 +511,7 @@ impl NativeSettings {
             Page::Category(category) => NativeView {
                 kind: WindowKind::Top,
                 title: category.label(),
-                rows: screens::category_rows(*category, session, devices)
+                rows: screens::category_rows(*category, session, devices, context.source.is_some())
                     .into_iter()
                     .map(|row| label_row(row.label))
                     .collect(),
@@ -669,6 +681,12 @@ pub(crate) enum RowAction {
     ClearAlternateSource,
     ClearSecondVoice,
     ClearFont,
+    /// Change Game's window: unload the game, or go back to Settings.
+    ChangeGame,
+    /// Restore Defaults' window: every setting back to its default.
+    RestoreAll,
+    /// Either window's No: back to the category.
+    KeepPlaying,
     Unsupported,
 }
 #[derive(Clone)]
@@ -1129,7 +1147,6 @@ fn binding_row(binding: crate::game_settings::ControlsBindingRow) -> Row {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResetTarget {
-    All,
     Bindings,
     BasePreset,
     Group(crate::game_actions::ActionGroup),
@@ -1412,12 +1429,11 @@ impl NativeSettings {
     ) -> Vec<NativeSettingsAction> {
         let mut actions = Vec::new();
         let available = ui.max_rect();
-        let ratio =
-            if session.draft.game.aspect_ratio == crate::game_settings::AspectRatio::Wide16x9 {
-                16.0 / 9.0
-            } else {
-                4.0 / 3.0
-            };
+        let ratio = if session.draft.game.aspect_ratio.wide_display() {
+            16.0 / 9.0
+        } else {
+            4.0 / 3.0
+        };
         let size = egui::vec2(
             (available.height() * ratio).min(available.width()),
             (available.width() / ratio).min(available.height()),
@@ -1436,7 +1452,7 @@ impl NativeSettings {
             ui.painter()
                 .rect_filled(map.rect, 0.0, egui::Color32::from_rgb(225, 214, 192));
         }
-        self.wide = session.draft.game.aspect_ratio == crate::game_settings::AspectRatio::Wide16x9;
+        self.wide = session.draft.game.aspect_ratio.wide_display();
         let recovery_armed = self.arm_input(ui);
         let armed = recovery_armed && !self.opening_active() && self.closing_fade.is_none();
         let mut input = if self.closing_fade.is_some() {
@@ -1618,12 +1634,11 @@ impl NativeSettings {
         }
         // Mouse: hover moves the cursor, a click confirms; a step row's
         // value halves step down and up. 16:9 squeezes the windows' x.
-        let squeeze =
-            if session.draft.game.aspect_ratio == crate::game_settings::AspectRatio::Wide16x9 {
-                lycoris_render::view::DisplayMode::SixteenNine.overlay_horizontal_scale()
-            } else {
-                1.0
-            };
+        let squeeze = if session.draft.game.aspect_ratio.wide_display() {
+            lycoris_render::view::DisplayMode::SixteenNine.overlay_horizontal_scale()
+        } else {
+            1.0
+        };
         let wide = |x: f32| 320.0 + (x - 320.0) * squeeze;
         let focus = self.current().clone();
         let mouse_moved = ui.input(|input| input.pointer.delta().length_sq() > 0.0);
@@ -1853,10 +1868,11 @@ impl NativeSettings {
                 }
             }
             Page::Category(category) => {
-                let Some(entry) = screens::category_rows(*category, session, devices)
-                    .into_iter()
-                    .nth(index)
-                    .map(|row| row.entry)
+                let Some(entry) =
+                    screens::category_rows(*category, session, devices, context.source.is_some())
+                        .into_iter()
+                        .nth(index)
+                        .map(|row| row.entry)
                 else {
                     return;
                 };
@@ -1868,10 +1884,6 @@ impl NativeSettings {
                         }
                     }
                     Entry::Page(page) => self.push_page(page),
-                    Entry::RestoreDefaults => {
-                        self.reset = Some(ResetTarget::All);
-                        self.input_armed = false;
-                    }
                 }
                 sound(actions, MenuSound::Confirm);
             }
@@ -2530,6 +2542,19 @@ impl NativeSettings {
                 changed(session, actions, SettingId::BootSource);
                 sound(actions, MenuSound::Confirm);
             }
+            RowAction::ChangeGame if confirm => {
+                actions.push(NativeSettingsAction::ChangeGame);
+                sound(actions, MenuSound::Confirm);
+            }
+            RowAction::RestoreAll if confirm => {
+                actions.push(NativeSettingsAction::ResetAll);
+                sound(actions, MenuSound::Confirm);
+                // Back to Game, where the restore was chosen.
+                self.nested.pop();
+                self.input_armed = false;
+                actions.push(NativeSettingsAction::BlockInputUntilRelease);
+            }
+            RowAction::KeepPlaying if confirm => self.back(actions),
             RowAction::ResetSpeakers if confirm => {
                 session.draft.app.audio.speaker_angles = crate::config::DEFAULT_SPEAKER_DEGREES;
                 changed(session, actions, SettingId::SpeakerAngles);
@@ -2670,10 +2695,11 @@ impl NativeSettings {
                 ],
             ),
             3 => {
-                let target = self.reset.unwrap_or(ResetTarget::All);
+                let Some(target) = self.reset else {
+                    return;
+                };
                 // Advanced resets (developer pages) keep their wording here.
                 let (title, body) = match target {
-                    ResetTarget::All => (words::text("restore.all_title"), String::new()),
                     ResetTarget::Bindings => (
                         words::text("restore.controls_title"),
                         words::text("restore.controls_body"),
@@ -2798,7 +2824,6 @@ impl NativeSettings {
                     let target = self.reset.take();
                     if choice == 0 {
                         match target {
-                            Some(ResetTarget::All) => actions.push(NativeSettingsAction::ResetAll),
                             Some(ResetTarget::BasePreset) => {
                                 controls.choose_base_preset(&mut session.draft.game, selected);
                                 changed(session, actions, SettingId::ControlBindings);
@@ -2850,6 +2875,93 @@ mod tests {
             crate::settings_service::SettingsOverrides::default(),
         )
         .begin_session(crate::settings_service::SettingsCaller::Startup)
+    }
+    /// Change Game is in the Game category only while a game is loaded
+    /// (opened from the startup screen there is nothing to change from), and
+    /// opens a settings window like the others: Change Game and Keep Playing,
+    /// each with its description under the window.
+    #[test]
+    fn change_game_shows_only_with_a_game_loaded() {
+        let session = session();
+        let listed = |loaded| {
+            screens::category_rows(screens::Category::Game, &session, &[], loaded)
+                .iter()
+                .any(|row| matches!(row.entry, screens::Entry::Option(OptionId::ChangeGame)))
+        };
+        assert!(listed(true));
+        assert!(!listed(false));
+        let context = NativeSettingsContext::default();
+        let window = screens::option_window(OptionId::ChangeGame, &session, &[], &context);
+        assert_eq!(window.rows.len(), 2);
+        assert!(matches!(
+            window.rows[0].kind,
+            OptionKind::Command(RowAction::ChangeGame)
+        ));
+        assert!(matches!(
+            window.rows[1].kind,
+            OptionKind::Command(RowAction::KeepPlaying)
+        ));
+        assert!(
+            window
+                .rows
+                .iter()
+                .all(|row| !row.comment.english().is_empty())
+        );
+    }
+    /// Restore Defaults is Game's last row, game or not, and opens a window
+    /// like the others: Yes restores, No goes back, each with its line.
+    #[test]
+    fn restore_defaults_is_last_and_a_settings_window() {
+        let session = session();
+        for loaded in [false, true] {
+            let rows = screens::category_rows(screens::Category::Game, &session, &[], loaded);
+            assert!(matches!(
+                rows.last().map(|row| &row.entry),
+                Some(screens::Entry::Option(OptionId::RestoreDefaults))
+            ));
+        }
+        let context = NativeSettingsContext::default();
+        let window = screens::option_window(OptionId::RestoreDefaults, &session, &[], &context);
+        assert_eq!(window.rows.len(), 2);
+        assert!(matches!(
+            window.rows[0].kind,
+            OptionKind::Command(RowAction::RestoreAll)
+        ));
+        assert!(matches!(
+            window.rows[1].kind,
+            OptionKind::Command(RowAction::KeepPlaying)
+        ));
+        assert!(
+            window
+                .rows
+                .iter()
+                .all(|row| !row.comment.english().is_empty())
+        );
+    }
+    /// Smooth needs the installed family: without it only Smooth greys out,
+    /// saying where the font goes; Original stays choosable. A non-English
+    /// source greys both, as before.
+    #[test]
+    fn smooth_text_font_greys_out_without_the_installed_font() {
+        let session = session();
+        let cuts = [lycoris_render::font_glyphs::DEFAULT_CUT];
+        let enabled = |supported: bool, installed: &[lycoris_render::font_glyphs::TektonCut]| {
+            let context = NativeSettingsContext {
+                message_font_supported: supported,
+                available_font_cuts: installed,
+                ..NativeSettingsContext::default()
+            };
+            let window = screens::option_window(OptionId::TextFont, &session, &[], &context);
+            let comment = window.rows[1].comment.english().to_owned();
+            (window.rows[0].enabled, window.rows[1].enabled, comment)
+        };
+        let (original, smooth, why) = enabled(true, &[]);
+        assert!(original && !smooth);
+        assert!(why.contains("Tekton Pro"), "{why}");
+        let (original, smooth, _) = enabled(true, &cuts);
+        assert!(original && smooth);
+        let (original, smooth, _) = enabled(false, &cuts);
+        assert!(!original && !smooth);
     }
     #[test]
     fn battle_camera_changes_the_native_draft_only_with_a_native_config_owner() {
@@ -3242,7 +3354,9 @@ mod tests {
             Page::Category(Category::Display),
             "Back returns to the row the window came from"
         );
-        assert_eq!(harness.menu.current().focus, Focus::Row(4));
+        // Aspect Ratio, Movie Aspect Ratio, Display Mode, Resolution,
+        // Anti-Aliasing, then Texture Quality.
+        assert_eq!(harness.menu.current().focus, Focus::Row(5));
     }
     #[test]
     fn held_input_guard_is_silent_and_capture_still_has_cancel_recovery() {

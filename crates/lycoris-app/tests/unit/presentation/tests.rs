@@ -331,7 +331,15 @@ fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> 
             scene,
         }),
         placements: vec![actor(1), actor(4)],
-        map_facing_hidden: std::sync::OnceLock::from(vec![(0, 7), (0, 19)]),
+        map_facing_hidden: {
+            let mut slots: [crate::playback::MapHiddenSlot; crate::playback::MAP_HIDDEN_SLOTS] =
+                Default::default();
+            slots[0] = std::sync::OnceLock::from((
+                lycoris_render::view::CanvasExtent::NONE,
+                vec![(0, 7), (0, 19)],
+            ));
+            slots
+        },
         ..FramePacket::default()
     };
     let resolved: Vec<&crate::playback::ScenePlacement> = packet.placements.iter().collect();
@@ -627,4 +635,91 @@ fn empty_pictures_keep_scene_passes_and_only_plain_clears_retain_the_field() -> 
     packet.myopia = None;
     assert!(clear_only_picture(&packet, true, false), "filters retired");
     Ok(())
+}
+
+/// A picture-worker line that says something was left out, or that a picture
+/// could not be prepared, gets a log code. An informational line does not.
+#[test]
+fn worker_faults_get_a_log_code_and_plain_lines_do_not() {
+    let code = diagnostic_fault_code;
+    assert_eq!(
+        code("picture.package-left-out: actor 3 could not be prepared"),
+        Some("picture.package-left-out")
+    );
+    assert_eq!(
+        code("picture geometry preparation failed: missing prepared package"),
+        Some("picture.preparation-failed")
+    );
+    assert_eq!(
+        code("particles.pack-refused: 4:120 (bad header); no particle is drawn"),
+        Some("picture.particles-left-out")
+    );
+    assert_eq!(
+        code("particles.draw-refused: 4:120 (bad draw); this picture draws none"),
+        Some("picture.particles-left-out")
+    );
+    assert_eq!(
+        code("picture: 5:77 produced no paint items: truncated record"),
+        Some("picture.actor-degraded")
+    );
+    assert_eq!(code("picture: map 12 has no phase owner"), None);
+    assert_eq!(code("particles.ablated: draw switched off"), None);
+    assert_eq!(code("map.facing_fade: tick 3 tree 0"), None);
+}
+
+/// An overlay step that fails part-way takes back what it had emitted and
+/// keeps what the earlier steps drew. It is noted once per code, and it does
+/// not refuse the picture.
+#[test]
+fn a_failed_overlay_step_takes_its_own_quads_back_out() {
+    use lycoris_render::overlay::{OverlayImage, PlaneRect, TextureKey, plane_quad};
+    let quad = |sequence| {
+        let rect = PlaneRect {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 8,
+        };
+        plane_quad(rect, [0x8080_8080; 4], None, 10, sequence)
+    };
+    let image = |id| OverlayImage {
+        key: TextureKey { id, revision: 0 },
+        dimensions: [1, 1],
+        pixels: vec![[0; 4]].into(),
+        sdf: None,
+    };
+    let mut presenter = Presenter::default();
+    let mut composed = crate::live_message::PresentedOverlay::default();
+    composed.items.push(quad(1));
+    composed.images.push(image(1));
+    let mark = overlay_mark(&composed);
+    composed.items.push(quad(2));
+    composed.items.push(quad(3));
+    composed.images.push(image(2));
+    presenter.leave_overlay_step_out(&mut composed, mark, "overlay.test", 7, "bad page");
+    assert_eq!(composed.items, [quad(1)]);
+    assert_eq!(composed.images, [image(1)]);
+    let notes = presenter.notes().to_vec();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("overlay.test: left out at tick 7: bad page;"));
+    // The same step failing on a later picture is counted by the log and
+    // stays one line in the notes.
+    presenter.leave_overlay_step_out(&mut composed, mark, "overlay.test", 8, "bad page");
+    assert_eq!(presenter.notes().len(), 1);
+    assert_eq!(composed.items.len(), 1);
+}
+
+/// A missing Camp source leaves its quads out and never refuses the picture.
+#[test]
+fn a_missing_camp_source_is_noted_once_and_does_not_refuse_the_picture() {
+    let mut presenter = Presenter::default();
+    let mut packet = FramePacket::default();
+    for tick in [5, 6] {
+        packet.tick = lycoris_core::Tick(tick);
+        let outcome = presenter.require_camp_asset(&packet, "overlay.test-camp", "no page");
+        assert_eq!(outcome, Ok(()));
+    }
+    let notes = presenter.notes().to_vec();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("overlay.test-camp: omitted at tick 5: no page;"));
 }

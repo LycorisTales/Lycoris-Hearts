@@ -892,6 +892,9 @@ pub struct SourceAssets {
     message_index_metadata: Option<item_window::MessageIndexMetadata>,
     /// Bounded source-backed packing bytes prepared between script Runs.
     prepared_packing_files: BTreeMap<u16, Arc<[u8]>>,
+    /// Buffers read back for a loading state, while the load holds them.
+    disc_reads:
+        std::collections::HashMap<lycoris_core::snapshot::disc::DiscKey, std::sync::Weak<[u8]>>,
     /// Snapshot of native eight-row selection; synchronized at the session boundary.
     packing_files: lycoris_engine::world::packing_files::PackingFiles,
     /// Present for [`SourceAssets::open`], which captures the same revision
@@ -996,6 +999,8 @@ pub struct SourceAssets {
 
     map_rails: BTreeMap<u32, Option<MapRailCache>>,
     map_particles: BTreeMap<u32, Option<Arc<lycoris_engine::world::MapParticlePack>>>,
+    /// Map scene packages (attachment 3) for occluders, per map.
+    map_scene_packages: BTreeMap<u32, Option<Arc<Vec<u8>>>>,
     /// The last four distinct maps `prepare_map_load` was asked for: the
     /// engine's four background slots re-request exactly these every Run.
     resident_maps: Vec<u32>,
@@ -1143,6 +1148,14 @@ impl SourceAssets {
                 "packing file source read was short",
             ));
         }
+        lycoris_core::snapshot::disc::note(
+            &bytes,
+            lycoris_core::snapshot::disc::DiscKey::Range {
+                disk: disk.0,
+                offset: 0,
+                length,
+            },
+        );
         // Provider cache lifetime is separate from the eight live native rows.
         // The row and checkpoint retain their Arc when this cache evicts it.
         if self.prepared_packing_files.len() >= 8 {
@@ -1207,14 +1220,29 @@ impl SourceAssets {
         reader: &mut vfs::Vfs<'_>,
         address: &vfs::Address,
     ) -> io::Result<Vec<u8>> {
+        Self::read_character_vfs_keyed(files, reader, address).map(|(bytes, _)| bytes)
+    }
+
+    /// [`Self::read_character_vfs`], with the packing member the bytes were
+    /// read from (`Some`, holding its disc key if it has one) when a packing
+    /// row supplied them.
+    fn read_character_vfs_keyed(
+        files: &lycoris_engine::world::packing_files::PackingFiles,
+        reader: &mut vfs::Vfs<'_>,
+        address: &vfs::Address,
+    ) -> io::Result<(
+        Vec<u8>,
+        Option<Option<lycoris_core::snapshot::disc::DiscKey>>,
+    )> {
         if let Some((kind, Some(entry))) = address.region
             && let Some(character) = lycoris_formats::datacenter::entity_for_disk(address.disk)
             && let (Ok(character), Ok(kind)) = (u16::try_from(character), u8::try_from(kind))
             && let Some(member) = files.character_member(character, kind, entry as u8)?
         {
-            return reader.read_prepared(address, member.to_vec());
+            let key = lycoris_core::snapshot::disc::key_of(&member);
+            return Ok((reader.read_prepared(address, member.to_vec())?, Some(key)));
         }
-        reader.read(address)
+        Ok((reader.read(address)?, None))
     }
 
     fn message_container(
@@ -1583,6 +1611,11 @@ impl SourceAssets {
         let Some(pack) = map_particles::decode(map, address, package)? else {
             return Ok(None);
         };
+        // The package is the map archive's attachment 3, decoded.
+        lycoris_core::snapshot::disc::note(
+            &pack.package,
+            lycoris_core::snapshot::disc::DiscKey::MapAttachment { map, attachment: 3 },
+        );
         let mut pack = Arc::try_unwrap(pack)
             .map_err(|_| io::Error::other("new map particle package unexpectedly shared"))?;
         pack.animation = saf
@@ -1845,6 +1878,7 @@ impl SourceAssets {
             source,
             message_index_metadata: None,
             prepared_packing_files: BTreeMap::new(),
+            disc_reads: std::collections::HashMap::new(),
             packing_files: lycoris_engine::world::packing_files::PackingFiles::default(),
             source_revision: None,
             persistence_identity: None,
@@ -1895,6 +1929,7 @@ impl SourceAssets {
             scene_cameras: BTreeMap::new(),
             map_rails: BTreeMap::new(),
             map_particles: BTreeMap::new(),
+            map_scene_packages: BTreeMap::new(),
             resident_maps: Vec::new(),
             map_particle_sampler: None,
             background_node_sampler: None,
@@ -2074,6 +2109,16 @@ impl SourceAssets {
             self.models.insert(key, bytes);
         }
         Ok(self.models.get(&key).and_then(Option::as_deref))
+    }
+
+    /// The character VFS address [`Self::model_chain_for`] reads, once its
+    /// model slot is known.
+    fn model_chain_address(&self, disk: DiskIndex, selector: Option<u8>) -> Option<String> {
+        self.model_slots
+            .get(&(disk.0, selector))
+            .copied()
+            .flatten()
+            .map(|slot| format!("{}#0.{slot}/1~0", disk.0))
     }
 
     /// Read the exact selected FSS/FPS model chain for source accuracy
@@ -3510,7 +3555,118 @@ fn kods_member_slice(bytes: &[u8], member: u32) -> io::Result<Option<&[u8]>> {
     Ok(bytes.get(entry.offset..entry.offset.saturating_add(entry.bytes)))
 }
 
+impl SourceAssets {
+    /// One step of [`EventAssets::read_disc`], parents first.
+    fn read_disc_key(
+        &mut self,
+        key: &lycoris_core::snapshot::disc::DiscKey,
+    ) -> io::Result<Arc<[u8]>> {
+        use lycoris_core::snapshot::disc::{self, DiscKey};
+        if let Some(bytes) = self.disc_reads.get(key).and_then(std::sync::Weak::upgrade) {
+            return Ok(bytes);
+        }
+        let short = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a saved disc slice is past its source",
+            )
+        };
+        let bytes: Arc<[u8]> = match key {
+            DiscKey::Range {
+                disk,
+                offset,
+                length,
+            } => {
+                let bytes = self.source.read_range(DiskIndex(*disk), *offset, *length)?;
+                if bytes.len() as u64 != *length {
+                    return Err(short());
+                }
+                bytes.into()
+            }
+            DiscKey::Slice {
+                parent,
+                start,
+                length,
+            } => {
+                let parent = self.read_disc_key(parent)?;
+                let start = usize::try_from(*start).map_err(|_| short())?;
+                let end = start
+                    .checked_add(usize::try_from(*length).map_err(|_| short())?)
+                    .ok_or_else(short)?;
+                Arc::from(parent.get(start..end).ok_or_else(short)?)
+            }
+            DiscKey::Slz { parent } => {
+                let parent = self.read_disc_key(parent)?;
+                Arc::from(lycoris_engine::character_files::decode_first_slz(&parent)?)
+            }
+            DiscKey::Decoded { parent, offset } => {
+                let parent = self.read_disc_key(parent)?;
+                let block = parent
+                    .get(usize::try_from(*offset).map_err(|_| short())?..)
+                    .ok_or_else(short)?;
+                lycoris_engine::model_resources::decoded(block)?.ok_or_else(short)?
+            }
+            DiscKey::SplitDecoded { parent, offset } => {
+                let parent = self.read_disc_key(parent)?;
+                let block = parent
+                    .get(usize::try_from(*offset).map_err(|_| short())?..)
+                    .ok_or_else(short)?;
+                let mut decoder = lycoris_engine::model_development::split::SplitDecoder::new(
+                    block,
+                    lycoris_engine::model_resources::LIMIT,
+                )?;
+                while !decoder.step(u32::MAX)? {}
+                Arc::from(decoder.output())
+            }
+            DiscKey::MapAttachment { map, attachment } => {
+                let archive = lycoris_assets::map_archive::PreparedMapArchive::load_in_session(
+                    self.source.as_ref(),
+                    *map,
+                    DEFAULT_READ_LIMIT as usize,
+                )?
+                .ok_or_else(short)?;
+                archive
+                    .decode_attachment(usize::from(*attachment), 32 * 1024 * 1024)?
+                    .ok_or_else(short)?
+                    .into()
+            }
+            DiscKey::Character { address } => {
+                let parsed = address.parse::<vfs::Address>().map_err(io::Error::other)?;
+                Arc::from(self.read_character(&parsed)?)
+            }
+            DiscKey::TaskArtifact { number } => {
+                task_artifact::prepare(self.source.as_ref(), *number)?
+                    .ok_or_else(short)?
+                    .decoded
+            }
+            DiscKey::Vfs { address, member } => {
+                let parsed = address.parse::<vfs::Address>().map_err(io::Error::other)?;
+                let member = match member {
+                    Some(member) => Some(self.read_disc_key(member)?),
+                    None => None,
+                };
+                let mut reader = vfs::Vfs::new(self.source.as_ref(), DECODE_LIMIT);
+                match member {
+                    Some(member) => reader.read_prepared(&parsed, member.to_vec())?,
+                    None => reader.read(&parsed)?,
+                }
+                .into()
+            }
+        };
+        disc::note(&bytes, key.clone());
+        self.disc_reads.retain(|_, held| held.strong_count() > 0);
+        self.disc_reads.insert(key.clone(), Arc::downgrade(&bytes));
+        Ok(bytes)
+    }
+}
+
 impl EventAssets for SourceAssets {
+    fn read_disc(
+        &mut self,
+        key: &lycoris_core::snapshot::disc::DiscKey,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        self.read_disc_key(key).map(Some)
+    }
     fn prepare_battle_face_icons(&mut self) -> io::Result<Option<[u8; 32]>> {
         if let Some(digest) = self.battle_face_icons_digest {
             return Ok(Some(digest));
@@ -5437,15 +5593,27 @@ impl EventAssets for SourceAssets {
         let text = format!("{}#{}.{}", disk.0, set >> 10, set & 0x3ff);
         let address = text.parse::<vfs::Address>().map_err(io::Error::other)?;
         let mut reader = vfs::Vfs::new(self.source.as_ref(), DECODE_LIMIT);
-        match Self::read_character_vfs(&self.packing_files, &mut reader, &address) {
-            Ok(bytes) => {
+        match Self::read_character_vfs_keyed(&self.packing_files, &mut reader, &address) {
+            Ok((bytes, member)) => {
                 // Validate the full declared table before handing it to an owner.
                 // Keep all original bytes, holes and aliases; no FAS filtering.
                 let table = lycoris_formats::kods::Kods::parse(&bytes, 0)?;
                 for index in (0..table.count).step_by(2) {
                     table.internal_address(index)?;
                 }
-                Ok(Some(Arc::from(bytes)))
+                let bytes: Arc<[u8]> = Arc::from(bytes);
+                // A member with no key of its own (not read from this disc)
+                // leaves the source to be stored.
+                if let Some(member) = member.map_or(Some(None), |key| key.map(Some)) {
+                    lycoris_core::snapshot::disc::note(
+                        &bytes,
+                        lycoris_core::snapshot::disc::DiscKey::Vfs {
+                            address: text,
+                            member: member.map(Box::new),
+                        },
+                    );
+                }
+                Ok(Some(bytes))
             }
             Err(error)
                 if matches!(
@@ -6745,12 +6913,19 @@ impl EventAssets for SourceAssets {
             return Ok(None);
         };
         let package = bytes.to_vec();
+        let chain = self.model_chain_address(disk, selector);
         let address = actor_particles::address(disk, selector);
         // A typed `MapParticleRefusal` names an engine branch with no runtime
         // owner and is the world's to apply its policy to; every other error
         // is malformed source and propagates. Neither is cached as an absent
         // answer, so a policy change re-decodes rather than seeing "no tree".
         let pack = map_particles::decode(disk.0, address, package)?;
+        if let (Some(pack), Some(address)) = (&pack, chain) {
+            lycoris_core::snapshot::disc::note(
+                &pack.package,
+                lycoris_core::snapshot::disc::DiscKey::Character { address },
+            );
+        }
         actor_particles::cache(&mut self.actor_particles, key, pack.clone());
         Ok(pack)
     }
@@ -6783,15 +6958,53 @@ impl EventAssets for SourceAssets {
         if let Some(layout) = self.tail_texture_layouts.get(&key) {
             return Ok(layout.clone());
         }
-        let layout = self
-            .model_chain_for(disk, selector)?
-            .map(|bytes| {
-                lycoris_engine::tail_effects::TextureDatabaseLayout::from_package(Arc::from(bytes))
-            })
+        let bytes: Option<Arc<[u8]>> = self.model_chain_for(disk, selector)?.map(Arc::from);
+        if let (Some(bytes), Some(address)) = (&bytes, self.model_chain_address(disk, selector)) {
+            lycoris_core::snapshot::disc::note(
+                bytes,
+                lycoris_core::snapshot::disc::DiscKey::Character { address },
+            );
+        }
+        let layout = bytes
+            .map(lycoris_engine::tail_effects::TextureDatabaseLayout::from_package)
             .transpose()?
             .map(Arc::new);
         self.tail_texture_layouts.insert(key, layout.clone());
         Ok(layout)
+    }
+
+    fn map_scene_package(&mut self, map: u32) -> io::Result<Option<Arc<Vec<u8>>>> {
+        if let Some(package) = self.map_scene_packages.get(&map) {
+            return Ok(package.clone());
+        }
+        let package = lycoris_assets::map_archive::PreparedMapArchive::load_in_session(
+            self.source.as_ref(),
+            map,
+            DEFAULT_READ_LIMIT as usize,
+        )?
+        .as_ref()
+        .map(|archive| archive.decode_attachment(3, 32 * 1024 * 1024))
+        .transpose()?
+        .flatten()
+        .map(Arc::new);
+        // A handful of maps is ever attached; keep the cache small.
+        if self.map_scene_packages.len() >= 8 {
+            self.map_scene_packages.clear();
+        }
+        self.map_scene_packages.insert(map, package.clone());
+        Ok(package)
+    }
+
+    fn actor_clip_out_model(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<lycoris_engine::clip_out_model::ClipOutModel>>> {
+        let Some(bytes) = self.model_chain_for(disk, selector)? else {
+            return Ok(None);
+        };
+        let model = lycoris_engine::clip_out_model::ClipOutModel::from_package(bytes)?;
+        Ok(Some(Arc::new(model)))
     }
 
     fn actor_colour_layout(

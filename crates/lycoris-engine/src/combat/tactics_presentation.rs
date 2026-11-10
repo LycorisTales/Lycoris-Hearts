@@ -2337,6 +2337,7 @@ impl TacticsWindowManager {
             std::iter::once(BattlePrimitiveFrame {
                 pose: Arc::new(static_pose(window.panel, window.window.pose())),
                 visible: self.shown,
+                world_anchored: false,
             })
             .chain(
                 window
@@ -2346,6 +2347,7 @@ impl TacticsWindowManager {
                     .map(|aux| BattlePrimitiveFrame {
                         pose: Arc::new(aux.pose()),
                         visible: self.shown,
+                        world_anchored: false,
                     }),
             )
         })
@@ -2925,6 +2927,7 @@ impl AnalysisWindowManager {
             .map(|window| BattlePrimitiveFrame {
                 pose: Arc::new(static_pose(window.panel, window.window.pose())),
                 visible: self.shown,
+                world_anchored: false,
             })
             .collect()
     }

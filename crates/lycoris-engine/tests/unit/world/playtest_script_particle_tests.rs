@@ -51,7 +51,7 @@ fn pack() -> io::Result<Arc<MapParticlePack>> {
         map: 2139,
         source_address: "batch2-fixture".into(),
         content_digest: "batch2-fixture".into(),
-        package: Arc::new(package),
+        package: Arc::from(package),
         animation: None,
         tree: vec![ParticleTreeEmitter {
             node_index: 0,

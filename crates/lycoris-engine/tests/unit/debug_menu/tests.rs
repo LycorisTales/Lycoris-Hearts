@@ -53,9 +53,55 @@ fn rows_pages_wrap_and_cursor_lags_one_run() {
     s.run(edge(pad::L1), false, &live());
     assert_eq!((s.page, s.row), (1, 0));
     s.run(edge(pad::UP), false, &live());
-    assert_eq!(s.row, 6);
+    assert_eq!(s.row, 7);
     s.run(edge(pad::R1), false, &live());
     assert_eq!((s.page, s.row), (0, 0));
+}
+
+/// Add Item (page 2's last row) takes an item id like the other number rows
+/// and closes the menu on Cross, so its window shows over the field.
+#[test]
+fn add_item_sends_its_id_and_closes_the_menu() {
+    let mut s = open();
+    s.run(edge(pad::L1), false, &live());
+    s.run(edge(pad::UP), false, &live());
+    s.run(neutral(), false, &live());
+    assert_eq!(s.selected(), DebugMenuItem::AddItem);
+    s.run(edge(pad::CROSS), false, &live());
+    assert_eq!(s.mode, Mode::Number(DebugMenuItem::AddItem));
+    assert_eq!(s.number, 1, "the first id offered is 1");
+    for _ in 0..2 {
+        s.run(edge(pad::UP), false, &live());
+        s.run(neutral(), false, &live());
+    }
+    let step = s.run(edge(pad::CROSS), false, &live());
+    assert!(matches!(
+        step.actions.as_slice(),
+        [Action::Runtime(DebugMenuCommand::AddItem(3))]
+    ));
+    assert!(!s.is_open());
+    // Down from the first id wraps to the table's top.
+    let mut s = open();
+    s.run(edge(pad::L1), false, &live());
+    s.run(edge(pad::UP), false, &live());
+    s.run(neutral(), false, &live());
+    s.run(edge(pad::CROSS), false, &live());
+    s.run(edge(pad::DOWN), false, &live());
+    assert_eq!(s.number, 1023);
+}
+
+/// Outside the overworld Add Item starts no window and gives nothing.
+#[test]
+fn add_item_does_nothing_outside_the_overworld() -> io::Result<()> {
+    let mut world = World::new(
+        lycoris_core::GameBuild::Usa,
+        crate::world::PlaybackPolicy::default(),
+    );
+    world.field_active = false;
+    world.debug_add_item(1)?;
+    assert!(world.debug_runtime.item_event.is_none());
+    assert!(world.messages.windows.get(24).is_none());
+    Ok(())
 }
 
 #[test]

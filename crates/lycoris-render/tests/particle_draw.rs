@@ -160,7 +160,7 @@ fn pack_with(
         map: 6,
         source_address: "fixture/3~0".into(),
         content_digest: "fixture".into(),
-        package: Arc::new(bytes),
+        package: Arc::from(bytes),
         animation: None,
         names: vec![[0u8; 16]; 3],
         visibility_nodes: Vec::new(),
@@ -443,7 +443,7 @@ fn line_pack(
         map: 6,
         source_address: "fixture/3~0".into(),
         content_digest: "fixture".into(),
-        package: Arc::new(package_bytes),
+        package: Arc::from(package_bytes),
         animation: None,
         names: vec![[0u8; 16]],
         visibility_nodes: Vec::new(),
@@ -620,5 +620,28 @@ fn camera_posture_follow_engine_publication_moves_existing_particle_draw_and_rep
     let replay_matrix = matrix(local)?;
     particles.set_live_frame(emitter, replay_matrix, Some(replay_matrix));
     assert_eq!(digest(&draw(&particles)?), digest(&second));
+    Ok(())
+}
+
+/// `SetAttribute` stores the blend index itself to `+0xAEE` for an engine with
+/// no element (USA 200500), `IsTransparent` keeps its default bucket while that
+/// byte is zero (USA 2022C0), and the renderer's first chunk masks depth only
+/// for a non-zero index.
+#[test]
+fn an_unblended_point_engine_takes_the_default_bucket_and_writes_depth() -> io::Result<()> {
+    let pack = pack_with(1, [0, 0, 0], [0, 0, ADDITIVE_INDEX], [false; 3])?;
+    let prepared = particle_draw::prepare_pack(&pack)?;
+    let opaque = prepared.entries[0]
+        .as_ref()
+        .ok_or_else(|| io::Error::other("the unblended point engine lost its draw"))?;
+    assert_eq!(opaque.blend, BlendMode::Opaque);
+    assert_eq!(opaque.bucket, 0);
+    assert_eq!(opaque.zmsk, Some(false));
+    let blended = prepared.entries[2]
+        .as_ref()
+        .ok_or_else(|| io::Error::other("the additive point engine lost its draw"))?;
+    assert_eq!(blended.blend, BlendMode::Add);
+    assert_eq!(blended.bucket, sprites::PARTICLE_BUCKET);
+    assert_eq!(blended.zmsk, Some(true));
     Ok(())
 }

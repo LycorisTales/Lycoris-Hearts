@@ -1,4 +1,4 @@
-use lycoris_core::digest::Digest;
+use lycoris_core::{digest::Digest, snapshot::disc};
 use lycoris_formats::{kods::Kods, slz};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -337,7 +337,18 @@ impl CharacterFiles {
             PendingSource::Packed {
                 bytes: selected, ..
             } => Arc::clone(selected),
-            PendingSource::Direct { .. } => bytes,
+            PendingSource::Direct { .. } => {
+                // The host read exactly this span of the disc.
+                disc::note(
+                    &bytes,
+                    disc::DiscKey::Range {
+                        disk: span.disk,
+                        offset: span.offset,
+                        length: span.length,
+                    },
+                );
+                bytes
+            }
         };
         if !from_packing && file.len() as u64 != span.length {
             return Err(io::Error::new(
@@ -377,7 +388,18 @@ impl CharacterFiles {
         let (span, from_packing, file) = (*span, *from_packing, Arc::clone(file));
         let file: Arc<[u8]> = if file.get(..3) == Some(b"SLZ") {
             match decode_first_slz(&file) {
-                Ok(decoded) => Arc::from(decoded),
+                Ok(decoded) => {
+                    let decoded: Arc<[u8]> = Arc::from(decoded);
+                    if let Some(parent) = disc::key_of(&file) {
+                        disc::note(
+                            &decoded,
+                            disc::DiscKey::Slz {
+                                parent: Box::new(parent),
+                            },
+                        );
+                    }
+                    decoded
+                }
                 Err(error) => {
                     self.nodes.remove(&key);
                     return Err(error);
@@ -386,7 +408,7 @@ impl CharacterFiles {
         } else {
             file
         };
-        let members = split_members(&file);
+        let members = split_members(&file, disc::key_of(&file));
         let mut hasher = Digest::new();
         hasher.update(&file);
         let digest = hasher.finish();
@@ -604,7 +626,9 @@ impl CharacterFiles {
     }
 }
 
-fn decode_first_slz(bytes: &[u8]) -> io::Result<Vec<u8>> {
+/// A developed character file: its first SLZ chain, decoded. Disc readers
+/// rebuild a developed file from its packed bytes with this same function.
+pub fn decode_first_slz(bytes: &[u8]) -> io::Result<Vec<u8>> {
     let header = slz::Header::parse(bytes)?;
     let encoded_len = usize::try_from(header.compressed_size)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SLZ encoded size overflow"))?;
@@ -619,7 +643,7 @@ fn decode_first_slz(bytes: &[u8]) -> io::Result<Vec<u8>> {
     slz::decode_payload(payload, header.mode, raw_len, 128 * 1024 * 1024)
 }
 
-fn split_members(bytes: &[u8]) -> Vec<Option<Arc<[u8]>>> {
+fn split_members(bytes: &[u8], parent: Option<disc::DiscKey>) -> Vec<Option<Arc<[u8]>>> {
     // Native FileObject readiness does not depend on every optional Kods
     // member being valid. Missing or malformed members remain unavailable
     // while the file allocation itself stays resident.
@@ -640,6 +664,16 @@ fn split_members(bytes: &[u8]) -> Vec<Option<Arc<[u8]>>> {
             continue;
         };
         let allocation: Arc<[u8]> = Arc::from(payload);
+        if let Some(parent) = &parent {
+            disc::note(
+                &allocation,
+                disc::DiscKey::Slice {
+                    parent: Box::new(parent.clone()),
+                    start: offset as u64,
+                    length: payload.len() as u64,
+                },
+            );
+        }
         if let Some(slots) = runs.get(&offset) {
             for &slot in slots {
                 members[slot] = Some(Arc::clone(&allocation));

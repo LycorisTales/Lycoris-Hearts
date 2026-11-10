@@ -30,6 +30,22 @@ title = "Aspect Ratio"
 "4:3_help" = "@9"
 "16:9" = "@10"
 "16:9_help" = "@11"
+fit = "Fit to Window"
+fit_help = "Fill the window at any shape. The game plays as in 4:3 or 16:9, whichever suits the window, and the extra picture shows more of the world."
+
+[keep_events]
+title = "Keep Events Framed"
+on = "On"
+on_help = "Frame events at the game's 4:3 or 16:9 shape: bars ease in while an event's camera is in charge."
+off = "Off"
+off_help = "Events fill the window like the rest of the game."
+
+[movie_aspect]
+title = "Movie Aspect Ratio"
+"4:3" = "4:3"
+"4:3_help" = "Show movies as they were encoded."
+"16:9" = "16:9"
+"16:9_help" = "Show movies with the console's widescreen correction."
 
 [display_mode]
 title = "Display Mode"
@@ -83,6 +99,13 @@ on = "On"
 on_help = "Enable the Depth of Field (blur) effect."
 off = "Off"
 off_help = "Disable the Depth of Field (blur) effect."
+
+[cutout_edges]
+title = "Cut-out Edges"
+console = "Console"
+console_help = "Edges as the PS2 draws them."
+smooth = "Smooth"
+smooth_help = "Smooth edges at any resolution."
 
 [black_bars]
 title = "Letterboxing"
@@ -226,7 +249,7 @@ restore_help = "Restore the standard PS2 controls."
 [stick_deadzone]
 title = "Stick Deadzone"
 deadzone = "Deadzone"
-deadzone_help = "Ignore small stick movements near the centre. Raise it if the character drifts."
+deadzone_help = "Adjust analog stick deadzone."
 no_controller_help = "Choose a controller first."
 
 # ---------------------------------------------------------------- Game
@@ -242,18 +265,30 @@ unavailable_help = "Battle Camera can be set while a game is running."
 [text_font]
 title = "Text Font"
 original = "Original"
-original_help = "The game's own lettering."
-smooth = "Smooth"
-smooth_help = "A smooth outline font drawn in the same places as the original."
-unavailable_help = "The smooth font needs an English game source."
-
-[game]
-restore_defaults = "Restore Defaults"
+original_help = "Use the original in-game font."
+smooth = "Enhanced"
+smooth_help = "Higher quality text."
+unavailable_help = "Only available on the English version."
+missing_help = "Tekton Pro Bold is required to be installed for this feature."
+missing_ios_help = "Copy the Tekton Pro font files into the Fonts folder of Lycoris Tales in the Files app."
 
 # ---------------------------------------------------------------- Prompts
 
+[change_game]
+title = "Unload Game"
+change = "Yes"
+change_help = "Unload the currently loaded game. Any unsaved progress will be lost."
+keep = "No"
+keep_help = "Keep the current game loaded."
+
+[restore_defaults]
+title = "Restore Defaults"
+restore = "Yes"
+restore_help = "Reset all settings."
+keep = "No"
+keep_help = "Keep the current settings."
+
 [restore]
-all_title = "Restore all settings?"
 controls_title = "Restore controls?"
 controls_body = "Restore standard PS2 controls and Simple mode."
 confirm = "Restore Defaults"

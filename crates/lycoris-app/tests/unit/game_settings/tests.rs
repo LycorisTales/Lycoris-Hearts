@@ -1033,3 +1033,55 @@ fn draft_validation_rejects_invalid_mapping_shapes_and_nonfinite_calibration() {
     settings.profiles[0].base_mapping.as_mut().unwrap().axes[0].target = Ps2Axis::LeftY;
     assert!(settings.validate().is_err());
 }
+
+/// Games that loaded go first in the recent list, each once, at most
+/// `RECENT_SOURCES`; a settings file from before the list reads as empty.
+#[test]
+fn recent_sources_keep_the_newest_once_each() {
+    let mut settings = GameSettings::default();
+    for index in 0..8 {
+        settings.note_recent_source(Path::new(&format!("game{index}.iso")));
+    }
+    settings.note_recent_source(Path::new("game5.iso"));
+    let names: Vec<_> = settings
+        .recent_sources
+        .iter()
+        .map(|path| {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "game5.iso",
+            "game7.iso",
+            "game6.iso",
+            "game4.iso",
+            "game3.iso",
+            "game2.iso"
+        ]
+    );
+    // A relative path and its full form are one game, kept as the full form.
+    let full = match std::path::absolute("game7.iso") {
+        Ok(full) => full,
+        Err(error) => panic!("{error}"),
+    };
+    settings.note_recent_source(&full);
+    assert_eq!(settings.recent_sources[0], full);
+    assert_eq!(
+        settings
+            .recent_sources
+            .iter()
+            .filter(|path| path.ends_with("game7.iso"))
+            .count(),
+        1
+    );
+    let old: GameSettings = match serde_json::from_str("{}") {
+        Ok(settings) => settings,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(old.recent_sources.is_empty());
+}

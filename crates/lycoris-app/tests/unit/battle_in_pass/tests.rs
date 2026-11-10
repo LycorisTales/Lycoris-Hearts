@@ -48,13 +48,14 @@ fn native_black_fan_writes_destination_alpha_and_restores_live_scene()
         alpha: vec![128; 128 * 128],
     };
     let mut pass = BattleInPass::new(&device, &queue, &mask);
-    let target = Image::new(&device, "battle fade fixture scene");
+    let target = Image::new(&device, "battle fade fixture scene", RETAIL);
     let frozen = solid([40, 80, 120, 128]);
+    let none = CanvasExtent::NONE;
     target.import(&queue, &frozen)?;
-    pass.capture(&device, &queue, &target.view, 17);
+    pass.capture(&device, &queue, &target.view, 17, none);
     target.import(&queue, &solid([200, 20, 90, 255]))?;
     let mut frame = frame();
-    pass.draw(&device, &queue, &target.view, frame)?;
+    pass.draw(&device, &queue, &target.view, frame, none)?;
     let outgoing = target.export(&device, &queue)?;
     assert_eq!(
         centre(&outgoing),
@@ -64,7 +65,7 @@ fn native_black_fan_writes_destination_alpha_and_restores_live_scene()
     frame.sequence = 2;
     frame.restore_scene = true;
     target.import(&queue, &solid([200, 20, 90, 255]))?;
-    pass.draw(&device, &queue, &target.view, frame)?;
+    pass.draw(&device, &queue, &target.view, frame, none)?;
     let incoming = target.export(&device, &queue)?;
     assert_eq!(
         centre(&incoming),
@@ -72,7 +73,7 @@ fn native_black_fan_writes_destination_alpha_and_restores_live_scene()
         "ResumePop uses the actual incoming scene through the same destination alpha"
     );
     target.import(&queue, &solid([1, 2, 3, 4]))?;
-    pass.draw(&device, &queue, &target.view, frame)?;
+    pass.draw(&device, &queue, &target.view, frame, none)?;
     assert_eq!(
         target.export(&device, &queue)?,
         incoming,
@@ -80,10 +81,35 @@ fn native_black_fan_writes_destination_alpha_and_restores_live_scene()
     );
     frame.previous_color ^= 1;
     assert!(
-        pass.draw(&device, &queue, &target.view, frame).is_err(),
+        pass.draw(&device, &queue, &target.view, frame, none)
+            .is_err(),
         "same native sequence cannot change colour state"
     );
     Ok(())
+}
+
+#[test]
+fn fit_canvas_continues_native_strips_to_its_edges() {
+    let retail = canvas_strips(576.0, 9, [0.0, 0.0, 576.0, 416.0]);
+    let native: Vec<[f32; 2]> = (0..9u64)
+        .map(|strip| {
+            [
+                576.0 * (strip as f32 / 9.0),
+                576.0 * ((strip + 1) as f32 / 9.0),
+            ]
+        })
+        .collect();
+    assert_eq!(retail, native, "no canvas keeps CurrFrmBlt's nine strips");
+    let window = canvas_window([576.0, 416.0], CanvasExtent { x: 2.0, y: 1.0 });
+    let wide = canvas_strips(576.0, 9, window);
+    assert_eq!(wide.len(), 19);
+    assert_eq!((wide[0][0], wide[18][1]), (-288.0, 864.0));
+    assert_eq!(
+        &wide[5..14],
+        &native[..],
+        "the composed frame's strips stay native"
+    );
+    assert_eq!(image_size(CanvasExtent::NONE), RETAIL);
 }
 
 #[test]

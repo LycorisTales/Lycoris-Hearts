@@ -5,7 +5,22 @@
 //! reference recording, then pulled inside the safe area, so nothing sits
 //! under the notch, the island or the home bar and nothing is ever cut. The
 //! full pad (•••) is laid out from the safe area's own edges.
+//!
+//! On a tall shape the controls can take the band below the picture instead
+//! ([`Screen::band_below`], fit-to-window plan §2.5).
 use egui::{Pos2, Rect, pos2, vec2};
+
+/// The share of the width the band below a tall shape's picture needs
+/// before the controls move into it (fit-to-window plan §2.5).
+const BAND_MIN: f32 = 0.3;
+
+/// The layout unit of `rect`: its short side, but never more than 3/4 of its
+/// width, so on shapes narrower than 4:3 (a square window, a portrait band)
+/// the stick and the cluster still never meet. Every landscape shape from
+/// 4:3 up keeps its height.
+fn unit(rect: Rect) -> f32 {
+    rect.height().min(rect.width() * 0.75)
+}
 
 /// The window and its safe area, in window pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,9 +79,36 @@ pub(crate) enum Slot {
 }
 
 impl Screen {
-    /// The short side of the whole screen.
+    /// The whole screen's layout unit ([`unit`]).
     pub(crate) fn u(&self) -> f32 {
-        self.full.width().min(self.full.height())
+        unit(self.full)
+    }
+
+    /// Tall shapes (fit-to-window plan §2.5): the picture, `aspect` wide
+    /// (width ÷ height), across the whole width from the safe area's top,
+    /// and the band below it as the controls' screen, as portrait emulators
+    /// lay out. None while the band inside the safe area is under
+    /// [`BAND_MIN`] of the width: the controls then lie over a centred
+    /// picture as in landscape.
+    pub(crate) fn band_below(&self, aspect: f32) -> Option<(Rect, Screen)> {
+        if !(aspect.is_finite() && aspect > 0.0) {
+            return None;
+        }
+        let width = self.full.width();
+        let picture = Rect::from_min_size(
+            pos2(self.full.left(), self.safe.top()),
+            vec2(width, width / aspect),
+        );
+        let band = Rect::from_min_max(pos2(self.full.left(), picture.bottom()), self.full.max);
+        let safe = band.intersect(self.safe);
+        (safe.height() >= BAND_MIN * width).then_some((
+            picture,
+            Screen {
+                full: band,
+                safe,
+                ..*self
+            },
+        ))
     }
 
     /// The point `from_side` across from the left edge (the right one when
@@ -206,12 +248,12 @@ pub(crate) enum PadControl {
     Button(u16),
 }
 
-/// The full pad, laid out from the safe area's edges with `u` its short side
-/// (§1.1), so every control lies inside it.
+/// The full pad, laid out from the safe area's edges with `u` its layout
+/// unit (§1.1), so every control lies inside it.
 pub(crate) fn full_pad(screen: &Screen) -> Vec<(PadControl, Circle)> {
     use lycoris_engine::pad::*;
     let area = screen.safe;
-    let u = area.width().min(area.height());
+    let u = unit(area);
     let margin = 0.03 * u;
     let (x0, x1) = (area.left() + margin, area.right() - margin);
     let (y0, y1) = (area.top(), area.bottom());

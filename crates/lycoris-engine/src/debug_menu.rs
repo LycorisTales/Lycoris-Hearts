@@ -32,6 +32,8 @@ pub enum DebugMenuItem {
     FriendList,
     EventFlags,
     EventValues,
+    /// Not native: gives an item through ItemGet10, as a field pickup does.
+    AddItem,
 }
 impl DebugMenuItem {
     pub const fn label(self) -> &'static str {
@@ -57,6 +59,7 @@ impl DebugMenuItem {
             Self::FriendList => "Edit Friend List",
             Self::EventFlags => "イベントフラグチェック",
             Self::EventValues => "イベントへんすうチェック",
+            Self::AddItem => "Add Item",
         }
     }
     /// Original SJIS pairs from the live step2_99 records95 and96.
@@ -76,6 +79,8 @@ impl DebugMenuItem {
     const fn number(self) -> Option<(i32, i32, u8)> {
         match self {
             Self::ChangeMap | Self::LoadScript | Self::ExecuteScript => Some((0, 999, 3)),
+            // The item parameter table stays under 1024 records.
+            Self::AddItem => Some((1, 1023, 4)),
             Self::Day => Some((0, 364, 3)),
             Self::Hour => Some((0, 23, 2)),
             Self::Minute | Self::Second => Some((0, 59, 2)),
@@ -121,6 +126,7 @@ pub const DEBUG_MENU_PAGES: [&[DebugMenuItem]; 2] = [
         DebugMenuItem::FriendList,
         DebugMenuItem::EventFlags,
         DebugMenuItem::EventValues,
+        DebugMenuItem::AddItem,
     ],
 ];
 
@@ -172,6 +178,10 @@ pub struct DebugMenuState {
     map_number: i32,
     script_file: i32,
     script_number: i32,
+    /// Add Item's last item id. States saved before the field existed load
+    /// with the menu's opening id.
+    #[serde(default = "opening_item_number")]
+    item_number: i32,
     number: i32,
     clock_numbers: [i32; 4],
     stand: u8,
@@ -183,6 +193,10 @@ pub struct DebugMenuState {
     processing_field_step: Option<(u32, u32)>,
     pending_close: bool,
 }
+const fn opening_item_number() -> i32 {
+    1
+}
+
 impl Default for DebugMenuState {
     fn default() -> Self {
         Self {
@@ -194,6 +208,7 @@ impl Default for DebugMenuState {
             map_number: 0,
             script_file: 0,
             script_number: 0,
+            item_number: opening_item_number(),
             number: 0,
             clock_numbers: [0; 4],
             stand: 0,
@@ -256,6 +271,7 @@ impl DebugMenuState {
             self.map_number as u32,
             self.script_file as u32,
             self.script_number as u32,
+            self.item_number as u32,
             self.number as u32,
             self.stand.into(),
             self.repeat.held.into(),
@@ -287,6 +303,7 @@ impl DebugMenuState {
             DebugMenuItem::ChangeMap => self.map_number,
             DebugMenuItem::LoadScript => self.script_file,
             DebugMenuItem::ExecuteScript => self.script_number,
+            DebugMenuItem::AddItem => self.item_number,
             DebugMenuItem::Day => self.clock_numbers[0],
             DebugMenuItem::Hour => self.clock_numbers[1],
             DebugMenuItem::Minute => self.clock_numbers[2],
@@ -302,6 +319,7 @@ impl DebugMenuState {
             DebugMenuItem::ChangeMap => self.map_number = self.number,
             DebugMenuItem::LoadScript => self.script_file = self.number,
             DebugMenuItem::ExecuteScript => self.script_number = self.number,
+            DebugMenuItem::AddItem => self.item_number = self.number,
             _ => {}
         }
     }
@@ -424,13 +442,19 @@ impl DebugMenuState {
                                 file: self.script_file,
                                 script: self.script_number as u32,
                             },
+                            DebugMenuItem::AddItem => {
+                                DebugMenuCommand::AddItem(self.item_number as u32)
+                            }
                             _ => unreachable!(),
                         }
                     };
                     result.actions.push(Action::Runtime(command));
+                    // Add Item closes too, so its window shows over the field.
                     self.mode = if matches!(
                         item,
-                        DebugMenuItem::ChangeMap | DebugMenuItem::ExecuteScript
+                        DebugMenuItem::ChangeMap
+                            | DebugMenuItem::ExecuteScript
+                            | DebugMenuItem::AddItem
                     ) {
                         Mode::Closed
                     } else {

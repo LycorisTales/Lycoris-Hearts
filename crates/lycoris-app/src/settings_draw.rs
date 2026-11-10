@@ -60,6 +60,9 @@ pub(crate) struct SettingsArtwork {
     /// The cut speaker room Speaker Settings stands in; `None` when the
     /// source lacks it, and then the window draws on the parchment.
     room: Option<SpeakerRoom>,
+    /// The session's overlay assets: with the Smooth text font on, every
+    /// text here is drawn with it, as the game's own windows are.
+    glyphs: Option<std::sync::Arc<crate::live_message::OverlayAssets>>,
 }
 /// Speaker Settings over the room: the title where the floor's own title
 /// sat, as an anchor from its object. The floor's prompts say the rest.
@@ -132,7 +135,24 @@ impl SettingsArtwork {
             text: None,
             surface: None,
             room,
+            glyphs: None,
         })
+    }
+    /// Follow the session's text font. A change redraws every text.
+    pub(crate) fn set_glyphs(
+        &mut self,
+        glyphs: Option<std::sync::Arc<crate::live_message::OverlayAssets>>,
+    ) {
+        let same = match (&self.glyphs, &glyphs) {
+            (None, None) => true,
+            (Some(old), Some(new)) => std::sync::Arc::ptr_eq(old, new),
+            _ => false,
+        };
+        if !same {
+            self.glyphs = glyphs;
+            self.text = None;
+            self.text_images.clear();
+        }
     }
     pub(crate) fn layout(&self) -> &MenuLayout {
         &self.layout
@@ -271,6 +291,7 @@ impl SettingsArtwork {
                 tcc: 1,
                 filter: 3,
                 alpha_fix: None,
+                window: None,
             };
             items.push(item);
             sequence += 1;
@@ -605,12 +626,16 @@ impl SettingsArtwork {
         sequence: &mut u32,
     ) -> io::Result<()> {
         let mut diagnostics = Vec::new();
+        let raster = self
+            .glyphs
+            .as_deref()
+            .and_then(crate::live_message::OverlayAssets::glyph_raster);
         crate::camp_dynamic_draw::draw_laid_with_local(
             items,
             &mut self.text_images,
             &self.font,
             local,
-            None,
+            raster.as_ref(),
             pose,
             index,
             anchor,
@@ -624,8 +649,13 @@ impl SettingsArtwork {
         Ok(())
     }
     pub(crate) fn bitmap_text(&mut self, ctx: &egui::Context) -> &BitmapText {
+        let raster = self
+            .glyphs
+            .as_deref()
+            .and_then(crate::live_message::OverlayAssets::glyph_raster);
+        let font = &self.font;
         self.text
-            .get_or_insert_with(|| BitmapText::load(ctx, &self.font))
+            .get_or_insert_with(|| BitmapText::load(ctx, font, raster.as_ref()))
     }
     pub(crate) fn retire(&mut self, render: &egui_wgpu::RenderState) {
         if let Some(mut surface) = self.surface.take() {
@@ -818,7 +848,19 @@ pub(crate) struct BitmapText {
     glyphs: BTreeMap<char, BitmapGlyph>,
 }
 impl BitmapText {
-    fn load(ctx: &egui::Context, font: &Font) -> Self {
+    fn load(
+        ctx: &egui::Context,
+        font: &Font,
+        raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    ) -> Self {
+        // Smooth: the Tekton cells the game's own text uses, in the camp
+        // text colours. A font that cannot supply them leaves the disc's.
+        if let Some(raster) = raster.filter(|_| !font.fixed_pitch()) {
+            match Self::load_outline(ctx, font, raster) {
+                Ok(text) => return text,
+                Err(error) => eprintln!("settings.text-font: Smooth text unavailable: {error}"),
+            }
+        }
         let mut pixels = vec![egui::Color32::TRANSPARENT; 512 * 192];
         let mut glyphs = BTreeMap::new();
         // The Japanese Latin tiles are square, with taller ink and no native
@@ -919,6 +961,116 @@ impl BitmapText {
             egui::TextureOptions::LINEAR,
         );
         Self { texture, glyphs }
+    }
+    /// The English path's layout (whole cells at half width, the source
+    /// spacing table's advances) with the raster's colour cells in place of
+    /// the 32-texel tiles, `cell_scale` times finer.
+    fn load_outline(
+        ctx: &egui::Context,
+        font: &Font,
+        raster: &crate::live_message::GlyphRaster<'_>,
+    ) -> io::Result<Self> {
+        use lycoris_render::font_glyphs::{AtlasRequest, CellFormat, font_page_atlas_scaled};
+        const COLUMNS: usize = 16;
+        const ROWS: usize = 6;
+        let clut = font
+            .clut()
+            .ok_or_else(|| io::Error::other("the source font carries no CLUT"))?;
+        let [across, down] = raster.cell_scale;
+        let (cell_w, cell_h) = (32 * across as usize, 32 * down as usize);
+        let (width, height) = (COLUMNS * cell_w, ROWS * cell_h);
+        let mut pixels = vec![egui::Color32::TRANSPARENT; width * height];
+        let mut glyphs = BTreeMap::new();
+        let mut outline = raster
+            .font
+            .lock()
+            .map_err(|_| io::Error::other("the Smooth font's lock was poisoned"))?;
+        for (index, byte) in (b'!'..=b'~').enumerate() {
+            let Some(word) = source_word(font, byte) else {
+                continue;
+            };
+            let Some(slot) = font.resolve(word, 1) else {
+                continue;
+            };
+            let Some(tiles) = font.page(slot.page, slot.half) else {
+                continue;
+            };
+            let request = AtlasRequest {
+                bank: lycoris_formats::font::glyph_clut_bank(
+                    slot,
+                    crate::item_window_draw::camp_text_bank(),
+                ),
+                first: slot.index,
+                count: 1,
+                columns: 1,
+                key: TextureKey { id: 0, revision: 0 },
+                cell_scale: raster.cell_scale,
+                format: CellFormat::Colour,
+            };
+            let (cell, _) = font_page_atlas_scaled(tiles, clut, &request, Some(&mut outline))?;
+            if cell.dimensions != [cell_w as u32, cell_h as u32] {
+                return Err(io::Error::other("a Smooth glyph cell has the wrong size"));
+            }
+            let mut ink = [cell_w, cell_h, 0, 0];
+            let left = index % COLUMNS * cell_w;
+            let top = index / COLUMNS * cell_h;
+            for y in 0..cell_h {
+                for x in 0..cell_w {
+                    let [r, g, b, a] = cell.pixels[y * cell_w + x];
+                    // GS alpha: 0x80 is opaque.
+                    let alpha = (u16::from(a) * 255 / 128).min(255) as u8;
+                    if alpha != 0 {
+                        ink = [
+                            ink[0].min(x),
+                            ink[1].min(y),
+                            ink[2].max(x + 1),
+                            ink[3].max(y + 1),
+                        ];
+                    }
+                    pixels[(top + y) * width + left + x] =
+                        egui::Color32::from_rgba_unmultiplied(r, g, b, alpha);
+                }
+            }
+            if ink[2] <= ink[0] {
+                continue;
+            }
+            let (tile_width, tile_height) = (0.5, 1.0);
+            let advance = font
+                .spacing_byte(slot.page, slot.half, slot.index)
+                .map(|n| f32::from(n) / 32.0)
+                .unwrap_or((ink[2] as f32 / across as f32 + 1.0).min(32.0) / 32.0);
+            glyphs.insert(
+                char::from(byte),
+                BitmapGlyph {
+                    uv: egui::Rect::from_min_max(
+                        egui::pos2(left as f32 / width as f32, top as f32 / height as f32),
+                        egui::pos2(
+                            (left + cell_w) as f32 / width as f32,
+                            (top + cell_h) as f32 / height as f32,
+                        ),
+                    ),
+                    advance: advance * tile_width,
+                    size: [tile_width, tile_height],
+                    offset: [0.0, 0.0],
+                    ink: egui::Rect::from_min_max(
+                        egui::pos2(
+                            ink[0] as f32 / cell_w as f32 * tile_width,
+                            ink[1] as f32 / cell_h as f32 * tile_height,
+                        ),
+                        egui::pos2(
+                            ink[2] as f32 / cell_w as f32 * tile_width,
+                            ink[3] as f32 / cell_h as f32 * tile_height,
+                        ),
+                    ),
+                },
+            );
+        }
+        let texture = ctx.load_texture(
+            "native-settings-smooth-latin",
+            egui::ColorImage::new([width, height], pixels),
+            egui::TextureOptions::LINEAR,
+        );
+        Ok(Self { texture, glyphs })
     }
     fn supported(&self, text: &str) -> bool {
         text.chars()

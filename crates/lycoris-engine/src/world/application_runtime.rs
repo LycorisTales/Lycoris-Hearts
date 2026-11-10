@@ -26,6 +26,17 @@ impl World {
             .set_observed_message_speed(mode.native_bits());
     }
 
+    /// Radi+0x580 with every window store made so far applied in order.
+    /// CRadiPad::ReadPad (USA2BE0F8) and each world-side manager that saves
+    /// or writes the byte read it through here, so a window's winFrameIn or
+    /// winFrameOut that ran earlier in the Run is already in the value.
+    pub(crate) fn stick_as_dpad_mut(&mut self) -> &mut u8 {
+        self.messages
+            .windows
+            .settle_stick_as_dpad(&mut self.application.stick_as_dpad);
+        &mut self.application.stick_as_dpad
+    }
+
     #[must_use]
     pub fn camp_settings_request(&self) -> Option<super::game_mode::CampSettingsRequest> {
         self.game_mode.menu.settings_request
@@ -585,16 +596,31 @@ impl World {
         if map.working {
             match map.cursor() {
                 Some(_) => {
-                    if map.run_cursor(axis, sync) && pad.connected {
-                        if pad.pressed & (crate::pad::CIRCLE | crate::pad::R1) != 0 {
-                            map.working = false;
-                            cancelled = true;
-                        } else if pad.pressed & crate::pad::L1 != 0 {
-                            map.shortcut_move();
-                        } else if map.region == Some(2) {
-                            // USA4158D0 tests the fresh edge before the repeat.
-                            // The stick drives the cursor, so only the D-pad
-                            // steps floors.
+                    // CRadiCastleMapDisp::OnPush 415904..41593C returns at
+                    // once (floors, Circle, R1 and L1 alike) while the floor
+                    // number window +0x12C is moving: CheckAnimMoving(-1), or
+                    // its PlayPafAnim queue indices +0x94/+0x98 differ
+                    // (320644..320670; nothing queues once this gate holds).
+                    // It is the test the number's own Run 41531C..41534C
+                    // makes, and the cursor Runs before it (Add order
+                    // 3F6300 then 415BF0, CSingleManager::Add 30FD80 appends).
+                    let sliding = map.region == Some(2)
+                        && map.floor_number.as_ref().is_some_and(|number| {
+                            number.slide().is_some_and(|(_, clock)| {
+                                clock < super::game_mode::FLOOR_SLIDE_FRAMES
+                            })
+                        });
+                    if map.run_cursor(axis, sync) && pad.connected && !sliding {
+                        // CCampFreeCursor::Run USA31C670..31C6AC hands OnPush
+                        // the unmasked repeat and new-press words.
+                        // CRadiCastleMapDisp::OnPush 415944..415A44 tests the
+                        // fresh Up/Down edge, then the repeat, and reaches
+                        // CRadiMapDispBase::OnPush (416C98: Circle or R1
+                        // leaves, else L1 snaps home) only when none is set.
+                        // The stick drives the cursor, so only the D-pad
+                        // steps floors.
+                        let mut stepped = false;
+                        if map.region == Some(2) {
                             let digital = pad.held;
                             for (bits, fresh) in [
                                 (fresh_directions & digital, true),
@@ -602,12 +628,22 @@ impl World {
                             ] {
                                 if bits & crate::pad::UP != 0 {
                                     floor_changed = map.step_floor(true, fresh);
+                                    stepped = true;
                                     break;
                                 }
                                 if bits & crate::pad::DOWN != 0 {
                                     floor_changed = map.step_floor(false, fresh);
+                                    stepped = true;
                                     break;
                                 }
+                            }
+                        }
+                        if !stepped {
+                            if pad.pressed & (crate::pad::CIRCLE | crate::pad::R1) != 0 {
+                                map.working = false;
+                                cancelled = true;
+                            } else if pad.pressed & crate::pad::L1 != 0 {
+                                map.shortcut_move();
                             }
                         }
                     }
@@ -789,12 +825,23 @@ impl World {
         &mut self,
         effect: super::camp_book::CampBookEffect,
     ) -> io::Result<()> {
-        use super::camp_book::{CampBookEffect, FADE_FLAGS, FADE_FRAMES};
+        use super::camp_book::{CampBookEffect, FADE_FLAGS, FADE_FRAMES, FADE_HOLD};
         match effect {
-            CampBookEffect::Fade { from, to } => self.fade.replace(
-                0,
-                crate::fade::ColorFade::new(from, to, FADE_FRAMES, FADE_FLAGS, 0)?,
-            )?,
+            // Retail's fades to black are unheld (flags 0x10), so each one
+            // released the Run after it finished and the scene showed for a
+            // frame before the fade in replaced it. The book is unused on
+            // the disc; its fades to black hold until that replacement.
+            CampBookEffect::Fade { from, to } => {
+                let flags = if to == 0x8000_0000 {
+                    FADE_FLAGS | FADE_HOLD
+                } else {
+                    FADE_FLAGS
+                };
+                self.fade.replace(
+                    0,
+                    crate::fade::ColorFade::new(from, to, FADE_FRAMES, flags, 0)?,
+                )?
+            }
             CampBookEffect::PageSound => {
                 self.play_camp_sound(super::game_mode::CampSound::BookOpen)
             }
@@ -1218,6 +1265,9 @@ impl World {
         if !self.application.publish_artifact(artifact) || !self.application.publish_started(1) {
             return false;
         }
+        // CTitle::TaskStart USA384434/3844FC (step1_00) writes Radi+0x580 = 1
+        // with no saved copy: the stick steers the title until field Step0.
+        *self.stick_as_dpad_mut() = 1;
         self.application.installed = true;
         self.messages
             .windows
@@ -1256,12 +1306,11 @@ impl World {
             self.application.retire_title_at_field_transition();
         }
         self.application.installed = true;
-        self.application.flags_176 |= 0x20;
-        // Debug step1_01 CGame::Step1 0x3B8D94..8DAC enables Select here.
-        #[cfg(feature = "step2-debug")]
-        {
-            self.application.flags_176 |= 0x10;
-        }
+        // USA step1_01 CGame::Step1 384C80..384D14 sets Radi+0x176 bits 0x10,
+        // 0x40, 0x20 and 0x08 one after another, with no test. A console
+        // state at event 516/1 reads 0x78 here. Nothing in this port reads
+        // 0x40; 0x10 only lets the debug menu open.
+        self.application.flags_176 |= 0x20 | 0x10 | 0x40;
         if self.map.displayed.is_some() {
             self.application.flags_176 |= 0x08;
         }
@@ -1523,9 +1572,10 @@ impl World {
                     }
                     if self.game_mode.menu.kind == 3 {
                         // Basic.state_Init411178 saves Radi580 and writes1.
-                        self.game_mode.menu.saved_pause_byte =
-                            Some(self.application.battle_tactics_pause_byte);
-                        self.application.battle_tactics_pause_byte = 1;
+                        let stick_as_dpad = self.stick_as_dpad_mut();
+                        let saved = *stick_as_dpad;
+                        *stick_as_dpad = 1;
+                        self.game_mode.menu.saved_pause_byte = Some(saved);
                     }
                     self.game_mode.menu.refresh_tag_states(
                         self.session_seed.as_ref().map(|seed| &seed.state.flags),
@@ -1573,7 +1623,8 @@ impl World {
     pub(crate) fn retire_camp_application_task(&mut self) -> io::Result<()> {
         self.cancel_camp_item_use_for_owner_change("native Camp TaskEnd")?;
         if let Some(saved) = self.game_mode.menu.saved_pause_byte.take() {
-            self.application.battle_tactics_pause_byte = saved;
+            // CRadiCampBasic::Clear USA411804..411808 (step2_00).
+            *self.stick_as_dpad_mut() = saved;
         }
         self.game_mode.menu = Default::default();
         for group in 0..crate::script_sprites::GROUP_COUNT {
@@ -1683,6 +1734,16 @@ impl World {
 
         let mut pad = pad;
         let (mut directions, mut fresh_directions) = (directions, fresh_directions);
+        // CCampCursor::Run USA31EF60..31EF78 (and UpdatePadData 31F7D8..31F7F8
+        // for CRadiCampBasic's own reads): a newly pressed button, new-press
+        // word & 0xFF0F, masks both that word and the repeat word with
+        // 0xFF0F, so the Run's directions are dropped and only the button
+        // acts. L2/R2 stay for the list paging at 31F1A0/31F238. Map camp's
+        // CCampFreeCursor::Run hands OnPush the unmasked words (31C670..31C6AC).
+        if self.game_mode.menu.kind == 3 && pad.pressed & 0xff0f != 0 {
+            directions &= 0xff0f;
+            fresh_directions &= 0xff0f;
+        }
         let camp_cursor_locked = self.game_mode.menu.active
             && self.game_mode.menu.kind == 3
             && (self.game_mode.menu.request == Some(CampRequest::Load)
@@ -1829,12 +1890,13 @@ impl World {
             None
         };
         self.game_mode.menu.tick_animation(sync);
-        // The native held word carries the left stick's directions too (see
-        // the Run's pad merge), so steering with the stick ends the idle wait
+        // The native held word carries the left stick's directions while
+        // Radi+0x580 is set (CRadiPad::ReadPad USA2BE0F8..2BE188, written 1
+        // by Basic.state_Init), so steering with the stick ends the idle wait
         // and retires the scrolling control guide like the buttons do.
         self.game_mode
             .menu
-            .run_idle(pad.held | pad.native_direction_bits(), sync);
+            .run_idle(pad.held | self.pad.stick_directions, sync);
 
         if let Some(mut personal) = self.game_mode.menu.status_personal {
             personal.run_equipment_work();
@@ -2019,11 +2081,27 @@ impl World {
                     self.run_camp_personal_focus(pad.pressed, directions)?;
                 }
             } else if child == CampPage::Link {
+                // The Link windows are CCampCursor stops: OnPush takes the
+                // new-press word (Radi+0x54E) and CCampCursor::Run
+                // USA31F368..31F55C moves the cursor along the registered
+                // links from the repeat word (Radi+0x54C), so a held
+                // direction repeats. The provider's vtable+0x20 count
+                // (40F3A0, camp+0x14) sizes the Rank points.
+                let party = self.session_seed.as_ref().map_or(0, |seed| {
+                    seed.state
+                        .config
+                        .party()
+                        .iter()
+                        .take(4)
+                        .take_while(|character| **character != 0)
+                        .count()
+                }) as u8;
+                let pressed = (pad.pressed & 0xff0f) | fresh_directions;
                 let Some(link) = self.game_mode.menu.link.as_mut() else {
                     unreachable!("Link child was checked before input")
                 };
                 let (_, sound) = link
-                    .run_input_with_sound(pad.pressed, &mut interpreter.flags)
+                    .run_input_with_sound(pressed, directions, party, &mut interpreter.flags)
                     .map_err(|gap| {
                         crate::accuracy::UnsupportedBehavior::new(
                             "FL02",

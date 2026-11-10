@@ -313,3 +313,22 @@ fn draw_flags_follow_no_render_and_gated_visibility() -> io::Result<()> {
     assert_eq!(world.object_draw_flags(&mut assets, id, Some(1))?, 0x60);
     Ok(())
 }
+
+/// Clip-out's culling skips a listed mesh carrying +0x6C 0x40 (1F409C) and
+/// keeps its culled bit: a gated mesh below 0.5 is hidden, an ungated one
+/// is not.
+#[test]
+fn clip_out_skips_a_gated_mesh_below_half_visibility() -> io::Result<()> {
+    let (mut world, id, mut assets) = tail_fixture()?;
+    assert!(!world.clip_out_mesh_hidden(&mut assets, id, 1));
+    let actor = world.actors.get_mut(id).unwrap();
+    let model = actor.animation.colours.clone().unwrap();
+    actor.animation.applied.mark_visibility_animation(1, true);
+    actor
+        .animation
+        .applied
+        .write_visibility_for_node(&model, 1, 0.25)?;
+    assert!(world.clip_out_mesh_hidden(&mut assets, id, 1));
+    assert!(!world.clip_out_mesh_hidden(&mut assets, id, 2));
+    Ok(())
+}

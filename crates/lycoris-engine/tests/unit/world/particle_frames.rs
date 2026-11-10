@@ -64,7 +64,7 @@ fn pack(flags: u16, follows: bool) -> io::Result<Arc<MapParticlePack>> {
         map: 1663,
         source_address: "camera-frame-test".into(),
         content_digest: "camera-frame-test".into(),
-        package: Arc::new(package),
+        package: Arc::from(package),
         animation: None,
         names: Vec::new(),
         visibility_nodes: Vec::new(),

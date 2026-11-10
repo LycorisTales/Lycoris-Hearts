@@ -160,6 +160,31 @@ pub enum DebugMenuCommand {
         file: i32,
         script: u32,
     },
+    /// Give this item as an item event does (window 24, its icon and
+    /// "Obtained", the player held throughout), in the overworld only.
+    AddItem(u32),
+}
+
+/// Add Item's event: window 24 driven step by step as the disc's item
+/// events drive it (e.g. 408/4 at 0x3754): START and SET_PARAMETER, wait for
+/// a result; OPEN, wait for 1; CLOSE, wait for -1; STOP. One step a Run, as
+/// the script's `0x0f` waits between its sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DebugItemEvent {
+    pub item: u16,
+    pub stage: DebugItemStage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DebugItemStage {
+    /// START and SET_PARAMETER are sent next.
+    Start,
+    /// Waiting for the window to publish a result.
+    Ready,
+    /// Opened; waiting for result 1 (shown and dismissed).
+    Shown,
+    /// Closed; waiting for result -1, then STOP.
+    Closed,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -211,6 +236,9 @@ pub struct DebugRuntimeState {
     /// The callback frame explicitly runs its owners, even when it exits.
     pub stand_preview_pending: bool,
     pub free_camera: Option<DebugFreeCamera>,
+    /// Add Item's event while it runs; the player is held meanwhile.
+    #[serde(default)]
+    pub item_event: Option<DebugItemEvent>,
 }
 
 impl Default for DebugRuntimeState {
@@ -223,6 +251,7 @@ impl Default for DebugRuntimeState {
             stand_positions: None,
             stand_preview_pending: false,
             free_camera: None,
+            item_event: None,
         }
     }
 }

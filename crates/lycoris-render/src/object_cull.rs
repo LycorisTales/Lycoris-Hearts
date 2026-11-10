@@ -243,16 +243,15 @@ pub fn culled_nodes(
     (culled, refused)
 }
 
-/// CLodGroup::Run USA 1E6A30..1E6BC8 selection. The group position is taken
-/// to view space; its depth `z` gives the ratio `640 / z` (8.0 when
+/// CLodGroup::Run USA 1E6A30..1E6BC8 selection. The group's local `+0x20`
+/// ([`crate::map_scene::LodGroup::point`]) is taken through the view matrix
+/// as a world point; its depth `z` gives the ratio `640 / z` (8.0 when
 /// `z <= 1`). The first level whose `min <= ratio < max` shows; level 0
 /// shows when none matches.
 #[must_use]
-pub fn lod_level(view: &MatrixRows, group_world: &MatrixRows, levels: &[(f32, f32)]) -> usize {
+pub fn lod_level(view: &MatrixRows, point: [f32; 3], levels: &[(f32, f32)]) -> usize {
     let row = view[2];
-    let depth = ((row[0] * group_world[0][3] + row[1] * group_world[1][3])
-        + row[2] * group_world[2][3])
-        + row[3];
+    let depth = ((row[0] * point[0] + row[1] * point[1]) + row[2] * point[2]) + row[3];
     let ratio = if depth <= 1.0 { 8.0 } else { 640.0 / depth };
     levels
         .iter()
@@ -260,30 +259,28 @@ pub fn lod_level(view: &MatrixRows, group_world: &MatrixRows, levels: &[(f32, f3
         .unwrap_or(0)
 }
 
-/// Members of every unselected LOD level. Without a camera Run returns
-/// before selecting, so every member keeps SetLodMember's hidden bit.
+/// Members of every unselected LOD level, and members past the 64 slots.
+/// Without a camera Run returns before selecting, so every member keeps
+/// SetLodMember's hidden bit. Run reads the group's own `+0x20`, never its
+/// world matrix, so neither a parent's nor the live pose's transform moves
+/// the switch.
 #[must_use]
 pub fn lod_hidden_nodes(
     view: Option<&MatrixRows>,
     groups: &[crate::map_scene::LodGroup],
-    nodes: &[crate::map_scene::RuntimeVisibilityNode],
-    live: LiveWorlds<'_>,
 ) -> Vec<u32> {
     let mut hidden = Vec::new();
     for group in groups {
-        let selected = view.and_then(|view| {
-            let world = nodes
-                .iter()
-                .find(|node| node.node_index == group.node_index)
-                .and_then(|node| live.world(node))?;
+        let selected = view.map(|view| {
             let ranges: Vec<_> = group.levels.iter().map(|l| (l.min, l.max)).collect();
-            Some(lod_level(view, &world, &ranges))
+            lod_level(view, group.point, &ranges)
         });
         for (index, level) in group.levels.iter().enumerate() {
             if Some(index) != selected {
                 hidden.extend_from_slice(&level.nodes);
             }
         }
+        hidden.extend_from_slice(&group.never_shown);
     }
     hidden
 }

@@ -34,6 +34,34 @@ pub mod bit {
     pub const SQUARE: u16 = 0x8000;
 }
 
+/// The Run's one semantic window input from the real new-press and repeat
+/// words. CCampCursor::Run (USA31EF60..31EF78) and UpdatePadData
+/// (31F7D8..31F7F8): when any button in mask 0xFF0F is newly pressed, both
+/// words lose their directions for that Run, so the button acts and the
+/// cursor does not move. `shoulder` is the L1/R1 input, when a window reads
+/// one.
+#[must_use]
+pub fn window_input_from_words(
+    pressed: u16,
+    repeat: u16,
+    shoulder: Option<WindowInput>,
+) -> Option<WindowInput> {
+    let directions = if pressed & 0xff0f != 0 { 0 } else { repeat };
+    if directions & bit::UP != 0 {
+        return Some(WindowInput::Up);
+    }
+    if directions & bit::DOWN != 0 {
+        return Some(WindowInput::Down);
+    }
+    shoulder.or(if pressed & bit::CROSS != 0 {
+        Some(WindowInput::Confirm)
+    } else if pressed & bit::CIRCLE != 0 {
+        Some(WindowInput::Cancel)
+    } else {
+        None
+    })
+}
+
 /// One Run's pad, and how it was supplied.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -70,6 +98,11 @@ pub struct PadState {
     /// Subsequent interval. Retail initializes 3 after a repeat and fires on
     /// the sample after 3 -> 2 -> 1 -> 0, every four held samples.
     pub window_repeat_interval: u8,
+    /// The left-stick directions the last ReadPad ORed into the held word
+    /// (USA2BE180..2BE188): zero while Radi+0x580 was clear (2BE0FC). They are
+    /// part of the previous-held word (pad+2) the next new-press test reads
+    /// (2BE244..2BE260).
+    pub stick_directions: u16,
 }
 
 impl PadState {

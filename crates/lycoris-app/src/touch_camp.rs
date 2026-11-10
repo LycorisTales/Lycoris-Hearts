@@ -209,11 +209,13 @@ pub(crate) fn targets(
     }
 }
 
-/// A picture-rect point in plane units.
-pub(crate) fn to_plane(picture: egui::Rect, point: egui::Pos2) -> [f32; 2] {
+/// A window point in plane units, `plane` being the 2-D plane's rect in the
+/// window: the picture in 4:3 and 16:9, the composed 16:9 frame inside the
+/// canvas in Fit to window.
+pub(crate) fn to_plane(plane: egui::Rect, point: egui::Pos2) -> [f32; 2] {
     [
-        (point.x - picture.left()) / picture.width() * 640.0 - 320.0,
-        (point.y - picture.top()) / picture.height() * 480.0 - 240.0,
+        (point.x - plane.left()) / plane.width() * 640.0 - 320.0,
+        (point.y - plane.top()) / plane.height() * 480.0 - 240.0,
     ]
 }
 

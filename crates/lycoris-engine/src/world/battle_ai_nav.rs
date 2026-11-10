@@ -1,6 +1,6 @@
 //! USA CComThinkNavigatorSefaid (0x3E0130..0x3E0BCC).
 use super::*;
-use crate::camera_runtime::{ControlPoint, Controller, calc_tangent_vector};
+use crate::camera_runtime::{ControlPoint, Controller, calc_tangent_vector, r5900};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct AiSefaidNavigator {
@@ -18,6 +18,38 @@ fn distance_xz(a: [f32; 3], b: [f32; 3]) -> f32 {
     let x = a[0] - b[0];
     let z = a[2] - b[2];
     (x * x + z * z).sqrt()
+}
+/// The console's exponent-255 magnitudes have no IEEE value; the port's finite
+/// maximum stands in for them where a register result returns to `f32` code.
+fn finite_register(value: f32) -> f32 {
+    if value.to_bits() & 0x7f80_0000 == 0x7f80_0000 {
+        f32::MAX.copysign(value)
+    } else {
+        value
+    }
+}
+/// Controller NormalizeFrameNumber 0x1D3C00..1D3C74 with repeat modes 2/2
+/// (neither nibble of +52 is 3, so 0x1D3CA0 is skipped). The console never
+/// refuses: `div.s` by a zero span is +/-Fmax by the sign product, `cvt.w.s`
+/// saturates the loop number, and the frame keeps `time - loop * span`.
+fn normalize_frame_number(time: f32, first: f32, total: f32) -> f32 {
+    let mut quotient = r5900::div_register(r5900::add_register(time, -first), total);
+    if time < first {
+        quotient = r5900::add_register(quotient, -1.0);
+    }
+    let loop_number = r5900::cvt_w_s(quotient);
+    if loop_number == 0 {
+        return time;
+    }
+    let looped = r5900::mul_register(r5900::cvt_s_w(loop_number), total);
+    finite_register(r5900::add_register(time, -looped))
+}
+/// _Process 0x3E0580..3E0590: `add.s`, `div.s`, `mul.s` with no test. Standing
+/// on both keys divides 0 by 0, which the console reads as +Fmax; the span
+/// between two such keys is 0, so the product is 0.
+fn route_partial(shorter: f32, dc: f32, dn: f32) -> f32 {
+    let ratio = r5900::div_register(dc, r5900::add_register(dc, dn));
+    finite_register(r5900::mul_register(shorter, ratio))
 }
 impl AiSefaidNavigator {
     pub(super) fn new(stands: Vec<Option<[f32; 3]>>) -> io::Result<Self> {
@@ -187,18 +219,9 @@ impl AiSefaidNavigator {
             .first()
             .ok_or_else(|| invalid("Sefaid route has no control points"))?
             .frame;
-        let total = self.controller.last_frame() - first;
-        if total <= 0.0 || !total.is_finite() {
-            return Err(invalid("Sefaid route has undefined native repeat divisor"));
-        }
-        // Controller NormalizeFrameNumber 0x1D3C00, repeat modes 2/2.
-        let quotient = (time - first) / total - if time < first { 1.0 } else { 0.0 };
-        let loop_number = checked_int(quotient)?;
-        let normalized = if loop_number == 0 {
-            time
-        } else {
-            time - loop_number as f32 * total
-        };
+        // Controller+44 is last - first (AttachControlPoints 0x1D3F9C..1D3FAC).
+        let total = r5900::add_register(self.controller.last_frame(), -first);
+        let normalized = normalize_frame_number(time, first, total);
         Ok(self.controller.value(normalized))
     }
     pub(super) fn process(
@@ -233,12 +256,7 @@ impl AiSefaidNavigator {
         let total = self.controller.last_frame();
         let difference = (current.frame - next_key.frame).abs();
         let shorter = (difference - total).abs().min(difference);
-        let partial = shorter * (dc / (dc + dn));
-        if !partial.is_finite() {
-            return Err(invalid(
-                "Sefaid interpolation ratio is undefined for coincident native key distances",
-            ));
-        }
+        let partial = route_partial(shorter, dc, dn);
         let time = if self.negative {
             current.frame - (200.0 + partial)
         } else {
@@ -320,5 +338,23 @@ mod tests {
         let empty = AiSefaidNavigator::new(vec![None; 20]).unwrap();
         assert_eq!(empty.nearest([0.0; 3]).unwrap(), -1);
         assert!(empty.wrapped_value(1.0).is_err());
+    }
+    /// NormalizeFrameNumber 0x1D3C10 and _Process 0x3E0584 divide untested:
+    /// a zero span gives +/-Fmax, a saturated loop number and `time - loop * 0`.
+    #[test]
+    fn zero_length_route_keeps_the_console_arithmetic() {
+        assert_eq!(normalize_frame_number(1500.0, 0.0, 1200.0), 300.0);
+        assert_eq!(normalize_frame_number(-900.0, 0.0, 1200.0), 300.0);
+        assert_eq!(normalize_frame_number(200.0, 0.0, 0.0), 200.0);
+        assert_eq!(normalize_frame_number(-200.0, 0.0, 0.0), -200.0);
+        assert_eq!(normalize_frame_number(0.0, 0.0, 0.0), 0.0);
+        assert_eq!(route_partial(300.0, 100.0, 300.0), 75.0);
+        assert_eq!(route_partial(0.0, 0.0, 0.0), 0.0);
+        assert_eq!(route_partial(5.0, 0.0, 0.0), f32::MAX);
+        let stacked =
+            AiSefaidNavigator::new(vec![Some([7.0, 0.0, 9.0]), Some([7.0, 50.0, 9.0])]).unwrap();
+        assert_eq!(stacked.controller.last_frame(), 0.0);
+        assert_eq!(stacked.wrapped_value(200.0).unwrap(), [7.0, 0.0, 9.0]);
+        assert_eq!(stacked.wrapped_value(-200.0).unwrap(), [7.0, 0.0, 9.0]);
     }
 }

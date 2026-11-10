@@ -99,7 +99,11 @@ fn footstep_id(surface: u8, gait: u8, speed: f32) -> Option<u32> {
 
 impl World {
     /// CChrEffectManager293C00 runs at priority6800, before Option7000,
-    /// Collision8000 and Reflect9000, for each admitted actor.
+    /// Collision8000 and Reflect9000, for each admitted actor. Its
+    /// GetPriority294160 returns 0x70006800, so CCharacterManager::Run also
+    /// withholds it from a clipped-out character with no clone chain
+    /// (mask bit 0x20000000, 28368C..2836A4). The native walk captures that
+    /// with its admission and passes `only`; the stage walk tests it here.
     pub(super) fn ground_effects_stage_selected(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -118,6 +122,9 @@ impl World {
             let Some(actor) = self.actors.get(id) else {
                 continue;
             };
+            if only.is_none() && actor.clip_out_skips_managers() {
+                continue;
+            }
             if !actor.ground_effect_enabled {
                 //294538 precedes the inner background/collision/warmup gates.
                 self.release_ground_water_effect(assets, interpreter.as_deref_mut(), id)?;

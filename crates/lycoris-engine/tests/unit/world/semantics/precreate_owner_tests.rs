@@ -357,3 +357,35 @@ fn mode0_drops_a_table_whose_row_an_earlier_stop_freed() -> io::Result<()> {
     assert!(actor.animation.loaded_sources[3].is_some());
     Ok(())
 }
+
+#[test]
+fn mode1_rebuilds_a_table_its_stop_callback_dropped() -> io::Result<()> {
+    use crate::animation_precreate::PrecreatedRowState;
+    let (mut world, id) = cached_sub_fixture()?;
+    let actor = world.actors.get_mut(id).unwrap();
+    let source = actor.animation.loaded_sources[3].clone().unwrap();
+    // A nested mode 0 (28E4C8..28E4D4) leaves the slot with data and no table.
+    actor.animation.precreated_sources[3] = None;
+    let rebuilt = world.precreate_dropped_table(id, 3, source.clone())?;
+    assert_eq!(rebuilt, Some(true));
+    // 28E710 stores mode 1; with no 0x80 bit every row stays bare.
+    let actor = world.actors.get(id).unwrap();
+    assert_eq!(actor.animation.precreated_mode(3), Some(1));
+    for row in 0..2 {
+        assert_eq!(
+            actor.animation.precreated_row_state(3, row),
+            Some(PrecreatedRowState::Bare)
+        );
+    }
+    // A table the callback rebuilt itself is the caller's to handle.
+    assert_eq!(world.precreate_dropped_table(id, 3, source.clone())?, None);
+    // Replaced data: the earlier pointer no longer names the slot's bytes.
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.animation.precreated_sources[3] = None;
+    let replaced: std::sync::Arc<[u8]> = source.to_vec().into();
+    actor.animation.loaded_sources[3] = Some(replaced);
+    assert_eq!(world.precreate_dropped_table(id, 3, source)?, None);
+    let actor = world.actors.get(id).unwrap();
+    assert!(actor.animation.precreated_sources[3].is_none());
+    Ok(())
+}

@@ -558,12 +558,37 @@ fn ang_axis_to_matrix(axis: [f32; 3], angle: f32) -> io::Result<[[f32; 3]; 3]> {
     ])
 }
 
+/// CQuaternion::FromMatrix 1E8720. `m[row][lane]` is the CMatrix word at
+/// `row * 0x10 + lane * 4`; `[+0x3C]` is the 1.0 angAxisToMatrix 29C6BC stores.
 fn quaternion_from_matrix(m: [[f32; 3]; 3]) -> io::Result<[f32; 4]> {
     let trace = ((m[0][0] + m[1][1]) + m[2][2]) + 1.0f32;
     if trace < 1.0 {
-        return Err(unsupported(
-            "from matrix largest-diagonal branch is not transcribed",
-        ));
+        // 1E87D0..1E8974, the largest-diagonal branch: a turn past 120
+        // degrees. `c.le.s m00, m11` (1E87D0) picks lane 1 on a tie, and lane
+        // 2 wins only when `c.le.s m22, m[i][i]` (1E8808) is false.
+        let mut i = if m[0][0] <= m[1][1] { 1 } else { 0 };
+        if !(m[2][2] <= m[i][i]) {
+            i = 2;
+        }
+        // 1E8818..1E883C: the two lanes after `i`, each wrapped past 2.
+        let j = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        // 1E8880..1E88B0: 2.0 * sqrt(1.0 + ((m[i][i] - m[j][j]) - m[k][k])).
+        let factor = 2.0f32 * (1.0f32 + ((m[i][i] - m[j][j]) - m[k][k])).sqrt();
+        // With `i` the largest diagonal and the trace below one the root's
+        // operand is above one: only a non-finite matrix lands here.
+        if !(factor > 0.) || !factor.is_finite() {
+            return Err(unsupported("head-look FromMatrix factor is degenerate"));
+        }
+        // 1E88D8/1E88F4 stores 0.25 * factor in lane `i`; 1E890C is the
+        // 1.0 / factor the other three lanes share (1E893C..1E8974).
+        let reciprocal = 1.0f32 / factor;
+        let mut q = [0.0f32; 4];
+        q[i] = 0.25f32 * factor;
+        q[j] = reciprocal * (m[i][j] + m[j][i]);
+        q[k] = reciprocal * (m[i][k] + m[k][i]);
+        q[3] = reciprocal * (m[j][k] - m[k][j]);
+        return Ok(q);
     }
     let factor = 2.0f32 * trace.sqrt();
     if !(factor > 0.) || !factor.is_finite() {
@@ -1316,3 +1341,7 @@ pub fn solve_chain(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/head_look/tests.rs"]
+mod tests;

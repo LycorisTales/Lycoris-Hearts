@@ -150,6 +150,7 @@ fn specialize(source: &str, samples: u32) -> String {
         .replace("GS_DESTINATION_TEXTURE", texture)
         .replace("GS_SAMPLE_PARAM", parameter)
         .replace("GS_SAMPLE_INDEX", index)
+        .replace("GS_SAMPLE_COUNT", &format!("{}u", samples.max(1)))
 }
 
 fn primitive_count(source: &str) -> String {
@@ -220,6 +221,11 @@ struct OrderedMask {
 @group(3) @binding(2) var<storage, read_write> ordered_hits: array<u32>;
 @fragment fn fs_ordered_collect(input: VertexOutput) -> OrderedMask {
     let source = shade_fragment(input);
+    // A smooth cut-out's edge: the collector keeps whole pixels, at the
+    // threshold (half coverage).
+    if cutout_coverage <= 0.5 {
+        discard;
+    }
     let pixel = vec2<u32>(input.clip.xy);
     ordered_hits[pixel.y * ordered_batch.size.x + pixel.x] = 1u;
     let ordinal = input.ordinal;

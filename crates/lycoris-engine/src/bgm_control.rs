@@ -382,6 +382,11 @@ pub struct BgmManagerSlot {
     pub liveness: Option<bool>,
     pub liveness_command: Option<u64>,
     pub source_retired: bool,
+    /// CSoundManager +0x24[slot], the word StopMusic 12F1F0 matches its
+    /// selector against: the music PlayMusic(int) stores at 131280, 30000
+    /// for PlayMusic(u8*) at 130FD4 and +0x33C for PopMusic at 12E0EC.
+    #[serde(default)]
+    pub word: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -894,11 +899,13 @@ impl BgmController {
                         self.stop_bank(other as i32, fade, origin)?;
                     }
                 }
-                if !self.state.manager.disabled {
-                    let slot = self
-                        .selected_slot()
-                        .cloned()
-                        .ok_or_else(|| unsupported("PauseBgm has no qualified source slot"))?;
+                // CSoundManager::PushMusic 12E128..12E13C returns before PushSac
+                // when no stream is queued (+0x30 == 0) or none is selected
+                // (+0x38 == -1), leaving +0x33C alone. PauseBgm 2DEC64..2DEC98
+                // still marks the bank paused and stops it.
+                if !self.state.manager.disabled
+                    && let Some(slot) = self.selected_slot().cloned()
+                {
                     let handle = slot.handle.filter(|handle| *handle > 0).ok_or_else(|| {
                         unsupported("PauseBgm source play callback is not admitted")
                     })?;
@@ -1410,6 +1417,8 @@ impl BgmController {
             liveness: None,
             liveness_command: None,
             source_retired: false,
+            // 131280 / 130FD4 / 12E0EC store the same word as +0x40.
+            word: self.state.manager.music,
         });
         self.state.manager.pending_count += 1;
         if resume {
@@ -1535,7 +1544,32 @@ impl BgmController {
             return Ok(false);
         }
         if selector != -1 {
-            return Err(unsupported("BGM selected native StopMusic is unqualified"));
+            // CSoundManager::StopMusic 12F1E0..12F220: the first slot whose
+            // +0x24 word equals a2 is stopped alone through InternalStop
+            // 12F0A0 and the call returns 1; no match returns 0. No shipped
+            // caller reaches it: CRadiSound::Run 2DD830 and ResetSoundSystem
+            // 2DF1A4 both pass -1.
+            let Some(index) = self
+                .state
+                .manager
+                .slots
+                .iter()
+                .position(|slot| slot.word == selector as u32)
+            else {
+                return Ok(false);
+            };
+            let slot = self.state.manager.slots[index].clone();
+            self.command(
+                origin,
+                BgmSourceCommand::Stop {
+                    token: slot.token,
+                    handle: slot.handle.unwrap_or(0),
+                    fade,
+                },
+            )?;
+            self.clear_slot(index)?;
+            self.effect(origin, None, BgmEffect::StopAccepted { selector, fade })?;
+            return Ok(true);
         }
         while let Some(slot) = self.state.manager.slots.first().cloned() {
             self.command(

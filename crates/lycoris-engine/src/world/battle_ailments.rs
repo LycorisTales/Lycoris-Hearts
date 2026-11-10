@@ -219,6 +219,11 @@ impl World {
                         .get(&actor)
                         .ok_or_else(|| io::Error::other("poison Standard status absent"))?
                         .level();
+                    // USA QueerControlPoison::Process 0x3B28B8..3B2910 calls
+                    // GetPoisonDamageValue 0x387F10 only when timer - sync is
+                    // at or below 0: the level is read first, then exactly one
+                    // Random(3) (0x387F78), and the amount is
+                    // (int)(level / 5.0 + roll + 0.99).
                     let amount = crate::combat::ailments::poison_damage(
                         u32::from(level),
                         interpreter.random.draw_modulo(3),

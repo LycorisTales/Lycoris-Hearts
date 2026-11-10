@@ -2382,16 +2382,12 @@ impl Picture {
             let picture_timing = *PICTURE_TIMING
                 .get_or_init(|| std::env::var_os("LYCORIS_PICTURE_TIMING").is_some());
             let filled = picture_timing.then(Instant::now);
-            let accuracy_fault = self.prepare_scene(&mut packet);
-            if let Some(fault) = accuracy_fault {
-                // A typed accuracy refusal rejects this scene output, not
-                // the next Run or the complete UI. Never expose partially
-                // prepared geometry or retire this epoch.
-                packet.prepared_scene = Arc::default();
-                packet.diagnostics.push(format!(
-                    "omitted unsupported scene output at tick {}: {fault}",
-                    packet.tick.0
-                ));
+            // A typed accuracy refusal rejects the package that raised it,
+            // not the picture: that package is left out (its
+            // `picture.package-left-out` line is in the diagnostics) and the
+            // rest of the scene is shown. Emptying the whole scene here read
+            // as a black or frozen picture.
+            for fault in self.prepare_scene(&mut packet) {
                 let _ = self.accuracy_faults.submit(epoch, fault);
             }
             if let Some(filled) = filled {
@@ -2724,10 +2720,14 @@ impl Picture {
         }
     }
 
+    /// Prepare the packet's scene content. Returns the unported engine
+    /// behaviour met on the way, for the accuracy report; whatever raised it
+    /// is already left out of the prepared scene.
     fn prepare_scene(
         &self,
         packet: &mut crate::playback::FramePacket,
-    ) -> Option<lycoris_engine::accuracy::UnsupportedBehavior> {
+    ) -> Vec<lycoris_engine::accuracy::UnsupportedBehavior> {
+        let mut accuracy_faults = Vec::new();
         let mut retained = std::mem::take(&mut packet.prepared_scene);
         if Arc::get_mut(&mut retained).is_none() {
             // A diagnostic clone may retain the old packet. Never mutate a
@@ -2776,12 +2776,8 @@ impl Picture {
             // next successful or failed preparation has stopped reading it.
             content.pins.clone_from(&packet.placements);
             content.map_pin.clone_from(&packet.map);
+            accuracy_faults.append(&mut content.unsupported);
             if let Err(error) = result {
-                if let Some(fault) = error.get_ref().and_then(|source| {
-                    source.downcast_ref::<lycoris_engine::accuracy::UnsupportedBehavior>()
-                }) {
-                    return Some(fault.clone());
-                }
                 packet
                     .diagnostics
                     .push(format!("picture geometry preparation failed: {error}"));
@@ -2808,7 +2804,9 @@ impl Picture {
             // diagnostics belong to the GPU owner's report, and this path runs
             // headless too, where that report does not exist.
             for line in &content.diagnostics {
-                if line.starts_with("particles.") && !packet.diagnostics.contains(line) {
+                let forwarded =
+                    line.starts_with("particles.") || line.starts_with("picture.package-left-out");
+                if forwarded && !packet.diagnostics.contains(line) {
                     packet.diagnostics.push(line.clone());
                 }
             }
@@ -2837,7 +2835,7 @@ impl Picture {
             }
         }
         packet.prepared_scene = retained;
-        None
+        accuracy_faults
     }
 
     fn fill_map(&mut self, snapshot: &TickSnapshot, packet: &mut crate::playback::FramePacket) {
@@ -3563,6 +3561,7 @@ impl Picture {
             // near, so it is **not** promoted into one.
             frame: snapshot.camera_frame,
             script_camera: snapshot.camera_frame.is_some(),
+            event_framing: camera.event_framing,
             selected: camera.selected,
 
             focus: snapshot.map.focus,

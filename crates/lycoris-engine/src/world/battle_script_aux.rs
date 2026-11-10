@@ -1108,12 +1108,17 @@ impl World {
                         {
                             field.floor.attribute &= !0xffc0_0000;
                         }
+                        // Command_a0 2DA2A0..2DA2B4 sets the searcher's invert
+                        // byte (+0x318) before SieveByBtlChr(subject) 3B6E40:
+                        // 3B9304..3B9310 drops the subject, so the virtual at
+                        // 2DA2FC goes to every other battle character.
                         let recipients = owner
                             .world
                             .battle
                             .characters
                             .iter()
                             .map(|character| character.actor)
+                            .filter(|recipient| *recipient != actor)
                             .collect::<Vec<_>>();
                         for recipient in recipients {
                             owner
@@ -1150,3 +1155,7 @@ impl World {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/battle_script_aux/tests.rs"]
+mod tests;

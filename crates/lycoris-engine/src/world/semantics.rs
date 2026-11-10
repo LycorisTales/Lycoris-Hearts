@@ -30,6 +30,7 @@ impl World {
             flags_0a |= u8::from(actor.render.hierarchy_transform) << 2;
             flags_0a |= u8::from(actor.floor.landscape_follow) << 3;
             flags_0a |= u8::from(actor.attachment.is_some()) << 4;
+            flags_0a |= u8::from(actor.render.clip_out) << 5;
             self.actor_view.push(ActorView {
                 index: actor.id.index,
                 number: actor.number,
@@ -43,7 +44,7 @@ impl World {
                 rotate_class: true,
                 option_class: actor.option_present,
                 collision_class: actor.collision_present,
-                display_record: true,
+                display_record: actor.clip_out_list.is_some(),
 
                 auto_rate_record: true,
                 animation_speed_record: true,
@@ -568,6 +569,10 @@ impl World {
         if u32::from(mode) == current_mode {
             return Ok(true);
         }
+        // 28E3E0..28E3F0 takes the slot's Kods pointer before either stop.
+        let table_source = entry.animation.precreated_sources[usize::from(slot)]
+            .as_ref()
+            .map(|table| table.source().clone());
         let cached_sub = table_owned
             && entry
                 .animation
@@ -799,11 +804,21 @@ impl World {
             return Ok(true);
         }
 
+        // Only a mode 2 -> 1 whose stop callback dropped the table gets here.
+        if mode == 1
+            && let Some(source) = table_source
+            && let Some(rebuilt) = self.precreate_dropped_table(id, slot, source)?
+        {
+            return Ok(rebuilt);
+        }
+
+        // What is left: the callback replaced or detached the slot's data,
+        // and 28E448..28E450 goes on reading the pointer taken before it.
         if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
             let mut fault = crate::accuracy::UnsupportedBehavior::new(
                 "AM05",
                 format!(
-                    "Command2B slot {slot} precreation mode {mode} requires native per-slot controller ownership"
+                    "Command2B slot {slot} precreation mode {mode}: a stop callback replaced the slot's data, which retail keeps reading through its earlier pointer"
                 ),
                 self.tick,
             );
@@ -818,12 +833,147 @@ impl World {
             "session.actor.precreate_animation_unowned",
             format!(
                 "Command2B slot {slot} mode {mode} (table {table_owned}, cached sub {cached_sub}, \
-                 loaded source {loaded}) needs per-slot precreated controller lifetime and \
-                 synchronous playback stops; Preview leaves this transition unapplied"
+                 loaded source {loaded}): a stop callback replaced the slot's data, which retail \
+                 keeps reading through its earlier pointer; Preview leaves this transition \
+                 unapplied"
             ),
             Some(0x2b),
         );
         Ok(false)
+    }
+
+    /// PrecreateAnimationCtrl 28E4F8 reads slot+0x0C again after both stops.
+    /// A stop callback that ran a mode 0 on this slot (28E4C8..28E4D4) left
+    /// it 0, so 28E500..28E5F0 allocates a fresh row table and one controller
+    /// per row from the Kods pointer taken at 28E3E0..28E3F0. Command_2b's
+    /// mode 1 carries no 0x80 bit (2D2490), so the rows stay bare
+    /// (28E630..28E634) and 28E710 stores mode 1. `source` is that earlier
+    /// pointer; None when the slot no longer holds the same data.
+    fn precreate_dropped_table(
+        &mut self,
+        id: ActorId,
+        slot: u8,
+        source: std::sync::Arc<[u8]>,
+    ) -> io::Result<Option<bool>> {
+        let Some(entry) = self.actors.get_mut(id) else {
+            return Ok(None);
+        };
+        if entry.animation.precreated_sources[usize::from(slot)].is_some()
+            || !entry.animation.loaded_sources[usize::from(slot)]
+                .as_ref()
+                .is_some_and(|loaded| std::sync::Arc::ptr_eq(loaded, &source))
+        {
+            return Ok(None);
+        }
+        // 28E4E4..28E4F0: no handler returns -1 before the table.
+        if !entry.anim.data_attached() {
+            return Ok(Some(false));
+        }
+        let table = crate::animation_precreate::PrecreatedSourceTable::new(source)?;
+        entry.animation.precreated_sources[usize::from(slot)] = Some(table);
+        Ok(Some(true))
+    }
+
+    /// Command_a0's battle arms for a caller with no session interpreter. A
+    /// session script takes the same arms through
+    /// `battle_motion_script_command_with_interpreter`.
+    fn apply_battle_motion(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        request: actor_semantics::BattleMotion,
+        battle_flag: Option<bool>,
+    ) -> io::Result<bool> {
+        use actor_semantics::BattleMotion;
+        // Every arm first tests GetConfigEventFlag(0xDC) == 1 (2DA0E0..2DA0F8,
+        // 2DA480..2DA498, 2DA500..2DA518); a caller with no flag store has
+        // none set. SieveByChrCls 3B6D48..3B6DA4 then finds no battle
+        // character for an actor outside the battle, and the arm ends.
+        if battle_flag != Some(true) || self.battle.character(id).is_none() {
+            return Ok(false);
+        }
+        // The base Action's virtuals are empty; Standard 0x301 owns the state.
+        let standard = self
+            .battle
+            .plugins
+            .get(&id)
+            .is_some_and(|plugin| plugin.ids[2] == 0x301);
+        match request {
+            BattleMotion::AttackParameter { value: 0xFF } => {
+                // 2DA250..2DA274 clears the collision attribute's top ten
+                // bits. 2DA278..2DA310 then calls SetDamageInvincibleDisable
+                // 39E9E0 on every other battle character: SieveByBtlChr
+                // 3B9300..3B9310 runs with the invert byte 2DA2A0..2DA2B4 set.
+                if let Some(field) = self
+                    .actors
+                    .get_mut(id)
+                    .filter(|field| field.collision_present)
+                {
+                    field.floor.attribute &= !0xffc0_0000;
+                }
+                let recipients = self
+                    .battle
+                    .characters
+                    .iter()
+                    .map(|character| character.actor)
+                    .filter(|recipient| *recipient != id)
+                    .collect::<Vec<_>>();
+                for recipient in recipients {
+                    self.battle_damage_invincibility_disable(recipient, id)?;
+                }
+            }
+            BattleMotion::AttackParameter { value } => {
+                // 2DA164..2DA1E4: SetAttackParamID, then the record's reach
+                // (+0x0C). Record +0x23 bit 2 adds GetWeaponSizeExtent and
+                // floors the sum at zero.
+                self.battle_set_attack_parameter(id, value)?;
+                let attack = self.battle_current_attack(id)?;
+                let mut radius = attack.reach;
+                if attack.damage.flags & 4 != 0 {
+                    radius += self
+                        .battle
+                        .parameters
+                        .get(&id)
+                        .map_or(0.0, |parameters| parameters.weapon_reach);
+                    if radius < 0.0 {
+                        radius = 0.0;
+                    }
+                }
+                // 2DA1E8..2DA1FC: SetCollisionSize(reach, record +0x10).
+                self.battle_set_collision_size(assets, id, radius, attack.attack_angle)?;
+                // 2DA200..2DA22C: the top ten bits become record +0x21 >> 2.
+                if let Some(field) = self
+                    .actors
+                    .get_mut(id)
+                    .filter(|field| field.collision_present)
+                {
+                    field.floor.attribute = (field.floor.attribute & !0xffc0_0000)
+                        | ((u32::from(attack.collision_attribute) >> 2) << 22);
+                }
+                // 2DA230..2DA240: SetComboAccept 39EB60 sets Action+0x6E.
+                if standard && let Some(character) = self.battle.character_mut(id) {
+                    character.action.combo_accept = true;
+                }
+            }
+            BattleMotion::StatusInvincible { set } => {
+                // SetStsInvincible 39EA00..39EA18 writes bit 0 of Action+0x2C0.
+                if standard && let Some(character) = self.battle.character_mut(id) {
+                    character.action.status_invincibility =
+                        (character.action.status_invincibility & !1) | u8::from(set);
+                }
+            }
+            BattleMotion::MagicCountdownStart => {
+                // MagicChargeCountDownStart 39ED50..39ED60: Action+0x2D2 at 3
+                // becomes 4.
+                if standard
+                    && let Some(character) = self.battle.character_mut(id)
+                    && character.action.charge_state == 3
+                {
+                    character.action.charge_state = 4;
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// Apply one ordered [`WorldMutation`], stopping at the first
@@ -1134,8 +1284,14 @@ impl World {
                 let FieldValue::Bit { bit: 0, set } = write.value else {
                     return false;
                 };
-                if let Some(actor) = self.actors.get_mut(id) {
-                    actor.render.display_halt = set;
+                // Command_22 2D3F38..2D3F60: only an existing record of the
+                // display sub-manager is armed.
+                if let Some(list) = self
+                    .actors
+                    .get_mut(id)
+                    .and_then(|actor| actor.clip_out_list.as_mut())
+                {
+                    list.armed = set;
                     return true;
                 }
                 false
@@ -1847,6 +2003,13 @@ impl World {
                 let battle_flag = self.route_battle_flag(script_values.as_deref());
                 self.apply_fall_control_with_battle_flag(assets, id, request, battle_flag)
             }
+            Call::BattleMotion { actor, request } => {
+                let Some(id) = self.resolve_ref(actor, *created) else {
+                    return Ok(false);
+                };
+                let battle_flag = self.route_battle_flag(script_values.as_deref());
+                self.apply_battle_motion(assets, id, request, battle_flag)
+            }
             Call::CreateCharacter {
                 number,
                 variant,
@@ -2078,6 +2241,8 @@ impl World {
                     if previous != 0 {
                         entry.animation_sets[7] = None;
                         entry.data_attached = false;
+                        // CharacterDettachData 291B60 frees the clip-out record.
+                        entry.clip_out_list = None;
                     }
                     entry.modelling_selector = Some(selector);
                     entry.model_load = if selector == 0 || entry.file.is_none() {
@@ -3092,9 +3257,22 @@ impl World {
                         Some(movement::RotateCapture::Posture(posture))
                     }
                     actor_semantics::RotateTarget::Halt => {
+                        // Command_2d operation 6 (table 372BB0 entry 6,
+                        // 2D1C58..2D1C64): rotate+0x08 = 3, +0x0C = 0. The
+                        // body then faces where the left stick points
+                        // (BodyRotateProcess 29EE30).
                         if let Some(entry) = self.actors.get_mut(id) {
-                            entry.rotate.reset();
+                            if !entry.rotate.active {
+                                entry.rotate.set_chara_posture(entry.local_posture());
+                            }
+                            entry.rotate.set_stick_turn();
                             entry.rotate_target = None;
+                            // 2D1D34..2D1E70: post-process 0 copies +0x20 to
+                            // +0x30 and stores +0x40 = 1.0.
+                            if request.postprocess == 0 {
+                                entry.rotate.snap();
+                                entry.set_local_posture(entry.rotate.current);
+                            }
                         }
                         return Ok(true);
                     }
@@ -4740,3 +4918,7 @@ mod node_query_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/world/semantics/detach_parent_tests.rs"]
 mod detach_parent_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/semantics/command_a0_battle_tests.rs"]
+mod command_a0_battle_tests;

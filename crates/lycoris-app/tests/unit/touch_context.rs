@@ -33,7 +33,11 @@ fn the_first_matching_rule_wins() {
     };
     let camp = |kind, page| TouchFacts {
         message: MessageTouch::Open,
-        camp: Some(CampTouch { kind, page }),
+        camp: Some(CampTouch {
+            kind,
+            page,
+            floors: false,
+        }),
         ..TouchFacts::default()
     };
     let overworld = host(InputContext::Overworld);

@@ -88,6 +88,9 @@ pub fn obi_fallback_bars(ramp: f32, colour: u32, first_sequence: u32) -> Vec<Ove
         .into_iter()
         .enumerate()
         .map(|(index, top)| OverlayItem {
+            reach: Reach::Band {
+                at_frame_edge: true,
+            },
             helper_priority: None,
             kind: OverlayKind::ObiBand,
             priority: priority::OBI_BAND,
@@ -308,6 +311,113 @@ impl Placement {
         origin + (aa / 2.0 + gs as f64 / 16.0) * out_span / aa
     }
 
+    /// Whether the plane box is smaller than the frame (Fit to window).
+    #[must_use]
+    pub fn plane_inset(&self) -> bool {
+        self.plane != self.frame
+    }
+
+    /// Whether an item with this reach draws: a [`Reach::Side`] item only
+    /// while the frame is wider (across) or taller (down) than the plane.
+    #[must_use]
+    pub fn shows(&self, reach: Reach) -> bool {
+        match reach {
+            Reach::Side(Axis::Across) => self.plane.width < self.frame.width,
+            Reach::Side(Axis::Down) => self.plane.height < self.frame.height,
+            Reach::Layout | Reach::World | Reach::Fill | Reach::Band { .. } => true,
+        }
+    }
+
+    /// A [`Reach::Fill`] rectangle: each edge at or past the plane box's edge
+    /// moves out to the frame box's edge. Identity while the plane fills the
+    /// frame.
+    #[must_use]
+    pub fn fill_rect(&self, rect: PixelRect) -> PixelRect {
+        if !self.plane_inset() {
+            return rect;
+        }
+        let (px0, py0) = (f64::from(self.plane.x), f64::from(self.plane.y));
+        let px1 = px0 + f64::from(self.plane.width);
+        let py1 = py0 + f64::from(self.plane.height);
+        let (fx0, fy0) = (f64::from(self.frame.x), f64::from(self.frame.y));
+        let fx1 = fx0 + f64::from(self.frame.width);
+        let fy1 = fy0 + f64::from(self.frame.height);
+        const SLACK: f64 = 0.5;
+        PixelRect {
+            x0: if rect.x0 <= px0 + SLACK {
+                rect.x0.min(fx0)
+            } else {
+                rect.x0
+            },
+            y0: if rect.y0 <= py0 + SLACK {
+                rect.y0.min(fy0)
+            } else {
+                rect.y0
+            },
+            x1: if rect.x1 >= px1 - SLACK {
+                rect.x1.max(fx1)
+            } else {
+                rect.x1
+            },
+            y1: if rect.y1 >= py1 - SLACK {
+                rect.y1.max(fy1)
+            } else {
+                rect.y1
+            },
+        }
+    }
+
+    /// A [`Reach::Band`] rectangle: across as [`Self::fill_rect`]; down, its
+    /// own height, moved by as much as the plane edge on its side of the
+    /// plane's centre sits inside the frame's when `at_frame_edge`. Identity
+    /// while the plane fills the frame.
+    #[must_use]
+    pub fn band_rect(&self, rect: PixelRect, at_frame_edge: bool) -> PixelRect {
+        if !self.plane_inset() {
+            return rect;
+        }
+        let across = self.fill_rect(rect);
+        if !at_frame_edge {
+            return PixelRect {
+                x0: across.x0,
+                y0: rect.y0,
+                x1: across.x1,
+                y1: rect.y1,
+            };
+        }
+        let plane_top = f64::from(self.plane.y);
+        let plane_bottom = plane_top + f64::from(self.plane.height);
+        let frame_top = f64::from(self.frame.y);
+        let frame_bottom = frame_top + f64::from(self.frame.height);
+        let shift = if rect.y0 + rect.y1 < plane_top + plane_bottom {
+            frame_top - plane_top
+        } else {
+            frame_bottom - plane_bottom
+        };
+        PixelRect {
+            x0: across.x0,
+            y0: rect.y0 + shift,
+            x1: across.x1,
+            y1: rect.y1 + shift,
+        }
+    }
+
+    /// The scissor a [`Reach::Layout`] item draws under, `[x, y, width,
+    /// height]` in canvas pixels: the plane box when it is inset, else none.
+    #[must_use]
+    pub fn layout_scissor(&self) -> Option<[u32; 4]> {
+        if !self.plane_inset() {
+            return None;
+        }
+        let clamp = |value: i32| u32::try_from(value.max(0)).unwrap_or(0);
+        Some([
+            clamp(self.plane.x),
+            clamp(self.plane.y),
+            clamp(self.plane.width),
+            clamp(self.plane.height),
+        ])
+    }
+
     /// A plane rectangle in output pixels.
     #[must_use]
     pub fn plane_rect(&self, rect: PlaneRect) -> PixelRect {
@@ -385,6 +495,10 @@ pub enum OverlayKind {
         tcc: u8,
         filter: u8,
         alpha_fix: Option<u8>,
+        /// `u0, v0, u1, v1` as f32 bits when the sprite draws a slice of a
+        /// larger one (a feathered copy's fade bands): sampling stays inside
+        /// this window instead of the slice's own, so the cuts don't show.
+        window: Option<[u32; 4]>,
     },
 
     FadeQuad,
@@ -404,6 +518,43 @@ impl OverlayKind {
             Self::FadeQuad => "fade-quad",
         }
     }
+}
+
+/// Where an item may draw when the canvas is wider or taller than the plane
+/// (Fit to window: the plane is the composed 16:9 frame inside the canvas).
+/// With the plane filling the frame, as in 4:3 and 16:9, all three are the
+/// same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reach {
+    /// Layout UI: scissored to the plane box, so boxes and slide-ins appear
+    /// from the composed frame's edge as from the console picture's.
+    #[default]
+    Layout,
+    /// World-anchored 2-D (damage numbers, status icons): placed by the
+    /// engine's retail projection and drawn wherever it lands on the canvas.
+    World,
+    /// A full-screen fill (colour fades): every edge that reaches the plane
+    /// box's edge is carried to the frame's.
+    Fill,
+    /// A band along the top or bottom of the plane (the event obi), never
+    /// stretched down: across, carried to the frame's ends like
+    /// [`Reach::Fill`]; down, at its own height, at the frame's edge on its
+    /// side when `at_frame_edge` (a taller frame shows more picture between
+    /// the bands) and at the plane's otherwise (events kept framed).
+    Band { at_frame_edge: bool },
+    /// Fill-in art for the side areas only (the camp back's tiled copies):
+    /// drawn unscissored while the frame extends past the plane along the
+    /// axis, and not at all otherwise. A copy may overlap the plane to fade
+    /// into the art it continues; a picture with no side area on that axis
+    /// (4:3, 16:9, Fit in a 16:9 window) never shows it.
+    Side(Axis),
+}
+
+/// One axis of the canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    Across,
+    Down,
 }
 
 /// Which space an item's rectangle is expressed in.
@@ -540,6 +691,8 @@ impl OverlayImage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverlayItem {
     pub kind: OverlayKind,
+    /// See [`Reach`].
+    pub reach: Reach,
 
     pub priority: u16,
     /// Native helper submission priority, when distinct from the sprite's
@@ -608,12 +761,19 @@ impl OverlayItem {
             };
         }
         match self.space {
-            Space::Plane => PixelRect {
-                x0: placement.plane_edge(self.rect[0], 0),
-                y0: placement.plane_edge(self.rect[1], 1),
-                x1: placement.plane_edge(self.rect[0] + self.rect[2], 0),
-                y1: placement.plane_edge(self.rect[1] + self.rect[3], 1),
-            },
+            Space::Plane => {
+                let rect = PixelRect {
+                    x0: placement.plane_edge(self.rect[0], 0),
+                    y0: placement.plane_edge(self.rect[1], 1),
+                    x1: placement.plane_edge(self.rect[0] + self.rect[2], 0),
+                    y1: placement.plane_edge(self.rect[1] + self.rect[3], 1),
+                };
+                match self.reach {
+                    Reach::Fill => placement.fill_rect(rect),
+                    Reach::Band { at_frame_edge } => placement.band_rect(rect, at_frame_edge),
+                    _ => rect,
+                }
+            }
             Space::Screen => PixelRect {
                 x0: self.rect[0],
                 y0: self.rect[1],
@@ -709,6 +869,7 @@ pub fn fade_alpha() -> GsAlpha {
 #[must_use]
 pub fn fade_quad(corners: [u32; 4], sequence: u32) -> OverlayItem {
     OverlayItem {
+        reach: Reach::Fill,
         helper_priority: None,
         kind: OverlayKind::FadeQuad,
         priority: priority::COLOUR_FADE,
@@ -741,6 +902,7 @@ pub fn presentation_bars(
         .into_iter()
         .enumerate()
         .map(|(index, bar)| OverlayItem {
+            reach: Reach::World,
             helper_priority: None,
             kind: OverlayKind::LetterboxBar,
             // Above every engine producer: a bar is outside the picture, so it
@@ -857,6 +1019,7 @@ fn plane_item(
 ) -> OverlayItem {
     let gouraud = corners.iter().any(|word| *word != corners[0]);
     OverlayItem {
+        reach: Reach::Layout,
         helper_priority: None,
         kind,
         priority,

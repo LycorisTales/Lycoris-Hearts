@@ -1,12 +1,25 @@
 //! USA CrossFaderBase (0x27C920, 0x27CE00, 0x27E8D0). The outgoing
 //! capture, previous completed picture, and working blit targets are distinct.
 //! ucMaskSif supplies the fan's texels; CalcClut supplies its black-alpha CLUT.
+//!
+//! Fit to window (plan `fit-to-window-plan.md` §2.3): the target is the
+//! canvas around the composed 576x416 frame. The effect keeps its native
+//! geometry in the composed frame's draw-buffer pixels and continues it over
+//! the canvas by the same rules: the zoom and the per-frame shift about the
+//! same centre, the 64-pixel strips continued past both edges, the fan sized
+//! by the canvas's diagonal (retail sizes it by its draw buffer's) with the
+//! mask at its native density, and the stored images at CStoreImage's
+//! 640x224 density over the composed frame. Without a canvas every bit is
+//! the native one.
 use egui_wgpu::wgpu;
 use lycoris_engine::combat::presentation::BattleInFrame;
+use lycoris_render::view::CanvasExtent;
 use std::io;
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 224;
+/// CStoreImage's own size, and the size lycostate media keep in every mode.
+const RETAIL: [u32; 2] = [WIDTH, HEIGHT];
 pub(crate) const IMAGE_BYTES: usize = WIDTH as usize * HEIGHT as usize * 4;
 pub(crate) const FRAME_WORDS: usize = 15;
 /// CStoreImage::SetParam(640, 224) 0x303C50 scales 640 by the AA magnitude
@@ -18,6 +31,52 @@ const MAX_STRIPS: u64 = 10;
 fn strip_count(width: u16) -> Option<u64> {
     let strips = u64::from(width).div_ceil(64);
     (1..=MAX_STRIPS).contains(&strips).then_some(strips)
+}
+
+/// The canvas in the composed frame's draw-buffer pixels `[x0, y0, x1, y1]`;
+/// exactly `[0, 0, width, height]` without a canvas.
+fn canvas_window(display: [f32; 2], canvas: CanvasExtent) -> [f32; 4] {
+    canvas.extend_window([0.0, 0.0, display[0], display[1]])
+}
+
+/// CurrFrmBlt's strips over the canvas `window`: strip i spans
+/// i/n..(i+1)/n of the draw `width`, continued past both edges at the same
+/// spacing, the outermost cut at the canvas's edges. A window of exactly the
+/// draw width gives the native `strips`, bit for bit.
+fn canvas_strips(width: f32, strips: u64, window: [f32; 4]) -> Vec<[f32; 2]> {
+    let count = strips as f32;
+    let at = |strip: i64| width * (strip as f32 / count);
+    let (first, last) = if window[0] == 0.0 && window[2] == width {
+        (0, strips as i64)
+    } else {
+        (
+            (window[0] / width * count).floor() as i64,
+            (window[2] / width * count).ceil() as i64,
+        )
+    };
+    (first..last)
+        .map(|strip| [at(strip).max(window[0]), at(strip + 1).min(window[2])])
+        .collect()
+}
+
+/// The stored images' size: CStoreImage's 640x224 over the composed frame,
+/// so a canvas stores proportionally more texels and the per-frame shift and
+/// filtering stay native. Exactly 640x224 without a canvas.
+fn image_size(canvas: CanvasExtent) -> [u32; 2] {
+    if canvas.is_none() {
+        return RETAIL;
+    }
+    let scale = |base: u32, factor: f32| ((base as f32 * factor).round() as u32).clamp(base, 16384);
+    [scale(WIDTH, canvas.x), scale(HEIGHT, canvas.y)]
+}
+
+fn uniform_buffer(device: &wgpu::Device, slots: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("battle-entry GS state, one slot per 64px strip"),
+        size: slots * 256,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 /// The resident mask is prepared with the overlay sources, never during Draw.
@@ -73,14 +132,15 @@ pub(crate) fn frame_words(frame: BattleInFrame) -> Vec<u32> {
 struct Image {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    size: [u32; 2],
 }
 impl Image {
-    fn new(device: &wgpu::Device, label: &'static str) -> Self {
+    fn new(device: &wgpu::Device, label: &'static str, size: [u32; 2]) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
-                width: WIDTH,
-                height: HEIGHT,
+                width: size[0],
+                height: size[1],
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -94,9 +154,16 @@ impl Image {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        Self { texture, view }
+        Self {
+            texture,
+            view,
+            size,
+        }
     }
     fn import(&self, queue: &wgpu::Queue, rgba: &[u8]) -> Result<(), String> {
+        if self.size != RETAIL {
+            return Err("battle image import needs a 640x224 image".into());
+        }
         if rgba.len() != IMAGE_BYTES {
             return Err(format!(
                 "battle image has {} bytes; expected {IMAGE_BYTES}",
@@ -120,6 +187,9 @@ impl Image {
         Ok(())
     }
     fn export(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Vec<u8>, String> {
+        if self.size != RETAIL {
+            return Err("battle image export needs a 640x224 image".into());
+        }
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("battle-entry state readback"),
             size: IMAGE_BYTES as u64,
@@ -185,6 +255,8 @@ pub(crate) struct BattleInPass {
     composite: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     uniforms: wgpu::Buffer,
+    /// 256-byte strip slots in `uniforms`: the native ten, more for a canvas.
+    uniform_slots: u64,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     pub(crate) frozen: Option<u64>,
@@ -206,13 +278,15 @@ pub(crate) struct BattleInCheckpoint {
     images: bool,
 }
 
+/// `from` and `to` share a size: the four working images always do, and
+/// checkpoint copies are made (or the images resized) to match.
 fn copy_image(encoder: &mut wgpu::CommandEncoder, from: &Image, to: &Image) {
     encoder.copy_texture_to_texture(
         from.texture.as_image_copy(),
         to.texture.as_image_copy(),
         wgpu::Extent3d {
-            width: WIDTH,
-            height: HEIGHT,
+            width: from.size[0],
+            height: from.size[1],
             depth_or_array_layers: 1,
         },
     );
@@ -299,12 +373,8 @@ impl BattleInPass {
             }),
         );
         let composite = make("composite_scene", false, None);
-        let capture = Image::new(device, "battle-entry frozen 640x224");
-        let feedback = Image::new(device, "battle-entry previous completed picture");
-        let work = [
-            Image::new(device, "battle-entry blit working A"),
-            Image::new(device, "battle-entry blit working B"),
-        ];
+        let [capture, feedback, work_a, work_b] = Self::images(device, RETAIL);
+        let work = [work_a, work_b];
         let mask = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("USA ucMaskSif original palette alpha"),
             size: wgpu::Extent3d {
@@ -339,12 +409,7 @@ impl BattleInPass {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("battle-entry GS state, one slot per 64px strip"),
-            size: MAX_STRIPS * 256,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniforms = uniform_buffer(device, MAX_STRIPS);
         let vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("battle-entry twelve fan vertices"),
             size: 12 * 20,
@@ -384,12 +449,42 @@ impl BattleInPass {
             composite,
             sampler,
             uniforms,
+            uniform_slots: MAX_STRIPS,
             vertices,
             indices,
             frozen: None,
             sequence: None,
             words: Vec::new(),
             backup: None,
+        }
+    }
+
+    /// The capture, previous completed picture and two blit working images.
+    fn images(device: &wgpu::Device, size: [u32; 2]) -> [Image; 4] {
+        [
+            Image::new(device, "battle-entry frozen picture", size),
+            Image::new(device, "battle-entry previous completed picture", size),
+            Image::new(device, "battle-entry blit working A", size),
+            Image::new(device, "battle-entry blit working B", size),
+        ]
+    }
+
+    /// Reallocates the working images when the stored size changes; their
+    /// contents are rewritten by whoever asked (capture, import, rewind).
+    fn resize(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+        if self.capture.size == size {
+            return;
+        }
+        let [capture, feedback, work_a, work_b] = Self::images(device, size);
+        self.capture = capture;
+        self.feedback = feedback;
+        self.work = [work_a, work_b];
+    }
+
+    fn reserve_strips(&mut self, device: &wgpu::Device, strips: u64) {
+        if strips > self.uniform_slots {
+            self.uniforms = uniform_buffer(device, strips);
+            self.uniform_slots = strips;
         }
     }
 
@@ -400,18 +495,21 @@ impl BattleInPass {
         images: bool,
     ) -> BattleInCheckpoint {
         if images {
-            let backup = self.backup.get_or_insert_with(|| {
-                [
-                    Image::new(device, "battle-entry capture checkpoint"),
-                    Image::new(device, "battle-entry feedback checkpoint"),
-                ]
-            });
+            let size = self.capture.size;
+            let backup = match self.backup.take() {
+                Some(backup) if backup[0].size == size => backup,
+                _ => [
+                    Image::new(device, "battle-entry capture checkpoint", size),
+                    Image::new(device, "battle-entry feedback checkpoint", size),
+                ],
+            };
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("battle-entry checkpoint"),
             });
             copy_image(&mut encoder, &self.capture, &backup[0]);
             copy_image(&mut encoder, &self.feedback, &backup[1]);
             queue.submit([encoder.finish()]);
+            self.backup = Some(backup);
         }
         BattleInCheckpoint {
             frozen: self.frozen,
@@ -428,14 +526,17 @@ impl BattleInPass {
         checkpoint: BattleInCheckpoint,
     ) {
         if checkpoint.images
-            && let Some(backup) = self.backup.as_ref()
+            && let Some(backup) = self.backup.take()
         {
+            // A capture rendered ahead may have resized the images.
+            self.resize(device, backup[0].size);
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("battle-entry rewind"),
             });
             copy_image(&mut encoder, &backup[0], &self.capture);
             copy_image(&mut encoder, &backup[1], &self.feedback);
             queue.submit([encoder.finish()]);
+            self.backup = Some(backup);
         }
         self.frozen = checkpoint.frozen;
         self.sequence = checkpoint.sequence;
@@ -511,13 +612,16 @@ impl BattleInPass {
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
+    /// Freezes the whole `source` (the canvas under Fit to window).
     pub(crate) fn capture(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         source: &wgpu::TextureView,
         id: u64,
+        canvas: CanvasExtent,
     ) {
+        self.resize(device, image_size(canvas));
         let bind = self.image_bind(device, &self.capture_scene, source, 0);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("battle-entry source capture"),
@@ -539,8 +643,12 @@ impl BattleInPass {
         self.sequence = None;
         self.words.clear();
     }
+    /// Media are always 640x224 over the whole picture; under Fit to window
+    /// they then cover the canvas at that size until the next capture.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn import(
         &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         id: u64,
         sequence: Option<u64>,
@@ -548,6 +656,7 @@ impl BattleInPass {
         capture: &[u8],
         feedback: &[u8],
     ) -> Result<(), String> {
+        self.resize(device, RETAIL);
         self.capture.import(queue, capture)?;
         self.feedback.import(queue, feedback)?;
         self.frozen = Some(id);
@@ -560,18 +669,35 @@ impl BattleInPass {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<(Vec<u8>, Vec<u8>), String> {
-        Ok((
-            self.capture.export(device, queue)?,
-            self.feedback.export(device, queue)?,
-        ))
+        if self.capture.size == RETAIL {
+            return Ok((
+                self.capture.export(device, queue)?,
+                self.feedback.export(device, queue)?,
+            ));
+        }
+        // Fit to window: the media keep 640x224 over the whole canvas.
+        let retail = |image: &Image| {
+            let copy = Image::new(device, "battle-entry 640x224 media", RETAIL);
+            let bind = self.image_bind(device, &self.copy, &image.view, 0);
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("battle-entry media resample"),
+            });
+            Self::render(&mut encoder, &copy.view, &self.copy, &bind);
+            queue.submit([encoder.finish()]);
+            copy.export(device, queue)
+        };
+        Ok((retail(&self.capture)?, retail(&self.feedback)?))
     }
 
+    /// `target` is the whole picture: the canvas under Fit to window, whose
+    /// composed frame is centred in it (`CanvasExtent::NONE` otherwise).
     pub(crate) fn draw(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         target: &wgpu::TextureView,
         frame: BattleInFrame,
+        canvas: CanvasExtent,
     ) -> Result<(), String> {
         if self.frozen != Some(frame.id) {
             return Err("battle fade has no corresponding outgoing capture".into());
@@ -622,16 +748,20 @@ impl BattleInPass {
                 - origin[axis]
                 - 0.5
         };
+        // The shaders work in canvas-local draw-buffer pixels: the canvas
+        // spans `extent`, the composed frame sits at `-window[0..2]`.
+        let window = canvas_window([width, height], canvas);
+        let extent = [window[2] - window[0], window[3] - window[1]];
+        let columns = canvas_strips(width, strips, window);
+        self.reserve_strips(device, columns.len() as u64);
         // CurrFrmBlt 27D018/27CFF8: strip i spans i/n..(i+1)/n of the
         // zoomed draw extent.
-        for strip in 0..strips {
-            let left = width * (strip as f32 / strips as f32);
-            let right = width * ((strip + 1) as f32 / strips as f32);
+        for (slot, &[left, right]) in columns.iter().enumerate() {
             let values = [
-                width,
-                height,
-                frame.center[0],
-                frame.center[1],
+                extent[0],
+                extent[1],
+                frame.center[0] - window[0],
+                frame.center[1] - window[1],
                 frame.zoom,
                 frame.capture_scale,
                 f32::from(frame.clut_low),
@@ -644,24 +774,36 @@ impl BattleInPass {
                 plane[1],
                 plane[2],
                 plane[3],
-                edge(0, left),
-                edge(0, right),
-                edge(1, 0.0),
-                edge(1, height),
+                edge(0, left) - window[0],
+                edge(0, right) - window[0],
+                edge(1, window[1]) - window[1],
+                edge(1, window[3]) - window[1],
             ];
             let bytes = values
                 .into_iter()
                 .flat_map(f32::to_le_bytes)
                 .collect::<Vec<_>>();
-            queue.write_buffer(&self.uniforms, strip * 256, &bytes);
+            queue.write_buffer(&self.uniforms, slot as u64 * 256, &bytes);
         }
-        let vertex_bytes = frame
+        // CalcFan sizes the fan by the draw buffer's diagonal; a canvas uses
+        // its own, so fan scale 0.5 still reaches the corners it shows. The
+        // UV radius still divides by the composed height: native mask density.
+        let fan = if canvas.is_none() {
+            frame
+        } else {
+            let diagonal = |[x, y]: [f32; 2]| (x * x + y * y).sqrt();
+            BattleInFrame {
+                fan_scale: frame.fan_scale * (diagonal(extent) / diagonal([width, height])),
+                ..frame
+            }
+        };
+        let vertex_bytes = fan
             .fan_vertices()
             .into_iter()
             .flat_map(|vertex| {
                 [
-                    vertex.position[0] / width * 2.0 - 1.0,
-                    1.0 - vertex.position[1] / height * 2.0,
+                    (vertex.position[0] - window[0]) / extent[0] * 2.0 - 1.0,
+                    1.0 - (vertex.position[1] - window[1]) / extent[1] * 2.0,
                     vertex.uv[0],
                     vertex.uv[1],
                     f32::from(vertex.alpha),
@@ -683,20 +825,11 @@ impl BattleInPass {
         // Native emits strips in source order, rather than one zoomed quad.
         // Preserve the already written strips as the next source image; the
         // two bounded working targets make that read/write ownership explicit.
-        for strip in 0..strips as usize {
-            let source = strip % 2;
+        for slot in 0..columns.len() {
+            let source = slot % 2;
             let destination = 1 - source;
-            encoder.copy_texture_to_texture(
-                self.work[source].texture.as_image_copy(),
-                self.work[destination].texture.as_image_copy(),
-                wgpu::Extent3d {
-                    width: WIDTH,
-                    height: HEIGHT,
-                    depth_or_array_layers: 1,
-                },
-            );
-            let bind =
-                self.image_bind(device, &self.current, &self.work[source].view, strip as u64);
+            copy_image(&mut encoder, &self.work[source], &self.work[destination]);
+            let bind = self.image_bind(device, &self.current, &self.work[source].view, slot as u64);
             Self::render(
                 &mut encoder,
                 &self.work[destination].view,
@@ -705,7 +838,7 @@ impl BattleInPass {
             );
         }
         // The last strip's destination holds the finished blit.
-        let blurred = &self.work[strips as usize % 2].view;
+        let blurred = &self.work[columns.len() % 2].view;
         let fan_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("battle-entry authored mask"),
             layout: &self.fan.get_bind_group_layout(0),

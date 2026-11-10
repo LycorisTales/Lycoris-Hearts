@@ -1,19 +1,3 @@
-use super::*;
-
-#[test]
-fn media_rejects_incomplete_or_excessive_history() -> Result<(), String> {
-    assert!(HostAaMediaState::new([0, 3], Vec::new()).is_err());
-    assert!(HostAaMediaState::new([16385, 1], Vec::new()).is_err());
-    assert!(HostAaMediaState::new([8192, 8192], Vec::new()).is_err());
-    assert!(HostAaMediaState::new([2, 3], vec![9; 23]).is_err());
-    let media = HostAaMediaState::new([2, 3], vec![9; 24])?;
-    media.validate()?;
-    let mut changed = media;
-    changed.schema = 2;
-    assert!(changed.validate().is_err());
-    Ok(())
-}
-
 #[test]
 fn fxaa_shader_parses_and_validates() {
     use egui_wgpu::wgpu::naga;
@@ -25,4 +9,13 @@ fn fxaa_shader_parses_and_validates() {
     )
     .validate(&module)
     .expect("fxaa.wgsl validates");
+}
+
+#[test]
+fn display_check_reads_the_seal_alpha() {
+    // A sealed copy is opaque whatever its colour; a texture that kept
+    // nothing reads zero in every channel.
+    assert!(super::sealed(&[0, 0, 0, 255, 90, 80, 70, 255]));
+    assert!(!super::sealed(&[0, 0, 0, 0, 0, 0, 0, 0]));
+    assert!(!super::sealed(&[90, 80, 70, 255, 90, 80, 70, 38]));
 }

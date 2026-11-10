@@ -74,11 +74,14 @@ fn map163_door_flam_and_kabe03_share_one_rejection_through_the_parent() -> io::R
     Ok(())
 }
 
-/// Earth Valley map 20 Group01: the PRGL record holds levels
-/// `[0.5, 1.0)` and `[0.0, 0.5)`. The saved camera puts the group at view
-/// depth 1236 (ratio 0.518), which the console draws with the near level.
+/// Earth Valley map 20 Group01: the PRGL record holds levels `[0.5, 1.0)`
+/// and `[0.0, 0.5)`. Run measures the group's `+0x20`, which CreateTree moved
+/// by its first member LOD01's authored position (88.95, -1022.63, 541.25):
+/// (455.78, 1237.34, -11441.96), not the authored (366.83, 2259.97,
+/// -11983.21). The saved camera puts that point at view depth 628 (ratio
+/// 1.02, no range matches), so level 0, the near cliff the console draws.
 #[test]
-fn lod_selection_follows_the_captured_earth_valley_camera() {
+fn lod_selection_measures_the_absorbed_group_position() {
     let view: MatrixRows = [
         [-0.410_007_9, 0.0, 0.912_081_84, 8779.253],
         [0.285_839_6, 0.949_623_47, 0.128_493_4, 317.63],
@@ -86,32 +89,39 @@ fn lod_selection_follows_the_captured_earth_valley_camera() {
         [0.0, 0.0, 0.0, 1.0],
     ];
     let levels = [(0.5, 1.0), (0.0, 0.5)];
-    let at = |translation: [f32; 3]| {
-        world(
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            translation,
-        )
+    let point = [455.782_23, 1237.342_5, -11441.955];
+    // Move the point `k` view units deeper along the view row (unit length).
+    let deeper = |k: f32| {
+        [
+            point[0] - 0.866_134_5 * k,
+            point[1] + 0.313_392_5 * k,
+            point[2] - 0.389_353_2 * k,
+        ]
     };
-    assert_eq!(
-        lod_level(&view, &at([366.8324, 2259.9712, -11983.207]), &levels),
-        0
-    );
+    assert_eq!(lod_level(&view, point, &levels), 0);
+    // Depth 1000: ratio 0.64 matches the near level.
+    assert_eq!(lod_level(&view, deeper(372.0), &levels), 0);
     // Farther than 1280 view units the ratio falls below 0.5: the far level.
-    let far = [366.8324 - 866.1, 2259.9712 + 313.4, -11983.207 - 389.4];
-    assert_eq!(lod_level(&view, &at(far), &levels), 1);
-    // Nothing matches (ratio >= 1.0, or behind the eye): Run keeps level 0.
-    let near = [
-        366.8324 + 866.1 * 0.8,
-        2259.9712 - 313.4 * 0.8,
-        -11983.207 + 389.4 * 0.8,
-    ];
-    assert_eq!(lod_level(&view, &at(near), &levels), 0);
+    assert_eq!(lod_level(&view, deeper(1000.0), &levels), 1);
+    // Behind the eye the ratio is 8.0; nothing matches, so level 0.
+    assert_eq!(lod_level(&view, deeper(-1000.0), &levels), 0);
+    // A camera 100 units farther back: the absorbed point (depth 728) keeps
+    // the near level, where the authored position (depth 1336) would already
+    // have switched to the far one.
+    let mut back = view;
+    back[2][3] += 100.0;
+    assert_eq!(lod_level(&back, point, &levels), 0);
+    assert_eq!(
+        lod_level(&back, [366.832_4, 2259.971_2, -11983.207], &levels),
+        1
+    );
 }
 
 #[test]
 fn unselected_lod_members_hide_and_no_camera_hides_every_level() {
     let groups = [crate::map_scene::LodGroup {
         node_index: 1,
+        point: [0.0, 0.0, 1000.0],
         levels: vec![
             crate::map_scene::LodLevel {
                 min: 0.5,
@@ -124,18 +134,7 @@ fn unselected_lod_members_hide_and_no_camera_hides_every_level() {
                 nodes: vec![3],
             },
         ],
-    }];
-    let nodes = [crate::map_scene::RuntimeVisibilityNode {
-        node_index: 1,
-        parent: Some(0),
-        name: None,
-        class: (0, 1),
-        object_flags: 0,
-        world: Some(world(
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            [0.0, 0.0, 1000.0],
-        )),
-        local_sphere: None,
+        never_shown: vec![5],
     }];
     let identity: MatrixRows = [
         [1.0, 0.0, 0.0, 0.0],
@@ -143,13 +142,8 @@ fn unselected_lod_members_hide_and_no_camera_hides_every_level() {
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ];
-    // Depth 1000: ratio 0.64 selects level 0, so level 1's member hides.
-    assert_eq!(
-        lod_hidden_nodes(Some(&identity), &groups, &nodes, LiveWorlds::default()),
-        vec![3]
-    );
-    assert_eq!(
-        lod_hidden_nodes(None, &groups, &nodes, LiveWorlds::default()),
-        vec![2, 4, 3]
-    );
+    // Depth 1000: ratio 0.64 selects level 0, so level 1's member hides, and
+    // a member past the 64 slots never shows.
+    assert_eq!(lod_hidden_nodes(Some(&identity), &groups), vec![3, 5]);
+    assert_eq!(lod_hidden_nodes(None, &groups), vec![2, 4, 3, 5]);
 }

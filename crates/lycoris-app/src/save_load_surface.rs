@@ -67,7 +67,8 @@ impl SaveLoadSurface {
     }
 
     /// Submit exactly the supplied picture. The pass checks source submission
-    /// order and refuses missing images instead of substituting geometry.
+    /// order, and leaves out and logs an item whose image is missing instead
+    /// of substituting geometry.
     pub fn render(
         &mut self,
         render: &RenderState,

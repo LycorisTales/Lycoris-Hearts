@@ -9,14 +9,19 @@ pub(crate) struct StartupActions {
     pub play: Option<std::path::PathBuf>,
     /// A library game's Remove button (iOS); the caller confirms.
     pub remove: Option<std::path::PathBuf>,
+    /// A recent game's ✕ (desktop): forget it here; the file stays.
+    pub forget: Option<std::path::PathBuf>,
 }
 
-/// The iOS game library under the startup controls: Load Game becomes Add
-/// Game…, and each imported game gets a row and a Remove button.
+/// The game list under the startup controls. On iOS it is the library: Load
+/// Game becomes Add Game…, and each imported game gets a row and a Remove
+/// button. On the desktop it is the recent games that loaded (`recent`):
+/// a row plays the game and ✕ only forgets it.
 pub(crate) struct LibraryView<'a> {
     pub entries: &'a [crate::game_library::LibraryEntry],
     /// The game whose Remove was tapped once; a second tap removes it.
     pub confirming: Option<&'a std::path::Path>,
+    pub recent: bool,
 }
 
 pub(crate) fn show(
@@ -47,7 +52,31 @@ pub(crate) fn show(
 
     // Keep the controls in the artwork's open upper-right area as it scales.
     let control_scale = (artwork.width() / 1280.0).clamp(0.65, 1.5);
-    let width = (200.0 * control_scale).min(artwork.width() * 0.3);
+    // One column for every control, as wide as the longest game row needs
+    // (up to a limit; a longer name is cut short with "…"), so the buttons,
+    // the rows' ✕ and the options under them share one centre line.
+    let remove_width = 44.0 * control_scale;
+    let row_font = egui::FontId::proportional(15.0 * control_scale);
+    let longest = library.as_ref().map_or(0.0, |library| {
+        library
+            .entries
+            .iter()
+            .map(|entry| {
+                ui.painter()
+                    .layout_no_wrap(row_label(entry), row_font.clone(), egui::Color32::BLACK)
+                    .size()
+                    .x
+            })
+            .fold(0.0, f32::max)
+    });
+    let row_needs = longest
+        + 2.0 * ui.spacing().button_padding.x
+        + 16.0 * control_scale
+        + ui.spacing().item_spacing.x
+        + remove_width;
+    let width = (200.0 * control_scale)
+        .max(row_needs)
+        .min(artwork.width() * 0.3);
     // The library's rows extend the column down the artwork.
     let rows = library
         .as_ref()
@@ -84,7 +113,7 @@ pub(crate) fn show(
                 .add_sized(
                     [width, 46.0 * control_scale],
                     egui::Button::new(
-                        egui::RichText::new(if library.is_some() {
+                        egui::RichText::new(if library.as_ref().is_some_and(|view| !view.recent) {
                             "Add Game…"
                         } else {
                             "Load Game"
@@ -96,7 +125,15 @@ pub(crate) fn show(
                 )
                 .clicked();
             if let Some(library) = &library {
-                library_rows(ui, library, width, control_scale, accent, &mut actions);
+                library_rows(
+                    ui,
+                    library,
+                    width,
+                    remove_width,
+                    control_scale,
+                    accent,
+                    &mut actions,
+                );
             }
             actions.remember_changed = ui
                 .checkbox(
@@ -105,23 +142,26 @@ pub(crate) fn show(
                 )
                 .on_hover_text("Open this game automatically next time.")
                 .changed();
+            // A small button in the column's style.
             actions.settings = ui
-                .add(
+                .add_sized(
+                    [96.0 * control_scale, 28.0 * control_scale],
                     egui::Button::new(
-                        egui::RichText::new(if cfg!(target_os = "ios") {
-                            "Settings"
-                        } else {
-                            "Settings · F1"
-                        })
-                        .size(13.0 * control_scale)
-                        .color(ink),
+                        egui::RichText::new("Settings")
+                            .size(13.0 * control_scale)
+                            .color(accent),
                     )
-                    .frame(false),
+                    .corner_radius(4),
                 )
                 .clicked();
         });
     });
     actions
+}
+
+/// A game row's label: its name and size.
+fn row_label(entry: &crate::game_library::LibraryEntry) -> String {
+    format!("{}  ·  {}", entry.name, entry.size_label())
 }
 
 /// One row per library game: its name and size boots it, and the button
@@ -130,6 +170,7 @@ fn library_rows(
     ui: &mut egui::Ui,
     library: &LibraryView<'_>,
     width: f32,
+    remove_width: f32,
     control_scale: f32,
     accent: egui::Color32,
     actions: &mut StartupActions,
@@ -139,30 +180,34 @@ fn library_rows(
         .show(ui, |ui| {
             for entry in library.entries {
                 ui.horizontal(|ui| {
-                    let remove_width = 44.0 * control_scale;
-                    let label = format!("{}  ·  {}", entry.name, entry.size_label());
-                    let play =
-                        egui::Button::new(egui::RichText::new(label).size(15.0 * control_scale))
-                            .corner_radius(4);
+                    let play = egui::Button::new(
+                        egui::RichText::new(row_label(entry)).size(15.0 * control_scale),
+                    )
+                    .corner_radius(4)
+                    .truncate();
+                    let play_width = width - remove_width - ui.spacing().item_spacing.x;
                     if ui
-                        .add_sized([width - remove_width - 8.0, 40.0 * control_scale], play)
+                        .add_sized([play_width, 40.0 * control_scale], play)
                         .clicked()
                     {
                         actions.play = Some(entry.path.clone());
                     }
                     let confirming = library.confirming == Some(entry.path.as_path());
                     let remove = egui::Button::new(
-                        egui::RichText::new(if confirming { "Sure?" } else { "✕" })
+                        egui::RichText::new(if confirming { "Sure?" } else { "×" })
                             .size(13.0 * control_scale)
                             .color(accent),
                     )
                     .corner_radius(4);
                     if ui
                         .add_sized([remove_width, 40.0 * control_scale], remove)
-                        .on_hover_text("Remove this game’s copy from the app")
                         .clicked()
                     {
-                        actions.remove = Some(entry.path.clone());
+                        if library.recent {
+                            actions.forget = Some(entry.path.clone());
+                        } else {
+                            actions.remove = Some(entry.path.clone());
+                        }
                     }
                 });
             }

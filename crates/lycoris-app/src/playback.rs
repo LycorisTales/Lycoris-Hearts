@@ -1681,6 +1681,8 @@ pub struct CameraPlan {
     pub frame: Option<CameraFrame>,
     /// True when a script camera is usable this Run.
     pub script_camera: bool,
+    /// The Run's event mode (`CameraPresentation::event_framing`).
+    pub event_framing: bool,
     pub selected: Option<u32>,
 
     pub focus: lycoris_engine::depth_of_field::FocusDepthState,
@@ -1707,6 +1709,13 @@ pub struct OverlayPlan {
 
     pub debug_text: lycoris_engine::debug_text::DebugTextState,
 }
+
+/// How many canvases one packet's map culling remembers.
+pub const MAP_HIDDEN_SLOTS: usize = 4;
+
+/// One canvas's map culling answer.
+pub type MapHiddenSlot =
+    std::sync::OnceLock<(lycoris_render::view::CanvasExtent, Vec<(usize, u32)>)>;
 
 /// The selected-picture output: what the main thread uploads and submits.
 #[derive(Debug, Clone)]
@@ -1752,7 +1761,9 @@ pub struct FramePacket {
     pub particle_content: u64,
     pub camera: CameraPlan,
 
-    pub map_facing_hidden: std::sync::OnceLock<Vec<(usize, u32)>>,
+    /// Map culling per Fit to window canvas: a picture re-sent after the
+    /// window changed shape keeps every earlier answer.
+    pub map_facing_hidden: [MapHiddenSlot; MAP_HIDDEN_SLOTS],
 
     pub map_facing_fade: std::sync::OnceLock<Option<MapFacingFade>>,
     /// The map scene this picture is drawn on, when the session displays one.
@@ -1822,10 +1833,11 @@ impl Default for FramePacket {
                 widescreen: false,
                 frame: None,
                 script_camera: false,
+                event_framing: false,
                 selected: None,
                 focus: lycoris_engine::depth_of_field::FocusDepthState::off(),
             },
-            map_facing_hidden: std::sync::OnceLock::new(),
+            map_facing_hidden: Default::default(),
             map_facing_fade: std::sync::OnceLock::new(),
             map: None,
             placements: Vec::new(),
@@ -1854,7 +1866,7 @@ impl FramePacket {
         self.map = None;
         // The facing gate is a function of this picture's map and camera, and
         // both are about to be replaced.
-        self.map_facing_hidden = std::sync::OnceLock::new();
+        self.map_facing_hidden = Default::default();
         self.map_facing_fade = std::sync::OnceLock::new();
         self.placements.clear();
         // Rewound, never dropped: the poses are the picture's largest per-tick

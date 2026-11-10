@@ -630,6 +630,9 @@ impl ObiPackage {
             .into_iter()
             .enumerate()
             .map(|(index, quad)| crate::overlay::OverlayItem {
+                reach: crate::overlay::Reach::Band {
+                    at_frame_edge: true,
+                },
                 helper_priority: None,
                 kind: crate::overlay::OverlayKind::ObiBand,
                 priority: crate::overlay::priority::OBI_BAND,

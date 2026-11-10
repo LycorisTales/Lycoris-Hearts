@@ -524,6 +524,7 @@ pub fn paf_item(
             tcc: page.map_or(1, |p| p.tcc),
             filter: primitive.bit_pair.map_or(u8::from(filtered), |p| p[0] & 3),
             alpha_fix: None,
+            window: None,
         };
     }
     item.alpha = alpha;

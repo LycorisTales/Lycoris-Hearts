@@ -173,3 +173,58 @@ fn feather_earring_rate_requests_ground_smoke_every_base_minus_speed_frames() ->
     assert_eq!((calls, world.hero_speed_smoke_timer), (15, 0.0));
     Ok(())
 }
+
+/// CGame::CharacterControlByJoyPad USA387FCC..387FE0: a newly pressed Circle
+/// removes Cross from the new-press word, so the kick test (3889E4) fails.
+#[test]
+fn a_new_circle_press_takes_cross_out_of_the_kick_test() -> io::Result<()> {
+    struct KickAssets;
+    impl EventAssets for KickAssets {
+        fn field_motion_presence(
+            &mut self,
+            disk: lycoris_core::DiskIndex,
+            set: u32,
+            option: u8,
+        ) -> io::Result<Option<u8>> {
+            FieldAssets.field_motion_presence(disk, set, option)
+        }
+        fn ez_motion(
+            &mut self,
+            disk: lycoris_core::DiskIndex,
+            request: u8,
+            option: u8,
+            slots: &[Option<u32>],
+        ) -> io::Result<Option<EzResolution>> {
+            FieldAssets.ez_motion(disk, request, option, slots)
+        }
+        fn field_action_present(
+            &mut self,
+            _: lycoris_core::DiskIndex,
+            _: u32,
+            motion: u8,
+        ) -> io::Result<Option<bool>> {
+            Ok(Some(motion == 8))
+        }
+    }
+    let cross = crate::pad::CROSS;
+    for (pressed, kicks) in [(cross, true), (cross | crate::pad::CIRCLE, false)] {
+        let (mut world, id, mut interpreter) = field_world()?;
+        world.run_field_control(
+            &mut KickAssets,
+            1.0,
+            Ps2PadState {
+                connected: true,
+                pressed,
+                held: pressed,
+                ..Default::default()
+            },
+            &mut interpreter,
+        )?;
+        assert_eq!(
+            world.actors.get(id).unwrap().kick_requested,
+            kicks,
+            "new-press word {pressed:#06x}"
+        );
+    }
+    Ok(())
+}

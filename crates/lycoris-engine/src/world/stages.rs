@@ -124,6 +124,9 @@ pub(super) struct CollisionFrame {
     actors: Vec<(ActorId, u32)>,
     candidates: Vec<crate::movement::CollisionCandidate>,
     previous: Option<ActorId>,
+    /// Live config event flag 0 or 99 for CHeroDoorHit::Run (2A1298..2A12C8).
+    /// `None` reads the admitted save flags, as flag 220 below.
+    pub(super) door_event: Option<bool>,
 }
 
 impl World {
@@ -198,6 +201,9 @@ impl World {
     pub(super) fn rotate_stage_selected(&mut self, sync: f32, only: Option<ActorId>) {
         self.collect_stage_actors(only);
         let ids = std::mem::take(&mut self.stage_ids);
+        // BodyRotateProcess 29EE30..29EF50 (type 3) reads the pad and the
+        // camera only, so the yaw is the same for every character of the Run.
+        let stick_yaw = self.stick_rotate_yaw();
         for id in &ids {
             // Rotate Run 29F27C: BodySlopeProcess precedes BodyRotateProcess.
             if let Some(actor) = self.actors.get_mut(*id) {
@@ -221,6 +227,13 @@ impl World {
                 if let Some(differ) = root_rotation {
                     let object_posture = actor.local_posture();
                     actor.rotate.absorb_root_rotation(object_posture, differ);
+                }
+                // BodyRotateProcess 29EE58..29EF50: in type 3 the stick
+                // replaces +0x20 while its radius is 10 or more.
+                if actor.rotate.stick_turn()
+                    && let Some(yaw) = stick_yaw
+                {
+                    actor.rotate.set_stick_yaw(yaw);
                 }
 
                 if !actor.rotate.active {
@@ -676,7 +689,7 @@ impl World {
             self.note_once(
                 "session.head_look.step_refused",
                 format!(
-                    "{errors} head-look solves were refused this Run: from matrix's largest-diagonal branch is not transcribed and returns Unsupported (head-look.md open item 2)"
+                    "{errors} head-look solves were refused this Run: head_look.rs returns Unsupported for a non-finite operand (trigonometry range or result, a quaternion or pitch axis with no length, a degenerate from matrix factor); from matrix's largest-diagonal branch is transcribed (head-look.md open item 2)"
                 ),
                 Some(0x2d),
             );
@@ -823,8 +836,11 @@ impl World {
         }
         // USA2A1BE0..1C6C: FirstSetting only installs an existing Collision
         // class with an attached, visible handler and attribute bit0.
+        // 2A1C34..2A1C54 also skips a clipped-out (+0x0A bit5) character
+        // whose clone chain (+0x54) is empty, as Run's mask bit 0x20000000.
         if !actor.collision_present
             || !actor.render.drawn(actor.data_attached)
+            || actor.clip_out_skips_managers()
             || actor.floor.attribute & 1 == 0
         {
             return None;
@@ -890,6 +906,17 @@ impl World {
             });
         }
         if !frame.initialized {
+            // CharacterRun_Field 2A2520..2A2530: the walk's first field call
+            // runs CHeroDoorHit::Run 2A1100 before FirstSetting. Battle2
+            // 29FDA0 has no door test.
+            if !battle {
+                let event = frame.door_event.unwrap_or_else(|| {
+                    self.session_seed
+                        .as_ref()
+                        .is_some_and(|seed| seed.state.flags.get(0) || seed.state.flags.get(99))
+                });
+                self.hero_door_hit_run(assets, event)?;
+            }
             // CChrCollisionManager::FirstSetting, USA2A1BEC..2A1C04.
             for actor in self
                 .actors

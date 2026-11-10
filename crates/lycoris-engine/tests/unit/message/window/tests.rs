@@ -197,3 +197,62 @@ fn message_box_choice_cursor_and_cancel() {
     assert_eq!(window.stage, box_stage::FINISHED);
     assert_eq!(window.result(), -1, "0x003252F4");
 }
+
+/// CMessageBoxWindow::Run from the real (new-press, repeat) words: the
+/// choice box (USA2FFFEC..3000A4) takes Up only above row 0, else Down only
+/// above the last row, else Cross, else Circle when cancellable; the
+/// single-button box (2FFD38..2FFD54) tests new-press Cross alone.
+#[test]
+fn message_box_reads_the_pad_words_in_retail_order() {
+    use crate::pad::{CIRCLE, CROSS, DOWN, UP};
+    fn active(kind: u8) -> MessageBoxWindow {
+        let mut window = MessageBoxWindow::new(MessageBoxParam {
+            kind,
+            open_se_bank: 0xFFFF,
+            ..MessageBoxParam::defaults()
+        });
+        let mut se = Vec::new();
+        window.send(message::OPEN);
+        for _ in 0..22 {
+            window.run(1.0, None, &mut se);
+        }
+        assert_eq!(window.stage, box_stage::ACTIVE);
+        window.rows = 3;
+        window
+    }
+    let mut se = Vec::new();
+    // Top row: Up falls through, and the same Run's Cross confirms.
+    let mut window = active(box_kind::CHOICE);
+    window.run_with_pad(1.0, Some(WindowInput::Up), (CROSS | UP, UP), &mut se);
+    assert_eq!((window.stage, window.cursor), (box_stage::CLOSING, 0));
+    // Down above the last row moves, and the button is not tested.
+    let mut window = active(box_kind::CHOICE);
+    window.run_with_pad(1.0, Some(WindowInput::Down), (CROSS | DOWN, DOWN), &mut se);
+    assert_eq!((window.stage, window.cursor), (box_stage::ACTIVE, 1));
+    // Circle only where the box can be cancelled, and after Cross.
+    let mut window = active(box_kind::CHOICE);
+    window.run_with_pad(1.0, Some(WindowInput::Cancel), (CIRCLE, CIRCLE), &mut se);
+    assert_eq!(window.stage, box_stage::ACTIVE);
+    let mut window = active(box_kind::CHOICE_CANCELABLE);
+    window.run_with_pad(1.0, None, (CIRCLE | CROSS, CIRCLE | CROSS), &mut se);
+    assert_eq!((window.stage, window.cursor), (box_stage::CLOSING, 0));
+    let mut window = active(box_kind::CHOICE_CANCELABLE);
+    window.run_with_pad(1.0, None, (CIRCLE, CIRCLE), &mut se);
+    assert_eq!(
+        (window.stage, window.cursor),
+        (box_stage::CLOSING, BOX_CURSOR_CANCELLED)
+    );
+
+    // Single button: a repeat pulse is not a press; a direction of the same
+    // Run does not take the press away.
+    let mut window = active(box_kind::PLAIN);
+    window.run_with_pad(1.0, Some(WindowInput::Up), (UP, UP | CROSS), &mut se);
+    assert_eq!(window.stage, box_stage::ACTIVE);
+    window.run_with_pad(
+        1.0,
+        Some(WindowInput::Up),
+        (CROSS | UP, CROSS | UP),
+        &mut se,
+    );
+    assert_eq!(window.stage, box_stage::CLOSING);
+}

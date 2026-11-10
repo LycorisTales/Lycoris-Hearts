@@ -1189,6 +1189,26 @@ impl crate::Device for super::Device {
 
         let name = desc.label.unwrap_or("Unlabeled texture");
 
+        // Lycoris Tales: attachment images take their own device memory
+        // (see PATCHES.md). The first render target suballocated from a
+        // block that gpu-allocator had released and allocated again kept no
+        // contents on an NVIDIA GTX 970 (driver 581.42): writes, clears and
+        // draws all read back zero. `LYCORIS_VULKAN_SHARED_ATTACHMENTS=1`
+        // restores upstream's shared blocks to reproduce it.
+        static SHARED_ATTACHMENTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let attachment = desc.usage.intersects(
+            wgt::TextureUses::COLOR_TARGET
+                | wgt::TextureUses::DEPTH_STENCIL_READ
+                | wgt::TextureUses::DEPTH_STENCIL_WRITE,
+        ) && !*SHARED_ATTACHMENTS.get_or_init(|| {
+            std::env::var_os("LYCORIS_VULKAN_SHARED_ATTACHMENTS").is_some_and(|value| value == "1")
+        });
+        let allocation_scheme = if attachment {
+            gpu_allocator::vulkan::AllocationScheme::DedicatedImage(image.raw)
+        } else {
+            gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged
+        };
+
         let allocation = self
             .mem_allocator
             .lock()
@@ -1201,7 +1221,7 @@ impl crate::Device for super::Device {
                 },
                 location: gpu_allocator::MemoryLocation::GpuOnly,
                 linear: false,
-                allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+                allocation_scheme,
             })
             .inspect_err(|_| {
                 unsafe { self.shared.raw.destroy_image(image.raw, None) };

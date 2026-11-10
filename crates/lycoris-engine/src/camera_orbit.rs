@@ -1,9 +1,15 @@
-use super::r5900::{add, div, mul, sub};
+use super::r5900::{add, add_register, cvt_s_w, div, div_register, mul, mul_register, sub};
 use crate::movement::AutoRate;
 use std::io;
 const TAU: f32 = f32::from_bits(0x40c90fdb);
 const PI: f32 = f32::from_bits(0x40490fdb);
 const NO_TARGET: f32 = -100.0;
+/// CRLHCamera::Run USA2C0C0C..2C0C10: the turn one right-stick unit adds.
+const STICK_TURN: f32 = f32::from_bits(0x3b8efa35);
+/// 2C0C68/2C0CA8: the radius or height one full 128 of stick adds.
+const STICK_DOLLY: f32 = 20.0;
+/// 2C0C14/2C0C78/2C0CB8: the stick word's divisor.
+const STICK_RANGE: f32 = 128.0;
 pub fn wrap(value: f32) -> f32 {
     let value = value % TAU;
     if value < 0.0 { add(value, TAU) } else { value }
@@ -24,6 +30,35 @@ fn arc(from: f32, to: f32) -> f32 {
 fn sqrt(value: f32) -> f32 {
     value.sqrt()
 }
+
+/// `sub.s` on COP1 words: `add.s` with the second operand's sign bit flipped.
+fn sub_register(a: f32, b: f32) -> f32 {
+    add_register(a, f32::from_bits(b.to_bits() ^ 0x8000_0000))
+}
+
+/// A COP1 word as a host float. The FPU has no Inf or NaN: an exponent-255
+/// word (a zero divisor's +/-Fmax, or an overflow) is an ordinary number past
+/// every host finite one, so it is held as +/-`f32::MAX`.
+fn finite(value: f32) -> f32 {
+    if value.to_bits() & 0x7f80_0000 == 0x7f80_0000 {
+        f32::from_bits((value.to_bits() & 0x8000_0000) | f32::MAX.to_bits())
+    } else {
+        value
+    }
+}
+/// The pad words CRLHCamera::Run reads under flags bit 31 (USA2C0B58..
+/// 2C0BB8), as the Run's ReadPad left them. The default is a pad at rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct OrbitPad {
+    /// Radi+0x534/+0x538, the right stick X/Y words (+/-90, up negative).
+    /// Run zeroes its copies while Radi+0x582 is 0 (2C0B5C..2C0B78); that
+    /// byte is GetAnalogPosition's return (ReadPad 2BDED0), which is 0 only
+    /// where it stored zero words itself (12CA98..12CAB4), so the words carry
+    /// the test.
+    pub right_stick: [i32; 2],
+    /// Radi+0x54E, the new-press word; Run tests mask 4, R3 (2C0BB4..2C0BB8).
+    pub pressed: u16,
+}
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OrbitCamera {
     pub flags: u32,
@@ -40,6 +75,15 @@ pub struct OrbitCamera {
     remainder: f32,
     accelerated: bool,
     approaching: bool,
+    /// The pad words the next Run reads; `set_field_pad` latches them and
+    /// `advance` takes them, so a Run nothing latched for reads a pad at rest.
+    #[serde(default)]
+    pad: OrbitPad,
+    /// `siMode$16718` (USA 37FEE8), CRLHCamera::Run's function static: 0 the
+    /// right stick turns the orbit, 1 it moves the radius and height. Zero
+    /// from .sbss; only Run's R3 test (2C0BC8..2C0BD8) writes it.
+    #[serde(default)]
+    pub stick_mode: i32,
 }
 impl Default for OrbitCamera {
     fn default() -> Self {
@@ -58,6 +102,8 @@ impl Default for OrbitCamera {
             remainder: 0.0,
             accelerated: false,
             approaching: false,
+            pad: OrbitPad::default(),
+            stick_mode: 0,
         }
     }
 }
@@ -157,15 +203,18 @@ impl OrbitCamera {
             Self::dimension(&mut self.height, &mut self.height_rate, value, frames);
         }
         if let Some(value) = distance {
-            let scale = div(
+            // Command_52 USA2D72D8 is a bare div.s by sqrt(r*r + h*h): with
+            // both lanes zero the scale is +/-Fmax, and mul.s 2D72E4/2D7334
+            // leaves each zero lane zero where the host would store NaN.
+            let scale = div_register(
                 value,
                 sqrt(add(
                     mul(self.radius, self.radius),
                     mul(self.height, self.height),
                 )),
             );
-            let radius = mul(self.radius, scale);
-            let height = mul(self.height, scale);
+            let radius = finite(mul_register(self.radius, scale));
+            let height = finite(mul_register(self.height, scale));
             Self::dimension(&mut self.radius, &mut self.radius_rate, radius, frames);
             Self::dimension(&mut self.height, &mut self.height_rate, height, frames);
         }
@@ -182,7 +231,48 @@ impl OrbitCamera {
             ));
         }
     }
+    /// Latch the pad words the next Run reads under flags bit 31: the right
+    /// stick words (Radi+0x534/+0x538) and the new-press word (Radi+0x54E).
+    pub fn set_field_pad(&mut self, right_stick: [i32; 2], pressed: u16) {
+        self.pad = OrbitPad {
+            right_stick,
+            pressed,
+        };
+    }
+    /// CRLHCamera::Run USA2C0B48..2C0CCC, the block flags bit 31 admits
+    /// (2C0B4C; Command_51 mode 1 with argument bit 0x40, 2D75B8..2D75C4).
+    /// It runs once a Run, ahead of the radius and height rates (2C0CD0).
+    fn run_field_pad(&mut self, pad: OrbitPad) {
+        // 2C0BB0..2C0BD8: a new R3 press makes siMode 1 - (siMode & 1).
+        if pad.pressed & crate::pad::R3 != 0 {
+            self.stick_mode = 1 - (self.stick_mode & 1);
+        }
+        let [x, y] = pad.right_stick;
+        if self.stick_mode == 0 {
+            // 2C0BF0..2C0C3C: AddAcceleration(-(turn * x) / 128, false), which
+            // clamps to +0x14/+0x18 and sets +0x60 (2C1640..2C1688).
+            if x != 0 {
+                let turn = mul(STICK_TURN, cvt_s_w(x));
+                self.add_acceleration(div(-turn, STICK_RANGE));
+            }
+        } else {
+            // 2C0C50..2C0C8C: +0x20 += 20 * x / 128, unclamped.
+            if x != 0 {
+                let step = div(mul(STICK_DOLLY, cvt_s_w(x)), STICK_RANGE);
+                self.radius = add(self.radius, step);
+            }
+            // 2C0C90..2C0CCC: +0x3C += 20 * y / 128, unclamped.
+            if y != 0 {
+                let step = div(mul(STICK_DOLLY, cvt_s_w(y)), STICK_RANGE);
+                self.height = add(self.height, step);
+            }
+        }
+    }
     pub fn advance(&mut self, sync: f32) {
+        let pad = std::mem::take(&mut self.pad);
+        if self.flags & 0x8000_0000 != 0 {
+            self.run_field_pad(pad);
+        }
         for (value, rate) in [
             (&mut self.radius, &mut self.radius_rate),
             (&mut self.height, &mut self.height_rate),
@@ -199,8 +289,14 @@ impl OrbitCamera {
             if self.approaching {
                 let delta = arc(self.yaw, self.target);
                 let distance = delta.abs();
-                let stopping_steps = div(self.velocity, friction).abs();
-                let stopping_distance = mul(0.5, mul(self.velocity, stopping_steps)).abs();
+                // CRLHCamera::Run USA2C0E50 is a bare div.s velocity/friction
+                // (+0x10 / +0x1C): a zero friction gives +/-Fmax steps, and
+                // mul.s 2C0E88/2C0E8C carry that word, so a resting camera has
+                // a zero stopping distance (0 * Fmax) and still accelerates
+                // where the host's 0/0 NaN took the braking branch at 2C0EB0.
+                let stopping_steps = div_register(self.velocity, friction).abs();
+                let travel = mul_register(self.velocity, stopping_steps);
+                let stopping_distance = finite(mul_register(0.5, travel).abs());
                 if distance > stopping_distance {
                     if distance < self.acceleration {
                         self.yaw = self.target;
@@ -272,21 +368,23 @@ impl OrbitCamera {
                 eye[2] = hit[2];
                 let dx = sub(target[0], hit[0]);
                 let dz = sub(target[2], hit[2]);
-                let fraction = div(sqrt(add(mul(dx, dx), mul(dz, dz))), self.radius);
-                height = mul(
-                    height,
-                    sub(1.0, mul(self.collision_height, sub(1.0, fraction))),
-                );
+                // CRLHCamera::Run USA2C150C is a bare div.s length/radius
+                // (+0x20): a zero radius gives +/-Fmax, which sub.s/mul.s
+                // 2C1510..2C151C carry into the height as COP1 words.
+                let fraction = div_register(sqrt(add(mul(dx, dx), mul(dz, dz))), self.radius);
+                let slack = sub_register(1.0, fraction);
+                let scale = sub_register(1.0, mul_register(self.collision_height, slack));
+                height = mul_register(height, scale);
             }
         }
-        eye[1] = add(
+        eye[1] = finite(add_register(
             height,
             if self.flags & 1 != 0 {
                 root_y
             } else {
                 target[1]
             },
-        );
+        ));
         Ok(eye)
     }
 }
@@ -294,3 +392,7 @@ impl OrbitCamera {
 #[cfg(test)]
 #[path = "../tests/unit/camera_runtime/battle_controls.rs"]
 mod battle_controls_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/camera_runtime/orbit_stick_tests.rs"]
+mod orbit_stick_tests;

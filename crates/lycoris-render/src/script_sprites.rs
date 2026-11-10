@@ -138,6 +138,7 @@ fn packet_item(published: &PublishedSprite, widescreen: bool) -> io::Result<Opti
         BlendMode::Opaque
     };
     let item = OverlayItem {
+        reach: crate::overlay::Reach::Layout,
         helper_priority: None,
         kind: OverlayKind::ScriptSprite {
             points,
@@ -149,6 +150,7 @@ fn packet_item(published: &PublishedSprite, widescreen: bool) -> io::Result<Opti
             },
             tfx: sprite.texture_page.map_or(0, |p| p.binding.tfx),
             tcc: sprite.texture_page.map_or(1, |p| p.binding.tcc),
+            window: None,
         },
         priority,
         sequence: published.sequence,

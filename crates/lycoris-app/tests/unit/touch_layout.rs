@@ -1,8 +1,19 @@
 use super::*;
 
 /// Landscape screens in pixels with their safe areas: notched and
-/// island phones (side and home-bar insets), a home-button phone and an iPad.
+/// island phones (side and home-bar insets), a home-button phone and an iPad;
+/// and the band below a portrait phone's capped 8:9 picture (fit-to-window
+/// plan §2.5).
 fn screens() -> Vec<Screen> {
+    let portrait = Screen {
+        full: Rect::from_min_size(Pos2::ZERO, vec2(1179.0, 2556.0)),
+        safe: Rect::from_min_max(pos2(0.0, 177.0), pos2(1179.0, 2454.0)),
+        scale: 3.0,
+        mirrored: false,
+        size: 1.0,
+    };
+    let (_, band) = portrait.band_below(8.0 / 9.0).expect("a band");
+    let bands = [false, true].map(|mirrored| Screen { mirrored, ..band });
     [
         // (points w, h, scale, insets left, right, top, bottom)
         (852.0, 393.0, 3.0, 59.0, 59.0, 0.0, 21.0),
@@ -24,6 +35,7 @@ fn screens() -> Vec<Screen> {
             size: 1.0,
         })
     })
+    .chain(bands)
     .collect()
 }
 

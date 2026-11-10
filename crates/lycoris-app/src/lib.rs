@@ -51,6 +51,7 @@ pub mod dof_pass;
 pub mod dxc_override;
 pub mod effects_report;
 pub mod embedded;
+mod fault_log;
 pub mod field_item_get_draw;
 pub mod field_save_menu;
 pub mod frame_pacing;

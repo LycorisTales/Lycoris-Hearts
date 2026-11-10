@@ -214,7 +214,6 @@ impl Replacement {
             && !self.exiting
             && self.panel_clock() >= 9.0
             && self.scroll_from.is_none()
-            && !self.confirm_closing
             && (self.phase != Phase::ConfirmLeave || self.confirm_clock() >= 9.0)
     }
     fn keep_owned_visible(&mut self, animate: bool) {
@@ -257,24 +256,42 @@ impl Replacement {
         if self.exiting && self.panel_clock() >= 9.0 {
             self.finished = true;
         }
-        if self.phase == Phase::ConfirmLeave {
+        // CEvLastAskWindow's entry 476 (Init 39452C) and, once answered, its
+        // exit 478 (DeleteThis 3943D0), which only draws: the list has
+        // already taken the answer.
+        if self.phase == Phase::ConfirmLeave || self.confirm_closing {
             self.confirm_clock_bits = (self.confirm_clock() + sync).to_bits();
             if self.confirm_closing && self.confirm_clock() >= 9.0 {
-                self.phase = Phase::Incoming;
-                // USA395004 selects the End stop after declining the child.
-                self.incoming_cursor = self.incoming_len;
                 self.confirm_closing = false;
-                if self.leave_after_confirm {
-                    self.exiting = true;
-                    self.panel_clock_bits = 0;
-                }
             }
         }
     }
+    /// USA CEvItemGet_NewItemList::OnPush 3951D0/395560: the End stop opens
+    /// CEvLastAskWindow, whose Init 39453C puts the cursor on point 1
+    /// (`+0xD4 = 1`), the answer that leaves (CPresentAskWindow::OnPush
+    /// 399A54: point 1 is result 1).
+    fn open_confirmation(&mut self) {
+        self.phase = Phase::ConfirmLeave;
+        self.confirm_clock_bits = 0;
+        self.confirm_closing = false;
+        self.leave_yes = true;
+    }
+    /// USA CPresentAskWindow::OnPush 399AA0/399AD4 only clears the child's
+    /// working byte (SetWorking 38DC80), and CEvItemGet_NewItemList::Work
+    /// 394FB0 acts on it in its next call: result 1 stops the list with
+    /// result 2 (394FE0..394FF4), anything else puts the cursor back on the
+    /// End stop (395000..395020); either way the child's DeleteThis 3943D0
+    /// only starts its exit 478, which plays out beside the list.
     fn close_confirmation(&mut self, leave: bool) {
         self.confirm_closing = true;
         self.confirm_clock_bits = 0;
         self.leave_after_confirm = leave;
+        self.phase = Phase::Incoming;
+        self.incoming_cursor = self.incoming_len;
+        if leave {
+            self.exiting = true;
+            self.panel_clock_bits = 0;
+        }
     }
     pub fn input(&mut self, input: WindowInput) {
         self.input_with_pad(input, u16::MAX);
@@ -334,18 +351,21 @@ impl Replacement {
                     self.select_owned(true);
                     sound = Some(1);
                 }
-                WindowInput::Confirm if self.can_leave => {
-                    self.phase = Phase::ConfirmLeave;
-                    self.confirm_clock_bits = 0;
-                    self.leave_yes = false;
-                    sound = Some(1);
-                }
-                WindowInput::Cancel if self.can_leave => {
-                    self.phase = Phase::ConfirmLeave;
-                    self.confirm_clock_bits = 0;
-                    self.leave_yes = false;
+                // USA 395418..3954B8: Circle away from the End stop (point
+                // 6) only jumps the cursor to it, with the Cancel sound.
+                WindowInput::Cancel if self.incoming_cursor < self.incoming_len => {
+                    self.incoming_cursor = self.incoming_len;
                     sound = Some(2);
                 }
+                // USA 395128..395258 and 3954C0..3955E8: on the End stop
+                // Cross and Circle do the same. With IsCanEnd 396BA0 the
+                // ask window opens with the OK sound (395248, 3955D8).
+                WindowInput::Confirm | WindowInput::Cancel if self.can_leave => {
+                    self.open_confirmation();
+                    sound = Some(1);
+                }
+                // Without it CEvItemGetCaution opens with the Warning sound
+                // (3951B4, 395544); the caution card itself is not modelled.
                 WindowInput::Confirm | WindowInput::Cancel => sound = Some(3),
                 _ => {}
             },

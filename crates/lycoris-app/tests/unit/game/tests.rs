@@ -419,3 +419,17 @@ fn mac_shortcuts_open_settings_and_toggle_full_screen() {
     assert_eq!(apple_shortcut(true, command, KeyCode::KeyF), None);
     assert_eq!(apple_shortcut(false, command, KeyCode::Comma), None);
 }
+
+/// Fit to window frames the title phase at once: `hold` puts the bars fully
+/// in from the first picture, and once play starts they ease out over half a
+/// second.
+#[test]
+fn title_bars_hold_at_once_and_ease_out_after() {
+    use std::time::{Duration, Instant};
+    let mut bars = super::EventBars::default();
+    let start = Instant::now();
+    assert_eq!(bars.hold(start), 1.0);
+    let easing = bars.follow(false, start + Duration::from_millis(125));
+    assert!(easing > 0.0 && easing < 1.0, "{easing}");
+    assert_eq!(bars.follow(false, start + Duration::from_millis(700)), 0.0);
+}

@@ -421,3 +421,18 @@ fn collision_reciprocal_clamps_instead_of_overflowing() {
     let third = crate::camera_runtime::r5900::div(1.0, 3.0);
     assert_eq!(div(one, 3f32.to_bits()), third.to_bits());
 }
+
+/// FirstSetting 2A1C34..2A1C54 leaves a clipped-out character out of the
+/// collision cache unless its clone chain (+0x54) is set.
+#[test]
+fn clipped_out_character_enrols_in_collision_only_with_a_clone_chain() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let id = native_collision_actor(&mut world, 1, 0.0, 0)?;
+    let clone = native_collision_actor(&mut world, 2, 100.0, 0)?;
+    assert!(world.collision_candidate(id).is_some());
+    world.actors.get_mut(id).unwrap().render.clip_out = true;
+    assert!(world.collision_candidate(id).is_none());
+    world.actors.get_mut(id).unwrap().clone_next = Some(clone);
+    assert!(world.collision_candidate(id).is_some());
+    Ok(())
+}

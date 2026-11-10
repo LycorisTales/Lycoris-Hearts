@@ -52,3 +52,82 @@ fn set_character_quaternion_preserves_raw_sign_and_the_retained_turn_owner() {
     assert_eq!(rotate.speed_limited, saved.speed_limited);
     assert_eq!(rotate.active, saved.active);
 }
+
+#[test]
+fn stick_turn_lasts_until_another_rotate_type_is_written() {
+    // Command_2d operation 6, 2D1C58..2D1C64: +0x08 = 3, +0x0C = 0.
+    let armed = || {
+        let mut rotate = CharacterRotate::new(Posture::from_yaw(0.4));
+        rotate.set_speed_limit(0.1, 0.0, None);
+        rotate.set_stick_turn();
+        rotate
+    };
+    let rotate = armed();
+    assert!(rotate.stick_turn());
+    assert!(rotate.active);
+    assert!(!rotate.speed_limited);
+    assert_eq!(rotate.rate, 0.2);
+    assert_eq!(rotate.capture, None);
+    // +0x20/+0x30 keep their values.
+    assert_eq!(rotate.target, Posture::from_yaw(0.4));
+    assert_eq!(rotate.current, Posture::from_yaw(0.4));
+
+    // BodyRotateProcess 29EF4C: Euler((0, yaw, 0)) replaces +0x20 only.
+    let mut turned = armed();
+    turned.set_stick_yaw(1.0);
+    assert_eq!(turned.target, Posture::from_yaw(1.0));
+    assert_eq!(
+        turned.target_quaternion,
+        super::posture_quaternion(Posture::from_yaw(1.0))
+    );
+    assert_eq!(turned.current, Posture::from_yaw(0.4));
+    // 29EA1C: type 3 has no product with the rotation differ.
+    assert!(!turned.absorb_root_rotation(Posture::default(), [0.0, 0.1, 0.0, 1.0]));
+    assert_eq!(turned.current, Posture::from_yaw(0.4));
+    // SetSpeedLimit 29DCB0 writes +0x0C, not the type.
+    turned.set_speed_limit(0.1, 0.0, None);
+    assert!(turned.stick_turn());
+
+    // SetTarget* (+0x08 = 1), the Command_2d prologue (0),
+    // SetCharaPostureSmooth 29E9E8 (0) and SetMovePosture 29DFB8 (2).
+    let mut rotate = armed();
+    rotate.arm(
+        super::RotateCapture::Vector([1.0, 0.0, 0.0]),
+        -1.0,
+        2,
+        Posture::default(),
+        Posture::default(),
+    );
+    assert!(!rotate.stick_turn());
+    let mut rotate = armed();
+    rotate.reset();
+    assert!(!rotate.stick_turn());
+    let mut rotate = armed();
+    rotate.set_chara_posture_smooth(Posture::from_yaw(1.0));
+    assert!(!rotate.stick_turn());
+    let mut rotate = armed();
+    rotate.timed_linear(4.0);
+    assert!(!rotate.stick_turn());
+    let mut rotate = armed();
+    rotate.timed_hermite(4.0);
+    assert!(!rotate.stick_turn());
+}
+
+#[test]
+fn stick_turn_leaves_the_digest_of_every_other_rotate_alone() {
+    let words = |rotate: &CharacterRotate| {
+        let mut words = Vec::new();
+        rotate.fold_digest(&mut |word| words.push(word));
+        words
+    };
+    let mut rotate = CharacterRotate::new(Posture::from_yaw(0.4));
+    rotate.set_chara_posture_smooth(Posture::from_yaw(1.0));
+    let plain = words(&rotate);
+    // The `active` word: 1 without the mode, 3 with it.
+    let at = 6 + 3 + 8 + 2;
+    assert_eq!(plain[at], 1);
+    rotate.stick = true;
+    let stick = words(&rotate);
+    assert_eq!(stick[at], 3);
+    assert_eq!(stick.len(), plain.len());
+}

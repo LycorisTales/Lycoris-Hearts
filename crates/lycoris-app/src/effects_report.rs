@@ -309,15 +309,11 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
              eight bits. This is not a claim of general framebuffer-format or DATE parity."
                 .to_owned(),
         ));
-        entries.push(effect(
-            "alpha-test.global-form",
-            "one global alpha test is applied to every record",
-            "`TEST_1` is global GS state that no draw record carries. The dominant savestate form \
-             (ATE=1, ATST=GREATER, AREF=0) is applied to every submission; 48 of 216 recorded \
-             writes have ATE=0, and which class of record draws under which form is not \
-             established."
-                .to_owned(),
-        ));
+        // The alpha test is no reduction: every model and particle packet copies
+        // the camera's TEST_1 (ATE=1, ATST=GREATER, AREF=0; ChangeParameter USA
+        // 20E89C..20E938, particle PrepareForRendering USA 201E74..201ED0), so
+        // one form for every submission is what the console draws. See
+        // `scene_pass::AlphaTestPolicy`.
         if scene.game_projection && scene.game_near_plane {
             // Projection, near-plane stage and depth key are all the engine's:
             // there is no camera reduction left to declare.
@@ -340,17 +336,17 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
     if scene.particle_engines != 0 {
         entries.push(effect(
             "particles.state-unread",
-            "particle depth and cull state is not transcribed",
+            "particle depth writes follow the drawn blend, not the engine's two flags",
             format!(
-                "{} particle engine(s) use two-sided rendering and disable depth writes when blending. The native particle depth-test and culling state has not been decoded, so these settings remain an approximation.",
+                "{} particle engine(s) are drawn two-sided, depth-tested and alpha-tested as the console draws them: the sprite program makes no facing test, and TEST_1 is the camera's (ZTST=GEQUAL, ATE=1 GREATER 0). ZBUF_1.ZMSK is the one remaining difference. The console masks depth when the FISP element's four +0x0C bytes or the authored blend index are non-zero (particle renderer first chunk, VU 0x0F.y | VU 0x61.w); this pass masks it for every blended equation. The two differ only for the engines a `particles.zmsk-source-split` note names.",
                 scene.particle_engines
             ),
         ));
         entries.push(effect(
             "particles.bucket-overrides-unevaluated",
-            "four IsTransparent overrides ahead of the layer are not evaluated",
+            "two runtime IsTransparent inputs are held at their constructor values",
             format!(
-                "{} particle engine(s) select their draw bucket from the authored layer. Four higher-priority overrides depend on runtime state that is not available here. Missing overrides can change an engine's position in the draw order, but not its quad geometry.",
+                "{} particle engine(s) take their draw bucket from CParticleEngine::IsTransparent (USA 202260): the forced-transparent node flag, the filter renderer, the +0xAEE gate and the layer are evaluated. Engine +0x59D bit 4 (bucket 10) and +0x210 (default bucket 2) are runtime state this pass does not hold and reads as clear. A set flag would move an engine in the draw order, not change its quads.",
                 scene.particle_engines
             ),
         ));
@@ -360,7 +356,7 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
             "particles.sort-sphere-partial",
             "particle sort spheres omit the renderer's width term",
             format!(
-                "{} of {} particle engine(s) use a sort sphere derived from the accumulated element extent. The renderer-width term is unknown, so the radius is a lower bound. This can affect ordering among transparent objects without changing their quad geometry.",
+                "{} of {} particle engine(s) were prepared without the pool's width (SSFPARTICLE+0x20), the term CParticleEngine::Run adds to +0xAA4 before the radius (USA 2018D4..2018DC), so their sort radius is a lower bound. This can affect ordering among transparent objects without changing their quad geometry.",
                 scene.particle_partial_spheres, scene.particle_engines
             ),
         ));
@@ -568,3 +564,7 @@ fn quote(value: &str) -> String {
     out.push('"');
     out
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/effects_report/tests.rs"]
+mod tests;

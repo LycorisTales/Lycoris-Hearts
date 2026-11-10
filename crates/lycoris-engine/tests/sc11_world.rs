@@ -72,7 +72,7 @@ fn particle_owner(world: &mut World, id: lycoris_engine::actors::ActorId) -> io:
         map: 0,
         source_address: "sc11-fixture".into(),
         content_digest: "sc11-fixture".into(),
-        package: Arc::new(Vec::new()),
+        package: Arc::from(Vec::new()),
         animation: None,
         tree,
         names: Vec::new(),

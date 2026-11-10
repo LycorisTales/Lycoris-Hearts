@@ -5,6 +5,23 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
+/// Revision+4E as GuardBackAttack leaves it: the type-0x73 case of
+/// ExecuteSpecialEffect_Main (jump table 0x372D50 entry 0x73, 0x2E33D0, class
+/// vtable 0x156610) is the only writer, and its BtlStart 0x2E6794..2E67A4 adds
+/// the sign-extended low half of each element's value with `sh`.
+fn guard_back_attack_revision(elements: impl IntoIterator<Item = (u32, u32)>) -> i16 {
+    elements
+        .into_iter()
+        .filter(|(id, _)| id & 0xfff == 0x73)
+        .fold(0i16, |sum, (_, value)| sum.wrapping_add(value as i16))
+}
+
+/// USA State_AttachPartyStart 0x3D1FD8..3D1FE4: one Random(100), negating the
+/// ambush when it is unsigned-below the summed revision.
+fn ambush_negated(random: &mut EngineRandom, rate: i32) -> bool {
+    random.draw_modulo(100) < rate as u32
+}
+
 #[cfg(test)]
 mod status_reference_tests {
     use super::*;
@@ -161,6 +178,13 @@ mod status_reference_tests {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/unit/world/battle_effects/weapon_learning.rs"
+        ));
+    }
+    mod ambush_negation {
+        use super::*;
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/unit/world/battle_effects/ambush_negation.rs"
         ));
     }
     #[test]
@@ -4392,6 +4416,9 @@ impl World {
         } else {
             100
         };
+        // USA CheckEscapeSucceed 0x387850: an empty enemy list returns false
+        // before any draw (0x3878F0); otherwise exactly one Random(100) with
+        // success while unsigned-below 90 or 100 (0x387978..3879A4).
         if runtime.random().draw_modulo(100) >= chance {
             return Ok(false);
         }
@@ -4527,6 +4554,10 @@ impl World {
                 .status2
                 .queer_resist;
             let target_team = target.team;
+            // USA SuddenDeathCheck 0x397660..39768C rolls every non-null slot
+            // in slot order; CheckSuddenDeathEffective 0x387AC0 is signed
+            // rate / 200 + one Random(100) + Status2Luck - QueerResist,
+            // effective from 101 (`slti 0x65` 0x387B30).
             let chance =
                 queued.rate / 200 + runtime.random().draw_modulo(100) as i32 + i32::from(luck)
                     - i32::from(resist);
@@ -5845,25 +5876,30 @@ impl World {
                 BattleReply::Done
             }
             E::RollAmbushNegation => {
+                // USA State_AttachPartyStart 0x3D1F74..3D1FE4: the searcher
+                // list is team 0 without the order's not-attach bit
+                // (0x3D1EE0/3D1EF0); each member adds its s16 revision+4E
+                // (`lh` 0x3D1FC0), then one Random(100) is compared
+                // unsigned-below the sum (`sltu` 0x3D1FE0). The caller has
+                // already tested Radi+308 bit0 (0x3D1F5C), so the draw is
+                // taken only for an ambush.
                 let mut rate = 0i32;
                 for owner in &self.battle.effects.owners {
                     if self
                         .battle
                         .character(owner.identity.actor)
-                        .is_some_and(|c| c.team == 0)
+                        .is_some_and(|c| c.team == 0 && !c.order.flags.not_attached())
                     {
-                        for element in &owner.elements {
-                            if element.id & 0xfff == 0x74 {
-                                rate = rate.wrapping_add(element.value as i32);
-                            }
-                        }
+                        rate = rate.wrapping_add(i32::from(guard_back_attack_revision(
+                            owner.elements.iter().map(|e| (e.id, e.value)),
+                        )));
                     }
                 }
                 let random = &mut interpreter
                     .as_mut()
                     .ok_or_else(|| error("ambush has no shared RNG"))?
                     .random;
-                BattleReply::Boolean(random.draw_modulo(100) < rate as u32)
+                BattleReply::Boolean(ambush_negated(random, rate))
             }
             _ => return Ok(None),
         };
@@ -6373,6 +6409,12 @@ impl World {
             .into_iter()
             .filter_map(|(item, eligible)| eligible.then_some(item))
             .collect::<Vec<_>>();
+        // USA SearchNormalItem<CEnemyData> 0x3BC560 / <CPersonalData>
+        // 0x3BC770: rows are walked in storage order, kept when flags bits
+        // 1..2 are set and the item is not must-drop, each with weight 1. No
+        // kept row returns 0 without a draw (0x3BC6E8); otherwise one
+        // Random(count) walks the weights (0x3BC6F0..3BC730), which with
+        // unit weights is the row at that index.
         let normal_item = if eligible.is_empty() {
             0
         } else {

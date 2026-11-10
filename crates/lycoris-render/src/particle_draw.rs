@@ -566,6 +566,111 @@ pub struct PackEntry {
     /// The `FISP` render passes the element authors. Only pass 0 is submitted;
     /// see [`prepare_pack`].
     pub passes: usize,
+    /// `ZBUF_1.ZMSK` as [`depth_write_masked`] reads it from the package.
+    /// `None` when the bytes that decide it did not resolve.
+    pub zmsk: Option<bool>,
+}
+
+/// What `CParticleEngine::IsTransparent` (USA 202260..202328) reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TransparencyInputs {
+    /// Engine `+0x210` != 0, written by `SetExtendTransparent` (USA 1FF9F0).
+    pub extend_transparent: bool,
+    /// Engine `+0x59D` bit 4.
+    pub runtime_layer: bool,
+    /// Engine `+0x6C` bit 0x1000, from the FSS node's `+0x1C`.
+    pub forced_transparent: bool,
+    /// Engine `+0xAED`, `SSFPARTICLE+0x1D`.
+    pub renderer: u8,
+    /// Engine `+0xAEE` != 0; see [`transparent_gate`].
+    pub transparent: bool,
+    /// Engine `+0xAEC`, `SSFPARTICLE+0x6E`.
+    pub layer: u8,
+}
+
+/// The paint bucket `CParticleEngine::IsTransparent` stores to `+0x60`.
+///
+/// USA 202260..202328, in its own order: the default `(+0x210 != 0) ? 2 : 0`
+/// (202260..20226C), `+0x59D & 0x10` → 10 (202270), `+0x6C & 0x1000` → 7
+/// (202290), `+0xAED == 5` → 8 (2022A8), `+0xAEE == 0` → the default (2022C0),
+/// then the layer 0 → 1, 1 → 5, 2 → 2, 3 → 3 and anything else the default
+/// (2022CC..202320).
+#[must_use]
+pub fn transparent_bucket(inputs: TransparencyInputs) -> u8 {
+    let default = if inputs.extend_transparent { 2 } else { 0 };
+    if inputs.runtime_layer {
+        return 10;
+    }
+    if inputs.forced_transparent {
+        return 7;
+    }
+    if inputs.renderer == 5 {
+        return 8;
+    }
+    if !inputs.transparent {
+        return default;
+    }
+    match inputs.layer {
+        0 => 1,
+        1 => 5,
+        2 => 2,
+        3 => 3,
+        _ => default,
+    }
+}
+
+/// The two readings the engine takes of a `FISP` element's `+0x0C` bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ElementTransparency {
+    /// A non-zero byte among the element's own passes (`+0x01` of them), the
+    /// loop `SetAttribute` runs at USA 2004B4..2004F0.
+    pub any_pass: bool,
+    /// A non-zero byte among `+0x0C..+0x0F` whatever the pass count, the four
+    /// loads `PrepareForRendering` makes at USA 201FE0..202008.
+    pub any_of_four: bool,
+}
+
+/// Engine `+0xAEE`, the gate `IsTransparent` tests before the layer.
+///
+/// `SetAttribute` (USA 2004A8..200500) stores 1 for an attached `FISP` element
+/// with a non-zero pass byte, and the blend index (`SSFPARTICLE+0x2F`) for an
+/// engine with no element. An element whose pass bytes are all zero stores
+/// nothing: the constructor (202BE0) never writes `+0xAEE` and the allocation
+/// is not cleared, so the console's byte is not a function of the package and
+/// this returns `None`.
+#[must_use]
+pub fn transparent_gate(element: Option<ElementTransparency>, blend_index: u8) -> Option<bool> {
+    match element {
+        Some(element) if element.any_pass => Some(true),
+        Some(_) => None,
+        None => Some(blend_index != 0),
+    }
+}
+
+/// `ZBUF_1.ZMSK` of a particle engine's draws.
+///
+/// Every particle renderer's first chunk (`_$Vu1SpriteParticleRendererFirst`
+/// slots 19..34, the same in the Dot, Line, BroadLine, SpriteLine, FilterSprite
+/// and 3DSprite programs) reads VU 0x0F lane y and VU 0x61 lane w, ORs them and
+/// emits VU 0x42 when the result is non-zero, VU 0x41 otherwise. Those two
+/// quads are the camera's prebuilt `ZBUF_1` pairs with ZMSK 1 and ZMSK 0
+/// (`CCamera::CCamera` USA 1B5474..1B54D8, unpacked from `+0x5D0` to VU 0x30).
+///
+/// VU 0x0F lane y is packet `+0x104`: with an element, any of its four `+0x0C`
+/// bytes; without one, engine `+0x210` (`PrepareForRendering` USA
+/// 201FC8..2020D4). VU 0x61 lane w is the state block's `+0x2C`, which
+/// `SetAttribute` sets for a non-zero blend index (USA 200524..200530).
+#[must_use]
+pub fn depth_write_masked(
+    element: Option<ElementTransparency>,
+    extend_transparent: bool,
+    blend_index: u8,
+) -> bool {
+    let packet_104 = match element {
+        Some(element) => element.any_of_four,
+        None => extend_transparent,
+    };
+    packet_104 || blend_index != 0
 }
 
 pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
@@ -588,18 +693,29 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
                 .get(index)
                 .and_then(|entry| entry.blend)
                 .ok_or_else(|| invalid(format!("particle node {node_index} has no authored blend")))
-                .and_then(blend_mode);
-            let (bucket, blend) = match (sprites::bucket(node.parameters.layer), state) {
-                (Ok(bucket), Ok(blend)) => (bucket, blend),
-                (bucket, blend) => {
+                .and_then(|selector| blend_mode(selector).map(|blend| (selector, blend)));
+            let (selector, blend) = match state {
+                Ok(state) => state,
+                Err(error) => {
                     notes.push(format!(
-                        "particles.primitive-state-unowned: {} node {node_index}: bucket {bucket:?}, blend {blend:?}; its engine draws nothing",
+                        "particles.primitive-state-unowned: {} node {node_index}: blend {error}; its engine draws nothing",
                         pack.source_address
                     ));
                     entries.push(None);
                     continue;
                 }
             };
+            // With no element SetAttribute stores the blend index itself to
+            // +0xAEE (USA 200500), so index 0 keeps IsTransparent's default
+            // bucket whatever the layer says.
+            let bucket = transparent_bucket(TransparencyInputs {
+                extend_transparent: false,
+                runtime_layer: false,
+                forced_transparent: node.parameters.clip_out.object_flags & 0x1000 != 0,
+                renderer: node.parameters.renderer,
+                transparent: transparent_gate(None, selector).unwrap_or(true),
+                layer: node.parameters.layer,
+            });
             let (shape, _) = ElementShape::classify(
                 node.parameters.renderer,
                 node.parameters.connection,
@@ -621,6 +737,7 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
                 ),
                 shape,
                 passes: 1,
+                zmsk: Some(depth_write_masked(None, false, selector)),
             }));
             continue;
         }
@@ -635,18 +752,28 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
             entries.push(None);
             continue;
         };
-        let bucket = match sprites::bucket(node.parameters.layer) {
-            Ok(bucket) => bucket,
-            Err(error) => {
+        let element = facts.get(index).and_then(|entry| entry.element);
+        // An element is attached, so SetAttribute's element arm decides +0xAEE.
+        let transparent = match element.map(|element| transparent_gate(Some(element), 0)) {
+            Some(Some(gate)) => gate,
+            Some(None) => {
                 notes.push(format!(
-                    "particles.layer-unowned: {} node {node_index}: {error}; its engine draws \
-                     nothing",
+                    "particles.transparent-gate-unwritten: {} node {node_index}: every FISP pass byte (+0x0C) is zero, so set attribute (USA 2004B4) stores nothing to engine +0xAEE and is transparent (USA 2022C0) reads a byte no code wrote; drawn in its layer's bucket",
                     pack.source_address
                 ));
-                entries.push(None);
-                continue;
+                true
             }
+            // The element header did not resolve here; the layer decides.
+            None => true,
         };
+        let bucket = transparent_bucket(TransparencyInputs {
+            extend_transparent: false,
+            runtime_layer: false,
+            forced_transparent: node.parameters.clip_out.object_flags & 0x1000 != 0,
+            renderer: node.parameters.renderer,
+            transparent,
+            layer: node.parameters.layer,
+        });
         // Draw using the FISP element's per-pass blend register. Report a conflicting authored
         // blend selector without changing the drawn equation.
         let alpha = material
@@ -687,6 +814,24 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
                 material.alpha.len()
             ));
         }
+        let zmsk = match (element, selector) {
+            (Some(element), Some(byte)) => Some(depth_write_masked(Some(element), false, byte)),
+            (Some(element), None) if element.any_of_four => Some(true),
+            (None, Some(byte)) if byte != 0 => Some(true),
+            _ => None,
+        };
+        // What a consumer that masks depth for every blended equation draws.
+        let drawn_masked = blend != BlendMode::Opaque;
+        if let Some(zmsk) = zmsk
+            && zmsk != drawn_masked
+        {
+            notes.push(format!(
+                "particles.zmsk-source-split: {} node {node_index}: the element's +0x0C bytes and authored selector {selector:?} give ZBUF_1.ZMSK {} (particle renderer first chunk, VU 0x0F.y | VU 0x61.w), while masking depth for every blended equation gives {}",
+                pack.source_address,
+                u8::from(zmsk),
+                u8::from(drawn_masked)
+            ));
+        }
         let extent = node.parameters.extent;
         let aa8 = extent[0].max(extent[1]).max(extent[2]);
         let aa0 = facts
@@ -723,6 +868,7 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
             bounds: BoundsInputs::with_width(aa0, aa8, node.parameters.width),
             shape,
             passes: material.alpha.len(),
+            zmsk,
         }));
     }
     Ok(PackDraw { entries, notes })
@@ -767,6 +913,8 @@ struct SourceFacts {
     radius: Option<f32>,
     /// `SSFPARTICLE+0x2F`, the `ALPHA_1` index.
     blend: Option<u8>,
+    /// The selected `FISP` element's `+0x0C` bytes, when its header resolved.
+    element: Option<ElementTransparency>,
 }
 
 fn source_facts(pack: &MapParticlePack, notes: &mut Vec<String>) -> Vec<SourceFacts> {
@@ -819,8 +967,8 @@ fn walk_source_facts(
                 .and_then(|index| segments.get(index))
                 .filter(|segment| segment.magic == fisp::EMITTER_MAGIC)
                 .and_then(|segment| segment.payload().get(BLEND_INDEX).copied());
-            let radius = match element_radius(&pack.package, &segments, node, limits) {
-                Ok(radius) => radius,
+            let header = match element_radius(&pack.package, &segments, node, limits) {
+                Ok(header) => header,
                 Err(error) => {
                     notes.push(format!(
                         "particles.bounds-partial: {} node {node_index}: the FISP element header (attach texture debug) did not resolve ({error}), so engine +0xAA0 is 0 in its sort sphere",
@@ -829,7 +977,11 @@ fn walk_source_facts(
                     None
                 }
             };
-            facts.push(SourceFacts { radius, blend });
+            facts.push(SourceFacts {
+                radius: header.map(|(radius, _)| radius),
+                blend,
+                element: header.map(|(_, element)| element),
+            });
         }
         tree_base += tree.nodes.len();
     }
@@ -841,7 +993,7 @@ fn element_radius(
     segments: &[chain::Segment<'_>],
     node: &ssf::Node<'_>,
     limits: fisp::Limits,
-) -> io::Result<Option<f32>> {
+) -> io::Result<Option<(f32, ElementTransparency)>> {
     let Some(segment_index) = node.referenced_segment(segments)? else {
         return Ok(None);
     };
@@ -864,10 +1016,23 @@ fn element_radius(
     let fisp::Selection::Element(index) = parsed.select(texture.texture_id) else {
         return Ok(None);
     };
-    Ok(parsed
-        .elements
-        .get(index)
-        .map(fisp::Element::bounding_radius))
+    let Some(element) = parsed.elements.get(index) else {
+        return Ok(None);
+    };
+    // PrepareForRendering loads exactly +0x0C..+0x0F (USA 201FE0..202008),
+    // which is not the pass-count slice SetAttribute walks.
+    let any_of_four = element
+        .offset
+        .checked_add(0x0c)
+        .and_then(|begin| package.get(begin..begin.checked_add(4)?))
+        .is_some_and(|bytes| bytes.iter().any(|byte| *byte != 0));
+    Ok(Some((
+        element.bounding_radius(),
+        ElementTransparency {
+            any_pass: element.pass_flags.iter().any(|byte| *byte != 0),
+            any_of_four,
+        },
+    )))
 }
 
 pub fn map_draws(

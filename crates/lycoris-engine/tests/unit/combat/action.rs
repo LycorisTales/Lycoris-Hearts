@@ -722,3 +722,38 @@ fn physical_arrival_waits_one_process_before_motion_and_replays_that_boundary() 
     assert_eq!(random, replay_random);
     Ok(())
 }
+
+/// USA ChangeStatus 0x397430..39744C keeps the prayer count as a word that
+/// stops at 0x7FFFFFFF; USA 0x3985F0..398604 stops the guard latch byte at 0.
+#[test]
+fn prayer_count_is_a_word_capped_at_i32_max_and_guard_latch_stops_at_zero() -> io::Result<()> {
+    let mut action = idle(true);
+    action.prayer = true;
+    let mut effects = Vec::new();
+    for (before, after) in [
+        (0, 1),
+        (255, 256),
+        (0x7fff_fffe, 0x7fff_ffff),
+        (0x7fff_ffff, 0x7fff_ffff),
+    ] {
+        action.kind = 9;
+        action.prayer_count = before;
+        action.miracle_cooldown = 0.0;
+        action.change_kind(11, params(), &mut effects);
+        assert_eq!(action.prayer_count, after);
+        assert_eq!(action.miracle_cooldown, 210.0);
+        assert_eq!(action.charge_state, 5);
+    }
+    action.kind = 10;
+    action.prayer = false;
+    action.change_kind(11, params(), &mut effects);
+    assert_eq!(action.prayer_count, 0x7fff_ffff);
+
+    let mut action = idle(true);
+    action.guard_latch = 2;
+    for expected in [1, 0, 0] {
+        action.advance_latches(ActionFrameFacts::default())?;
+        assert_eq!(action.guard_latch, expected);
+    }
+    Ok(())
+}

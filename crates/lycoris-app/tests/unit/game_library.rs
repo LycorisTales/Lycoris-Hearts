@@ -34,3 +34,25 @@ fn the_library_adopts_loose_isos_and_numbers_name_clashes() -> io::Result<()> {
     );
     Ok(())
 }
+
+/// The desktop startup list shows recent games that are still there, an ISO
+/// by name and size and a folder as a folder; a moved or deleted one has no
+/// row.
+#[test]
+fn recent_rows_exist_only_for_games_still_there() -> io::Result<()> {
+    let root = std::env::temp_dir().join(format!("lycoris-recent-{}", std::process::id()));
+    fs::create_dir_all(root.join("Extracted"))?;
+    fs::write(root.join("Radiata Stories.iso"), [0u8; 11])?;
+    let iso = entry_for(&root.join("Radiata Stories.iso"));
+    let folder = entry_for(&root.join("Extracted"));
+    let gone = entry_for(&root.join("moved.iso"));
+    let folder_label = folder.as_ref().map(LibraryEntry::size_label);
+    fs::remove_dir_all(&root)?;
+    let Some(iso) = iso else {
+        unreachable!("the ISO is there")
+    };
+    assert_eq!((iso.name.as_str(), iso.bytes), ("Radiata Stories", 11));
+    assert_eq!(folder_label.as_deref(), Some("Folder"));
+    assert!(gone.is_none());
+    Ok(())
+}

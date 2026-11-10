@@ -2227,7 +2227,15 @@ between passes to avoid redundant heap changes and pipeline flushes during
 destination-feedback rendering. These local changes retain the package's
 MIT OR Apache-2.0 licensing; the project license does not replace it.
 
-These changes affect files under src/dx12 and related graphics diagnostics.
+Lycoris Tales modifies the Vulkan backend's texture creation (`src/vulkan/device.rs`,
+`create_texture`): images with a colour-target or depth-stencil usage take a
+dedicated device-memory allocation instead of a share of a suballocated block.
+On an NVIDIA GeForce GTX 970 (driver 581.42) the first render target bound into
+a block that the allocator had released and allocated again kept no contents.
+`LYCORIS_VULKAN_SHARED_ATTACHMENTS=1` restores the upstream behaviour for
+diagnosis.
+
+These changes affect files under src/dx12, src/vulkan and related graphics diagnostics.
 This notice accompanies the modified source and generated third-party notices.
 ```
 

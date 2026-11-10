@@ -490,7 +490,29 @@ impl BalloonRuntime {
         auto_confirm: Option<u32>,
         auto_row: Option<u32>,
     ) -> Option<BalloonStep> {
+        self.run_with_pad(sync, input, (0, 0), auto_confirm, auto_row)
+    }
+
+    /// `pad` is the Run's real (new-press, repeat) pair. `_CbWaitSelect`
+    /// (USA2F20B0) and `_CbWaitSelect2` (2F1CD0) read those words themselves,
+    /// so a direction, Circle and Cross of one Run all act in it. `input`
+    /// stays for the queued and policy press.
+    pub fn run_with_pad(
+        &mut self,
+        sync: f32,
+        input: Option<crate::message::WindowInput>,
+        pad: (u16, u16),
+        auto_confirm: Option<u32>,
+        auto_row: Option<u32>,
+    ) -> Option<BalloonStep> {
         let mut balloon = self.live.take()?;
+        // _CbWaitSelect2 USA2F1E88..2F1EAC: while the open clock runs the
+        // repeat argument and both latches are zero.
+        let (pressed, repeated) = if balloon.accepting_input() {
+            pad
+        } else {
+            (0, 0)
+        };
 
         balloon.cursor_animation_elapsed = balloon.elapsed;
         advance_sequences(&mut balloon, sync);
@@ -535,34 +557,38 @@ impl BalloonRuntime {
         }
         balloon.elapsed += sync;
         let count = i32::from(balloon.count());
-        let moved = match input {
-            Some(crate::message::WindowInput::Up) if count > 0 => {
-                balloon.cursor -= 1;
-                if balloon.cursor < 0 {
-                    balloon.cursor += count;
-                }
-                self.se.push(BalloonSe {
-                    bank: 0,
-                    id: 0,
-                    reason: BalloonSeReason::Move,
-                    call_site: 0x0031_5360,
-                });
-                true
+        // CTalk::SelectionCursorMove USA2F08E8..2F0958: Up, else Down, from
+        // the repeat word alone (a3, Radi+0x54C).
+        let up = input == Some(crate::message::WindowInput::Up) || repeated & crate::pad::UP != 0;
+        let down = !up
+            && (input == Some(crate::message::WindowInput::Down)
+                || repeated & crate::pad::DOWN != 0);
+        let moved = if up && count > 0 {
+            balloon.cursor -= 1;
+            if balloon.cursor < 0 {
+                balloon.cursor += count;
             }
-            Some(crate::message::WindowInput::Down) if count > 0 => {
-                balloon.cursor += 1;
-                if balloon.cursor >= count {
-                    balloon.cursor -= count;
-                }
-                self.se.push(BalloonSe {
-                    bank: 0,
-                    id: 0,
-                    reason: BalloonSeReason::Move,
-                    call_site: 0x0031_53C0,
-                });
-                true
+            self.se.push(BalloonSe {
+                bank: 0,
+                id: 0,
+                reason: BalloonSeReason::Move,
+                call_site: 0x0031_5360,
+            });
+            true
+        } else if down && count > 0 {
+            balloon.cursor += 1;
+            if balloon.cursor >= count {
+                balloon.cursor -= count;
             }
-            _ => false,
+            self.se.push(BalloonSe {
+                bank: 0,
+                id: 0,
+                reason: BalloonSeReason::Move,
+                call_site: 0x0031_53C0,
+            });
+            true
+        } else {
+            false
         };
         if moved {
             self.moves = self.moves.saturating_add(1);
@@ -587,18 +613,21 @@ impl BalloonRuntime {
             self.balloon_sprt_reset(&mut balloon);
         }
 
-        let mut edge = match input {
-            Some(crate::message::WindowInput::Confirm) => Some(false),
-            Some(crate::message::WindowInput::Cancel) => Some(true),
-            _ => None,
-        };
+        // After the move, in the same call: Circle on the new-press latch
+        // (USA2F1EFC..2F1F04, cancellable choices only), then Cross
+        // (2F1F40..2F1F48, 2F2420..2F2428).
+        let mut circle =
+            input == Some(crate::message::WindowInput::Cancel) || pressed & crate::pad::CIRCLE != 0;
+        let mut cross =
+            input == Some(crate::message::WindowInput::Confirm) || pressed & crate::pad::CROSS != 0;
         if balloon.kind == BalloonKind::Balloon && balloon.open_clock > 0.0 {
             balloon.open_clock -= sync;
-            edge = None;
+            circle = false;
+            cross = false;
         }
 
         let mut cancelled = false;
-        if balloon.kind == BalloonKind::Balloon && balloon.cancel_allowed() && edge == Some(true) {
+        if balloon.kind == BalloonKind::Balloon && balloon.cancel_allowed() && circle {
             balloon.timer = 0.0;
             cancelled = true;
             self.se.push(BalloonSe {
@@ -609,7 +638,6 @@ impl BalloonRuntime {
             });
         }
 
-        let cross = edge == Some(false);
         let expired = balloon.timer <= 0.0;
         if !cross && !expired {
             if balloon.kind == BalloonKind::Balloon {

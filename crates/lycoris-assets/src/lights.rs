@@ -453,16 +453,8 @@ impl PreparedLight {
                 if value == 0. {
                     return Ok(None);
                 }
-            } else {
-                if !self.spot_cutoff.is_finite() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "nonfinite spot cutoff",
-                    ));
-                }
-                if value < self.spot_cutoff {
-                    return Ok(None);
-                }
+            } else if value < ee_clamp(self.spot_cutoff) {
+                return Ok(None);
             }
             value
         } else {
@@ -480,13 +472,7 @@ impl PreparedLight {
             } else {
                 delta.map(|v| v * v)
             };
-            let value = terms[2] + (terms[0] + terms[1]);
-            if !value.is_finite() {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "nonfinite light distance",
-                ));
-            }
+            let value = ee_clamp(terms[2] + ee_clamp(terms[0] + terms[1]));
             if self.kind == 0 {
                 AttenuationDistance::Directional(value)
             } else {
@@ -551,13 +537,7 @@ pub fn prepare_object(
         .map_err(io::Error::other)?;
     for index in indices {
         let rate = rates[index];
-        let shadow_weight = rate * lights[index].shadow_weight_scale;
-        if !shadow_weight.is_finite() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "nonfinite published shadow weight",
-            ));
-        }
+        let shadow_weight = ee_clamp(rate * lights[index].shadow_weight_scale);
         result.push(SelectedLight {
             index,
             rate,
@@ -619,23 +599,15 @@ impl DistanceAttenuation {
             }
             _ => return Err(invalid()),
         };
-        if !numerator.is_finite()
-            || !denominator.is_finite()
-            || denominator == 0.
-            || (root && denominator < 0.)
-        {
-            return Err(invalid());
-        }
-        let value = numerator
-            / if root {
-                denominator.sqrt()
-            } else {
-                denominator
-            };
-        if !value.is_finite() {
-            return Err(invalid());
-        }
-        Ok(value)
+        let (numerator, denominator) = (ee_clamp(numerator), ee_clamp(denominator));
+        // EE `sqrt.s` reads |x|, and `div.s` by zero gives MAX: an object at
+        // the light with a zero start still gets a rate, never a refusal.
+        let divisor = if root {
+            denominator.abs().sqrt()
+        } else {
+            denominator
+        };
+        Ok(ee_divide(numerator, divisor))
     }
 
     /// Cone gating happens before this operation. Guaranteed rows bypass all
@@ -649,11 +621,8 @@ impl DistanceAttenuation {
         guaranteed: bool,
         needs_ranking: bool,
     ) -> io::Result<Option<ObjectLightRate>> {
-        let invalid = || io::Error::new(io::ErrorKind::Unsupported, "nonfinite light rate");
-        let base = intensity * cone;
-        if !base.is_finite() {
-            return Err(invalid());
-        }
+        // EE floats saturate at MAX; nothing here can stop the picture.
+        let base = ee_clamp(intensity * cone);
         if guaranteed && !self.enabled {
             return Ok(Some(ObjectLightRate {
                 rate: base,
@@ -665,24 +634,16 @@ impl DistanceAttenuation {
         } else {
             1.
         };
-        if self.cull {
-            if !self.cutoff.is_finite() {
-                return Err(invalid());
-            }
-            if factor <= self.cutoff {
-                return Ok(None);
-            }
+        if self.cull && factor <= ee_clamp(self.cutoff) {
+            return Ok(None);
         }
-        let weighted = factor * base;
+        let weighted = ee_clamp(factor * base);
         let rate = if self.enabled && self.kind != 0 {
             weighted
         } else {
             base
         };
         let ranking = (!guaranteed && needs_ranking).then_some(weighted);
-        if !rate.is_finite() || ranking.is_some_and(|v| !v.is_finite()) {
-            return Err(invalid());
-        }
         Ok(Some(ObjectLightRate { rate, ranking }))
     }
 }
@@ -702,6 +663,30 @@ impl ManagerEligibility {
         self.active
             && self.group_mask & object_mask != 0
             && (!self.additional_only || (object_mask & 1 != 0 && self.additional_enabled))
+    }
+}
+
+/// EE FPU `div.s`: a zero divisor gives MAX with the operands' combined sign
+/// (D/I flag set), and the console carries on with it.
+fn ee_divide(numerator: f32, denominator: f32) -> f32 {
+    if denominator == 0. {
+        if numerator.is_sign_negative() == denominator.is_sign_negative() {
+            f32::MAX
+        } else {
+            -f32::MAX
+        }
+    } else {
+        ee_clamp(numerator / denominator)
+    }
+}
+
+/// EE floats have no infinity: overflow saturates at MAX. A NaN, which only
+/// the port can make, counts as nothing.
+fn ee_clamp(value: f32) -> f32 {
+    if value.is_nan() {
+        0.
+    } else {
+        value.clamp(-f32::MAX, f32::MAX)
     }
 }
 
@@ -725,62 +710,41 @@ impl SpotCoefficients {
         let outer_cos = crate::trig::fast_cos(half_degree * outer)?;
         let outer_cosine_squared = outer_cos * outer_cos;
         let span = inner_cos * inner_cos - outer_cosine_squared;
-        let inverse_cosine_square_span = 1. / span;
-        if !inverse_cosine_square_span.is_finite() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "singular spot coefficient span",
-            ));
-        }
+        // Equal inner and outer angles: the EE's 1/0 is MAX, a hard edge.
+        let inverse_cosine_square_span = ee_divide(1., span);
         Ok(Self {
             outer_cosine_squared,
             inverse_cosine_square_span,
         })
     }
 
+    /// The cone factor for an object. The console never refuses one: an
+    /// object exactly at the light (event 659/1) has a zero direction, and
+    /// the EE's `1/0` is MAX, so every product is 0 and the light adds
+    /// nothing. Inputs the console could not hold (an infinity or NaN from
+    /// elsewhere in the port) likewise leave the light out.
     pub fn intensity(self, cache: BaseParameters, object_position: [f32; 3]) -> io::Result<f32> {
-        let invalid = || {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                "nonfinite or singular spot intensity",
-            )
-        };
         let delta = std::array::from_fn::<_, 3, _>(|i| object_position[i] - cache.position[i]);
         if !delta
             .into_iter()
             .chain(cache.direction[..3].iter().copied())
+            .chain([self.outer_cosine_squared, self.inverse_cosine_square_span])
             .all(f32::is_finite)
         {
-            return Err(invalid());
+            return Ok(0.);
         }
-        let square = delta.map(|v| v * v);
-        let length_square = square[2] + (square[0] + square[1]);
-        if !length_square.is_finite() || length_square <= 0. {
-            return Err(invalid());
-        }
-        let inverse = 1. / length_square.sqrt();
-        let products =
-            std::array::from_fn::<_, 3, _>(|i| (delta[i] * inverse) * cache.direction[i]);
-        let dot = products[2] + (products[0] + products[1]);
-        if !dot.is_finite() {
-            return Err(invalid());
-        }
+        let square = delta.map(|v| ee_clamp(v * v));
+        let length_square = ee_clamp(square[2] + ee_clamp(square[0] + square[1]));
+        let inverse = ee_divide(1., length_square.sqrt());
+        let products = std::array::from_fn::<_, 3, _>(|i| {
+            ee_clamp(ee_clamp(delta[i] * inverse) * cache.direction[i])
+        });
+        let dot = ee_clamp(products[2] + ee_clamp(products[0] + products[1]));
         if dot <= 0. {
             return Ok(0.);
         }
-        let shifted = dot * dot - self.outer_cosine_squared;
-        let value = self.inverse_cosine_square_span * shifted;
-        if ![
-            self.outer_cosine_squared,
-            self.inverse_cosine_square_span,
-            shifted,
-            value,
-        ]
-        .into_iter()
-        .all(f32::is_finite)
-        {
-            return Err(invalid());
-        }
+        let shifted = ee_clamp(ee_clamp(dot * dot) - self.outer_cosine_squared);
+        let value = ee_clamp(self.inverse_cosine_square_span * shifted);
         Ok(value.clamp(0., 1.))
     }
 }
@@ -902,9 +866,16 @@ where
                 let parent_base = hierarchy.parents[index]
                     .map(|p| required(p).map(|m| m.base))
                     .transpose()?;
-                let loaded_local =
+                let created =
                     crate::transform::created_transform(node.node_type(), node.local_transform()?);
-                let (posed_local, posed_roll) = local_for_node(index, loaded_local);
+                let placement = crate::transform::LodPlacement::of(tree, index)?;
+                let loaded_local = placement.apply(created, |local| local);
+                let mut posed_roll = None;
+                let posed_local = placement.apply(created, |local| {
+                    let (posed, roll) = local_for_node(index, local);
+                    posed_roll = roll;
+                    posed
+                });
                 let target = bindings[index]
                     .and_then(|light| light.target_node.map(|target| (light.target_roll, target)))
                     .or_else(|| {

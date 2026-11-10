@@ -179,7 +179,10 @@ fn lens(
     work_scale: u32,
 ) -> Lens {
     let [x, y, width, height] = rect;
-    let scale = pixels_per_unit(width as f32);
+    // Radii and the tolerance follow the composed frame's width; the filter
+    // still covers the whole `rect` (Fit to window's canvas).
+    let frame_width = focus.optics_frame(rect)[2] as f32;
+    let scale = pixels_per_unit(frame_width);
     let (far_cap, near_cap) = side_caps(focus);
     // Largest CoC on either side, in working pixels.
     let widest = far_cap.max(near_cap) * scale / work_scale as f32;
@@ -204,25 +207,36 @@ fn lens(
         misc: [
             f32::from(u8::from(linear_light())),
             widest,
-            tolerance_pixels(focus, width as f32, focus_tolerance()),
+            tolerance_pixels(focus, frame_width, focus_tolerance()),
             strength(),
         ],
-        visible: visible_rows(focus, height, half.1, work_scale),
+        visible: visible_rows(focus, rect, half.1, work_scale),
     }
 }
 
-/// The working rows between the shown black bars, `[top, bottom)`; the whole
-/// picture without them.
+/// The working rows of `rect` between the shown black bars, `[top, bottom)`;
+/// the whole picture without them. The bars' rows are the composed frame's;
+/// under Fit to window they reach on to the canvas's edges, so the rows
+/// above and below a taller canvas's composed frame are covered with them.
 #[expect(
     clippy::cast_precision_loss,
     reason = "target axes this path never brings near 2^24"
 )]
-fn visible_rows(focus: &FrameFocus, height: u32, half: u32, work_scale: u32) -> [f32; 4] {
-    let covered = (focus.covered_rows.max(0.0) * height as f32
-        / focus.console_frame.1.max(1) as f32
-        / work_scale as f32)
-        .min(half as f32 / 2.0);
-    [covered, half as f32 - covered, 0.0, 0.0]
+fn visible_rows(focus: &FrameFocus, rect: [u32; 4], half: u32, work_scale: u32) -> [f32; 4] {
+    let frame = focus.optics_frame(rect);
+    let band = focus.covered_rows.max(0.0) * frame[3] as f32 / focus.console_frame.1.max(1) as f32;
+    let (above, below) = if band > 0.0 {
+        (
+            frame[1].saturating_sub(rect[1]) as f32,
+            (rect[1] + rect[3]).saturating_sub(frame[1] + frame[3]) as f32,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    let limit = half as f32 / 2.0;
+    let top = ((above + band) / work_scale as f32).min(limit);
+    let bottom = ((below + band) / work_scale as f32).min(limit);
+    [top, half as f32 - bottom, 0.0, 0.0]
 }
 
 /// Textures, bind groups and pipelines for one target size.

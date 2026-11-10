@@ -25,6 +25,7 @@ use egui::{Color32, Pos2, Rect, Stroke, pos2, vec2};
 use lycoris_engine::combat::control::disable;
 use lycoris_engine::pad::*;
 use lycoris_input_windows::RawInputState;
+use lycoris_render::view::CanvasExtent;
 use std::time::{Duration, Instant};
 
 /// The overlay exists on touch platforms.
@@ -116,6 +117,13 @@ enum Action {
     Link,
     LinkSlot(u8),
     ItemsOrders,
+    /// The paused Orders window's switch to the Items list (L1 again).
+    Items,
+    /// Camp's previous / next member or page (L1 / R1).
+    PrevPage,
+    NextPage,
+    /// The camp map's jump to where the party is (L1).
+    Here,
     Ok,
     Back,
     Detail,
@@ -132,7 +140,9 @@ impl Action {
         match self {
             Self::Talk | Self::Cancel | Self::Attack | Self::Back | Self::CampBack => CIRCLE,
             Self::Kick | Self::Confirm | Self::Guard | Self::Ok => CROSS,
-            Self::Clock | Self::ItemsOrders => L1,
+            Self::Clock | Self::ItemsOrders | Self::Items | Self::PrevPage => L1,
+            Self::NextPage => R1,
+            Self::Here => L1,
             Self::Map | Self::LockOn => R1,
             Self::Camp | Self::CloseCamp => TRIANGLE,
             Self::Pause | Self::Skip => START,
@@ -168,7 +178,9 @@ impl Action {
             Self::Link => Glyph::Tile(tile::LINK),
             Self::LinkSlot(slot) => Glyph::Arrow(slot),
             Self::ItemsOrders if order_list => Glyph::Tile(tile::ORDERS),
-            Self::ItemsOrders => Glyph::Tile(tile::ITEMS),
+            Self::ItemsOrders | Self::Items => Glyph::Tile(tile::ITEMS),
+            Self::PrevPage | Self::Here => Glyph::Label("L1"),
+            Self::NextPage => Glyph::Label("R1"),
             Self::Detail => Glyph::Tile(tile::DETAIL),
             Self::PageUp => Glyph::Label("L2"),
             Self::PageDown => Glyph::Label("R2"),
@@ -199,7 +211,10 @@ impl Action {
             Self::Link => "Link",
             Self::LinkSlot(_) => "",
             Self::ItemsOrders if order_list => "Orders",
-            Self::ItemsOrders => "Items",
+            Self::ItemsOrders | Self::Items => "Items",
+            Self::PrevPage => "Previous",
+            Self::Here => "Here",
+            Self::NextPage => "Next",
             Self::Ok => "OK",
             Self::Back | Self::CampBack => "Back",
             Self::Detail => "Detail",
@@ -397,9 +412,22 @@ impl TouchOutput {
 }
 
 pub(crate) struct TouchOverlay {
+    /// The whole window and its safe area, as the host gives it.
+    window: Screen,
+    /// Where the controls lie: the window, or on a tall shape the band below
+    /// the picture ([`Self::set_band`]).
     screen: Screen,
-    /// The game picture's aspect, for camp taps.
+    /// The composed frame's aspect (4:3 or 16:9) and Fit to window's canvas
+    /// around it: the picture shows the canvas, the 2-D plane (camp) is the
+    /// composed frame centred inside it.
     aspect: f32,
+    canvas: CanvasExtent,
+    /// Tall shapes may put the controls in the band below the picture.
+    band: bool,
+    /// The picture and the 2-D plane in window pixels.
+    picture: Rect,
+    plane: Rect,
+    banded: bool,
     style: TouchStyle,
     fingers: Vec<Finger>,
     pulses: Vec<Pulse>,
@@ -426,8 +454,14 @@ pub(crate) struct TouchOverlay {
 impl Default for TouchOverlay {
     fn default() -> Self {
         Self {
+            window: Screen::default(),
             screen: Screen::default(),
             aspect: 16.0 / 9.0,
+            canvas: CanvasExtent::NONE,
+            band: false,
+            picture: Rect::ZERO,
+            plane: Rect::ZERO,
+            banded: false,
             style: TouchStyle::default(),
             fingers: Vec::new(),
             pulses: Vec::new(),
@@ -451,6 +485,13 @@ impl Default for TouchOverlay {
         }
     }
 }
+
+/// Camp's touch-native mode (plan phase 3): taps on tabs, cards and rows walk
+/// the cursor there and confirm, and a drag pans the camp map and the Warp
+/// window. Off for now (user, 2026-11-08: "kinda finicky", for every camp
+/// window): they are plain controls, the stick and buttons. The code stays,
+/// so turning this back on restores it.
+const TOUCH_NATIVE_CAMP: bool = false;
 
 /// The controls of a context (§4). Every battle button hides while the
 /// battle has disabled it and greys while the battle takes no press.
@@ -525,13 +566,21 @@ fn buttons(context: TouchContext, facts: &TouchFacts, revealed: bool) -> Vec<But
             }
             shown
         }
-        TouchContext::BattleMenu => vec![
-            normal(Action::Ok, Place::Slot(Slot::P)),
-            normal(Action::Back, Place::Slot(Slot::C)),
-            normal(Action::PageUp, Place::Slot(Slot::A)),
-            normal(Action::PageDown, Place::Slot(Slot::B)),
-            more,
-        ],
+        TouchContext::BattleMenu => {
+            let mut shown = vec![
+                normal(Action::Ok, Place::Slot(Slot::P)),
+                normal(Action::Back, Place::Slot(Slot::C)),
+                normal(Action::PageUp, Place::Slot(Slot::A)),
+                normal(Action::PageDown, Place::Slot(Slot::B)),
+                more,
+            ];
+            // Orders' recipient step switches to Items with L1, as on the
+            // pad; it sits where the Items/Orders button opened the window.
+            if facts.battle.is_some_and(|battle| battle.items_switch) {
+                shown.push(normal(Action::Items, Place::Top(2)));
+            }
+            shown
+        }
         TouchContext::Results => vec![
             button(
                 Action::Confirm,
@@ -544,11 +593,40 @@ fn buttons(context: TouchContext, facts: &TouchFacts, revealed: bool) -> Vec<But
             ),
             more,
         ],
-        TouchContext::Camp => vec![
+        TouchContext::Camp if TOUCH_NATIVE_CAMP => vec![
             normal(Action::CampBack, Place::TopLeft),
             normal(Action::CloseCamp, Place::Top(0)),
         ],
-        TouchContext::MapCamp => vec![normal(Action::CampBack, Place::TopLeft)],
+        // Camp as a plain menu (user, 2026-11-08): the D-pad stick, OK,
+        // Back and Detail, L1/R1 for the member or page, and Close.
+        TouchContext::Camp => vec![
+            normal(Action::Ok, Place::Slot(Slot::P)),
+            normal(Action::Back, Place::Slot(Slot::C)),
+            normal(Action::Detail, Place::Slot(Slot::A)),
+            more,
+            normal(Action::CloseCamp, Place::Top(1)),
+            normal(Action::NextPage, Place::Top(2)),
+            normal(Action::PrevPage, Place::Top(3)),
+        ],
+        TouchContext::MapCamp if TOUCH_NATIVE_CAMP => {
+            vec![normal(Action::CampBack, Place::TopLeft)]
+        }
+        // The camp map and the field Warp window as plain controls: the stick
+        // moves the free cursor; OK, Back, Here (L1) and, on the map with
+        // floors, Up/Down to step them.
+        TouchContext::MapCamp => {
+            let mut shown = vec![
+                normal(Action::Ok, Place::Slot(Slot::P)),
+                normal(Action::Back, Place::Slot(Slot::C)),
+                normal(Action::Here, Place::Slot(Slot::A)),
+                more,
+            ];
+            if facts.camp.is_some_and(|camp| camp.floors) {
+                shown.push(normal(Action::Up, Place::Slot(Slot::E)));
+                shown.push(normal(Action::Down, Place::Slot(Slot::B)));
+            }
+            shown
+        }
         TouchContext::Menus => vec![
             normal(Action::Ok, Place::Slot(Slot::P)),
             normal(Action::Back, Place::Slot(Slot::C)),
@@ -625,6 +703,8 @@ fn stick_mode(context: TouchContext, facts: &TouchFacts) -> Option<StickMode> {
             .is_none_or(|battle| battle.disable_mask & disable::MOVEMENT == 0)
             .then_some(StickMode::Analog),
         TouchContext::BattleMenu | TouchContext::Menus => Some(StickMode::Dpad),
+        TouchContext::Camp if !TOUCH_NATIVE_CAMP => Some(StickMode::Dpad),
+        TouchContext::MapCamp if !TOUCH_NATIVE_CAMP => Some(StickMode::Analog),
         _ => None,
     }
 }
@@ -687,20 +767,69 @@ fn pad_stick(position: Pos2, circle: &Circle) -> [f32; 2] {
 }
 
 impl TouchOverlay {
-    /// The window, its safe area and the picture's aspect.
-    pub(crate) fn resize(&mut self, screen: Screen, aspect: f32) {
-        self.screen = Screen {
-            mirrored: self.style.left_handed,
-            size: self.style.size,
-            ..screen
-        };
+    /// The window and its safe area, the composed frame's aspect (the shown
+    /// picture's 4:3 or 16:9) and the canvas Fit to window draws around it
+    /// (`CanvasExtent::NONE` otherwise).
+    pub(crate) fn resize(&mut self, window: Screen, aspect: f32, canvas: CanvasExtent) {
+        self.window = window;
         self.aspect = aspect;
+        self.canvas = canvas;
+        self.layout();
     }
 
     pub(crate) fn set_style(&mut self, style: TouchStyle) {
         self.style = style;
-        self.screen.mirrored = style.left_handed;
-        self.screen.size = style.size;
+        self.layout();
+    }
+
+    /// Tall shapes (fit-to-window plan §2.5): lay the controls out in the
+    /// band below the picture when the window leaves one, the host placing
+    /// the picture at [`Self::band_picture`].
+    pub(crate) fn set_band(&mut self, band: bool) {
+        self.band = band;
+        self.layout();
+    }
+
+    /// The picture's place in window pixels while the controls take the band
+    /// below it; None while they lie over the centred picture.
+    pub(crate) fn band_picture(&self) -> Option<Rect> {
+        self.banded.then_some(self.picture)
+    }
+
+    /// Where the controls, the picture and the 2-D plane lie. Controls keep
+    /// to the window's edges (or the band's), so in Fit to window they use
+    /// the canvas's extra space; camp taps map through the composed frame,
+    /// where the camp is drawn.
+    fn layout(&mut self) {
+        let window = Screen {
+            mirrored: self.style.left_handed,
+            size: self.style.size,
+            ..self.window
+        };
+        let aspect = self.canvas.display_aspect(self.aspect);
+        let band = if self.band {
+            window.band_below(aspect)
+        } else {
+            None
+        };
+        self.banded = band.is_some();
+        (self.picture, self.screen) = band.unwrap_or_else(|| {
+            let full = window.full;
+            let size = vec2(
+                (full.height() * aspect).min(full.width()),
+                (full.width() / aspect).min(full.height()),
+            );
+            (Rect::from_center_size(full.center(), size), window)
+        });
+        let [x0, y0, x1, y1] = self.canvas.composed_fraction();
+        let picture = self.picture;
+        let at = |x: f32, y: f32| {
+            pos2(
+                picture.left() + x * picture.width(),
+                picture.top() + y * picture.height(),
+            )
+        };
+        self.plane = Rect::from_min_max(at(x0, y0), at(x1, y1));
     }
 
     /// Lift every finger (the overlay hid, or the app went to the background).
@@ -870,23 +999,12 @@ impl TouchOverlay {
         }
     }
 
-    /// The game picture in window pixels, as `game.rs` lays it out.
-    fn picture(&self) -> Rect {
-        let full = self.screen.full;
-        let size = vec2(
-            (full.height() * self.aspect).min(full.width()),
-            (full.width() / self.aspect).min(full.height()),
-        );
-        Rect::from_center_size(full.center(), size)
-    }
-
     fn camp_hit(&self, point: Pos2) -> Option<Hit> {
         let camp = self.camp.as_ref()?;
-        let picture = self.picture();
         // The minimum touch size, in plane units.
-        let reach = (22.0 * self.screen.scale) / picture.height() * 480.0;
+        let reach = (22.0 * self.screen.scale) / self.plane.height() * 480.0;
         camp.hit(
-            crate::touch_camp::to_plane(picture, point),
+            crate::touch_camp::to_plane(self.plane, point),
             reach.clamp(4.0, 24.0),
         )
     }
@@ -1038,8 +1156,8 @@ impl TouchOverlay {
                 reveal(self);
                 Some(Grip::Inert)
             }
-            TouchContext::Camp => Some(Grip::Camp(CampGesture::default())),
-            TouchContext::MapCamp => Some(Grip::MapPan),
+            TouchContext::Camp if TOUCH_NATIVE_CAMP => Some(Grip::Camp(CampGesture::default())),
+            TouchContext::MapCamp if TOUCH_NATIVE_CAMP => Some(Grip::MapPan),
             _ => None,
         }
     }
@@ -1077,7 +1195,7 @@ impl TouchOverlay {
                         .camp
                         .as_ref()
                         .and_then(CampTargets::row_height)
-                        .map_or(0.07 * u, |height| height / 480.0 * self.picture().height())
+                        .map_or(0.07 * u, |height| height / 480.0 * self.plane.height())
                         .max(0.03 * u);
                     if gesture.horizontal && !counting {
                         // A sideways swipe: L1/R1 (change member, switch list).

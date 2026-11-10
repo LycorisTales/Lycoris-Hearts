@@ -53,6 +53,8 @@ pub enum CameraDiagnostic {
 
     AnimationPoseUnavailable,
 
+    /// No longer raised: mode 5 runs CameraProcess_CharaPos. Kept so a
+    /// recorded diagnostic list still decodes.
     CharacterPositionModeUnported,
 
     Suspended,
@@ -658,6 +660,15 @@ pub struct CharacterCapture {
     pub posture_30: [f32; 4],
     /// Native +40: authored quaternion applied to the captured posture.
     pub posture_offset_40: [f32; 4],
+    /// `+0x50`, the source's world matrix as Capture_sub 291590..2915B0 last
+    /// copied it; Initialize 291A84 and SetTargetCharacter 2911BC make it the
+    /// unit matrix. CameraProcess_CharaPos reads it as system+0x90.
+    #[serde(default = "unit_matrix")]
+    pub matrix_50: MatrixRows,
+}
+
+fn unit_matrix() -> MatrixRows {
+    crate::dynamics::IDENTITY
 }
 
 impl Default for CharacterCapture {
@@ -671,13 +682,19 @@ impl Default for CharacterCapture {
             offset_20: [0.0; 4],
             posture_30: [0.0, 0.0, 0.0, 1.0],
             posture_offset_40: [0.0, 0.0, 0.0, 1.0],
+            matrix_50: unit_matrix(),
         }
     }
 }
 
 impl CharacterCapture {
+    /// CCharacterCapture::Initialize 291A40..291A98. It does not write +0x10,
+    /// which CameraProcess_CharaPos 27896C reads whether or not a capture ran.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            position_10: self.position_10,
+            ..Self::default()
+        };
     }
 
     pub fn enable_position(&mut self, x: bool, y: bool, z: bool) {
@@ -712,6 +729,8 @@ impl CharacterCapture {
             diagnostics.push(CameraDiagnostic::CaptureSourceUnavailable);
             return false;
         };
+        // Capture_sub 291588..2915B0: MakeMatrixEx's +0x90 becomes +0x50.
+        self.matrix_50 = source.world;
 
         if self.flags_04 & 0x04 != 0 {
             let offset = if self.flags_04 & 0x40 != 0 {
@@ -3443,6 +3462,18 @@ impl CameraSystem {
     }
 
     pub(crate) fn fold_capture_offset_digest(&self, fold: &mut dyn FnMut(u32)) {
+        if self.mode == CameraMode::CharacterPosition {
+            // What CameraProcess_CharaPos reads: capture +0x10 and +0x50.
+            fold(0xca90_0050);
+            for value in self
+                .capture
+                .position_10
+                .into_iter()
+                .chain(self.capture.matrix_50.into_iter().flatten())
+            {
+                fold(value.to_bits());
+            }
+        }
         if self.capture.flags_04 & 0x80 != 0
             || self.capture.posture_30 != [0.0, 0.0, 0.0, 1.0]
             || self.capture.posture_offset_40 != [0.0, 0.0, 0.0, 1.0]
@@ -3587,9 +3618,7 @@ impl CameraSystem {
                 None => self.diagnostics.push(CameraDiagnostic::RailPoseUnavailable),
             },
             CameraMode::PointToPoint => self.camera_process_point_to_point(input.sync_count),
-            CameraMode::CharacterPosition => self
-                .diagnostics
-                .push(CameraDiagnostic::CharacterPositionModeUnported),
+            CameraMode::CharacterPosition => self.camera_process_character_position(),
         }
         self.run_scalar_slots(input.sync_count);
         self.calc_system_camera_zoom(input);
@@ -3603,6 +3632,28 @@ impl CameraSystem {
         let view = self.view()?;
         self.run_background(input);
         self.project(view, input)
+    }
+
+    /// CameraProcess_CharaPos 278960, mode 5 (Command_51 mode 5, 2D7668..
+    /// 2D76B0, stores only the mode byte, a zero +0x02 and frees slots 0/1).
+    /// The camera object stands where the capture is: SetPosition (vcall
+    /// +0x24, 2789A0) takes system+0x50, the capture's +0x10 position, and
+    /// SetPosture (vcall +0x38, 2789B4) CQuaternion::FromMatrix (27897C) of
+    /// system+0x90, the capture's +0x50 source matrix. Its +0x210 and +0x208
+    /// are zeroed first (278988, 278990), so MakeMatrix builds the view from
+    /// that posture alone. Both are read as the capture left them, with no
+    /// rate between: a capture that did not run this Run holds the pose.
+    /// FromMatrix divides only by a root that is at least 1 for a finite
+    /// affine matrix (1E8744, 1E88A0), so no EE divide rule applies.
+    fn camera_process_character_position(&mut self) {
+        let posture = crate::dynamics::quaternion_from_matrix(&self.capture.matrix_50);
+        self.look = CameraLook::Posture;
+        self.camera_parent = None;
+        let [x, y, z, _] = self.capture.position_10;
+        self.camera.position = [x, y, z];
+        // SetPosture 1AD8F0 stores the quaternion as given.
+        self.camera.posture = Some(posture);
+        self.camera.rebuild_basis();
     }
 
     /// BackGroundProcess 2721F8 on the objects at +0x14 and +0x10; what it
@@ -4624,3 +4675,7 @@ mod scene_parent_tests;
 #[cfg(test)]
 #[path = "../tests/unit/camera_runtime/vibration_tests.rs"]
 mod vibration_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/camera_runtime/character_position_tests.rs"]
+mod character_position_tests;

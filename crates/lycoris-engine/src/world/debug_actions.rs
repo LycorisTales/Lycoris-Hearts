@@ -128,8 +128,52 @@ impl World {
                 }
                 Ok(())
             }
+            DebugMenuCommand::AddItem(item) => self.debug_add_item(item),
             native => self.apply_debug_native_action(interpreter, native),
         }
+    }
+
+    /// Add Item: in the overworld only (no battle, Camp, talk, event or
+    /// open window). It runs as the disc's item events do: window 24 (the
+    /// item's icon and "Obtained") driven by the field's window step
+    /// ([`World::run_debug_item_event`]) with the player held until the window
+    /// has stopped. Anything else, or an id outside the item table, sounds
+    /// the warning and changes nothing.
+    pub(crate) fn debug_add_item(&mut self, item: u32) -> io::Result<()> {
+        use crate::debug_actions::{DebugItemEvent, DebugItemStage};
+        use crate::world::game_mode::CampSound;
+        let in_table = self.session_seed.as_ref().is_some_and(|seed| {
+            let bytes = &seed.resources.item_parameters;
+            lycoris_formats::item_parameters::ItemParameters::parse(bytes, bytes.len() / 28)
+                .is_ok_and(|table| table.record(item).is_ok())
+        });
+        match u16::try_from(item) {
+            Ok(item) if in_table && self.debug_item_get_allowed() => {
+                self.debug_runtime.item_event = Some(DebugItemEvent {
+                    item,
+                    stage: DebugItemStage::Start,
+                });
+            }
+            _ => self.play_camp_sound(CampSound::Warning),
+        }
+        Ok(())
+    }
+
+    /// `input_context`'s overworld, without the debug menu that asked.
+    fn debug_item_get_allowed(&self) -> bool {
+        self.debug_runtime.item_event.is_none()
+            && !self.battle.active()
+            && !self.game_mode.menu.active
+            && !self.field_has_modal_window()
+            && !self.talk.runtime.window_open()
+            && !self.talk_action_running
+            && self.field_active
+            && self.map.time_transition.is_none()
+            && self.persons.rebuild_stage == 0
+            && !self
+                .session_seed
+                .as_ref()
+                .is_some_and(|seed| seed.state.flags.get(0) || seed.state.flags.get(99))
     }
 
     /// FuncKushiMapChange45B3E0: only stage slot1 and raise bit12 here.

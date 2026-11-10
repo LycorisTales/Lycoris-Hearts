@@ -294,8 +294,13 @@ pub struct CampPafDuration {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampCard {
-    /// `card+0xD4`, the dwell clock, held as bits so the state is `Eq`.
+    /// The card's animation clock since it was created, held as bits so the
+    /// state is `Eq`. It drives the drawn entry and keeps running.
     clock_bits: u32,
+    /// `card+0xD4`, the dwell timer. It counts only once the card has
+    /// settled (USA394B24..394B84).
+    #[serde(default)]
+    dwell_bits: u32,
 
     pub working: bool,
     /// Whether the skip button ended the dwell rather than the clock.
@@ -309,6 +314,7 @@ impl Default for CampCard {
     fn default() -> Self {
         Self {
             clock_bits: 0,
+            dwell_bits: 0,
             working: true,
             skipped: false,
             animation_current: 0,
@@ -323,18 +329,33 @@ impl CampCard {
         f32::from_bits(self.clock_bits)
     }
 
-    fn work(&mut self, sync: f32, skip: bool) {
+    /// `card+0xD4`.
+    #[must_use]
+    pub fn dwell(&self) -> f32 {
+        f32::from_bits(self.dwell_bits)
+    }
+
+    /// CEvItemGetCard::Work (USA394AD0) and CFrendGetCard::Work (USA391390),
+    /// one body. While an animation moves nothing is read and the timer does
+    /// not count (394AE0..394B0C). Settled, held Cross closes
+    /// (394B14..394B1C); otherwise a timer below 600 adds gfSyncCount and one
+    /// at 600 closes (394B24..394B84). `close` is that held Cross, or the
+    /// queued or policy press.
+    fn work(&mut self, sync: f32, settled: bool, close: bool) {
         if !self.working {
             return;
         }
-        if skip {
-            self.working = false;
-            self.skipped = true;
+        // The drawn animation clock runs on; only the dwell waits.
+        self.clock_bits = (self.clock() + sync).to_bits();
+        if !settled {
             return;
         }
-        let clock = self.clock() + sync;
-        self.clock_bits = clock.to_bits();
-        if clock >= CARD_DWELL_FRAMES {
+        if close {
+            self.working = false;
+            self.skipped = true;
+        } else if self.dwell() < CARD_DWELL_FRAMES {
+            self.dwell_bits = (self.dwell() + sync).to_bits();
+        } else {
             self.working = false;
         }
     }
@@ -347,6 +368,15 @@ impl CampCard {
         }
         self.clock_bits = (self.clock() + sync).to_bits();
     }
+}
+
+/// The Run's pad words a card's own `Work` reads from Radi itself: held
+/// (Radi+0x528) and new-press (Radi+0x54E). The manager passes them every
+/// Run; nothing reading them consumes them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CardPad {
+    pub held: u16,
+    pub pressed: u16,
 }
 
 #[serde_with::serde_as]
@@ -1573,6 +1603,20 @@ impl CampStyleWindow {
         pressed: u16,
         list_pad: (u16, u16),
     ) -> bool {
+        self.run_input_with_card_pad(sync, input, se, pressed, list_pad, CardPad::default())
+    }
+
+    /// [`Self::run_input_with_pads`] with the Run's real held and new-press
+    /// words for the cards that read Radi directly (windows 24, 23 and 2).
+    pub fn run_input_with_card_pad(
+        &mut self,
+        sync: f32,
+        input: Option<WindowInput>,
+        se: &mut Vec<WindowSe>,
+        pressed: u16,
+        list_pad: (u16, u16),
+        card_pad: CardPad,
+    ) -> bool {
         let before = *self;
 
         if self.show == camp_state::PENDING_ON {
@@ -1660,7 +1704,7 @@ impl CampStyleWindow {
                 base.anim_clock_bits = self.warp_animation_clock_bits;
             }
         }
-        self.step_state(sync, input, list_pad, se);
+        self.step_state(sync, input, list_pad, card_pad, se);
         // CRadiCastleFloorNumberDisp::Run 0x3A56F0, a manager child like the icons.
         if self.program.is_some_and(|row| row.window == 18)
             && self.state == BaseState::Run
@@ -1693,6 +1737,7 @@ impl CampStyleWindow {
         sync: f32,
         input: Option<WindowInput>,
         list_pad: (u16, u16),
+        card_pad: CardPad,
         se: &mut Vec<WindowSe>,
     ) {
         match self.state {
@@ -1716,13 +1761,13 @@ impl CampStyleWindow {
                 self.flags |= 4;
             }
             BaseState::Run => {
-                self.win_run_with_pad(sync, input, list_pad, se);
+                self.win_run_with_pad(sync, input, list_pad, card_pad, se);
             }
         }
     }
 
     fn win_run(&mut self, sync: f32, input: Option<WindowInput>, se: &mut Vec<WindowSe>) {
-        self.win_run_with_pad(sync, input, (0, 0), se);
+        self.win_run_with_pad(sync, input, (0, 0), CardPad::default(), se);
     }
 
     /// The per-class `winRun`, dispatched on [`CampProgram::finish`].
@@ -1731,6 +1776,7 @@ impl CampStyleWindow {
         sync: f32,
         input: Option<WindowInput>,
         list_pad: (u16, u16),
+        card_pad: CardPad,
         se: &mut Vec<WindowSe>,
     ) {
         let Some(row) = self.program else {
@@ -1805,7 +1851,19 @@ impl CampStyleWindow {
             });
         }
         match row.finish {
-            CampFinish::CardDwell => card.work(sync, skip),
+            CampFinish::CardDwell => {
+                // CheckAnimMoving and card+0x94 == +0x98 (USA394AE0..394B0C,
+                // 3913A0..3913CC): the entry has run out and no animation
+                // change is pending. A card with no source duration has no
+                // entry to wait for.
+                let settled = entry_duration
+                    .is_none_or(|duration| card.clock() >= f32::from(duration))
+                    && card.animation_current == card.animation_target;
+                // Radi+0x528 & 0x4000 (USA394B14, 3913D4), read by the card
+                // itself. `skip` is the queued or policy press.
+                let close = skip || card_pad.held & CARD_SKIP_PAD_BIT != 0;
+                card.work(sync, settled, close);
+            }
             // Window20 has its native phase owner above. The remaining
             // point-cursor preview still waits on its policy/session button.
             CampFinish::CardAnimation | CampFinish::PointCursor => {
@@ -1829,7 +1887,14 @@ impl CampStyleWindow {
                     }
                     return;
                 }
-                if skip {
+                // CMoneyWindowBase::Work USA38CE9C..38CEB4: only while the
+                // shown amount differs from the party's, new-press Cross
+                // (Radi+0x54E & 0x4000) snaps the roll. The word is read
+                // directly and nothing is consumed. `skip` is the queued or
+                // policy press.
+                if self.money_shown != self.money_target
+                    && (skip || card_pad.pressed & CARD_SKIP_PAD_BIT != 0)
+                {
                     self.money_shown = self.money_target;
                 }
                 if self.money_shown == self.money_target {
@@ -2679,6 +2744,20 @@ impl CampStyleWindow {
         }
     }
 
+    /// Whether this class's card reads the pad words from Radi itself and so
+    /// leaves the Run's input for the windows after it: CEvItemGetCard::Work
+    /// (USA394B14), CFrendGetCard::Work (USA3913D4) and CMoneyWindowBase::Work
+    /// (USA38CEAC) test the global words and clear nothing.
+    #[must_use]
+    pub fn card_reads_pad_words(&self) -> bool {
+        match self.program {
+            Some(row) if self.event_item_replacement.is_none() => {
+                matches!(row.finish, CampFinish::CardDwell | CampFinish::MoneyRoll)
+            }
+            _ => false,
+        }
+    }
+
     pub fn press_skip(&mut self, sync: f32, se: &mut Vec<WindowSe>) -> bool {
         if !self.close_due(0) {
             return false;
@@ -2813,11 +2892,76 @@ pub struct MapNameWindow {
     /// `prim+0x1AC`, the hold countdown.
     hold_bits: u32,
 
+    /// The exit pause this window counted in `gfSyncCount` units before the
+    /// audit; no longer read (`exit_delay` is retail's call count). Kept so
+    /// states saved before the change still name every field.
     pause_bits: u32,
 
     pub live_map: u32,
 
     pub widescreen: bool,
+    /// `prim+0x198`: the `Process` calls `Disappear` (USA 2F54B8) waits
+    /// before the exit ramps are armed.
+    exit_delay: u32,
+    /// `prim+0x170`, the plate ramp's target; 0 once it is reached.
+    plate_target_bits: u32,
+    /// `prim+0x178`, the text ramp's.
+    text_target_bits: u32,
+    /// The sprite's `+0x38`, written only while the wipe is short of 12.
+    width: u16,
+    /// The alphas `Process` last wrote to the sprite's left and right corners.
+    plate_alpha: [u8; 2],
+    /// The alphas `Process` last wrote to the glyph sprites and their shadows.
+    text_alpha: u8,
+    shadow_alpha: u8,
+    /// `prim+0x17C`/`+0x180`, `SetPosition` 2F5870 from `Disp`.
+    anchor: [i16; 2],
+    /// `prim+0x1B1` bit 0, latched by `Init` 2F6218 from `param+7`.
+    anchor_mirror: bool,
+    /// `prim+0x1B1` bit 3, `SetShow` 2F5370; message 0x0D answers it.
+    show_bit: bool,
+    /// The rest of the kind-5 parameter message 7 copies to `+0x1BC`.
+    pub text: MapNameText,
+    /// The text the last `Disp` (USA 2F6554..2F65A0) set on the primitive.
+    drawn_text: MapNameText,
+}
+
+/// Who sent window 5 its kind-5 parameter. Retail keeps no such word: both
+/// senders name a message-data slot. The port resolves the two slots through
+/// different assets, so the plate carries which one it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum MapNameSource {
+    /// `CRadiScript::Command_1b` (USA 2CA858..2CA990): always a simple
+    /// packet of the slot `AttachMessageData` 2C7B80 answered.
+    #[default]
+    Script,
+    /// `CTalk::_CbNameWindow` (USA 2F2814, `cmd[4]` bit 3): the speaker's
+    /// name, or packet `cmd[8]` of the talk's own slot (`CTalk+0xB5`).
+    Talk,
+}
+
+/// What `CNameWindowPrimitive::Disp` (USA 2F6554..2F65A0) draws window 5's
+/// text from: `SetTextSimple(param+0x12, param+0x14)` when `param+0x10` is
+/// set, else `SetTextCharaName(param+0x04, param+0x06)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MapNameText {
+    pub source: MapNameSource,
+    /// `param+0x10`.
+    pub simple: bool,
+    /// `param+0x12`, the message-data slot.
+    pub simple_file: u16,
+    /// `param+0x14`.
+    pub packet: u16,
+    /// `param+0x04`/`+0x06`.
+    pub character: u16,
+    pub variant: u8,
+    /// `param+0x16`: `_SetText` 2F5A30 replaces the name with three
+    /// Shift-JIS 81 48 marks.
+    pub anonymous: bool,
+    /// The words `SetTextCharaName` 2F5DB0 reads from the speaker's personal
+    /// record, copied when the talk command ran.
+    pub name: Option<[u16; 16]>,
 }
 
 pub mod name_plate {
@@ -2842,8 +2986,15 @@ pub mod name_plate {
 
     pub const TEXT_SHADOW_SHARE: f32 = 0.4;
 
+    /// The old exit pause in `gfSyncCount` units; retail counts `Process`
+    /// calls instead ([`EXIT_DELAY`]).
     pub const EXIT_PAUSE: f32 = 4.0;
-
+    /// USA `Disappear` 2F54B8 (`+0x198 = 4`): `Process` calls before the
+    /// exit ramps are armed; the fourth call arms them and takes their
+    /// first step.
+    pub const EXIT_DELAY: u32 = 4;
+    /// USA `CFieldMapNameDispWindow::Show` 390780 (`lui 0x4270`, `param+0x28`
+    /// -> `prim+0x1A0`): the plate and text exit ramps' length.
     pub const EXIT_UNITS: f32 = 60.0;
 
     pub const TEXT_OFFSET: [i32; 2] = [20, -6];
@@ -2912,6 +3063,12 @@ pub struct MapNameSnapshot {
     text_alpha_bits: u32,
     /// The packet the script's kind-5 parameter named (`param+0x14`).
     pub packet: u16,
+    /// The shadow sprites' alpha, 0.4 of the glyphs' (USA 2F4EF8).
+    #[serde(default)]
+    pub shadow_alpha: u8,
+    /// What `Disp` drew the text from; a talk-routed name is not the map's.
+    #[serde(default)]
+    pub text: MapNameText,
 }
 
 impl MapNameSnapshot {
@@ -2922,15 +3079,56 @@ impl MapNameSnapshot {
 }
 
 impl MapNameWindow {
+    /// A script's kind-5 parameter (USA `CRadiScript::Command_1b`
+    /// 2CA858..2CA95C), copied whole by message 7.
     pub fn set_parameter(&mut self, parameter: Option<&super::window::WindowParam>) {
-        if let Some(super::window::WindowParam::Name { flag_1, words, .. }) = parameter {
-            self.plate_x = words[0] as i16;
-            self.plate_y = (words[0] >> 16) as i16;
-            self.packet = words[1] as u16;
-            self.frames = words[1] >> 16;
-            self.mirror = *flag_1;
-            self.parameter_set = true;
+        if let Some(param) = parameter.and_then(super::window::NameDispParam::from_script) {
+            self.set_name_parameter(&param, MapNameSource::Script);
         }
+    }
+
+    /// Message 7 (USA `SendMessage` 390820..3908C0): a kind-5 parameter is
+    /// copied whole to `+0x1BC`. `source` says whose slot `param+0x12` names:
+    /// a script's attached data, or the talk's own file when
+    /// `CTalk::_CbNameWindow` (USA 2F2814) picked window 5.
+    pub fn set_name_parameter(
+        &mut self,
+        param: &super::window::NameDispParam,
+        source: MapNameSource,
+    ) {
+        self.characters = [param.character, u16::from(param.variant)];
+        self.mirror = param.mirror;
+        self.plate_x = param.x;
+        self.plate_y = param.y;
+        self.frames = param.frames;
+        self.packet = param.simple_packet;
+        self.text = MapNameText {
+            source,
+            simple: param.simple,
+            simple_file: param.simple_file,
+            packet: param.simple_packet,
+            character: param.character,
+            variant: param.variant,
+            anonymous: param.anonymous,
+            name: param.name,
+        };
+        self.parameter_set = true;
+    }
+
+    /// The parameter `CTalk::_CbNameWindow` sends window 5 (USA 2F2814,
+    /// `cmd[4]` bit 3): `param` is the one it builds for either window
+    /// (2F282C..2F299C), and for window 5 its y is -0x8000, `Show`'s default
+    /// (2F2940..2F295C), unless the Voice Only arm already put the plate at
+    /// 0xB8 (2F292C).
+    pub fn set_talk_name_parameter(
+        &mut self,
+        name: &super::NameWindow,
+        mut param: super::window::NameDispParam,
+    ) {
+        if !name.flipped {
+            param.y = i16::MIN;
+        }
+        self.set_name_parameter(&param, MapNameSource::Talk);
     }
 
     #[must_use]
@@ -2938,136 +3136,301 @@ impl MapNameWindow {
         true
     }
 
+    /// USA `CFieldMapNameDispWindow::Show` 3906A0. The displayed map must be
+    /// in 1..=999 (3906B4..3906C0). Only the sentinels take defaults: x
+    /// -0x8000 becomes -300, 107 further out in widescreen, negated by the
+    /// side flag (3906D4..390720); y -0x8000 becomes -208 (390728..390738);
+    /// frames 0xFFFF become 120 (390740..390750). The constructor
+    /// (301604..30160C) zeroes all three, so a window shown with no
+    /// parameter sits at (0, 0) and holds until it is hidden. Every Show
+    /// redraws through `Disp`.
     pub fn show(&mut self, map: u32, widescreen: bool, mirror: bool) -> bool {
         if map == 0 || map >= MAP_NAME_MAX_MAP {
             return false;
         }
         self.map = map;
-        let mut x = MAP_NAME_DEFAULT_X;
-        if widescreen {
-            x = x.saturating_add(MAP_NAME_WIDESCREEN_X_BIAS);
-        }
-        if !self.parameter_set || self.plate_x == i16::MIN {
+        self.mirror = mirror;
+        if self.plate_x == i16::MIN {
+            let mut x = MAP_NAME_DEFAULT_X;
+            if widescreen {
+                x = x.saturating_add(MAP_NAME_WIDESCREEN_X_BIAS);
+            }
             self.plate_x = if mirror { -x } else { x };
         }
-        self.mirror = mirror;
-        if (!self.parameter_set && self.plate_y == 0) || self.plate_y == i16::MIN {
+        if self.plate_y == i16::MIN {
             self.plate_y = MAP_NAME_DEFAULT_Y;
         }
-        if (!self.parameter_set && self.frames == 0) || self.frames == u32::from(u16::MAX) {
+        if self.frames == u32::from(u16::MAX) {
             self.frames = MAP_NAME_DEFAULT_FRAMES;
         }
         self.visible = true;
-        self.hidden = false;
-
-        self.phase = NamePlatePhase::Entering;
-        self.wipe_bits = 0f32.to_bits();
-        self.plate_ramp_bits = 0f32.to_bits();
-        self.text_ramp_bits = name_plate::TEXT_RAMP_START.to_bits();
-        self.hold_bits = (self.frames as f32).to_bits();
-        self.pause_bits = 0f32.to_bits();
-        self.countdown = self.phase.word();
+        self.disp();
         true
     }
 
-    pub fn process(&mut self, sync: f32) {
-        let mut wipe = f32::from_bits(self.wipe_bits);
-        let mut plate = f32::from_bits(self.plate_ramp_bits);
-        let mut text = f32::from_bits(self.text_ramp_bits);
-        match self.phase {
-            NamePlatePhase::Entering => {
-                wipe = (wipe + sync).min(name_plate::WIPE_UNITS);
-                plate = (plate + sync).min(name_plate::WIPE_UNITS);
-                text = (text + sync).min(name_plate::TEXT_RAMP_END);
-                if wipe >= name_plate::WIPE_UNITS && text >= name_plate::TEXT_RAMP_END {
-                    self.phase = NamePlatePhase::Holding;
-                }
-            }
-            NamePlatePhase::Holding => {
-                let hold = f32::from_bits(self.hold_bits) - sync;
-                self.hold_bits = hold.to_bits();
-                if hold <= 0.0 {
-                    self.phase = NamePlatePhase::Leaving;
-                    self.pause_bits = name_plate::EXIT_PAUSE.to_bits();
-                }
-            }
-            NamePlatePhase::Leaving => {
-                let pause = f32::from_bits(self.pause_bits);
-                if pause > 0.0 {
-                    self.pause_bits = (pause - sync).max(0.0).to_bits();
-                } else {
-                    plate = (plate - sync).max(0.0);
-                    text = (text - sync).max(0.0);
-                    if plate <= 0.0 && text <= 0.0 {
-                        self.phase = NamePlatePhase::Dead;
-                        self.hidden = true;
-                        wipe = 0.0;
-                    }
-                }
-            }
-            NamePlatePhase::Dead | NamePlatePhase::Created => {}
-        }
-        self.wipe_bits = wipe.to_bits();
-        self.plate_ramp_bits = plate.to_bits();
-        self.text_ramp_bits = text.to_bits();
+    /// USA `CNameWindowPrimitive::Clear` 2F65D0: `SetShow(false)`, the helper
+    /// and the text are released, the anchor, both targets, the state word
+    /// and the exit delay are zeroed (2F6680..2F669C).
+    fn clear_plate(&mut self) {
+        self.show_bit = false;
+        self.hidden = true;
+        self.anchor = [0, 0];
+        self.plate_target_bits = 0f32.to_bits();
+        self.text_target_bits = 0f32.to_bits();
+        self.phase = NamePlatePhase::Dead;
+        self.exit_delay = 0;
         self.countdown = self.phase.word();
     }
 
-    /// The plate as the overlay consumes it.
+    /// USA `CNameWindowPrimitive::SetShow` 2F5370: `+0x1B1` bit 3, and the
+    /// helper's and the text's visible bits while they exist.
+    fn set_show(&mut self, show: bool) {
+        self.show_bit = show;
+        if self.phase != NamePlatePhase::Dead {
+            self.hidden = !show;
+        }
+    }
+
+    /// USA `CNameWindowPrimitive::Disp` 2F64D0 as `Show` 390758..390788
+    /// calls it: `Init` 2F6180 (`Clear`, the side's alpha base and slope, the
+    /// hold `+0x1AC` = the parameter's frames, a zero-width sprite with
+    /// alpha-0 corners, a fresh helper that is born visible (`CPrimitiveHelper`
+    /// ctor 30E1BC..30E1D4), state 1), the text ramp's end 24.0 and the
+    /// exit ramp 60.0, `SetPosition`, the text, then `Appear` 2F54D0 from
+    /// state 1: targets 12.0 and 24.0, wipe and plate ramp 0, text ramp
+    /// -8.0, state 2, no delay.
+    fn disp(&mut self) {
+        self.clear_plate();
+        self.anchor_mirror = self.mirror;
+        self.hold_bits = (self.frames as f32).to_bits();
+        self.width = 0;
+        self.plate_alpha = [0; 2];
+        self.text_alpha = 0;
+        self.shadow_alpha = 0;
+        self.hidden = false;
+        self.phase = NamePlatePhase::Created;
+        self.anchor = [self.plate_x, self.plate_y];
+        self.drawn_text = self.text;
+        self.plate_target_bits = name_plate::WIPE_UNITS.to_bits();
+        self.text_target_bits = name_plate::TEXT_RAMP_END.to_bits();
+        self.wipe_bits = 0f32.to_bits();
+        self.plate_ramp_bits = 0f32.to_bits();
+        self.text_ramp_bits = name_plate::TEXT_RAMP_START.to_bits();
+        self.phase = NamePlatePhase::Entering;
+        self.exit_delay = 0;
+        self.countdown = self.phase.word();
+    }
+
+    /// USA `CNameWindowPrimitive::Disappear` 2F54A0: states 2 and 3 become
+    /// state 4 with a four-call delay; any other state is left alone.
+    fn disappear(&mut self) {
+        if matches!(
+            self.phase,
+            NamePlatePhase::Entering | NamePlatePhase::Holding
+        ) {
+            self.phase = NamePlatePhase::Leaving;
+            self.exit_delay = name_plate::EXIT_DELAY;
+            self.countdown = self.phase.word();
+        }
+    }
+
+    /// USA `CFieldMapNameDispWindow::Hide` 390650: an appearing or shown
+    /// plate leaves through `Disappear`; any other state is `Clear`ed.
+    pub fn hide(&mut self) {
+        if matches!(
+            self.phase,
+            NamePlatePhase::Entering | NamePlatePhase::Holding
+        ) {
+            self.disappear();
+        } else {
+            self.clear_plate();
+        }
+    }
+
+    /// One ramp of USA `CNameWindowPrimitive::Process` (the plate's at
+    /// 2F4BA0, the text's at 2F4E18): a positive target is climbed to and a
+    /// negative one is its span counted down to zero; reaching either end
+    /// zeroes the target. The count-down ends only once the ramp has gone
+    /// below zero (`c.lt.s`, 2F4BFC / 2F4E6C), one call after it reads 0.
+    /// Returns the ramp and the span its alpha divides by.
+    fn chase(ramp_bits: &mut u32, target_bits: &mut u32, sync: f32) -> (f32, f32) {
+        use crate::camera_runtime::r5900;
+        let target = f32::from_bits(*target_bits);
+        let mut ramp = f32::from_bits(*ramp_bits);
+        let span = if target > 0.0 {
+            ramp = r5900::add(ramp, sync);
+            if ramp >= target {
+                ramp = target;
+                *target_bits = 0f32.to_bits();
+            }
+            target
+        } else {
+            ramp = r5900::sub(ramp, sync);
+            if ramp < 0.0 {
+                ramp = 0.0;
+                *target_bits = 0f32.to_bits();
+            }
+            -target
+        };
+        *ramp_bits = ramp.to_bits();
+        (ramp, span)
+    }
+
+    /// USA `CNameWindowPrimitive::Process` 2F4A70, one Run; `sync` is
+    /// `gfSyncCount`. The arithmetic is the EE's (`mul.s`/`div.s` truncate
+    /// toward zero), which the truncating `cvt.w.s` after it exposes: the
+    /// text settles at alpha 127 ((128 / 24) * 24), not 128.
+    pub fn process(&mut self, sync: f32) {
+        use crate::camera_runtime::r5900;
+        // 2F4A84..2F4AD8: the exit delay counts calls, not `gfSyncCount`,
+        // and nothing else runs until it ends. Its last call sets the wipe
+        // to 12.0, both ramps to the exit length (`+0x1A0`, 60.0) and both
+        // targets to its negative, then falls into the ramps below.
+        if self.exit_delay != 0 {
+            self.exit_delay -= 1;
+            if self.exit_delay != 0 {
+                return;
+            }
+            self.wipe_bits = name_plate::WIPE_UNITS.to_bits();
+            self.plate_ramp_bits = name_plate::EXIT_UNITS.to_bits();
+            self.text_ramp_bits = name_plate::EXIT_UNITS.to_bits();
+            self.plate_target_bits = (-name_plate::EXIT_UNITS).to_bits();
+            self.text_target_bits = (-name_plate::EXIT_UNITS).to_bits();
+        }
+        // 2F4AE0..2F4DFC: the wipe, then the plate's corner alphas. The
+        // sprite's width is written only while the wipe is short of 12.0
+        // (2F4B08..2F4B94), so a plate hidden mid-wipe keeps the width it
+        // had reached.
+        if f32::from_bits(self.plate_target_bits) != 0.0 {
+            let mut wipe = f32::from_bits(self.wipe_bits);
+            if wipe < name_plate::WIPE_UNITS {
+                wipe = r5900::add(wipe, sync);
+                if wipe >= name_plate::WIPE_UNITS {
+                    wipe = name_plate::WIPE_UNITS;
+                }
+                self.width = r5900::mul(name_plate::WIDTH_PER_UNIT, wipe) as i32 as u16;
+            } else {
+                wipe = name_plate::WIPE_UNITS;
+            }
+            self.wipe_bits = wipe.to_bits();
+            let (ramp, span) =
+                Self::chase(&mut self.plate_ramp_bits, &mut self.plate_target_bits, sync);
+            // 2F4C10..2F4D20: corners 0 and 2 take `ramp * (base / span)`;
+            // corners 1 and 3 `ramp * ((base + slope * wipe) / span)`.
+            let side = usize::from(self.anchor_mirror);
+            let base = f32::from(name_plate::PLATE_ALPHA[side]);
+            let slope = name_plate::PLATE_ALPHA_SLOPE[side];
+            let left = r5900::mul(ramp, r5900::div(base, span));
+            let right = r5900::mul(
+                ramp,
+                r5900::div(r5900::add(base, r5900::mul(slope, wipe)), span),
+            );
+            self.plate_alpha = [left as i32 as u8, right as i32 as u8];
+        }
+        // 2F4E00..2F519C: the glyph sprites' alpha `(128 / span) * max(ramp,
+        // 0)` and their shadows' 0.4 of it (2F4EF8, `0x3ECCCCCD`).
+        if f32::from_bits(self.text_target_bits) != 0.0 {
+            let (ramp, span) =
+                Self::chase(&mut self.text_ramp_bits, &mut self.text_target_bits, sync);
+            let level = if ramp < 0.0 { 0.0 } else { ramp };
+            let alpha = r5900::mul(r5900::div(name_plate::TEXT_ALPHA, span), level) as i32;
+            self.text_alpha = alpha as u8;
+            self.shadow_alpha =
+                r5900::mul(name_plate::TEXT_SHADOW_SHARE, alpha as f32) as i32 as u8;
+        }
+        // 2F5248..2F5328.
+        let settled = f32::from_bits(self.plate_target_bits) == 0.0
+            && f32::from_bits(self.text_target_bits) == 0.0;
+        match self.phase {
+            // 2F5270..2F52A0: both ramps home; `SetShow(true)`.
+            NamePlatePhase::Entering if settled => {
+                self.phase = NamePlatePhase::Holding;
+                self.set_show(true);
+            }
+            // 2F52B0..2F52DC: a hold of zero or less never leaves by itself
+            // (`c.le.s`, 2F52BC); a positive one counts `gfSyncCount` down
+            // and calls `Disappear` once it is spent.
+            NamePlatePhase::Holding => {
+                let hold = f32::from_bits(self.hold_bits);
+                if hold > 0.0 {
+                    let hold = r5900::sub(hold, sync);
+                    self.hold_bits = hold.to_bits();
+                    if hold <= 0.0 {
+                        self.disappear();
+                    }
+                }
+            }
+            // 2F52F0..2F5320: `SetShow(false)` and `Clear`.
+            NamePlatePhase::Leaving if settled => self.clear_plate(),
+            _ => {}
+        }
+        self.countdown = self.phase.word();
+    }
+
+    /// The plate as the overlay consumes it: the primitive's own anchor,
+    /// side and text as `Disp` latched them, and the width and alphas the
+    /// last `Process` wrote. Nothing while the helper is released or hidden.
     #[must_use]
     pub fn snapshot(&self) -> Option<MapNameSnapshot> {
         if self.phase == NamePlatePhase::Dead || self.hidden {
             return None;
         }
-        let wipe = f32::from_bits(self.wipe_bits);
-        let plate = f32::from_bits(self.plate_ramp_bits);
-        let text = f32::from_bits(self.text_ramp_bits);
-        let mirrored = usize::from(self.mirror);
-        let base = f32::from(name_plate::PLATE_ALPHA[mirrored]);
-        let slope = name_plate::PLATE_ALPHA_SLOPE[mirrored];
-
-        let scale = (plate / name_plate::WIPE_UNITS).clamp(0.0, 1.0);
-        let left = (scale * base).clamp(0.0, 255.0) as u8;
-        let right = (scale * (base + slope * wipe)).clamp(0.0, 255.0) as u8;
         Some(MapNameSnapshot {
             map: self.map,
             phase: self.phase,
-            x: self.plate_x,
-            y: self.plate_y,
-            mirror: self.mirror,
-            width: (name_plate::WIDTH_PER_UNIT * wipe) as i32,
-            plate_alpha: [left, right],
-            text_alpha_bits: (name_plate::TEXT_ALPHA * (text / name_plate::TEXT_RAMP_END))
-                .clamp(0.0, name_plate::TEXT_ALPHA)
-                .to_bits(),
-            packet: self.packet,
+            x: self.anchor[0],
+            y: self.anchor[1],
+            mirror: self.anchor_mirror,
+            width: i32::from(self.width),
+            plate_alpha: self.plate_alpha,
+            text_alpha_bits: f32::from(self.text_alpha).to_bits(),
+            packet: self.drawn_text.packet,
+            shadow_alpha: self.shadow_alpha,
+            text: self.drawn_text,
         })
     }
 
+    /// One Run at `gfSyncCount` 1.0; see [`Self::run_sync`].
     pub fn run(&mut self) -> i32 {
+        self.run_sync(1.0)
+    }
+
+    /// USA `CFieldMapNameDispWindow::Run` 3905C0: a suspended window
+    /// (`+0x1F0` bit 0) and one whose primitive is at state 0 answer 0;
+    /// otherwise `Process` runs, whether or not `SetShow` hid the plate, and
+    /// the window answers 1 once the state word is back at 0. `sync` is
+    /// `gfSyncCount`.
+    ///
+    /// Not ported: 3905F4..390600 answers 1 without running `Process` once
+    /// the displayed map (`gpBackGround+4`) differs from the one `Show`
+    /// stored at `+0x1EC`. What the window list does with that answer was
+    /// not read, so the plate keeps running here.
+    pub fn run_sync(&mut self, sync: f32) -> i32 {
         if self.suspended {
             return 0;
         }
-        if self.countdown == 0 {
+        if self.phase == NamePlatePhase::Dead {
+            self.countdown = self.phase.word();
             return 0;
         }
-        if self.visible && !self.hidden {
-            self.runs = self.runs.saturating_add(1);
-
-            self.process(1.0);
-        }
-        i32::from(self.countdown == 0)
+        self.runs = self.runs.saturating_add(1);
+        self.process(sync);
+        i32::from(self.phase == NamePlatePhase::Dead)
     }
 
+    /// USA `CFieldMapNameDispWindow::SendMessage` 3907A0 (jump table
+    /// 3C04B0): 3 and 4 are `SetShow`, 5 publishes the result, 7 stores the
+    /// parameter, 8 and 9 set and clear the suspend bit, 0x0B is `Show`,
+    /// 0x0C `Hide`, 0x0D the status; 6, 10 and anything else answer 0.
     pub fn send(&mut self, message: i32) -> bool {
         match message {
             3 => {
-                self.hidden = false;
+                self.set_show(true);
                 true
             }
 
             4 => {
-                self.hidden = true;
+                self.set_show(false);
                 true
             }
 
@@ -3075,17 +3438,34 @@ impl MapNameWindow {
 
             7 => true,
 
+            8 => {
+                self.suspended = true;
+                true
+            }
+
+            9 => {
+                self.suspended = false;
+                true
+            }
+
             11 => {
                 self.show(self.live_map, self.widescreen, self.mirror);
                 true
             }
             12 => {
-                self.hidden = true;
+                self.hide();
                 true
             }
             13 => true,
             _ => false,
         }
+    }
+
+    /// Message 0x0D (USA 390928..390998): bit 0 is the primitive's shown bit
+    /// (`+0x1B9` bit 3), bit 1 the suspend bit.
+    #[must_use]
+    pub const fn window_status(&self) -> i32 {
+        (self.show_bit as i32) | ((self.suspended as i32) << 1)
     }
 
     #[must_use]

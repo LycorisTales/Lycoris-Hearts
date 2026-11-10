@@ -251,12 +251,16 @@ impl Category {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OptionId {
     Screen,
+    KeepEventsFramed,
+    MovieAspect,
     Fullscreen,
     Resolution,
     AntiAliasing,
     TextureQuality,
     DepthOfField,
     BlackBars,
+    /// Smooth or console cut-out edges (temporary, for comparison).
+    CutoutEdges,
     SoundMode,
     Speakers,
     Volume,
@@ -271,11 +275,17 @@ pub(crate) enum OptionId {
     StickDeadzone,
     BattleCamera,
     TextFont,
+    /// Unload the game for the startup screen's list, or keep playing.
+    ChangeGame,
+    /// Every setting back to its default, or keep them.
+    RestoreDefaults,
 }
 impl OptionId {
     pub(crate) fn title(self) -> ScreenText {
         words::screen(match self {
             Self::Screen => "aspect_ratio.title",
+            Self::KeepEventsFramed => "keep_events.title",
+            Self::MovieAspect => "movie_aspect.title",
             Self::Vibration => "vibration.title",
             Self::BattleCamera => "battle_camera.title",
             Self::Speakers => "speakers.title",
@@ -285,6 +295,7 @@ impl OptionId {
             Self::TextureQuality => "texture_quality.title",
             Self::DepthOfField => "depth_of_field.title",
             Self::BlackBars => "black_bars.title",
+            Self::CutoutEdges => "cutout_edges.title",
             Self::SoundMode => "sound_mode.title",
             Self::Volume => "volume.title",
             Self::Mute => "mute.title",
@@ -296,6 +307,8 @@ impl OptionId {
             Self::Controller => "controller.title",
             Self::StickDeadzone => "stick_deadzone.title",
             Self::TextFont => "text_font.title",
+            Self::ChangeGame => "change_game.title",
+            Self::RestoreDefaults => "restore_defaults.title",
         })
     }
 }
@@ -304,7 +317,6 @@ impl OptionId {
 pub(crate) enum Entry {
     Option(OptionId),
     Page(Page),
-    RestoreDefaults,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct CategoryRow {
@@ -330,20 +342,28 @@ pub(crate) fn category_rows(
     category: Category,
     session: &SettingsSession,
     devices: &[ControllerDeviceView],
+    game_loaded: bool,
 ) -> Vec<CategoryRow> {
     match category {
         Category::Display => [
             OptionId::Screen,
+            OptionId::KeepEventsFramed,
+            OptionId::MovieAspect,
             OptionId::Fullscreen,
             OptionId::Resolution,
             OptionId::AntiAliasing,
             OptionId::TextureQuality,
+            OptionId::CutoutEdges,
             OptionId::DepthOfField,
             OptionId::BlackBars,
         ]
         .into_iter()
         .filter(|&option| {
-            option != OptionId::Fullscreen || crate::game_settings::WINDOW_MODE_SETTING
+            (option != OptionId::Fullscreen || crate::game_settings::WINDOW_MODE_SETTING)
+                // Only Fit to window extends the picture past the events'
+                // 16:9 composition.
+                && (option != OptionId::KeepEventsFramed
+                    || session.draft.game.aspect_ratio.fit_window())
         })
         .map(CategoryRow::option)
         .collect(),
@@ -394,14 +414,19 @@ pub(crate) fn category_rows(
             }
             rows
         }
-        Category::Game => vec![
-            CategoryRow::option(OptionId::BattleCamera),
-            CategoryRow::option(OptionId::TextFont),
-            CategoryRow {
-                label: words::screen("game.restore_defaults"),
-                entry: Entry::RestoreDefaults,
-            },
-        ],
+        Category::Game => {
+            let mut rows = vec![
+                CategoryRow::option(OptionId::BattleCamera),
+                CategoryRow::option(OptionId::TextFont),
+            ];
+            // Back to the startup screen's game list, while a game is up.
+            if game_loaded {
+                rows.push(CategoryRow::option(OptionId::ChangeGame));
+            }
+            // Last, after everything it restores.
+            rows.push(CategoryRow::option(OptionId::RestoreDefaults));
+            rows
+        }
         Category::Developer => vec![
             CategoryRow::page("developer.startup", Page::Startup),
             CategoryRow::page("developer.recording", Page::Recording),
@@ -689,9 +714,28 @@ pub(crate) fn option_window(
             vec![
                 OptionRow::keyed("aspect_ratio.4:3"),
                 OptionRow::keyed("aspect_ratio.16:9"),
+                OptionRow::keyed("aspect_ratio.fit"),
+            ],
+            Some(match game.aspect_ratio {
+                crate::game_settings::AspectRatio::Standard4x3 => 0,
+                crate::game_settings::AspectRatio::Wide16x9 => 1,
+                crate::game_settings::AspectRatio::FitWindow => 2,
+            }),
+        ),
+        OptionId::KeepEventsFramed => (
+            vec![
+                OptionRow::keyed("keep_events.on"),
+                OptionRow::keyed("keep_events.off"),
+            ],
+            on_off(game.keep_events_framed),
+        ),
+        OptionId::MovieAspect => (
+            vec![
+                OptionRow::keyed("movie_aspect.4:3"),
+                OptionRow::keyed("movie_aspect.16:9"),
             ],
             Some(usize::from(
-                game.aspect_ratio == crate::game_settings::AspectRatio::Wide16x9,
+                game.movie_display() == lycoris_render::view::DisplayMode::SixteenNine,
             )),
         ),
         OptionId::Fullscreen => (
@@ -749,6 +793,13 @@ pub(crate) fn option_window(
             TEXTURE_QUALITY.iter().position(|(_, filter, filtering)| {
                 *filter == app.texture_filter && *filtering == app.texture_filtering
             }),
+        ),
+        OptionId::CutoutEdges => (
+            vec![
+                OptionRow::keyed("cutout_edges.console"),
+                OptionRow::keyed("cutout_edges.smooth"),
+            ],
+            Some(usize::from(app.smooth_cutouts)),
         ),
         OptionId::DepthOfField => (
             vec![
@@ -1018,11 +1069,26 @@ pub(crate) fn option_window(
                 OptionRow::keyed("text_font.original"),
                 OptionRow::keyed("text_font.smooth"),
             ];
+            // Smooth draws with the installed family (or an explicit file):
+            // without one it is greyed and says where the font goes.
+            let installed = !context.available_font_cuts.is_empty()
+                || app
+                    .message_font
+                    .path
+                    .as_deref()
+                    .is_some_and(std::path::Path::is_file);
             if !context.message_font_supported {
                 rows = rows
                     .into_iter()
                     .map(|row| row.disabled(Some("text_font.unavailable_help")))
                     .collect();
+            } else if !installed {
+                let reason = if cfg!(target_os = "ios") {
+                    "text_font.missing_ios_help"
+                } else {
+                    "text_font.missing_help"
+                };
+                rows[1] = rows[1].clone().disabled(Some(reason));
             }
             (
                 rows,
@@ -1031,6 +1097,21 @@ pub(crate) fn option_window(
                 )),
             )
         }
+        // Commands, not a stored value: each row says what it does below.
+        OptionId::ChangeGame => (
+            vec![
+                OptionRow::keyed_command("change_game.change", RowAction::ChangeGame),
+                OptionRow::keyed_command("change_game.keep", RowAction::KeepPlaying),
+            ],
+            None,
+        ),
+        OptionId::RestoreDefaults => (
+            vec![
+                OptionRow::keyed_command("restore_defaults.restore", RowAction::RestoreAll),
+                OptionRow::keyed_command("restore_defaults.keep", RowAction::KeepPlaying),
+            ],
+            None,
+        ),
     };
     OptionWindow {
         title: option.title(),
@@ -1069,8 +1150,25 @@ pub(crate) fn choose(
     let mut edit = |id| edited.push(id);
     match option {
         OptionId::Screen => {
-            game.aspect_ratio = [AspectRatio::Standard4x3, AspectRatio::Wide16x9][index.min(1)];
+            game.aspect_ratio = [
+                AspectRatio::Standard4x3,
+                AspectRatio::Wide16x9,
+                AspectRatio::FitWindow,
+            ][index.min(2)];
             edit(SettingId::AspectRatio);
+        }
+        OptionId::KeepEventsFramed => {
+            game.keep_events_framed = index == 0;
+            edit(SettingId::KeepEventsFramed);
+        }
+        OptionId::MovieAspect => {
+            game.movie_aspect = Some(
+                [
+                    crate::game_settings::MovieAspect::Standard4x3,
+                    crate::game_settings::MovieAspect::Wide16x9,
+                ][index.min(1)],
+            );
+            edit(SettingId::MovieAspect);
         }
         OptionId::Fullscreen => {
             game.fullscreen = index > 0;
@@ -1110,6 +1208,10 @@ pub(crate) fn choose(
         OptionId::BlackBars => {
             app.black_bars = index == 0;
             edit(SettingId::BlackBars);
+        }
+        OptionId::CutoutEdges => {
+            app.smooth_cutouts = index == 1;
+            edit(SettingId::CutoutEdges);
         }
         OptionId::SoundMode => {
             app.audio.output_mode = [
@@ -1202,7 +1304,9 @@ pub(crate) fn choose(
         | OptionId::Volume
         | OptionId::HapticStrength
         | OptionId::TouchControls
-        | OptionId::StickDeadzone => {}
+        | OptionId::StickDeadzone
+        | OptionId::ChangeGame
+        | OptionId::RestoreDefaults => {}
     }
     Applied {
         edited,

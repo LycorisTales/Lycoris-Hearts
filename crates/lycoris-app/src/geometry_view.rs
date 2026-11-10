@@ -28,6 +28,105 @@ static PICTURE_SAMPLES: std::sync::atomic::AtomicU32 =
 
 /// Set once at game start, before the first picture is prepared. A size or
 /// count [`CaptureTarget::validate`] would refuse leaves the previous value.
+/// Fit to window (plan `fit-to-window-plan.md`): the picture target takes
+/// the window's shape and the 3-D camera draws a wider canvas around the
+/// composed frame, 4:3 or 16:9, whichever the window suits ([`fit_base`]).
+static FIT_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Fit to window's base: the engine's wide-display bit and the composed
+/// frame's aspect. Chosen from the window at start and on every settled
+/// resize, mid-event and mid-battle included ([`fit_base_for`]).
+static FIT_BASE_WIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_fit_window(on: bool) {
+    FIT_WINDOW.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[must_use]
+pub fn fit_window() -> bool {
+    FIT_WINDOW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_fit_base(base: lycoris_render::view::DisplayMode) {
+    FIT_BASE_WIDE.store(
+        base == lycoris_render::view::DisplayMode::SixteenNine,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+#[must_use]
+pub fn fit_base() -> lycoris_render::view::DisplayMode {
+    if FIT_BASE_WIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        lycoris_render::view::DisplayMode::SixteenNine
+    } else {
+        lycoris_render::view::DisplayMode::FourThree
+    }
+}
+
+/// The base a window of `aspect` (width / height) suits: 4:3 below the two
+/// aspects' geometric mean (about 1.54:1), 16:9 above it, so the canvas
+/// extends as little as it can. Within 1.3% of the line `current` is kept,
+/// so a window dragged across it does not flip back and forth.
+#[must_use]
+pub fn fit_base_for(
+    aspect: f32,
+    current: Option<lycoris_render::view::DisplayMode>,
+) -> lycoris_render::view::DisplayMode {
+    use lycoris_render::view::DisplayMode;
+    let line = (DisplayMode::FourThree.display_aspect()
+        * DisplayMode::SixteenNine.display_aspect())
+    .sqrt();
+    const BAND: f32 = 0.013;
+    if !aspect.is_finite() || aspect <= 0.0 {
+        return current.unwrap_or(DisplayMode::SixteenNine);
+    }
+    match current {
+        Some(base) if (aspect / line - 1.0).abs() <= BAND => base,
+        _ if aspect < line => DisplayMode::FourThree,
+        _ => DisplayMode::SixteenNine,
+    }
+}
+
+/// The canvas a picture drawn at `display` gets in a `target`-sized render
+/// target: none unless Fit to window is on; then the target's own shape
+/// around the composed `display` frame, which the host sized to the window
+/// and capped at [`lycoris_render::view::FIT_EXTENSION_MAX`].
+#[must_use]
+pub fn picture_canvas(
+    display: lycoris_render::view::DisplayMode,
+    target: [u32; 2],
+) -> lycoris_render::view::CanvasExtent {
+    use lycoris_render::view::{CanvasExtent, FIT_EXTENSION_MAX};
+    if !fit_window() || target[0] == 0 || target[1] == 0 {
+        return CanvasExtent::NONE;
+    }
+    CanvasExtent::for_aspect(
+        target[0] as f32 / target[1] as f32,
+        display.display_aspect(),
+        FIT_EXTENSION_MAX,
+    )
+}
+
+/// The Fit to window picture size for a drawable area of `aspect` around a
+/// composed `base` frame: the Resolution's height, the width following the
+/// (capped) shape.
+#[must_use]
+pub fn fit_picture_size(
+    height: u32,
+    aspect: f32,
+    base: lycoris_render::view::DisplayMode,
+) -> [u32; 2] {
+    use lycoris_render::view::{CanvasExtent, FIT_EXTENSION_MAX};
+    let composed = base.display_aspect();
+    let shown =
+        CanvasExtent::for_aspect(aspect, composed, FIT_EXTENSION_MAX).display_aspect(composed);
+    let height = height.clamp(1, 16384);
+    let width = (f64::from(height) * f64::from(shown))
+        .round()
+        .clamp(1.0, 16384.0) as u32;
+    [width, height]
+}
+
 pub fn set_picture_target(size: [u32; 2], samples: u32) {
     let candidate = CaptureTarget {
         width: size[0],
@@ -145,14 +244,22 @@ impl CaptureTarget {
 
     /// Refuse by name anything this path cannot render or read back exactly.
     ///
-    /// Accepted: the M2 gate's 1280:720 at 4x MSAA; the player's picture at a
-    /// 1280:720-aspect size and 1, 2, 4 or 8 samples (gate-eligible only at
-    /// the gate's own configuration); and the console draw target at 1x.
-    /// Every other size, aspect or sample count is a named failure rather
-    /// than something quietly clamped.
+    /// Accepted: the M2 gate's 1280:720 at 4x MSAA; the player's picture at
+    /// any size up to 16384 on a side and 1, 2, 4 or 8 samples (gate-eligible
+    /// only at the gate's own configuration); and the console draw target at
+    /// 1x. Fit to window gives the picture the window's own shape, so the
+    /// aspect is free; [`GeometryView::read_pixels`] pads readback rows to the
+    /// copy alignment and strips the padding. Every other size or sample
+    /// count is a named failure rather than something quietly clamped.
     pub fn validate(&self) -> io::Result<()> {
         if self.is_console_draw_target() {
             return Ok(());
+        }
+        if (self.width, self.height) == CONSOLE_DRAW_TARGET {
+            return Err(io::Error::other(format!(
+                "capture_console_sample_count: the console draw target travels at {CONSOLE_SAMPLE_COUNT}x only, not {}x",
+                self.sample_count
+            )));
         }
         if !matches!(self.sample_count, 1 | 2 | 4 | 8) {
             return Err(io::Error::other(format!(
@@ -166,21 +273,16 @@ impl CaptureTarget {
                 self.width, self.height
             )));
         }
-        if u64::from(self.width) * u64::from(ASPECT.1)
-            != u64::from(self.height) * u64::from(ASPECT.0)
-        {
-            return Err(io::Error::other(format!(
-                "capture_aspect_mismatch: {}x{} does not share the inspection projection's fixed {}:{} aspect, so the framing would differ from the gate configuration",
-                self.width, self.height, ASPECT.0, ASPECT.1
-            )));
-        }
-        if !self.width.is_multiple_of(64) {
-            return Err(io::Error::other(format!(
-                "capture_width_unaligned: {} pixels is not a multiple of 64, so the readback row pitch would need padding this path does not apply",
-                self.width
-            )));
-        }
         Ok(())
+    }
+
+    /// Bytes per readback row: four per pixel, padded up to wgpu's copy
+    /// alignment so a width that is not a multiple of 64 still copies.
+    #[must_use]
+    pub fn readback_row_pitch(&self) -> u32 {
+        let unpadded = self.width * 4;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        unpadded.div_ceil(align) * align
     }
 }
 
@@ -592,6 +694,11 @@ pub struct GeometryView {
     lens_flare_axis: std::cell::Cell<f32>,
     /// Console rows each shown black bar covers, for the depth of field.
     black_bar_rows: std::cell::Cell<f32>,
+    /// This frame's Fit to window canvas, for the light filters.
+    frame_canvas: std::cell::Cell<lycoris_render::view::CanvasExtent>,
+    /// The tick of the picture being drawn, when the presenter draws one. It
+    /// only names the picture in a log line.
+    picture_tick: std::cell::Cell<Option<u64>>,
     myopia_pass: std::cell::RefCell<Option<crate::myopia_pass::MyopiaPass>>,
     persistence_state: std::cell::Cell<
         Option<lycoris_engine::world::global_visual::persistence::PersistenceState>,
@@ -776,6 +883,19 @@ fn light_flush(events: &mut Vec<(usize, LightEffect)>, at: usize) -> Vec<LightEf
     events.drain(..split).map(|(_, effect)| effect).collect()
 }
 
+/// The Fit to window canvas a frame drawn through `camera` occupies: the
+/// extent presentation widened the camera by ([`picture_canvas`] over this
+/// same target, around its 4:3 or 16:9 composed frame). `NONE` for 4:3,
+/// 16:9 and the inspection orbit, which keep every bit.
+fn request_canvas(
+    camera: Option<&lycoris_render::view::GameCamera>,
+) -> lycoris_render::view::CanvasExtent {
+    camera.map_or(
+        lycoris_render::view::CanvasExtent::NONE,
+        lycoris_render::view::GameCamera::canvas_extent,
+    )
+}
+
 impl GeometryView {
     pub(crate) fn set_light_filters(
         &self,
@@ -785,6 +905,49 @@ impl GeometryView {
     }
     pub(crate) fn set_lens_flare_axis(&self, distance: f32) {
         self.lens_flare_axis.set(distance);
+    }
+    /// Name the picture the next frame draws, for its log lines.
+    pub(crate) fn set_picture_tick(&self, tick: Option<u64>) {
+        self.picture_tick.set(tick);
+    }
+    /// An optional effect cannot run for this picture. The picture is drawn
+    /// without it, and the log says so ([`crate::fault_log`]): failing the
+    /// whole scene for it froze or blanked the picture.
+    fn skip_effect(&self, effect: &str, error: &dyn std::fmt::Display) {
+        let picture = match self.picture_tick.get() {
+            Some(tick) => format!("tick {tick}: "),
+            None => String::new(),
+        };
+        crate::fault_log::report(
+            "picture.effect-skipped",
+            &format!(
+                "picture.effect-skipped: {picture}{effect}: {error}; this picture is drawn \
+                 without the effect"
+            ),
+        );
+    }
+    /// Make CPersistence's target ready and find where it is drawn: its
+    /// boundary in the prepared paint order and the TEX1 state it reads.
+    fn prepare_persistence(
+        &self,
+        device: &wgpu::Device,
+        pass: &mut Option<crate::persistence_pass::PersistencePass>,
+    ) -> io::Result<(usize, u64)> {
+        let size = [self.target.width, self.target.height];
+        let samples = self.target.sample_count;
+        if pass.is_none() {
+            let created =
+                crate::persistence_pass::PersistencePass::with_samples(device, size, samples);
+            *pass = Some(created.map_err(io::Error::other)?);
+        }
+        let Some(target) = pass.as_mut() else {
+            return Err(io::Error::other("persistence target owner absent"));
+        };
+        target
+            .configure_target(device, size, samples)
+            .map_err(io::Error::other)?;
+        let boundary = self.scene.persistence_boundary()?;
+        Ok((boundary, self.scene.persistence_tex1()?))
     }
     /// The console rows each black bar covers at the top and bottom of the
     /// picture this frame: zero when they are hidden or down.
@@ -832,6 +995,7 @@ impl GeometryView {
                         resolve,
                         viewport,
                         settings,
+                        self.frame_canvas.get(),
                     )?;
                 }
                 LightEffect::Flare(settings) => {
@@ -845,6 +1009,7 @@ impl GeometryView {
                         resolve,
                         viewport,
                         settings,
+                        self.frame_canvas.get(),
                     )?;
                 }
             }
@@ -964,9 +1129,11 @@ impl GeometryView {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let pitch = self.target.readback_row_pitch();
+        let row = self.target.width as usize * 4;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("geometry readback"),
-            size: u64::from(self.target.width) * u64::from(self.target.height) * 4,
+            size: u64::from(pitch) * u64::from(self.target.height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -977,7 +1144,7 @@ impl GeometryView {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(self.target.width * 4),
+                    bytes_per_row: Some(pitch),
                     rows_per_image: None,
                 },
             },
@@ -994,8 +1161,10 @@ impl GeometryView {
         receiver.recv()??;
         let pixels = buffer.slice(..).get_mapped_range()?;
         let mut output = Vec::new();
-        output.try_reserve_exact(pixels.len())?;
-        output.extend_from_slice(&pixels);
+        output.try_reserve_exact(row * self.target.height as usize)?;
+        for line in pixels.chunks_exact(pitch as usize) {
+            output.extend_from_slice(&line[..row]);
+        }
         drop(pixels);
         buffer.unmap();
         Ok(output)
@@ -1468,6 +1637,8 @@ impl GeometryView {
             lens_flare_pass: std::cell::RefCell::new(None),
             lens_flare_axis: std::cell::Cell::new(0.0),
             black_bar_rows: std::cell::Cell::new(0.0),
+            frame_canvas: std::cell::Cell::new(lycoris_render::view::CanvasExtent::NONE),
+            picture_tick: std::cell::Cell::new(None),
             myopia_pass: std::cell::RefCell::new(None),
             persistence_state: std::cell::Cell::new(None),
             persistence_pass: std::cell::RefCell::new(None),
@@ -1591,6 +1762,11 @@ impl GeometryView {
             [self.target.width, self.target.height],
             request.viewport,
         )?;
+        // Fit to window: the screen-locked SubCamera and the bust-up portraits
+        // are drawn into the composed frame of the canvas.
+        let canvas = request_canvas(request.camera);
+        self.scene.set_canvas(canvas);
+        self.frame_canvas.set(canvas);
         // The order, the near-plane rejection and the index upload happen once
         // for this camera; the resolve point comes back with them.
         self.scene.render_multipass(device, queue)?;
@@ -1623,45 +1799,44 @@ impl GeometryView {
                 self.scene.bustup_item_count(),
             );
         }
-        let bustups = self.scene.prepare_bustups(queue)?;
-        let split = resolve_at.is_some();
-        let persistence = self.persistence_state.get();
-        let mut persistence_pass = self.persistence_pass.borrow_mut();
-        let persistence_at = if persistence.is_some() {
-            if persistence_pass.is_none() {
-                *persistence_pass = Some(
-                    crate::persistence_pass::PersistencePass::with_samples(
-                        device,
-                        [self.target.width, self.target.height],
-                        self.target.sample_count,
-                    )
-                    .map_err(io::Error::other)?,
-                );
+        // Everything from here to the encoder is an optional effect. One that
+        // cannot be prepared is left out of this picture and logged
+        // (`skip_effect`); the scene itself is still drawn.
+        let bustups = match self.scene.prepare_bustups(queue) {
+            Ok(bustups) => bustups,
+            Err(error) => {
+                self.skip_effect("bust-up portraits", &error);
+                [None; 2]
             }
-            persistence_pass
-                .as_mut()
-                .ok_or_else(|| io::Error::other("persistence target owner absent"))?
-                .configure_target(
-                    device,
-                    [self.target.width, self.target.height],
-                    self.target.sample_count,
-                )
-                .map_err(io::Error::other)?;
-            Some(self.scene.persistence_boundary()?)
-        } else {
-            None
         };
+        let split = resolve_at.is_some();
+        let mut persistence_pass = self.persistence_pass.borrow_mut();
+        // CPersistence is drawn only when its target, its place in the paint
+        // order and its TEX1 state are all known before anything is encoded.
+        let persistence = match self.persistence_state.get() {
+            Some(state) => match self.prepare_persistence(device, &mut persistence_pass) {
+                Ok((boundary, tex1)) => Some((state, boundary, tex1)),
+                Err(error) => {
+                    self.skip_effect("persistence", &error);
+                    None
+                }
+            },
+            None => None,
+        };
+        let persistence_at = persistence.map(|(_, boundary, _)| boundary);
         let filters = self.scene.frame_filters();
         let myopia = *self.myopia_state.borrow();
         let mosaics = self.mosaic_state.borrow().clone();
         let mut wave_filter = self.wave_filter.borrow_mut();
         let mut myopia_pass = self.myopia_pass.borrow_mut();
-        let wave_frame = !filters.is_empty() || myopia.is_some() || !mosaics.is_empty();
+        let mut wave_frame = !filters.is_empty() || myopia.is_some() || !mosaics.is_empty();
         let filter_texture_frame = self
             .filter_texture
             .as_ref()
             .filter(|_| self.scene.draws_filter_texture());
-        let filter_order = if wave_frame {
+        // The bucket-8 screen filters: a Myopia or mosaic fault keeps the
+        // wave filters, and a wave-filter fault leaves all of them out.
+        let mut prepare_filters = || -> io::Result<crate::wave_filter_pass::Order> {
             let capture_mode = self.scene.filter_capture_mode()?;
             if wave_filter
                 .as_ref()
@@ -1693,7 +1868,7 @@ impl GeometryView {
                     target: [self.target.width, self.target.height],
                 },
             )?;
-            if myopia.is_some() || !mosaics.is_empty() {
+            let mut prepare_myopia = || -> io::Result<crate::wave_filter_pass::Order> {
                 let camera = request.camera.ok_or_else(|| {
                     io::Error::other("Myopia Draw requires its published native camera")
                 })?;
@@ -1709,19 +1884,39 @@ impl GeometryView {
                         capture_mode,
                     ));
                 }
-                myopia_pass
+                let owner = myopia_pass
                     .as_mut()
-                    .ok_or_else(|| io::Error::other("Myopia GPU owner is absent"))?
-                    .prepare(device, queue, camera, myopia, &mosaics)?;
+                    .ok_or_else(|| io::Error::other("Myopia GPU owner is absent"))?;
+                // The snapshot is reallocated when a Fit to window canvas
+                // changes size; rebind before drawing from it.
+                owner.bind_source(device, pass);
+                owner.prepare(device, queue, camera, myopia, &mosaics)?;
                 let keys = crate::myopia_pass::registration_keys(myopia.as_ref(), &mosaics);
-                Some(self.scene.myopia_filter_order(&filters, &keys)?)
-            } else {
-                Some(self.scene.filter_order(&filters)?)
+                self.scene.myopia_filter_order(&filters, &keys)
+            };
+            if myopia.is_some() || !mosaics.is_empty() {
+                match prepare_myopia() {
+                    Ok(order) => return Ok(order),
+                    Err(error) => self.skip_effect("Myopia and mosaic filters", &error),
+                }
             }
-        } else if filter_texture_frame.is_some() {
-            Some(self.scene.filter_order(&[])?)
+            self.scene.filter_order(&filters)
+        };
+        let filter_order = if wave_frame {
+            match prepare_filters() {
+                Ok(order) => Some(order),
+                Err(error) => {
+                    self.skip_effect("bucket-8 screen filters", &error);
+                    wave_frame = false;
+                    None
+                }
+            }
         } else {
             None
+        };
+        let filter_order = match filter_order {
+            None if filter_texture_frame.is_some() => Some(self.scene.filter_order(&[])?),
+            order => order,
         };
         #[cfg(test)]
         {
@@ -1761,12 +1956,25 @@ impl GeometryView {
             .and_then(|state| state.flare)
             .and_then(crate::light_flare_pass::FlareSettings::from_state);
         let mut light_events = Vec::new();
-        if glare.is_some() || flare.is_some() {
+        // CLightGlare and CLightFlare are left out of a picture whose paint
+        // order cannot place them.
+        let light_boundaries = if glare.is_some() || flare.is_some() {
+            let opaque_end = self.scene.light_prepare_boundary();
+            let transparent_end = self.scene.light_flare_boundary();
+            match (opaque_end, transparent_end) {
+                (Ok(opaque_end), Ok(transparent_end)) => Some((opaque_end, transparent_end)),
+                (Err(error), _) | (_, Err(error)) => {
+                    self.skip_effect("light glare and flare", &error);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some((opaque_end, transparent_end)) = light_boundaries {
             // Lists 0..6 precede the unmasked glare and Prepare; the alpha
             // clear keeps every one of them, particles included, out of the
             // masked filters.
-            let opaque_end = self.scene.light_prepare_boundary()?;
-            let transparent_end = self.scene.light_flare_boundary()?;
             if let Some(glare) = glare.filter(|glare| !glare.masked()) {
                 light_events.push((opaque_end, LightEffect::Glare(glare)));
             }
@@ -1796,31 +2004,50 @@ impl GeometryView {
             && !self.scene.lens_flares().is_empty()
         {
             let mut slot = self.lens_flare_pass.borrow_mut();
-            if slot
-                .as_ref()
-                .is_none_or(|pass| pass.samples() != self.target.sample_count)
-            {
-                *slot = Some(crate::lens_flare_pass::LensFlarePass::new(
+            let mut pass_asked = false;
+            let mut prepare_flares = || -> io::Result<Option<usize>> {
+                let flare_camera = lycoris_render::lens_flare::FlareCamera::from_game_camera(
+                    camera,
+                    self.lens_flare_axis.get(),
+                )?;
+                if slot
+                    .as_ref()
+                    .is_none_or(|pass| pass.samples() != self.target.sample_count)
+                {
+                    *slot = Some(crate::lens_flare_pass::LensFlarePass::new(
+                        device,
+                        self.target.sample_count,
+                    ));
+                }
+                let pass = slot
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("lens flare GPU owner is absent"))?;
+                pass_asked = true;
+                if pass.prepare(
                     device,
-                    self.target.sample_count,
-                ));
-            }
-            let pass = slot
-                .as_mut()
-                .ok_or_else(|| io::Error::other("lens flare GPU owner is absent"))?;
-            let flare_camera = lycoris_render::lens_flare::FlareCamera::from_game_camera(
-                camera,
-                self.lens_flare_axis.get(),
-            )?;
-            if pass.prepare(
-                device,
-                queue,
-                self.scene.lens_flares(),
-                &flare_camera,
-                flare_viewport,
-                [self.target.width, self.target.height],
-            )? {
-                light_events.push((self.scene.lens_flare_boundary()?, LightEffect::LensFlares));
+                    queue,
+                    self.scene.lens_flares(),
+                    &flare_camera,
+                    flare_viewport,
+                    [self.target.width, self.target.height],
+                )? {
+                    return Ok(Some(self.scene.lens_flare_boundary()?));
+                }
+                Ok(None)
+            };
+            match prepare_flares() {
+                Ok(Some(boundary)) => light_events.push((boundary, LightEffect::LensFlares)),
+                Ok(None) => {}
+                Err(error) => {
+                    self.skip_effect("lens flares", &error);
+                    // A pass that stopped part-way holds coverage requests it
+                    // never wrote the windows for, so it starts again from no
+                    // coverage. A camera the flares cannot use asked nothing
+                    // of the pass, which keeps its coverage.
+                    if pass_asked {
+                        *slot = None;
+                    }
+                }
             }
         } else {
             *self.lens_flare_pass.borrow_mut() = None;
@@ -2043,7 +2270,7 @@ impl GeometryView {
                     )?;
                 }
             }
-            if let Some(state) = persistence {
+            if let Some((state, _, tex1)) = persistence {
                 persistence_pass
                     .as_mut()
                     .ok_or_else(|| io::Error::other("native persistence Draw owner is absent"))?
@@ -2057,7 +2284,7 @@ impl GeometryView {
                             .viewport
                             .unwrap_or([0, 0, self.target.width, self.target.height]),
                         state,
-                        self.scene.persistence_tex1()?,
+                        tex1,
                         self.persistence_advance.get(),
                     )
                     .map_err(io::Error::other)?;
@@ -2268,13 +2495,25 @@ impl GeometryView {
             );
         }
 
+        // A portrait's 576x416 window is the composed frame: 16:9 mode draws
+        // it over the whole picture, Fit to window over the composed 16:9
+        // frame of the canvas at the same relative size, its scissor mapped
+        // the same way. With no canvas this is the request's own viewport.
+        let portrait_viewport = if canvas.is_none() {
+            request.viewport
+        } else {
+            Some(crate::presentation::composed_viewport(
+                request
+                    .viewport
+                    .unwrap_or([0, 0, self.target.width, self.target.height]),
+                canvas,
+            ))
+        };
         for (portrait_index, draw) in bustups.into_iter().flatten().enumerate() {
-            let mut scissor = request.viewport;
+            let mut scissor = portrait_viewport;
             if let Some(rect) = draw.scissor
                 && let Some([vx, vy, vw, vh]) =
-                    request
-                        .viewport
-                        .or(Some([0, 0, self.target.width, self.target.height]))
+                    portrait_viewport.or(Some([0, 0, self.target.width, self.target.height]))
             {
                 let scale_x = f32::from(vw as u16) / 576.0;
                 let scale_y = f32::from(vh as u16) / 416.0;
@@ -2304,7 +2543,7 @@ impl GeometryView {
                     depth: depth_view,
                     clear_colour: None,
                     clear_depth: portrait_index == 0,
-                    viewport: request.viewport,
+                    viewport: portrait_viewport,
                     scissor,
                 },
                 draw.slot,
@@ -2439,11 +2678,17 @@ impl GeometryView {
         let rect = request
             .viewport
             .unwrap_or([0, 0, self.target.width, self.target.height]);
+        // Fit to window filters the whole canvas, but the optics measure the
+        // blur against the composed frame inside it (Hor+ or Vert+), so a blur
+        // and the shown bars are what 4:3 or 16:9 mode draws at that frame.
+        let canvas = request_canvas(request.camera);
+        let composed =
+            (!canvas.is_none()).then(|| crate::presentation::composed_viewport(rect, canvas));
         #[expect(
             clippy::cast_precision_loss,
             reason = "a draw target width this run never brings near 2^24"
         )]
-        let width = rect[2] as f32;
+        let width = composed.unwrap_or(rect)[2] as f32;
         let Some(mut focus) = crate::dof_pass::FrameFocus::resolve(state, width, &request.clip)
         else {
             if std::env::var("LYCORIS_DOF_TRACE").is_ok() {
@@ -2458,11 +2703,14 @@ impl GeometryView {
         // Every GameCamera shares GS Z; inspection matrices remain independent.
         focus.native_gs_depth = request.camera.is_some();
         focus.covered_rows = self.black_bar_rows.get();
+        focus.composed = composed;
         if let Err(error) = self.prepare_depth_of_field(device) {
+            // The world is drawn; only its focus filter is left out.
             if let Some(command) = preceding {
                 queue.submit([command]);
             }
-            return Err(error);
+            self.skip_effect("depth of field", &error);
+            return Ok(());
         }
         let slot = self.dof.borrow();
         match slot.as_ref() {

@@ -16,6 +16,7 @@ pub const NO_PROGRESS_VSYNCS: f32 = 900.0;
 
 pub const PAD_START: u16 = 0x0008;
 pub const PAD_CIRCLE: u16 = 0x2000;
+pub const PAD_CROSS: u16 = 0x4000;
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovieMetadata {
@@ -116,9 +117,11 @@ impl MovieInput {
         Self { buttons }
     }
 
+    /// CMovieManager::Run USA2BDC4C..2BDC5C: the repeat word (Radi+0x54C)
+    /// and 0x6008, which is Cross, Circle or Start, stops a skippable movie.
     #[must_use]
     pub const fn skip_pressed(self) -> bool {
-        self.buttons & (PAD_START | PAD_CIRCLE) != 0
+        self.buttons & (PAD_START | PAD_CIRCLE | PAD_CROSS) != 0
     }
 }
 

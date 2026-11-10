@@ -31,8 +31,12 @@ pub struct TitleLoadMenu {
     io: SaveLoadIo,
     sequence: u64,
     pending_close: Option<Action>,
+    opening: Option<crate::save_load_fade::OpenFade>,
     closing: Option<(Action, crate::save_load_fade::CloseFade)>,
     fade_corners: Option<[u32; 4]>,
+    /// The session's overlay assets: with the Smooth text font on, the
+    /// screen's text is drawn with it, as the game's own windows are.
+    glyphs: Option<std::sync::Arc<crate::live_message::OverlayAssets>>,
     loaded: Option<SaveGame>,
     pad: Ps2PadState,
     /// Stick directions folded into the previous tick's held word.
@@ -70,6 +74,8 @@ impl TitleLoadMenu {
         page.adapt_platform_text(&font)?;
         let mut io = SaveLoadIo::new(store);
         io.start(1, Operation::Catalog)?;
+        let opening = crate::save_load_fade::OpenFade::new()?;
+        let fade_corners = opening.corners();
         Ok(Self {
             model: SaveLoadWindow::new(Mode::Load, 1)?,
             page,
@@ -79,8 +85,10 @@ impl TitleLoadMenu {
             io,
             sequence: 1,
             pending_close: None,
+            opening: Some(opening),
             closing: None,
-            fade_corners: None,
+            fade_corners,
+            glyphs: None,
             loaded: None,
             pad: Ps2PadState::default(),
             stick_directions: 0,
@@ -214,6 +222,15 @@ impl TitleLoadMenu {
             self.dirty = true;
             return Ok(None);
         }
+        // winLoading's fade in, from the title's black, as the windows come
+        // in.
+        if let Some(opening) = &mut self.opening {
+            opening.advance(1.0)?;
+            self.fade_corners = opening.corners();
+            if opening.finished() {
+                self.opening = None;
+            }
+        }
         if let Some(completion) = self.io.poll() {
             if completion.sequence != self.sequence {
                 return Err(io::Error::other("stale title load IO completion"));
@@ -342,6 +359,7 @@ impl TitleLoadMenu {
     fn begin_close(&mut self, action: Action) -> io::Result<()> {
         let fade = crate::save_load_fade::CloseFade::new()?;
         self.fade_corners = fade.corners();
+        self.opening = None;
         self.closing = Some((action, fade));
         Ok(())
     }
@@ -371,6 +389,21 @@ impl TitleLoadMenu {
         }
         self.visual.set_display_mode(mode);
     }
+    /// Follow the session's text font; a change redraws the screen.
+    pub fn set_glyphs(
+        &mut self,
+        glyphs: Option<std::sync::Arc<crate::live_message::OverlayAssets>>,
+    ) {
+        let same = match (&self.glyphs, &glyphs) {
+            (None, None) => true,
+            (Some(old), Some(new)) => std::sync::Arc::ptr_eq(old, new),
+            _ => false,
+        };
+        if !same {
+            self.glyphs = glyphs;
+            self.dirty = true;
+        }
+    }
     pub fn render(
         &mut self,
         render: &egui_wgpu::RenderState,
@@ -397,6 +430,10 @@ impl TitleLoadMenu {
             let mut items = Vec::new();
             let mut images = Vec::new();
             self.diagnostics.clear();
+            let raster = self
+                .glyphs
+                .as_deref()
+                .and_then(crate::live_message::OverlayAssets::glyph_raster);
             save_load_draw::compose_with_state(
                 &mut items,
                 &mut images,
@@ -404,7 +441,7 @@ impl TitleLoadMenu {
                 &self.model,
                 &self.rows,
                 &self.font,
-                None,
+                raster.as_ref(),
                 self.display_mode,
                 self.visual.clocks(),
                 &mut self.diagnostics,

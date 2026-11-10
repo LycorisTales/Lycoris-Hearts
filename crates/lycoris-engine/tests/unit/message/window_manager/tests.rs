@@ -437,3 +437,78 @@ fn message_box_runs_to_a_result() {
     assert!(manager.open_ids().is_empty());
     assert_eq!(manager.closed, 1);
 }
+
+fn open_plain_box(manager: &mut WindowRuntime) {
+    let param = WindowParam::MessageBox(MessageBoxParam {
+        kind: box_kind::PLAIN,
+        open_se_bank: 0xFFFF,
+        ..MessageBoxParam::defaults()
+    });
+    assert!(manager.send(0, 9, message::START, Some(&param)));
+    assert!(manager.send(0, 9, message::SET_PARAMETER, Some(&param)));
+    assert!(manager.send(0, 9, message::OPEN, None));
+}
+
+fn box_stage_of(manager: &WindowRuntime) -> u32 {
+    match &manager.get(9).expect("the message box").state {
+        WindowProcessState::MessageBox(window) => window.stage,
+        _ => panic!("window 9 is a message box"),
+    }
+}
+
+/// CMoneyWindowBase::Work (USA38CEAC) reads Radi+0x54E itself and clears
+/// nothing, so a box opened after the money card still gets the press: as
+/// the real pad words (CMessageBoxWindow::Run 2FFD4C) and as the queued
+/// Confirm.
+#[test]
+fn money_card_leaves_the_press_for_a_later_message_box() {
+    for real_pad in [true, false] {
+        let mut manager = field_manager();
+        assert!(manager.send(0, 2, message::START, None));
+        let WindowProcessState::CampStyle(window) = &mut manager.processes[0].state else {
+            panic!("the money card uses the camp-style manager");
+        };
+        window.paf_durations[0] =
+            Some(super::super::window_camp::CampPafDuration { entry: 2, exit: 2 });
+        assert!(manager.send(0, 2, message::OPEN, None));
+        open_plain_box(&mut manager);
+        for tick in 1..=22 {
+            step(&mut manager, tick, 1.0, None);
+        }
+        assert_eq!(box_stage_of(&manager), window::box_stage::ACTIVE);
+        if real_pad {
+            manager.set_save_load_pad(crate::pad::CROSS, crate::pad::CROSS);
+            manager.set_held_pad(crate::pad::CROSS);
+            manager.run(23, 1.0, None, None);
+        } else {
+            manager.run(23, 1.0, Some(WindowInput::Confirm), None);
+        }
+        assert_eq!(
+            box_stage_of(&manager),
+            window::box_stage::CLOSING,
+            "real pad words: {real_pad}"
+        );
+    }
+}
+
+/// CLotteryCard::Work (USA391C64) reads the new-press word itself: a window
+/// opened earlier that takes the Run's one input cannot starve it.
+#[test]
+fn lottery_card_is_not_starved_by_an_earlier_window() {
+    let mut manager = field_manager();
+    let mut random = crate::rng::EngineRandom::from_seed(1);
+    open_plain_box(&mut manager);
+    assert!(manager.send(0, 12, message::START, None));
+    assert!(manager.send(0, 12, message::OPEN, None));
+    for tick in 1..=22 {
+        manager.run_with_random(tick, 1.0, None, None, Some(&mut random));
+    }
+    assert_eq!(box_stage_of(&manager), window::box_stage::ACTIVE);
+    manager.set_save_load_pad(crate::pad::CROSS, crate::pad::CROSS);
+    manager.run_with_random(23, 1.0, Some(WindowInput::Confirm), None, Some(&mut random));
+    assert_eq!(box_stage_of(&manager), window::box_stage::CLOSING);
+    let WindowProcessState::Lottery(lottery) = &manager.get(12).expect("the lottery").state else {
+        panic!("window 12 is the lottery");
+    };
+    assert_eq!(lottery.revealed, 1, "the same press reveals the first card");
+}

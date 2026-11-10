@@ -93,11 +93,18 @@ impl ShadingLight {
         }
         finite(self.world_position, "nonfinite light world position")?;
         finite(object_position, "nonfinite receiving object position")?;
-        normalize3([
+        let delta = [
             object_position[0] - self.world_position[0],
             object_position[1] - self.world_position[1],
             object_position[2] - self.world_position[2],
-        ])
+        ];
+        // An object exactly at the light: the EE's reciprocal square root of
+        // 0 is MAX and 0 * MAX is 0, so the console lights it along a zero
+        // direction (no diffuse term) and carries on.
+        if delta.iter().all(|value| *value == 0.) {
+            return Ok([0.; 3]);
+        }
+        normalize3(delta)
     }
 }
 

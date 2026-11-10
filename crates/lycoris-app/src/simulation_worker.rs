@@ -4240,6 +4240,14 @@ pub(crate) fn report_field_camera(world: &lycoris_engine::world::World, tick: u6
     }
     let camera = &world.camera_system;
     for process in world.messages.windows.processes() {
+        if let lycoris_engine::message::window::WindowProcessState::FieldItemGet(window) =
+            &process.state
+        {
+            eprintln!(
+                "FIELD_WINDOW_CAPTURE tick={tick} id={} item_get phase={:?} item={} result={}",
+                process.id, window.phase, window.item, window.result
+            );
+        }
         if let lycoris_engine::message::window::WindowProcessState::CampStyle(window) =
             &process.state
         {

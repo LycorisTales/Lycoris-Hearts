@@ -1117,11 +1117,33 @@ pub fn system_font_directories() -> Vec<PathBuf> {
     out
 }
 
-/// Standard font directories searched on the current operating system.
-/// Explicit font files can be loaded directly with [`GlyphFont::load`].
+/// Standard font directories searched on the current operating system, then
+/// the app's own [`app_font_directories`]. Explicit font files can be loaded
+/// directly with [`GlyphFont::load`].
 #[must_use]
 pub fn font_directories() -> Vec<PathBuf> {
-    system_font_directories()
+    let mut out = system_font_directories();
+    out.extend(app_font_directories());
+    out
+}
+
+/// iOS: an app cannot read fonts other apps install, so the family is read
+/// from font files the player copies into the app with the Files app, in
+/// its `Fonts` folder (or loose in its top folder, beside the games).
+/// Elsewhere, none.
+#[must_use]
+pub fn app_font_directories() -> Vec<PathBuf> {
+    if !cfg!(target_os = "ios") {
+        return Vec::new();
+    }
+    let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) else {
+        return Vec::new();
+    };
+    let documents = Path::new(&home).join("Documents");
+    [documents.join("Fonts"), documents]
+        .into_iter()
+        .filter(|path| path.is_dir())
+        .collect()
 }
 
 /// Whether a file name is one of the family's own file names.

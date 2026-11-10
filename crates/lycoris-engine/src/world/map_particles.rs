@@ -59,6 +59,10 @@ pub struct ParticleFrame {
     pub engine: Option<Matrix>,
     /// This Run's world matrix of the slot's volume-11 polygon object.
     pub mesh: Option<Matrix>,
+    /// This Run's world matrix of the engine's +0x208 parent, for an engine
+    /// whose facing gate reads it (`parameters::ClipOut::parent_world`).
+    #[serde(default)]
+    pub parent: Option<Matrix>,
     pub writes: Vec<ParticleWrite>,
 }
 
@@ -232,6 +236,9 @@ impl World {
             if let Some(mesh) = frame.mesh {
                 self.particles.set_mesh_frame(emitter, mesh);
             }
+            if let Some(parent) = frame.parent {
+                self.particles.set_parent_frame(emitter, parent);
+            }
             for write in frame.writes {
                 if write.apply_to(&mut self.particles, emitter)
                     && matches!(write, ParticleWrite::Scalar { id: 91..=94, .. })
@@ -309,6 +316,9 @@ impl World {
                     .set_live_frame(emitter, frame.emitter, frame.engine);
                 if let Some(mesh) = frame.mesh {
                     self.particles.set_mesh_frame(emitter, mesh);
+                }
+                if let Some(parent) = frame.parent {
+                    self.particles.set_parent_frame(emitter, parent);
                 }
                 for write in frame.writes {
                     write.apply_to(&mut self.particles, emitter);

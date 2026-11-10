@@ -21,8 +21,31 @@ pub(crate) struct LibraryEntry {
 impl LibraryEntry {
     /// "4.3 GB", for the list.
     pub(crate) fn size_label(&self) -> String {
+        if self.path.is_dir() {
+            return "Folder".into();
+        }
         format!("{:.1} GB", self.bytes as f64 / 1e9)
     }
+}
+
+/// A recent game's row (desktop): an ISO or extracted folder that is still
+/// there, named by its file name. Gone or unreadable: no row.
+pub(crate) fn entry_for(path: &Path) -> Option<LibraryEntry> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let name = path
+        .file_stem()
+        .or_else(|| path.file_name())?
+        .to_string_lossy()
+        .into_owned();
+    Some(LibraryEntry {
+        path: path.to_path_buf(),
+        name,
+        bytes: if metadata.is_file() {
+            metadata.len()
+        } else {
+            0
+        },
+    })
 }
 
 /// `Documents/Games`, on iOS.

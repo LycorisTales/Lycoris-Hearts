@@ -82,6 +82,100 @@ impl ScreenPlacement {
     }
 }
 
+/// Fit to window's cap on the canvas extension: E ≤ 2 fills every shape from
+/// 8:9 to 32:9; beyond it the rest is letterboxed or pillarboxed (plan §5.1).
+pub const FIT_EXTENSION_MAX: f32 = 2.0;
+
+/// Fit to window: how far the render-only canvas extends the composed frame
+/// (the retail 576x416 window under the 16:9 lens) at the same focal length.
+/// `x > 1` is Hor+ (wider than 16:9), `y > 1` Vert+ (narrower). Only the
+/// visible window grows: scale_x, scale_y, the near plane (scale_x / 16),
+/// the guard band and LOD stay at the retail values, and the engine never
+/// sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CanvasExtent {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for CanvasExtent {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl CanvasExtent {
+    /// The composed frame itself: 4:3, 16:9, and Fit in a window of the
+    /// composed frame's own shape.
+    pub const NONE: Self = Self { x: 1.0, y: 1.0 };
+
+    /// The extension for a drawable area `aspect` (width / height) around a
+    /// composed frame shown at `composed` (4:3 or 16:9), capped at `cap` per
+    /// side.
+    #[must_use]
+    pub fn for_aspect(aspect: f32, composed: f32, cap: f32) -> Self {
+        if !aspect.is_finite() || aspect <= 0.0 || !composed.is_finite() || composed <= 0.0 {
+            return Self::NONE;
+        }
+        let cap = if cap.is_finite() { cap.max(1.0) } else { 1.0 };
+        if aspect > composed {
+            Self {
+                x: (aspect / composed).min(cap),
+                y: 1.0,
+            }
+        } else if aspect < composed {
+            Self {
+                x: 1.0,
+                y: (composed / aspect).min(cap),
+            }
+        } else {
+            Self::NONE
+        }
+    }
+
+    #[must_use]
+    pub fn is_none(self) -> bool {
+        self == Self::NONE
+    }
+
+    /// The canvas's shown width : height for a composed frame shown at
+    /// `composed`.
+    #[must_use]
+    pub fn display_aspect(self, composed: f32) -> f32 {
+        if self.is_none() {
+            composed
+        } else {
+            composed * self.x / self.y
+        }
+    }
+
+    /// A GS window `[x0, y0, x1, y1]` extended about its centre. An axis
+    /// with no extension keeps its exact bits.
+    #[must_use]
+    pub fn extend_window(self, window: [f32; 4]) -> [f32; 4] {
+        let extend = |low: f32, high: f32, factor: f32| {
+            if factor == 1.0 {
+                return (low, high);
+            }
+            let centre = low + (high - low) / 2.0;
+            let half = (high - low) / 2.0 * factor;
+            (centre - half, centre + half)
+        };
+        let (x0, x1) = extend(window[0], window[2], self.x);
+        let (y0, y1) = extend(window[1], window[3], self.y);
+        [x0, y0, x1, y1]
+    }
+
+    /// The composed frame inside the canvas, as fractions `[x0, y0, x1, y1]`
+    /// of the canvas (0..1, y down).
+    #[must_use]
+    pub fn composed_fraction(self) -> [f32; 4] {
+        let half_x = 0.5 / self.x;
+        let half_y = 0.5 / self.y;
+        [0.5 - half_x, 0.5 - half_y, 0.5 + half_x, 0.5 + half_y]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayMode {
     /// Bit clear: preserve the authored cut aspect.
@@ -223,6 +317,11 @@ pub struct GameCamera {
     view: MatrixRows,
     scale_x: f32,
     scale_y: f32,
+    /// The render-only canvas window `[x0, y0, x1, y1]` (Fit to window),
+    /// the retail [`Self::window`] unless [`Self::with_canvas`] widened it.
+    canvas: [f32; 4],
+    /// The extent [`Self::with_canvas`] widened it by.
+    extent: CanvasExtent,
 }
 
 impl GameCamera {
@@ -273,7 +372,60 @@ impl GameCamera {
             view: lycoris_assets::skin::inverse_rotate_matrix(world),
             scale_x,
             scale_y,
+            canvas: [
+                projection.viewport_290[0],
+                projection.viewport_290[1],
+                projection.viewport_2a0[0],
+                projection.viewport_2a0[1],
+            ],
+            extent: CanvasExtent::NONE,
         })
+    }
+
+    /// This camera drawn into a Fit to window canvas: the visible window
+    /// grows by `extent` about its centre at the same focal length. Nothing
+    /// the engine computes changes; [`Self::window_projection`] and the
+    /// culling planes ([`Self::frustum_planes`], [`Self::prepare_frustum`])
+    /// read the canvas.
+    #[must_use]
+    pub fn with_canvas(mut self, extent: CanvasExtent) -> Self {
+        self.canvas = extent.extend_window(self.window());
+        self.extent = extent;
+        self
+    }
+
+    /// The extent this camera's canvas was widened by: `NONE` in 4:3, 16:9
+    /// and Fit in a window of the composed frame's own shape.
+    #[must_use]
+    pub fn canvas_extent(&self) -> CanvasExtent {
+        self.extent
+    }
+
+    /// The visible canvas window `[x0, y0, x1, y1]` in GS pixels.
+    #[must_use]
+    pub fn canvas(&self) -> [f32; 4] {
+        self.canvas
+    }
+
+    /// The culling camera over the canvas: the planes span the canvas window
+    /// while `+0x278`, the near and far planes and the guard band stay
+    /// retail. Equal to the state's own when no canvas is set.
+    pub fn prepare_frustum(&self) -> io::Result<lycoris_assets::camera::PreparedFrustumCamera> {
+        let state = self.projection;
+        if self.canvas != self.window() {
+            let scale_278 = self.scale_x;
+            let mut prepared = state.prepare_frustum(&self.world)?;
+            let [x0, y0, x1, y1] = self.canvas;
+            prepared.planes = FrustumPlanes::from_camera_fields(
+                &self.world,
+                [x0, y0, state.viewport_290[2], state.viewport_290[3]],
+                [x1, y1, state.viewport_2a0[2], state.viewport_2a0[3]],
+                scale_278,
+                state.ratio_27c,
+            )?;
+            return Ok(prepared);
+        }
+        state.prepare_frustum(&self.world)
     }
 
     /// The camera's evaluated world matrix, as supplied.
@@ -380,9 +532,10 @@ impl GameCamera {
         [product[0], product[1], product[2].map(|v| -v)]
     }
 
-    /// The ten VU0 object-culling planes, from the *resolved* state.
+    /// The ten VU0 object-culling planes, from the *resolved* state, over
+    /// the canvas (see [`Self::prepare_frustum`]).
     pub fn frustum_planes(&self) -> io::Result<FrustumPlanes> {
-        self.projection.frustum_planes(&self.world)
+        Ok(self.prepare_frustum()?.planes)
     }
 
     pub fn screen_matrix(&self) -> io::Result<MatrixRows> {
@@ -476,8 +629,11 @@ impl GameCamera {
     /// the engine rasterises in GS pixels and never forms it — but every term
     /// is: `x_ndc = 2*(x_view/z * sx + dx - x0)/(x1 - x0) - 1`, from
     /// [`Self::screen_matrix`].
+    ///
+    /// Under Fit to window the box is the canvas ([`Self::with_canvas`]):
+    /// the same screen matrix, a wider part of it visible.
     pub fn window_projection(&self) -> io::Result<MatrixRows> {
-        let [x0, y0, x1, y1] = self.window();
+        let [x0, y0, x1, y1] = self.canvas;
         let [dx, dy] = self.placement.offsets();
         let (width, height) = (x1 - x0, y1 - y0);
         if width <= 0. || height <= 0. {
@@ -565,6 +721,9 @@ impl GameCamera {
 /// gp2DCamera startup, owned by gpSubCameraManager (USA1CFE54..1CFFBC).
 /// Its window uses InitializeDB's AA draw rectangle, independently of the
 /// gameplay lens, progressive display rectangle and SC2D portrait cameras.
+/// It is screen-locked: under Fit to window the renderer draws it through
+/// [`GameCamera::with_canvas`] at the picture's canvas, so this window stays
+/// the composed 16:9 frame rather than stretching over the canvas.
 pub fn ordinary_sub_camera(dimensions: [u16; 2]) -> io::Result<GameCamera> {
     let width =
         i16::try_from(dimensions[0]).map_err(|_| unsupported("SubCamera width overflows"))?;

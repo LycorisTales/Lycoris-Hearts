@@ -51,3 +51,26 @@ fn native_fourth_card_uses_eight_draws_then_returns_generated_face_result() {
     assert_eq!(window.phase, LotteryPhase::Finished);
     assert_eq!(window.result, -1, "closed card releases the script wait");
 }
+
+/// CLotteryCard::Work USA391C1C..391C6C: Cross comes from the new-press word
+/// (Radi+0x54E & 0x4000) and is read only once the card has settled.
+#[test]
+fn new_press_cross_reveals_a_settled_card() {
+    let mut random = EngineRandom::from_seed(1);
+    let mut window = LotteryWindow::default();
+    assert!(window.send(11));
+    assert!(window.start(false, &mut random).played);
+    window.run_with_cross(1.0, None, true, &mut random);
+    assert_eq!(
+        (window.phase, window.revealed),
+        (LotteryPhase::Entering, 0),
+        "no read while the card moves"
+    );
+    window.run_with_cross(11.0, None, false, &mut random);
+    assert_eq!(window.phase, LotteryPhase::Active);
+    assert_eq!(
+        window.run_with_cross(1.0, None, true, &mut random).sound,
+        Some(LotterySound::Reveal)
+    );
+    assert_eq!(window.revealed, 1);
+}

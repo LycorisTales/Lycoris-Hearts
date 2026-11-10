@@ -68,12 +68,17 @@ pub fn prepare(source: &dyn AssetSource, number: u8) -> io::Result<Option<TaskAr
     }
     let mut hash = Digest::new();
     hash.update(&decoded);
+    let decoded: Arc<[u8]> = Arc::from(decoded);
+    lycoris_core::snapshot::disc::note(
+        &decoded,
+        lycoris_core::snapshot::disc::DiscKey::TaskArtifact { number },
+    );
     Ok(Some(TaskArtifact {
         number,
         disk,
         overlay_index,
         sha256: hash.finish_hex(),
-        decoded: Arc::from(decoded),
+        decoded,
     }))
 }
 #[cfg(test)]

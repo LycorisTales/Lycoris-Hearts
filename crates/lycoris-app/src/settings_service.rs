@@ -67,11 +67,14 @@ impl SettingsTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SettingId {
     AspectRatio,
+    KeepEventsFramed,
+    MovieAspect,
     Fullscreen,
     TextureFilter,
     TextureSampling,
     DepthOfField,
     BlackBars,
+    CutoutEdges,
     AntiAliasing,
     Resolution,
     AudioEnabled,
@@ -96,6 +99,7 @@ pub enum SettingId {
     BattleCamera,
     RememberGameSource,
     BootSource,
+    RecentSources,
     SecondVoiceSource,
     SecondAudioOutput,
     DualVoiceWait,
@@ -103,13 +107,16 @@ pub enum SettingId {
 }
 
 impl SettingId {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 38] = [
         Self::AspectRatio,
+        Self::KeepEventsFramed,
+        Self::MovieAspect,
         Self::Fullscreen,
         Self::TextureFilter,
         Self::TextureSampling,
         Self::DepthOfField,
         Self::BlackBars,
+        Self::CutoutEdges,
         Self::AntiAliasing,
         Self::Resolution,
         Self::AudioEnabled,
@@ -134,6 +141,7 @@ impl SettingId {
         Self::BattleCamera,
         Self::RememberGameSource,
         Self::BootSource,
+        Self::RecentSources,
         Self::SecondVoiceSource,
         Self::SecondAudioOutput,
         Self::DualVoiceWait,
@@ -143,11 +151,14 @@ impl SettingId {
     pub const fn stable_id(self) -> &'static str {
         match self {
             Self::AspectRatio => "screen.aspect_ratio",
+            Self::KeepEventsFramed => "screen.keep_events_framed",
+            Self::MovieAspect => "screen.movie_aspect",
             Self::Fullscreen => "screen.fullscreen",
             Self::TextureFilter => "screen.texture_filter",
             Self::TextureSampling => "screen.texture_sampling",
             Self::DepthOfField => "screen.depth_of_field",
             Self::BlackBars => "screen.black_bars",
+            Self::CutoutEdges => "screen.cutout_edges",
             Self::AntiAliasing => "screen.anti_aliasing",
             Self::Resolution => "screen.resolution",
             Self::AudioEnabled => "sound.enabled",
@@ -172,6 +183,7 @@ impl SettingId {
             Self::BattleCamera => "game.battle_camera",
             Self::RememberGameSource => "application.remember_source",
             Self::BootSource => "application.boot_source",
+            Self::RecentSources => "application.recent_sources",
             Self::SecondVoiceSource => "application.second_voice_source",
             Self::SecondAudioOutput => "application.second_audio_output",
             Self::DualVoiceWait => "application.dual_voice_wait",
@@ -182,11 +194,14 @@ impl SettingId {
     pub const fn tab(self) -> SettingsTab {
         match self {
             Self::AspectRatio
+            | Self::KeepEventsFramed
+            | Self::MovieAspect
             | Self::Fullscreen
             | Self::TextureFilter
             | Self::TextureSampling
             | Self::DepthOfField
             | Self::BlackBars
+            | Self::CutoutEdges
             | Self::AntiAliasing
             | Self::Resolution => SettingsTab::Screen,
             Self::AudioEnabled
@@ -1499,6 +1514,10 @@ fn same_source_path(first: &Path, second: &Path) -> bool {
 fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBundle) {
     match id {
         SettingId::AspectRatio => target.game.aspect_ratio = source.game.aspect_ratio,
+        SettingId::KeepEventsFramed => {
+            target.game.keep_events_framed = source.game.keep_events_framed
+        }
+        SettingId::MovieAspect => target.game.movie_aspect = source.game.movie_aspect,
         SettingId::Fullscreen => {
             target.game.fullscreen = source.game.fullscreen;
             target.game.exclusive_fullscreen = source.game.exclusive_fullscreen;
@@ -1507,6 +1526,7 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
         SettingId::TextureSampling => target.app.texture_filtering = source.app.texture_filtering,
         SettingId::DepthOfField => target.app.depth_of_field = source.app.depth_of_field,
         SettingId::BlackBars => target.app.black_bars = source.app.black_bars,
+        SettingId::CutoutEdges => target.app.smooth_cutouts = source.app.smooth_cutouts,
         SettingId::AntiAliasing => target.app.anti_aliasing = source.app.anti_aliasing,
         SettingId::Resolution => target.app.resolution = source.app.resolution,
         SettingId::AudioEnabled => target.app.audio.enabled = source.app.audio.enabled,
@@ -1559,6 +1579,9 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
             target.game.remember_boot_source = source.game.remember_boot_source
         }
         SettingId::BootSource => target.game.boot_source = source.game.boot_source.clone(),
+        SettingId::RecentSources => {
+            target.game.recent_sources = source.game.recent_sources.clone();
+        }
         SettingId::SecondVoiceSource => {
             target.app.audio.voice_source_2 = source.app.audio.voice_source_2.clone()
         }
@@ -1588,7 +1611,7 @@ fn default_capability(id: SettingId) -> SettingCapability {
         SettingId::AudioOutput => {
             SettingCapability::deferred("The output device changes on the next game boot.")
         }
-        SettingId::BootSource | SettingId::RememberGameSource => {
+        SettingId::BootSource | SettingId::RememberGameSource | SettingId::RecentSources => {
             SettingCapability::deferred("This preference affects future game boots.")
         }
         SettingId::AntiAliasing => SettingCapability::deferred(

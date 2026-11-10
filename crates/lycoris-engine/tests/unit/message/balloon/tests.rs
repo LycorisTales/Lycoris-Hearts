@@ -204,3 +204,56 @@ fn a_copied_two_line_option_keeps_its_lines_under_one_another() {
     assert_eq!(option_text_height(&laid, 0), 68);
     assert_eq!(laid.extent[1], 88, "LaidPage::extent stays the row product");
 }
+
+/// `_CbWaitSelect2` USA2F1EB0..2F1F48: the cursor moves from the repeat word
+/// (SelectionCursorMove 2F08E8), then Circle and Cross are tested on the
+/// new-press word, all in one Run.
+#[test]
+fn a_direction_and_a_button_of_one_run_both_act() {
+    use crate::pad::{CIRCLE, CROSS, DOWN};
+    let mut runtime = BalloonRuntime::new();
+    open_balloon(&mut runtime, 3, 0);
+    for _ in 0..20 {
+        runtime.run(1.0, None, None);
+    }
+    // The session's one input for Down + Cross is at most one of the two.
+    let step = runtime.run_with_pad(1.0, None, (CROSS | DOWN, DOWN), None, None);
+    assert!(matches!(
+        step,
+        Some(BalloonStep::Closed {
+            outcome: BalloonOutcome::Confirmed,
+            answer: 2,
+            ..
+        })
+    ));
+
+    // Circle and Cross together on a cancellable choice: Circle zeroes the
+    // timer first, so the answer is the cancel's 0.
+    let mut runtime = BalloonRuntime::new();
+    open_balloon(&mut runtime, 3 | CANCEL_FLAG, 0);
+    for _ in 0..20 {
+        runtime.run(1.0, None, None);
+    }
+    let step = runtime.run_with_pad(
+        1.0,
+        Some(WindowInput::Confirm),
+        (CROSS | CIRCLE, CROSS | CIRCLE),
+        None,
+        None,
+    );
+    assert!(matches!(
+        step,
+        Some(BalloonStep::Closed {
+            outcome: BalloonOutcome::Cancelled,
+            answer: 0,
+            ..
+        })
+    ));
+
+    // While the open clock runs the words are not read (2F1E88..2F1EAC).
+    let mut runtime = BalloonRuntime::new();
+    open_balloon(&mut runtime, 3, 0);
+    let step = runtime.run_with_pad(1.0, None, (CROSS | DOWN, DOWN), None, None);
+    assert_eq!(step, Some(BalloonStep::Waiting));
+    assert_eq!(cursor_of(&runtime), 0);
+}

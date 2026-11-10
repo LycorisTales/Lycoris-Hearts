@@ -31,20 +31,37 @@ fn swap_preserves_displaced_stack_and_cancel_preserves_inventory() -> io::Result
     assert_eq!(window.phase, Phase::Incoming);
     let checkpoint = window;
     window.advance(9.0);
-    window.input(WindowInput::Cancel);
+    let press = |window: &mut Replacement, input| window.input_with_pads(Some(input), (0, 0));
+    // USA CEvItemGet_NewItemList::OnPush 395418..3954B8: Circle on a row
+    // only jumps the cursor to the End stop, with the Cancel sound.
+    assert_eq!(press(&mut window, WindowInput::Cancel), vec![2]);
+    assert_eq!((window.phase, window.incoming_cursor), (Phase::Incoming, 1));
+    // 3954C0..3955E8: Circle on the End stop opens the ask window with the
+    // OK sound; CEvLastAskWindow::Init 39453C starts the cursor on point 1,
+    // the answer that leaves.
+    assert_eq!(press(&mut window, WindowInput::Cancel), vec![1]);
+    assert_eq!(window.phase, Phase::ConfirmLeave);
+    assert!(window.leave_yes);
     window.advance(9.0);
-    window.input(WindowInput::Confirm);
-    assert!(!window.finished);
+    // CPresentAskWindow::OnPush 399AC0: Circle answers 2 with the Cancel
+    // sound; NewItemList::Work 394FB0 hands the cursor back to the End stop
+    // at once while the ask window's exit 478 plays out.
+    assert_eq!(press(&mut window, WindowInput::Cancel), vec![2]);
+    assert_eq!((window.phase, window.incoming_cursor), (Phase::Incoming, 1));
+    assert!(window.confirm_closing && window.accepting_input());
+    assert!(!window.exiting && !window.finished);
+    // 395128..395258: Cross on the End stop asks again; 399A54: Cross on
+    // point 1 answers 1, and Work 394FE0 stops the list in the same Run.
+    assert_eq!(press(&mut window, WindowInput::Confirm), vec![1]);
+    assert_eq!(window.phase, Phase::ConfirmLeave);
+    assert!(!window.confirm_closing);
     window.advance(9.0);
-    window.input(WindowInput::Cancel);
-    window.advance(9.0);
-    window.input(WindowInput::Down);
-    window.advance(9.0);
-    window.input(WindowInput::Confirm);
-    window.advance(9.0);
-    assert!(!window.finished);
-    window.advance(9.0);
-    assert!(window.finished);
+    assert_eq!(press(&mut window, WindowInput::Confirm), vec![1]);
+    assert!(window.exiting);
+    window.advance(8.0);
+    assert!(window.confirm_closing && !window.finished);
+    window.advance(1.0);
+    assert!(window.finished && !window.confirm_closing);
     assert_eq!(checkpoint.incoming[0], (1, 7));
     assert_eq!(inv.get(0).unwrap().item(), 2);
     Ok(())

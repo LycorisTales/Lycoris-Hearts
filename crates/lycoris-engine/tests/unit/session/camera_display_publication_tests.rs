@@ -5,6 +5,7 @@ fn published_widescreen(world: &World) -> bool {
         &world.camera,
         &world.camera_system.system,
         world.display_option(),
+        false,
     )
     .widescreen
 }

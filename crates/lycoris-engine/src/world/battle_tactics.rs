@@ -587,6 +587,7 @@ impl World {
                     }
                 }
             }
+            let pause_byte = *self.stick_as_dpad_mut();
             let saved = TacticsPause {
                 clock_enabled: self.map.world_clock.enabled,
                 map_halt: self.map.animation.halt_byte(),
@@ -601,11 +602,12 @@ impl World {
                 windows: statuses,
                 resume_time: self.application.flags_176 & 0x20 != 0
                     && self.system_parameters.app_flags_177() & 2 == 0,
-                pause_byte: self.application.battle_tactics_pause_byte,
+                pause_byte,
             };
             self.application.flags_176 &= !0x20;
             if owner == 0x15 {
-                self.application.battle_tactics_pause_byte = 1;
+                // PauseWait USA3E63BC..3E63CC (step1_02).
+                *self.stick_as_dpad_mut() = 1;
             }
             self.map.world_clock.enabled = false;
             self.map.animation.set_halt(8, 8);
@@ -634,7 +636,8 @@ impl World {
             }
             self.restore_character_halts(saved.actor_halts, 8);
             if owner == 0x15 {
-                self.application.battle_tactics_pause_byte = saved.pause_byte;
+                // PauseWait USA3E645C..3E6464.
+                *self.stick_as_dpad_mut() = saved.pause_byte;
             }
             if owner == 4 {
                 self.application.flags_176 &= !0x20;

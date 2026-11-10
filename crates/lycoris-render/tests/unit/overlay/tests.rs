@@ -280,3 +280,122 @@ fn atlas_uvs_land_on_texel_edges_and_refuse_an_absent_cell() {
     assert!(atlas_uv(8, 4, 2).is_err());
     assert!(atlas_uv(0, 0, 2).is_err());
 }
+
+/// Fit to window: the plane is the composed 16:9 frame inside a wider frame.
+/// Fills reach the frame's edges, layout items are scissored to the plane,
+/// and with the plane filling the frame both are identities.
+#[test]
+fn an_inset_plane_extends_fills_and_scissors_layout() {
+    let full = PixelBox {
+        x: 0,
+        y: 0,
+        width: 2560,
+        height: 720,
+    };
+    let composed = PixelBox {
+        x: 640,
+        y: 0,
+        width: 1280,
+        height: 720,
+    };
+    let fit = Placement {
+        canvas: [2560, 720],
+        frame: full,
+        plane: composed,
+    };
+    assert!(fit.plane_inset());
+    assert_eq!(fit.layout_scissor(), Some([640, 0, 1280, 720]));
+    let fade = fade_quad([0x8000_0000; 4], 0);
+    assert_eq!(fade.reach, Reach::Fill);
+    let rect = fade.pixels(&fit);
+    assert_eq!(
+        (rect.x0, rect.y0, rect.x1, rect.y1),
+        (0.0, 0.0, 2560.0, 720.0)
+    );
+    // An item inside the plane is not moved.
+    let inner = PixelRect {
+        x0: 700.0,
+        y0: 100.0,
+        x1: 900.0,
+        y1: 200.0,
+    };
+    let kept = fit.fill_rect(inner);
+    assert_eq!((kept.x0, kept.x1), (700.0, 900.0));
+    let sixteen_nine = Placement {
+        canvas: [1280, 720],
+        frame: composed_at_origin(),
+        plane: composed_at_origin(),
+    };
+    assert!(!sixteen_nine.plane_inset());
+    assert_eq!(sixteen_nine.layout_scissor(), None);
+    let same = fade.pixels(&sixteen_nine);
+    assert_eq!((same.x0, same.x1), (0.0, 1280.0));
+}
+
+fn composed_at_origin() -> PixelBox {
+    PixelBox {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+    }
+}
+
+/// The event obi in a Fit to window frame taller than the plane (a near-square
+/// window around 4:3) is never stretched down: each band keeps its height and
+/// moves to the frame's top or bottom, so the extra height shows picture, or
+/// stays at the plane's edge when events are kept framed. Across it reaches
+/// the frame's ends; in a frame no taller than the plane it stays.
+#[test]
+fn obi_bands_move_with_the_frame_edge_at_their_own_height() {
+    let box_of = |x, y, width, height| PixelBox {
+        x,
+        y,
+        width,
+        height,
+    };
+    let tall = Placement {
+        canvas: [1000, 1300],
+        frame: box_of(0, 0, 1000, 1300),
+        plane: box_of(0, 150, 1000, 1000),
+    };
+    let top = PixelRect {
+        x0: 0.0,
+        y0: 150.0,
+        x1: 1000.0,
+        y1: 200.0,
+    };
+    let bottom = PixelRect {
+        x0: 0.0,
+        y0: 1100.0,
+        x1: 1000.0,
+        y1: 1150.0,
+    };
+    let moved = |rect: PixelRect| {
+        let r = tall.band_rect(rect, true);
+        [r.x0, r.y0, r.x1, r.y1]
+    };
+    assert_eq!(moved(top), [0.0, 0.0, 1000.0, 50.0]);
+    assert_eq!(moved(bottom), [0.0, 1250.0, 1000.0, 1300.0]);
+    let framed = tall.band_rect(top, false);
+    assert_eq!(
+        [framed.x0, framed.y0, framed.x1, framed.y1],
+        [0.0, 150.0, 1000.0, 200.0]
+    );
+    // A stretched Fill band would have covered the whole extra height.
+    let filled = tall.fill_rect(top);
+    assert_eq!([filled.y0, filled.y1], [0.0, 200.0]);
+    let wide = Placement {
+        canvas: [2000, 900],
+        frame: box_of(0, 0, 2000, 900),
+        plane: box_of(400, 0, 1200, 900),
+    };
+    let band = PixelRect {
+        x0: 400.0,
+        y0: 0.0,
+        x1: 1600.0,
+        y1: 60.0,
+    };
+    let r = wide.band_rect(band, true);
+    assert_eq!([r.x0, r.y0, r.x1, r.y1], [0.0, 0.0, 2000.0, 60.0]);
+}

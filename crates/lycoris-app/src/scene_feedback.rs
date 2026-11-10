@@ -38,6 +38,7 @@ pub(crate) fn sample_frequency_source(source: &str, samples: u32) -> String {
         .replace("GS_DESTINATION_TEXTURE", texture)
         .replace("GS_SAMPLE_PARAM", parameter)
         .replace("GS_SAMPLE_INDEX", index)
+        .replace("GS_SAMPLE_COUNT", &format!("{}u", samples.max(1)))
 }
 
 /// One full-size scratch texture, reused for ordered captures without resolving

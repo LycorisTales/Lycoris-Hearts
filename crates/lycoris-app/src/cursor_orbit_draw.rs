@@ -45,6 +45,7 @@ pub(crate) fn draw(
         let a = u32::from(segment.from_alpha) << 24;
         let b = u32::from(segment.to_alpha) << 24;
         items.push(OverlayItem {
+            reach: lycoris_render::overlay::Reach::Layout,
             helper_priority: None,
             kind: OverlayKind::ScriptSprite {
                 points,
@@ -52,6 +53,7 @@ pub(crate) fn draw(
                 tcc: 1,
                 filter: 0,
                 alpha_fix: None,
+                window: None,
             },
             priority,
             sequence: *sequence,

@@ -102,6 +102,14 @@ impl BgmSourceFactory {
                 "BGM source read was short",
             ));
         }
+        lycoris_core::snapshot::disc::note(
+            &input,
+            lycoris_core::snapshot::disc::DiscKey::Range {
+                disk,
+                offset: 0,
+                length: bytes,
+            },
+        );
         let prepared = Arc::new(work::PreparedSource::prepare(input, tables)?);
         let descriptor = Arc::new(BgmSourceDescriptor {
             music,

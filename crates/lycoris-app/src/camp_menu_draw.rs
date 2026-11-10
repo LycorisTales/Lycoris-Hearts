@@ -7,7 +7,9 @@ use lycoris_engine::world::game_mode::{CampMenu, CampPage};
 use lycoris_formats::font::Font;
 use lycoris_formats::{paf, source::AssetSource};
 use lycoris_render::{
-    overlay::{OverlayImage, OverlayItem, OverlayKind, Space, TextureKey},
+    overlay::{
+        self, Axis, OverlayImage, OverlayItem, OverlayKind, PlaneRect, Reach, Space, TextureKey,
+    },
     paf_draw, view,
 };
 use lycoris_session_assets::item_window::read_texture_page;
@@ -781,6 +783,9 @@ fn draw_pages(
     let before = items.len();
     let mut sequence = 0x18000;
 
+    // The back's two panels are one texel window turned 180° against each
+    // other; in Fit to window they tile out to the canvas (decision 8).
+    let start = items.len();
     emit_source_member(
         items,
         images,
@@ -795,6 +800,7 @@ fn draw_pages(
         &[2, 3],
         diagnostics,
     )?;
+    tile_full_screen(items, start, TileSeam::Turn, &mut sequence);
 
     match presentation.map(|facts| back_tint(facts.clock)) {
         Some(0) => {}
@@ -817,6 +823,9 @@ fn draw_pages(
             for item in &mut items[start..] {
                 item.corners = [tint; 4];
             }
+            // The full-screen wash follows the back out to the canvas; its
+            // halves are one strip mirrored, so it continues mirrored.
+            tile_full_screen(items, start, TileSeam::Mirror, &mut sequence);
         }
         None => diagnostics.push(
             "[overlay.camp-back-tint-missing] camp back window's objects 3/4 need the game clock"
@@ -1178,6 +1187,426 @@ impl CampMenuPage {
         )?;
         Ok(crate::item_window_draw::primitives(&plate))
     }
+}
+
+// ------------------------------------------------------------ Fit to window --
+
+/// How a tiled full-screen layer meets its copies above and below. Across, a
+/// layer always repeats by its own width: the camp back's panels meet as a
+/// half-turn pair, so the next pair meets the last one the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TileSeam {
+    /// The whole layer half-turned about the middle of the shared edge, the
+    /// way the camp back's own panels meet, so diagonal strokes keep their
+    /// direction. The edges then don't match texel for texel (the back's
+    /// outer edge against itself turned differs three times as much as two
+    /// neighbouring rows), so these copies overlap what they continue by
+    /// [`TILE_FEATHER`] and fade in over it.
+    Turn,
+    /// The whole layer mirrored across the shared edge. Every edge texel
+    /// meets itself, so a gradient stays continuous (the camp back tint) and
+    /// the copies meet edge to edge.
+    Mirror,
+}
+
+/// Half the widest and the tallest Fit to window canvas, in plane units about
+/// the plane centre.
+const TILE_REACH: [f64; 2] = [
+    (overlay::PLANE_WIDTH / 2) as f64 * view::FIT_EXTENSION_MAX as f64,
+    (overlay::PLANE_HEIGHT / 2) as f64 * view::FIT_EXTENSION_MAX as f64,
+];
+
+/// Copies tried per direction. A layer as wide as the plane needs one.
+const TILE_STEPS: u32 = 4;
+
+/// How far a [`TileSeam::Turn`] copy overlaps the art it continues, in plane
+/// units: about 18 texels of the camp back across. A 19-unit fade still
+/// showed a soft band at 1080p; 40 did not.
+const TILE_FEATHER: f64 = 48.0;
+
+/// Linear slices a fade band is drawn in, following a smoothstep.
+const FEATHER_SLICES: u32 = 4;
+
+/// Fit to window: the full-screen layer `items[start..]`, script sprites such
+/// as the camp back's two panels, fills the canvas by tiling.
+///
+/// The layer draws unscissored ([`Reach::World`]) and gains copies outside
+/// it: across, the layer repeated; above and below, the whole layer by
+/// `seam`, so a row of copies keeps the layer's own centre join. A canvas
+/// only ever extends one axis, so no copy is made off the corners, and only
+/// copies that reach the largest canvas are made. Copies are
+/// [`Reach::Side`]: they draw only while the canvas extends along their axis,
+/// so 4:3, 16:9 and Fit in a 16:9 window are unchanged, fade bands included.
+///
+/// A [`TileSeam::Turn`] copy overlaps what it continues by [`TILE_FEATHER`]
+/// and fades in across that band by vertex alpha, so only for a layer that
+/// blends by it; any other keeps hard edges. The band is cut into slices that
+/// sample through their source's window, so the cuts don't show.
+///
+/// Every piece keeps its source's priority and takes the next free
+/// `sequence` (the overlay pass refuses two items with one submission key),
+/// so copies draw after the layer, nearer ones first. Its corners take the
+/// layer's colour at their own x, held at the layer's edges, so a shaded edge
+/// (the back's darker left side) continues instead of repeating. A layer
+/// with any other kind of item is left as authored.
+pub(crate) fn tile_full_screen(
+    items: &mut Vec<OverlayItem>,
+    start: usize,
+    seam: TileSeam,
+    sequence: &mut u32,
+) {
+    let Some(layer) = items.get(start..) else {
+        return;
+    };
+    let authored: Vec<(OverlayItem, [[f64; 2]; 4])> = layer
+        .iter()
+        .filter_map(|item| sprite_points(item).map(|points| (item.clone(), points)))
+        .collect();
+    if authored.is_empty() || authored.len() != layer.len() {
+        return;
+    }
+    let field: Vec<EdgeColour> = authored
+        .iter()
+        .map(|(item, points)| EdgeColour::of(points, item.corners))
+        .collect();
+    let [x0, y0, x1, y1] = authored.iter().map(|(_, points)| bounds(points)).fold(
+        [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ],
+        |[a, b, c, d], [e, f, g, h]| [a.min(e), b.min(f), c.max(g), d.max(h)],
+    );
+    let (low, high) = ([x0, y0], [x1, y1]);
+    let size = [x1 - x0, y1 - y0];
+    if size.iter().any(|span| !span.is_finite() || *span <= 0.0) {
+        return;
+    }
+    let centre = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+    let feathered =
+        seam == TileSeam::Turn && authored.iter().all(|(item, _)| fades_by_vertex_alpha(item));
+    let mut pieces = Vec::new();
+    for (axis, side) in [(0, Axis::Across), (1, Axis::Down)] {
+        let feather = if feathered {
+            TILE_FEATHER.min(size[axis] / 4.0)
+        } else {
+            0.0
+        };
+        let period = size[axis] - feather;
+        // The fade ends where the art it covers is whole: the panels' edges
+        // are ragged by a unit or two (the back's are 2 apart above and
+        // below), so the band stops at the innermost edge on either side.
+        let band = feather - ragged_edge(&authored, axis, low[axis], high[axis], feather);
+        for step in 1..=TILE_STEPS {
+            // Down, every other copy is the layer turned or mirrored about
+            // its centre, then moved; across, the layer only moves.
+            let turned = axis == 1 && step % 2 == 1;
+            for sign in [-1.0, 1.0] {
+                let shift = sign * f64::from(step) * period;
+                // The copy's end nearest the layer, where its fade starts.
+                let inner = if sign < 0.0 { high[axis] } else { low[axis] } + shift;
+                for (item, points) in &authored {
+                    let moved = points.map(|[x, y]| {
+                        let mut point = match (turned, seam) {
+                            (false, _) => [x, y],
+                            (true, TileSeam::Turn) => [2.0 * centre[0] - x, 2.0 * centre[1] - y],
+                            (true, TileSeam::Mirror) => [x, 2.0 * centre[1] - y],
+                        };
+                        point[axis] += shift;
+                        point
+                    });
+                    for piece in feather_pieces(item, &moved, axis, inner, sign, band) {
+                        if reaches_canvas(&piece.1) {
+                            pieces.push((piece, side));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for item in &mut items[start..] {
+        item.reach = Reach::World;
+    }
+    for ((mut item, points, opacity), side) in pieces {
+        let [x0, y0, x1, y1] = bounds(&points);
+        item.corners = std::array::from_fn(|corner| {
+            let mut channels = overlay::corner_channels(colour_at(&field, points[corner][0]));
+            channels[3] = (f64::from(channels[3]) * opacity[corner]).round() as u8;
+            overlay::corner_word(channels)
+        });
+        item.rect = [x0, y0, x1 - x0, y1 - y0];
+        if let OverlayKind::ScriptSprite { points: held, .. } = &mut item.kind {
+            *held = points.map(|point| point.map(f64::to_bits));
+        }
+        item.reach = Reach::Side(side);
+        item.sequence = *sequence;
+        *sequence = sequence.wrapping_add(1);
+        items.push(item);
+    }
+}
+
+/// How far inside the layer's `low`/`high` bounds along `axis` its art is
+/// whole, the larger side: of the sprites that reach within `feather` of a
+/// bound, the innermost edge's distance from it. Clamped to `feather`.
+fn ragged_edge(
+    authored: &[(OverlayItem, [[f64; 2]; 4])],
+    axis: usize,
+    low: f64,
+    high: f64,
+    feather: f64,
+) -> f64 {
+    let mut ragged = 0.0f64;
+    for (_, points) in authored {
+        let [x0, y0, x1, y1] = bounds(points);
+        let (start, end) = if axis == 0 { (x0, x1) } else { (y0, y1) };
+        for inset in [start - low, high - end] {
+            if inset < feather {
+                ragged = ragged.max(inset);
+            }
+        }
+    }
+    ragged.clamp(0.0, feather)
+}
+
+/// Whether a sprite's vertex alpha scales how it blends: MODULATE with the
+/// texture's alpha, no fixed alpha, and `(Cs - Cd) * As + Cd`.
+fn fades_by_vertex_alpha(item: &OverlayItem) -> bool {
+    let alpha = item.alpha;
+    item.blend == lycoris_render::blend::BlendMode::Alpha
+        && (alpha.a, alpha.b, alpha.c, alpha.d) == (0, 1, 0, 1)
+        && matches!(
+            item.kind,
+            OverlayKind::ScriptSprite {
+                tfx: 0,
+                tcc: 1,
+                alpha_fix: None,
+                ..
+            }
+        )
+}
+
+/// One copy of a sprite as drawn pieces with their corners' opacity: the
+/// part past its fade band whole, and the band, `feather` deep from `inner`
+/// (the copy's end nearest the art it continues; the copy lies toward
+/// `sign`), in [`FEATHER_SLICES`] slices along a smoothstep from 0 at `inner`
+/// to 1. With no band, the copy as it is.
+fn feather_pieces(
+    item: &OverlayItem,
+    points: &[[f64; 2]; 4],
+    axis: usize,
+    inner: f64,
+    sign: f64,
+    feather: f64,
+) -> Vec<(OverlayItem, [[f64; 2]; 4], [f64; 4])> {
+    if feather <= 0.0 {
+        return vec![(item.clone(), *points, [1.0; 4])];
+    }
+    let opacity = |at: f64| {
+        let t = (sign * (at - inner) / feather).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let at_depth = |depth: f64| inner + sign * depth;
+    let mut depths = vec![f64::INFINITY];
+    depths.extend(
+        (0..=FEATHER_SLICES)
+            .rev()
+            .map(|slice| feather * f64::from(slice) / f64::from(FEATHER_SLICES)),
+    );
+    depths
+        .windows(2)
+        .filter_map(|pair| {
+            let (a, b) = (at_depth(pair[0]), at_depth(pair[1]));
+            slice_sprite(item, points, axis, a.min(b), a.max(b))
+        })
+        .map(|(piece, sliced)| {
+            let alpha = sliced.map(|point| opacity(point[axis]));
+            (piece, sliced, alpha)
+        })
+        .collect()
+}
+
+/// The part of a sprite whose `axis` coordinate lies in `lo..=hi`, cut along
+/// the texture direction that runs that way (the camp back's panels are
+/// quarter-turned, so across is the texture's v). A cut piece keeps sampling
+/// inside its source's UV window. `None` when nothing is left.
+fn slice_sprite(
+    item: &OverlayItem,
+    points: &[[f64; 2]; 4],
+    axis: usize,
+    lo: f64,
+    hi: f64,
+) -> Option<(OverlayItem, [[f64; 2]; 4])> {
+    let [p0, p1, p2, p3] = *points;
+    // How far `axis` moves as u (points 0 to 1, 2 to 3) or v (0 to 2, 1 to
+    // 3) runs across the sprite.
+    let along_u = (p1[axis] + p3[axis] - p0[axis] - p2[axis]) / 2.0;
+    let along_v = (p2[axis] + p3[axis] - p0[axis] - p1[axis]) / 2.0;
+    let by_v = along_v.abs() >= along_u.abs();
+    let (origin, span) = if by_v {
+        ((p0[axis] + p1[axis]) / 2.0, along_v)
+    } else {
+        ((p0[axis] + p2[axis]) / 2.0, along_u)
+    };
+    if span.abs() < f64::EPSILON {
+        return None;
+    }
+    let ends = [(lo - origin) / span, (hi - origin) / span].map(|t| t.clamp(0.0, 1.0));
+    let (a, b) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+    if b - a <= 1e-9 {
+        return None;
+    }
+    if a <= 0.0 && b >= 1.0 {
+        return Some((item.clone(), *points));
+    }
+    let lerp =
+        |p: [f64; 2], q: [f64; 2], t: f64| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+    let sliced = if by_v {
+        [
+            lerp(p0, p2, a),
+            lerp(p1, p3, a),
+            lerp(p0, p2, b),
+            lerp(p1, p3, b),
+        ]
+    } else {
+        [
+            lerp(p0, p1, a),
+            lerp(p0, p1, b),
+            lerp(p2, p3, a),
+            lerp(p2, p3, b),
+        ]
+    };
+    let mut piece = item.clone();
+    if let Some(texture) = &mut piece.texture {
+        let source = texture.uv;
+        let [u0, v0, u1, v1] = source.map(f64::from);
+        let at = |from: f64, to: f64, t: f64| (from + (to - from) * t) as f32;
+        texture.uv = if by_v {
+            [source[0], at(v0, v1, a), source[2], at(v0, v1, b)]
+        } else {
+            [at(u0, u1, a), source[1], at(u0, u1, b), source[3]]
+        };
+        if let OverlayKind::ScriptSprite { window, .. } = &mut piece.kind
+            && window.is_none()
+        {
+            *window = Some(source.map(f32::to_bits));
+        }
+    }
+    Some((piece, sliced))
+}
+
+/// Fit to window: black around the composed frame, beneath full-screen art
+/// that does not tile (Camp Map, the Friend Dictionary, the book view).
+///
+/// Four zero-area [`Reach::Fill`] quads on the plane's edges. With the plane
+/// inset, `Placement::fill_rect` carries each one's outer edges to the canvas,
+/// so together they cover the side areas and never the picture, whatever the
+/// art's alpha. With the plane filling the frame they stay empty and the
+/// overlay pass skips them. Each takes the next free `sequence` (the overlay
+/// pass refuses two items with one submission key); pushed before the art,
+/// they draw first in its priority band.
+pub(crate) fn push_side_bars(items: &mut Vec<OverlayItem>, priority: u16, sequence: &mut u32) {
+    let x = (overlay::PLANE_WIDTH / 2) as i32;
+    let y = (overlay::PLANE_HEIGHT / 2) as i32;
+    for (left, top, width, height) in [
+        (-x, -y, 0, 2 * y),
+        (x, -y, 0, 2 * y),
+        (-x, -y, 2 * x, 0),
+        (-x, y, 2 * x, 0),
+    ] {
+        let rect = PlaneRect {
+            x: left,
+            y: top,
+            width,
+            height,
+        };
+        let mut bar = overlay::plane_quad(rect, [0x8000_0000; 4], None, priority, *sequence);
+        *sequence = sequence.wrapping_add(1);
+        bar.reach = Reach::Fill;
+        items.push(bar);
+    }
+}
+
+fn sprite_points(item: &OverlayItem) -> Option<[[f64; 2]; 4]> {
+    match item.kind {
+        OverlayKind::ScriptSprite { points, .. } if item.space == Space::Plane => {
+            Some(points.map(|point| point.map(f64::from_bits)))
+        }
+        _ => None,
+    }
+}
+
+/// `[x0, y0, x1, y1]` of four corners.
+fn bounds(points: &[[f64; 2]; 4]) -> [f64; 4] {
+    points.iter().fold(
+        [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ],
+        |[x0, y0, x1, y1], &[x, y]| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
+    )
+}
+
+fn reaches_canvas(points: &[[f64; 2]; 4]) -> bool {
+    let [x0, y0, x1, y1] = bounds(points);
+    x1 > -TILE_REACH[0] && x0 < TILE_REACH[0] && y1 > -TILE_REACH[1] && y0 < TILE_REACH[1]
+}
+
+/// One authored sprite's x span and the corner colours at its two ends.
+struct EdgeColour {
+    x0: f64,
+    x1: f64,
+    left: u32,
+    right: u32,
+}
+
+impl EdgeColour {
+    fn of(points: &[[f64; 2]; 4], corners: [u32; 4]) -> Self {
+        let [x0, _, x1, _] = bounds(points);
+        let at = |x: f64| {
+            points
+                .iter()
+                .position(|point| point[0] == x)
+                .map_or(corners[0], |index| corners[index])
+        };
+        Self {
+            x0,
+            x1,
+            left: at(x0),
+            right: at(x1),
+        }
+    }
+
+    fn gap(&self, x: f64) -> f64 {
+        (self.x0 - x).max(x - self.x1).max(0.0)
+    }
+}
+
+/// The layer's colour at `x`: from the topmost (last drawn) authored sprite
+/// spanning it, else the nearest, interpolated along its span and held at its
+/// ends.
+fn colour_at(field: &[EdgeColour], x: f64) -> u32 {
+    let Some(edge) = field
+        .iter()
+        .rev()
+        .find(|edge| edge.gap(x) == 0.0)
+        .or_else(|| field.iter().min_by(|a, b| a.gap(x).total_cmp(&b.gap(x))))
+    else {
+        return 0x8080_8080;
+    };
+    let t = if edge.x1 > edge.x0 {
+        ((x - edge.x0) / (edge.x1 - edge.x0)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let left = overlay::corner_channels(edge.left);
+    let right = overlay::corner_channels(edge.right);
+    overlay::corner_word(std::array::from_fn(|channel| {
+        let (a, b) = (f64::from(left[channel]), f64::from(right[channel]));
+        (a + (b - a) * t).round() as u8
+    }))
 }
 
 #[cfg(test)]

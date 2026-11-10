@@ -231,3 +231,73 @@ fn damaged_snapshots_are_refused() -> io::Result<()> {
     assert_eq!(decode::<Vec<String>>(&bytes, None)?.len(), 3);
     Ok(())
 }
+
+/// A buffer the disc supplies is written as its key, read back through the
+/// loading resolver as one shared allocation, and refused when the disc's
+/// copy differs from the one saved.
+#[test]
+fn disc_buffers_are_named_and_read_back_from_the_disc() -> io::Result<()> {
+    use disc::{DiscBytes, DiscKey};
+    use std::rc::Rc;
+    struct Disc(Vec<u8>);
+    impl DiscBytes for Disc {
+        fn read_disc(&self, key: &DiscKey) -> io::Result<Arc<[u8]>> {
+            match key {
+                DiscKey::Range { disk: 7, .. } => Ok(Arc::from(self.0.clone())),
+                _ => Err(io::Error::other("no such disc data")),
+            }
+        }
+    }
+    let content: Vec<u8> = (0..64 * 1024)
+        .map(|index| (index * 7 % 251) as u8)
+        .collect();
+    let file: Arc<[u8]> = Arc::from(content.clone());
+    disc::note(
+        &file,
+        DiscKey::Range {
+            disk: 7,
+            offset: 0,
+            length: content.len() as u64,
+        },
+    );
+    let holder = Holder {
+        models: Vec::new(),
+        file: Some(Arc::clone(&file)),
+        same_file: Arc::clone(&file),
+        token: Arc::new(()),
+        other_token: Arc::new(()),
+        name: "disc",
+        table: [0; 40],
+    };
+    let bytes = encode(&holder)?;
+    assert!(
+        bytes.len() < 1024,
+        "the 64 KiB buffer is named, not stored: {}",
+        bytes.len()
+    );
+
+    // No resolver: the load says what it is missing.
+    assert!(decode::<Holder>(&bytes, None).is_err());
+    let loaded: Holder = disc::with_resolver(Some(Rc::new(Disc(content.clone()))), || {
+        decode(&bytes, None)
+    })?;
+    let read = loaded
+        .file
+        .as_ref()
+        .ok_or_else(|| io::Error::other("no file"))?;
+    assert_eq!(&read[..], &content[..]);
+    assert!(Arc::ptr_eq(read, &loaded.same_file));
+    // The read-back buffer keeps its key, so saving again names it again.
+    assert!(disc::key_of(read).is_some());
+
+    // A disc whose bytes differ from the saved ones is refused.
+    let mut other = content;
+    other[100] ^= 1;
+    assert!(
+        disc::with_resolver(Some(Rc::new(Disc(other))), || decode::<Holder>(
+            &bytes, None
+        ))
+        .is_err()
+    );
+    Ok(())
+}

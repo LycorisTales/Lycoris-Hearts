@@ -130,6 +130,20 @@ pub struct SessionSnapshot {
     world: WorldCarry,
 }
 
+/// The session's provider while a snapshot decodes, answering disc references.
+struct LentAssets(std::cell::RefCell<Box<dyn crate::world::EventAssets>>);
+
+impl lycoris_core::snapshot::disc::DiscBytes for LentAssets {
+    fn read_disc(&self, key: &lycoris_core::snapshot::disc::DiscKey) -> io::Result<Arc<[u8]>> {
+        self.0.borrow_mut().read_disc(key)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the state names disc data this session's provider cannot read",
+            )
+        })
+    }
+}
+
 /// Encodes and decodes a [`SessionSnapshot`]. The serde code for the whole
 /// session is instantiated where these functions are written, so the engine
 /// leaves it to its caller: the game takes them from `lycoris-snapshot`, a
@@ -277,7 +291,17 @@ impl PlaybackSession {
             .bgm_work
             .as_ref()
             .and_then(|cut| cut.work.sound.clone());
-        let snapshot = (codec.decode)(bytes, cold_sound)?;
+        // Disc buffers the state names are read back through this session's
+        // own provider, lent to the decode and returned before anything else.
+        let lent = std::rc::Rc::new(LentAssets(std::cell::RefCell::new(std::mem::replace(
+            &mut self.assets,
+            Box::new(crate::world::NoAssets),
+        ))));
+        let decoded = lycoris_core::snapshot::disc::with_resolver(Some(lent.clone()), || {
+            (codec.decode)(bytes, cold_sound)
+        });
+        self.assets = lent.0.replace(Box::new(crate::world::NoAssets));
+        let snapshot = decoded?;
         self.validate_snapshot(&snapshot)?;
         let SessionSnapshot {
             tick,

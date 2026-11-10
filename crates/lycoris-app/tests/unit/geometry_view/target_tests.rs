@@ -29,6 +29,10 @@ fn only_the_gate_and_the_console_sample_counts_are_accepted() {
         (1280, 720, 2),
         (1280, 720, 8),
         (1920, 1080, 4),
+        (1000, 720, 4),
+        (2581, 1080, 1),
+        (1080, 1080, 2),
+        (720, 1561, 1),
     ] {
         let target = CaptureTarget {
             width,
@@ -43,7 +47,7 @@ fn only_the_gate_and_the_console_sample_counts_are_accepted() {
         (CONSOLE_DRAW_TARGET.0, CONSOLE_DRAW_TARGET.1, 2),
         (1280, 720, 3),
         (1280, 720, 16),
-        (1000, 720, 4),
+        (16385, 720, 1),
     ] {
         let target = CaptureTarget {
             width,
@@ -56,6 +60,21 @@ fn only_the_gate_and_the_console_sample_counts_are_accepted() {
         );
         assert!(!target.is_console_draw_target());
     }
+}
+
+#[test]
+fn readback_rows_are_padded_to_the_copy_alignment() {
+    let pitch = |width| {
+        CaptureTarget {
+            width,
+            height: 720,
+            sample_count: 1,
+        }
+        .readback_row_pitch()
+    };
+    assert_eq!(pitch(1280), 5120);
+    assert_eq!(pitch(1000), 4096);
+    assert_eq!(pitch(65), 512);
 }
 
 #[test]
@@ -80,4 +99,53 @@ fn light_filter_events_split_spans_before_their_draw_and_wait_at_span_ends() {
     let mut late = vec![(20, LightEffect::Prepare)];
     assert!(light_flush(&mut late, 19).is_empty());
     assert_eq!(light_flush(&mut late, usize::MAX).len(), 1);
+}
+
+/// Fit to window's base (user, 2026-11-08): a window nearer 4:3 composes in
+/// 4:3 and one nearer 16:9 in 16:9. A narrow band at their geometric mean
+/// (about 1.54:1) keeps the current base while a window is dragged across.
+#[test]
+fn fit_picks_the_base_the_window_suits() {
+    use lycoris_render::view::DisplayMode::{FourThree, SixteenNine};
+    // The reported 1105x796 window, 4:3 itself and a portrait phone.
+    assert_eq!(super::fit_base_for(1105.0 / 796.0, None), FourThree);
+    assert_eq!(super::fit_base_for(4.0 / 3.0, None), FourThree);
+    assert_eq!(super::fit_base_for(9.0 / 16.0, None), FourThree);
+    assert_eq!(super::fit_base_for(16.0 / 9.0, None), SixteenNine);
+    assert_eq!(super::fit_base_for(2560.0 / 1080.0, None), SixteenNine);
+    let line = (4.0f32 / 3.0 * 16.0 / 9.0).sqrt();
+    assert_eq!(super::fit_base_for(line * 1.01, Some(FourThree)), FourThree);
+    assert_eq!(
+        super::fit_base_for(line * 0.99, Some(SixteenNine)),
+        SixteenNine
+    );
+    assert_eq!(
+        super::fit_base_for(line * 1.02, Some(FourThree)),
+        SixteenNine
+    );
+    assert_eq!(
+        super::fit_base_for(line * 0.98, Some(SixteenNine)),
+        FourThree
+    );
+}
+
+/// The picture keeps the window's shape around either base; an exact 4:3
+/// window is the picture 4:3 mode draws.
+#[test]
+fn fit_picture_size_follows_the_window_around_either_base() {
+    use lycoris_render::view::DisplayMode::{FourThree, SixteenNine};
+    assert_eq!(
+        super::fit_picture_size(1080, 4.0 / 3.0, FourThree),
+        [1440, 1080]
+    );
+    assert_eq!(
+        super::fit_picture_size(1080, 16.0 / 9.0, SixteenNine),
+        [1920, 1080]
+    );
+    assert_eq!(
+        super::fit_picture_size(796, 1105.0 / 796.0, FourThree),
+        [1105, 796]
+    );
+    // Capped at twice the composed frame: a 4:1 window around 4:3 shows 8:3.
+    assert_eq!(super::fit_picture_size(900, 4.0, FourThree), [2400, 900]);
 }

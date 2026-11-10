@@ -204,6 +204,13 @@ impl ComThinkEngine {
                 let offset = self.int(command, 1, 0, host, shared)?;
                 let mut global = (word(command, 0)? as i32).wrapping_add(offset);
                 let mut state = self.int(command, 2, 2, host, shared)?;
+                // USA Command_ChangeGlobalByNumber 0x3D9B40 clamps both numbers
+                // itself: 0x3D9B98..3D9BD0 global < 0 -> SystemError(0), 0;
+                // count - 1 < global -> SystemError(0), count - 1; and
+                // 0x3D9BF8..3D9C30 the same for the state against the clamped
+                // global's state count. The two empty-table refusals below are
+                // stand-ins: retail's count - 1 = -1 becomes record 0xFFFF,
+                // which is memory outside the AI file.
                 let ng = self.source.globals().len();
                 if ng == 0 {
                     return Err(AiFault::bare(AiFaultKind::InvalidFlow {

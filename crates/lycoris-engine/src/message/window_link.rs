@@ -60,7 +60,8 @@ pub struct LinkState {
     pub list_cursor: u8,
     /// Equipped ID captured in list+0xEC at construction, not reread live.
     pub list_equipped_id: u8,
-    /// Rank cursor 0..3, then 4 for native userdata 5 (confirm).
+    /// Rank cursor: native userdata 1..party-1 less one (rank rows 1..3),
+    /// then 4 for native userdata 5 (confirm).
     pub rank_cursor: u8,
 
     pub selected_rank: Option<u8>,
@@ -206,9 +207,16 @@ impl LinkState {
             .collect()
     }
 
+    /// One CCampCursor::Run (USA31ECA0) over the Link stop windows.
+    /// `pressed` is the new-press word (Radi+0x54E) their OnPush reads;
+    /// `repeat` is the repeat word (Radi+0x54C) the cursor's own
+    /// Up/Down/Left/Right moves read at 31F368..31F55C. `party` is the
+    /// provider's vtable+0x20 count (40F3A0) that sizes the Rank points.
     pub fn run_input(
         &mut self,
         pressed: u16,
+        repeat: u16,
+        party: u8,
         flags: &mut EventFlags,
     ) -> Result<LinkAction, LinkGap> {
         self.refresh_equipped(flags);
@@ -221,9 +229,9 @@ impl LinkState {
             return Ok(LinkAction::None);
         }
         match self.stage {
-            LinkStage::Navi => self.run_navi(pressed, flags),
-            LinkStage::List => self.run_list(pressed, flags),
-            LinkStage::Rank => self.run_rank(pressed),
+            LinkStage::Navi => self.run_navi(pressed, repeat, flags),
+            LinkStage::List => self.run_list(pressed, repeat, flags),
+            LinkStage::Rank => self.run_rank(pressed, repeat, party),
             LinkStage::ListResult | LinkStage::RankResult | LinkStage::Returning => {
                 Ok(LinkAction::None)
             }
@@ -235,12 +243,14 @@ impl LinkState {
     pub fn run_input_with_sound(
         &mut self,
         pressed: u16,
+        repeat: u16,
+        party: u8,
         flags: &mut EventFlags,
     ) -> Result<(LinkAction, Option<CampSound>), LinkGap> {
         let stage = self.stage;
         let detail = self.detail_id.is_some();
         let cursor = (self.slot, self.list_cursor, self.rank_cursor);
-        let action = self.run_input(pressed, flags)?;
+        let action = self.run_input(pressed, repeat, party, flags)?;
         let sound = if detail {
             // CCampLinkNaviWindow/ListWindow::OnPush, USA3F97DC/3F8D58:
             // any press dismisses DInfo; directions/Start alone are silent.
@@ -328,7 +338,12 @@ impl LinkState {
         }
     }
 
-    fn run_navi(&mut self, pressed: u16, flags: &EventFlags) -> Result<LinkAction, LinkGap> {
+    fn run_navi(
+        &mut self,
+        pressed: u16,
+        repeat: u16,
+        flags: &EventFlags,
+    ) -> Result<LinkAction, LinkGap> {
         if pressed & CROSS != 0 {
             self.list_rows = Self::available_ids(flags);
             self.list_equipped_id = Self::slot_id(flags, self.slot).unwrap_or(0);
@@ -349,21 +364,28 @@ impl LinkState {
                 return Err(LinkGap::DetailIdOutOfRange(id));
             }
         } else {
-            if pressed & UP != 0 {
-                self.slot = 1;
-            } else if pressed & DOWN != 0 {
-                self.slot = 3;
-            } else if pressed & LEFT != 0 {
-                self.slot = 0;
-            } else if pressed & RIGHT != 0 {
-                self.slot = 2;
+            // CCampLinkNaviWindow::SetCursorPoints USA3F9B28..3F9BC0: every
+            // other slot links Up to 1, Down to 3, Left to 0 and Right to 2.
+            // CCampCursor::Run 31F368..31F55C tests the repeat word in that
+            // order and passes over a direction whose link is null, which
+            // is the slot the cursor is already on.
+            for (direction, slot) in [(UP, 1), (DOWN, 3), (LEFT, 0), (RIGHT, 2)] {
+                if repeat & direction != 0 && self.slot != slot {
+                    self.slot = slot;
+                    break;
+                }
             }
             self.show_rank(flags, Self::slot_id(flags, self.slot).unwrap_or(0));
         }
         Ok(LinkAction::None)
     }
 
-    fn run_list(&mut self, pressed: u16, flags: &EventFlags) -> Result<LinkAction, LinkGap> {
+    fn run_list(
+        &mut self,
+        pressed: u16,
+        repeat: u16,
+        flags: &EventFlags,
+    ) -> Result<LinkAction, LinkGap> {
         if pressed & CROSS != 0 {
             let result = self.list_rows.get(usize::from(self.list_cursor)).copied();
             match result {
@@ -393,22 +415,36 @@ impl LinkState {
                 }
             }
         } else {
+            // CCampLinkListWindow::SetCursorPoints USA3F8F40..3F8F78 links
+            // the rows and Return (userdata 11) into one Up/Down ring, which
+            // CCampCursor::Run follows from the repeat word.
             move_vertical_ring(
                 &mut self.list_cursor,
                 self.list_rows.len() as u8 + 1,
-                pressed,
+                repeat,
             );
             self.show_rank(flags, self.list_hover_id());
         }
         Ok(LinkAction::None)
     }
 
-    fn run_rank(&mut self, pressed: u16) -> Result<LinkAction, LinkGap> {
+    fn run_rank(&mut self, pressed: u16, repeat: u16, party: u8) -> Result<LinkAction, LinkGap> {
         if pressed & CROSS != 0 {
             if let Some(selected) = self.selected_rank.take() {
+                // CCampLinkRankWindow::OnPush USA3F8568 calls SwapChrIndex
+                // (3F8050) with the selected and the hovered userdata, which
+                // are cursor + 1: it exchanges the two ranks[] entries that
+                // hold those values and changes nothing when either value
+                // has no holder.
                 if self.rank_cursor < 4 && selected != self.rank_cursor {
-                    self.ranks
-                        .swap(usize::from(selected), usize::from(self.rank_cursor));
+                    let holder = |ranks: &[i8; 4], cursor: u8| {
+                        ranks.iter().rposition(|&rank| rank == (cursor + 1) as i8)
+                    };
+                    let from = holder(&self.ranks, selected);
+                    let to = holder(&self.ranks, self.rank_cursor);
+                    if let (Some(from), Some(to)) = (from, to) {
+                        self.ranks.swap(from, to);
+                    }
                 }
             } else if self.rank_cursor == 4 {
                 self.rank_result = 2;
@@ -422,10 +458,11 @@ impl LinkState {
                 self.stage = LinkStage::RankResult;
             }
         } else {
-            move_vertical_ring(
+            move_rank_cursor(
                 &mut self.rank_cursor,
-                if self.selected_rank.is_some() { 4 } else { 5 },
-                pressed,
+                party,
+                self.selected_rank.is_none(),
+                repeat,
             );
         }
         Ok(LinkAction::None)
@@ -531,6 +568,38 @@ fn move_vertical_ring(cursor: &mut u8, count: u8, pressed: u16) {
         *cursor = (*cursor + count - 1) % count;
     } else if pressed & DOWN != 0 {
         *cursor = (*cursor + 1) % count;
+    }
+}
+
+/// CCampLinkRankWindow::SetCursorPoints USA3F86B0: the points are userdata
+/// 1..party-1 (cursor 0..party-2; camp+0x14 stops at four, 4114AC), then
+/// userdata 5 (cursor 4) while no rank is selected (+0xEC < 0). 3F8790..3F87D0
+/// links each point Down to the next and that one Up to it; table slot 0
+/// stays null, so neither end wraps. CCampCursor::Run 31F368..31F45C follows
+/// Up, else Down, from the repeat word.
+fn move_rank_cursor(cursor: &mut u8, party: u8, confirm: bool, repeat: u16) {
+    let rows = party.saturating_sub(1).min(3);
+    let up = if *cursor == 4 {
+        rows.checked_sub(1)
+    } else {
+        cursor.checked_sub(1)
+    };
+    let down = if *cursor == 4 {
+        None
+    } else if *cursor + 1 < rows {
+        Some(*cursor + 1)
+    } else {
+        confirm.then_some(4)
+    };
+    let next = if repeat & UP != 0 && up.is_some() {
+        up
+    } else if repeat & DOWN != 0 {
+        down
+    } else {
+        None
+    };
+    if let Some(next) = next {
+        *cursor = next;
     }
 }
 

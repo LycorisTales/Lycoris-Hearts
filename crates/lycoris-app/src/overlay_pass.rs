@@ -375,6 +375,14 @@ pub struct OverlayFrame {
     pub clipped: usize,
     /// Items carrying a `note` — an unresolved placement or a gouraud quad.
     pub noted: usize,
+    /// Items sharing their submission key with the item before: drawn in
+    /// emission order (the sort is stable) and reported, never refused.
+    pub tied: usize,
+    /// The list arrived out of the primitive order and was sorted here.
+    pub reordered: bool,
+    /// Items naming a texture that no image published this frame: left out
+    /// of the picture and logged, never refused.
+    pub unpublished: usize,
     pub textures: TextureStats,
 }
 
@@ -601,7 +609,19 @@ impl OverlayPass {
                 placement.canvas
             )));
         }
-        verify_order(items)?;
+        // A list out of the primitive order is a composer bug, but it must
+        // not stop the picture: draw it sorted (stably, so ties keep the
+        // order they were emitted in) and let the presenter report it.
+        let sorted: Vec<OverlayItem>;
+        let (items, tied, reordered) = match verify_order(items) {
+            Ok(tied) => (items, tied, false),
+            Err(_) => {
+                let mut copy = items.to_vec();
+                lycoris_render::overlay::submission_order(&mut copy);
+                sorted = copy;
+                (sorted.as_slice(), verify_order(&sorted).unwrap_or(0), true)
+            }
+        };
         let samplers = Samplers {
             nearest: &self.sampler,
             linear: &self.field_sampler,
@@ -626,31 +646,44 @@ impl OverlayPass {
             .map_err(other)?;
         let mut frame = OverlayFrame {
             items: items.len(),
+            tied,
+            reordered,
             textures: self.textures.stats(),
             ..Default::default()
         };
-        // `(pipeline blend, bind group)` per drawn item, in submission order.
-        let mut draws: Vec<(BlendMode, Option<TextureKey>)> = Vec::new();
+        // `(pipeline blend, bind group, scissor)` per drawn item, in
+        // submission order. Layout items are scissored to the composed frame
+        // when the plane is inset (Fit to window); nothing else is.
+        let layout_scissor = placement.layout_scissor();
+        let mut draws: Vec<(BlendMode, Option<TextureKey>, Option<[u32; 4]>)> = Vec::new();
         draws.try_reserve(items.len()).map_err(other)?;
         for item in items {
             if item.note.is_some() {
                 frame.noted += 1;
             }
             let rect = item.pixels(placement);
-            if rect.span(canvas[0], canvas[1]).is_none() {
+            if !placement.shows(item.reach) || rect.span(canvas[0], canvas[1]).is_none() {
                 frame.clipped += 1;
                 continue;
             }
             if let Some(reference) = &item.texture
                 && self.textures.bind(reference.key).is_none()
             {
-                return Err(other(format!(
-                    "overlay_texture_unpublished: {} item {} names texture id {} revision {}, which no image published this frame",
-                    item.kind.name(),
-                    item.sequence,
-                    reference.key.id,
-                    reference.key.revision
-                )));
+                // A composer bug, but one item's: it is left out and logged,
+                // and the rest of the list is drawn.
+                crate::fault_log::report(
+                    "overlay.item-left-out",
+                    &format!(
+                        "overlay.item-left-out: {} item {} names texture id {} revision {}, \
+                         which no image published this frame; the rest of the overlay is drawn",
+                        item.kind.name(),
+                        item.sequence,
+                        reference.key.id,
+                        reference.key.revision
+                    ),
+                );
+                frame.unpublished += 1;
+                continue;
             }
             let uv = item
                 .texture
@@ -700,6 +733,14 @@ impl OverlayPass {
                 flags |= FLAG_PREMULTIPLY;
             }
 
+            // The shader keeps samples inside this window; a sliced sprite
+            // names its source's, so its cuts sample straight through.
+            let window = match item.kind {
+                lycoris_render::overlay::OverlayKind::ScriptSprite {
+                    window: Some(bits), ..
+                } => bits.map(f32::from_bits),
+                _ => uv,
+            };
             let points = item.pixel_corners(placement);
             let corner = |index: usize| -> ([f32; 2], [f32; 2], u32) {
                 let [x, y] = points[index];
@@ -725,14 +766,21 @@ impl OverlayPass {
                 }
                 vertices.extend_from_slice(&lycoris_render::overlay::corner_channels(colour));
                 vertices.extend_from_slice(&flags.to_le_bytes());
-                for value in uv {
+                for value in window {
                     vertices.extend_from_slice(&value.to_le_bytes());
                 }
                 for word in palette_words {
                     vertices.extend_from_slice(&word.to_le_bytes());
                 }
             }
-            draws.push((item.blend, item.texture.as_ref().map(|r| r.key)));
+            let scissor = match item.reach {
+                lycoris_render::overlay::Reach::Layout => layout_scissor,
+                lycoris_render::overlay::Reach::World
+                | lycoris_render::overlay::Reach::Fill
+                | lycoris_render::overlay::Reach::Band { .. }
+                | lycoris_render::overlay::Reach::Side(_) => None,
+            };
+            draws.push((item.blend, item.texture.as_ref().map(|r| r.key), scissor));
             frame.drawn += 1;
         }
         if draws.is_empty() {
@@ -785,8 +833,21 @@ impl OverlayPass {
             pass.set_bind_group(0, &self.canvas_bind, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             let mut index = 0;
+            let mut scissored = None;
             while index < draws.len() {
-                let (mode, key) = &draws[index];
+                let (mode, key, scissor) = &draws[index];
+                if *scissor != scissored {
+                    let [x, y, width, height] = scissor.unwrap_or([0, 0, canvas[0], canvas[1]]);
+                    let x = x.min(canvas[0]);
+                    let y = y.min(canvas[1]);
+                    pass.set_scissor_rect(
+                        x,
+                        y,
+                        width.min(canvas[0] - x),
+                        height.min(canvas[1] - y),
+                    );
+                    scissored = *scissor;
+                }
                 let mut end = index + 1;
                 // Only consecutive equal state can share a draw. The vertex
                 // stream, triangle order, and each quad's UV/colour/flags stay
@@ -835,12 +896,20 @@ impl OverlayPass {
 /// The submission order must already hold: helper priority, local depth, then
 /// creation sequence. Refused rather than re-sorted, because a caller that built the
 /// list in the wrong order has a bug this pass must not paper over.
-fn verify_order(items: &[OverlayItem]) -> io::Result<()> {
+/// The number of items that tie with the one before (same submission key), or
+/// the first pair out of the primitive order. Neither stops a picture: ties
+/// draw in emission order and an unsorted list is sorted by the caller.
+fn verify_order(items: &[OverlayItem]) -> io::Result<usize> {
+    let mut tied = 0;
     for pair in items.windows(2) {
         let (a, b) = match (pair.first(), pair.get(1)) {
             (Some(a), Some(b)) => (a, b),
             _ => continue,
         };
+        if a.submission_key() == b.submission_key() {
+            tied += 1;
+            continue;
+        }
         let ordered = a.submission_key() < b.submission_key();
         if !ordered {
             return Err(other(format!(
@@ -856,7 +925,7 @@ fn verify_order(items: &[OverlayItem]) -> io::Result<()> {
             )));
         }
     }
-    Ok(())
+    Ok(tied)
 }
 
 fn build_pipeline(
@@ -996,6 +1065,7 @@ pub fn check_overlay_arithmetic(
     // A full-canvas screen-space quad, so no placement question enters a colour
     // measurement.
     let full = |corners: [u32; 4], blend: BlendMode, sequence: u32| OverlayItem {
+        reach: lycoris_render::overlay::Reach::Layout,
         helper_priority: None,
         kind: OverlayKind::Quad,
         priority: 100,
@@ -1065,6 +1135,7 @@ pub fn check_overlay_arithmetic(
         let mut items = vec![
             full([overlay::corner_word(destination); 4], BlendMode::Opaque, 0),
             OverlayItem {
+                reach: lycoris_render::overlay::Reach::Layout,
                 priority: 50,
                 sequence: 1,
                 corners: [overlay::corner_word(source); 4],
@@ -1133,6 +1204,7 @@ pub fn check_overlay_textures(
     // A drawable item per published image, so the sync happens through the same
     // `composite` path the capture uses rather than a private back door.
     let item = |key: TextureKey, sequence: u32| OverlayItem {
+        reach: lycoris_render::overlay::Reach::Layout,
         helper_priority: None,
         kind: OverlayKind::Quad,
         priority: 50,

@@ -13,6 +13,62 @@ pub(crate) enum AspectRatio {
     Standard4x3,
     #[default]
     Wide16x9,
+    /// Fit to window (plan `fit-to-window-plan.md`): the game runs as 4:3 or
+    /// 16:9, whichever the window suits, and the picture fills whatever
+    /// rectangle it is given.
+    FitWindow,
+}
+impl AspectRatio {
+    /// The engine's wide-display bit (`[Radi+0x164]` bit 1). Under Fit to
+    /// window it is the base the window chose ([`crate::geometry_view::fit_base`]),
+    /// which every settled resize redecides.
+    #[must_use]
+    pub(crate) fn wide_display(self) -> bool {
+        match self {
+            Self::Standard4x3 => false,
+            Self::Wide16x9 => true,
+            Self::FitWindow => {
+                crate::geometry_view::fit_base() == lycoris_render::view::DisplayMode::SixteenNine
+            }
+        }
+    }
+
+    /// The choice before the player makes one: Fit to window on iOS, where
+    /// screens come in every shape (iPad 4:3, iPhones near 19.5:9, Split
+    /// View, foldables), 16:9 elsewhere. Saved settings keep their own.
+    #[must_use]
+    pub(crate) const fn first_run() -> Self {
+        if cfg!(target_os = "ios") {
+            Self::FitWindow
+        } else {
+            Self::Wide16x9
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn fit_window(self) -> bool {
+        matches!(self, Self::FitWindow)
+    }
+
+    /// The display mode the picture and the 2-D plane are composed at.
+    #[must_use]
+    pub(crate) fn display_mode(self) -> lycoris_render::view::DisplayMode {
+        if self.wide_display() {
+            lycoris_render::view::DisplayMode::SixteenNine
+        } else {
+            lycoris_render::view::DisplayMode::FourThree
+        }
+    }
+}
+
+/// The FMV aspect (plan §5.1): retail picks it from the aspect bit when a
+/// movie starts (PlayMovie 2BD904); the port follows its own setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum MovieAspect {
+    /// The movie as encoded.
+    Standard4x3,
+    /// Retail's widescreen correction.
+    Wide16x9,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -738,6 +794,30 @@ pub(crate) const WINDOW_MODE_SETTING: bool = !cfg!(target_vendor = "apple");
 pub(crate) const DUALSENSE_HD_HAPTICS: bool = cfg!(windows);
 /// iOS routes sound itself (Control Center, AirPlay, headphones), so Settings
 /// shows no Output Device row there; the stored choice is kept.
+/// How many recent games the desktop startup screen lists.
+pub(crate) const RECENT_SOURCES: usize = 6;
+
+fn recent_path(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// `paths` in order without repeats; Windows paths compare case-blind.
+fn distinct_games(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let key = |path: &Path| {
+        let text = path.to_string_lossy();
+        if cfg!(windows) {
+            text.to_lowercase()
+        } else {
+            text.into_owned()
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    paths
+        .into_iter()
+        .filter(|path| seen.insert(key(path)))
+        .collect()
+}
+
 pub(crate) const OUTPUT_DEVICE_SETTING: bool = !cfg!(target_os = "ios");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -754,6 +834,14 @@ pub(crate) struct GameSettings {
     pub keyboard_mode: ControlsMode,
     pub keyboard_base: Option<Ps2Mapping>,
     pub aspect_ratio: AspectRatio,
+    /// Fit to window: bars ease in while a script camera frames an event, so
+    /// events keep the composition of the base the window chose, 4:3 or
+    /// 16:9 (plan §5 decision 2).
+    #[serde(alias = "keep_events_16x9")]
+    pub keep_events_framed: bool,
+    /// None until chosen: the game aspect's own (Fit to window's base), so
+    /// nothing changes for existing players (plan §5.1).
+    pub movie_aspect: Option<MovieAspect>,
     /// Ignored, and its Display Mode row hidden, where the OS owns full
     /// screen ([`WINDOW_MODE_SETTING`]).
     pub fullscreen: bool,
@@ -766,6 +854,11 @@ pub(crate) struct GameSettings {
     pub profiles: Vec<ControllerProfile>,
     pub remember_boot_source: bool,
     pub boot_source: Option<PathBuf>,
+    /// Games that loaded successfully, newest first, for the desktop
+    /// startup screen's list ([`RECENT_SOURCES`] at most). An ISO that
+    /// failed to load is never added.
+    #[serde(default)]
+    pub recent_sources: Vec<PathBuf>,
     pub audio_device: Option<String>,
     pub dualsense_feedback: DualSenseFeedback,
     /// Percent; one of HAPTIC_STRENGTHS.
@@ -815,6 +908,17 @@ impl TouchSettings {
         }
     }
 }
+impl GameSettings {
+    /// The aspect movies are shown at: the FMV setting, else the game's.
+    #[must_use]
+    pub(crate) fn movie_display(&self) -> lycoris_render::view::DisplayMode {
+        match self.movie_aspect {
+            Some(MovieAspect::Standard4x3) => lycoris_render::view::DisplayMode::FourThree,
+            Some(MovieAspect::Wide16x9) => lycoris_render::view::DisplayMode::SixteenNine,
+            None => self.aspect_ratio.display_mode(),
+        }
+    }
+}
 impl Default for GameSettings {
     fn default() -> Self {
         Self {
@@ -825,7 +929,9 @@ impl Default for GameSettings {
             keyboard_actions: Vec::new(),
             keyboard_mode: ControlsMode::Simple,
             keyboard_base: Some(Ps2Mapping::keyboard_default()),
-            aspect_ratio: AspectRatio::Wide16x9,
+            aspect_ratio: AspectRatio::first_run(),
+            keep_events_framed: false,
+            movie_aspect: None,
             fullscreen: false,
             exclusive_fullscreen: false,
             selected_device: None,
@@ -833,6 +939,7 @@ impl Default for GameSettings {
             profiles: Vec::new(),
             remember_boot_source: true,
             boot_source: None,
+            recent_sources: Vec::new(),
             audio_device: None,
             dualsense_feedback: DualSenseFeedback::Haptics,
             haptic_strength: default_haptic_strength(),
@@ -1186,6 +1293,27 @@ impl GameSettings {
         }
         self.binding_revision = self.binding_revision.wrapping_add(1);
     }
+    /// `path` loaded: first in the recent list, each game once. Paths are
+    /// kept absolute, so a command-line `game_iso/game.iso` and the picker's
+    /// full path are the same game.
+    pub(crate) fn note_recent_source(&mut self, path: &Path) {
+        let path = recent_path(path);
+        let mut recent = vec![path];
+        recent.extend(self.recent_sources.iter().map(|known| recent_path(known)));
+        self.recent_sources = distinct_games(recent);
+        self.recent_sources.truncate(RECENT_SOURCES);
+    }
+
+    /// The recent list as the startup screen shows it: each game once.
+    pub(crate) fn recent_games(&self) -> Vec<PathBuf> {
+        distinct_games(
+            self.recent_sources
+                .iter()
+                .map(|path| recent_path(path))
+                .collect(),
+        )
+    }
+
     pub(crate) fn remembered_boot_source(&self) -> Option<&Path> {
         self.remember_boot_source
             .then_some(self.boot_source.as_deref())

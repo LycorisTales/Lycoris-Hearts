@@ -319,6 +319,8 @@ fn dx12_pass_policy(
 
 /// Bytes the scene camera uniform occupies: two 4x4 rows, the fog pair and the
 /// current camera eye. The eye is shared by paint ordering and sphere mapping.
+/// The fog vector's fourth word carries Settings' Cut-out Edges
+/// ([`materials::cutout_word`]).
 const CAMERA_UNIFORM_BYTES: u64 = 176;
 
 /// The fog state one scene pass draws with, in the form the shader reads.
@@ -383,20 +385,28 @@ pub enum BackfacePolicy {
     DrawBothFaces,
 }
 
-/// Whether the dominant savestate `TEST_1` is applied.
+/// Whether the camera's `TEST_1` alpha test is applied.
 ///
-/// `model_format_notes.md` records `TEST_1 = 0x05000D` — `ATE = 1`,
-/// `ATST = GREATER`, `AREF = 0` — 130 times in `fire_cell.p2s`, against 48
-/// writes with `ATE = 0` and 38 with `ATE = 0, ZTST = GEQUAL`. `TEST_1` is
-/// **global** GS state that no draw record carries, so which class of record
-/// draws under which form is not established by the archive. Applying the
-/// dominant form is a stated policy, reported as a reduction.
+/// Every record this pass draws takes its `TEST_1` from the camera's `+0x3C0`,
+/// which only `CCamera::CCamera` writes (USA 1B5548, `0x0005000D`: `ATE = 1`,
+/// `ATST = GREATER`, `AREF = 0`, `AFAIL = KEEP`, `ZTST = GEQUAL`):
+/// `CPolygonObject::ChangeParameter` (USA 20E89C..20E938) and
+/// `CParticleEngine::PrepareForRendering` (USA 201E74..201ED0) copy it into
+/// their packet's VU quad 0x12, replacing only DATE/DATM from `+0x59C`. The
+/// polygon form also forces `ZTST = ALWAYS` for `+0x798` bit 2, which the
+/// constructor clears (USA 20F474..20F494) and nothing sets. So the test is
+/// the same for every model and particle record and is no per-draw choice.
+///
+/// The `ATE = 0` words a savestate also holds are other classes' packets: the
+/// `CRendererObject` constructor default taken from the draw environment
+/// (`0x00050000`, USA 21950C..219520) before the first parameter update, and
+/// the shadow volume and screen filter passes' own `0x0003xxxx` words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AlphaTestPolicy {
     /// `floor(alpha) < 1` discards, the `ATST = GREATER, AREF = 0` form.
     #[default]
     DominantGreaterZero,
-    /// No alpha test at all, the `ATE = 0` form.
+    /// No alpha test at all, the `ATE = 0` form. Inspection only.
     Off,
 }
 
@@ -2394,6 +2404,9 @@ pub struct ScenePass {
     /// Exact frame transform inputs for the opt-in disjoint-pass diagnostic.
     /// A missing viewport makes every candidate triangle uncertain/singleton.
     pass_viewport: Cell<Option<PassViewport>>,
+    /// Fit to window's canvas for this picture ([`Self::set_canvas`]); none
+    /// in 4:3, 16:9 and under the inspection orbit.
+    canvas: Cell<lycoris_render::view::CanvasExtent>,
     #[cfg(test)]
     bundles: RefCell<bundle::BundleCache>,
     #[cfg(test)]
@@ -3219,6 +3232,7 @@ impl ScenePass {
             alpha_input_probe: alpha_probe::AlphaInputProbe::new().map(RefCell::new),
             ordered_alpha,
             pass_viewport: Cell::new(None),
+            canvas: Cell::new(lycoris_render::view::CanvasExtent::NONE),
             #[cfg(test)]
             bundles: RefCell::new(bundle::BundleCache::default()),
             #[cfg(test)]
@@ -4349,6 +4363,33 @@ impl ScenePass {
         Ok(())
     }
 
+    /// Fit to window: the canvas the main camera draws this picture into,
+    /// set before [`Self::prepare`]. The screen-locked SubCamera keeps its
+    /// retail window, lens, near plane and guard band; only its visible
+    /// window grows by the same extent, so the retail window lands on the
+    /// composed 16:9 frame at the size 16:9 mode gives it over the whole
+    /// picture. [`lycoris_render::view::CanvasExtent::NONE`] keeps every bit.
+    pub(crate) fn set_canvas(&self, canvas: lycoris_render::view::CanvasExtent) {
+        self.canvas.set(canvas);
+    }
+
+    /// The screen-locked SubCamera's scissor under a Fit to window canvas:
+    /// the composed 16:9 frame inside `viewport`, within `outer` (the
+    /// scissor the draw already has). None without a canvas, which keeps
+    /// every draw as it was.
+    pub(crate) fn sub_camera_frame(
+        &self,
+        viewport: Option<[u32; 4]>,
+        outer: Option<[u32; 4]>,
+    ) -> Option<[u32; 4]> {
+        let canvas = self.canvas.get();
+        if canvas.is_none() {
+            return None;
+        }
+        let frame = crate::presentation::composed_viewport(viewport?, canvas);
+        Some(outer.map_or(frame, |outer| scissor_intersection(frame, outer)))
+    }
+
     /// Render every active authored multipass producer into its runtime texture.
     ///
     /// Each target submission is completed before the ordinary scene order is
@@ -4381,7 +4422,7 @@ impl ScenePass {
                 0.0f32,
                 0.0,
                 0.0,
-                0.0,
+                materials::cutout_word(),
                 0.0,
                 0.0,
                 0.0,
@@ -4636,7 +4677,7 @@ impl ScenePass {
             fog.a,
             fog.b,
             f32::from(u8::from(fog.enabled)),
-            0.0,
+            materials::cutout_word(),
             f32::from(fog.colour[0]),
             f32::from(fog.colour[1]),
             f32::from(fog.colour[2]),
@@ -4657,13 +4698,13 @@ impl ScenePass {
         }
         queue.write_buffer(&self.camera_buffer, 0, &bytes);
         if let Some(sub_camera) = &self.sub_camera {
-            let clip = sub_camera.wgpu_clip()?;
+            let clip = sub_camera.with_canvas(self.canvas.get()).wgpu_clip()?;
             let eye = camera_eye(sub_camera);
             let tail = [
                 0.0f32,
                 0.0,
                 0.0,
-                0.0,
+                materials::cutout_word(),
                 0.0,
                 0.0,
                 0.0,
@@ -4753,7 +4794,7 @@ impl ScenePass {
             0.0f32,
             0.0,
             0.0,
-            0.0,
+            materials::cutout_word(),
             0.0,
             0.0,
             0.0,
@@ -5697,6 +5738,11 @@ impl ScenePass {
         let mut current = None;
         let mut material = None;
         let mut camera_is_sub = false;
+        // Fit to window: screen-locked draws stay in the composed frame.
+        let outer = coverage.and_then(|(_, target)| target.scissor.or(target.viewport));
+        let sub_frame = coverage
+            .and_then(|(_, target)| self.sub_camera_frame(target.viewport, outer))
+            .zip(outer);
         let mut previous_was_isolated = false;
         let mut saw_draw = false;
         let mut stats = self.draw_stats.get();
@@ -5733,6 +5779,10 @@ impl ScenePass {
                     },
                     &[],
                 );
+                if let Some((frame, outer)) = sub_frame {
+                    let [x, y, width, height] = if use_sub { frame } else { outer };
+                    pass.set_scissor_rect(x, y, width, height);
+                }
                 camera_is_sub = use_sub;
             }
             if current != Some(item.key) {
@@ -6200,7 +6250,10 @@ impl ScenePass {
         let state = &mut *state;
         state.index_base = index_base;
         state.clip_rows = None;
-        state.sub_camera_clip_rows = sub_camera.map(GameCamera::wgpu_clip).transpose()?;
+        // Fit to window: drawn into the composed frame ([`Self::set_canvas`]).
+        state.sub_camera_clip_rows = sub_camera
+            .map(|camera| camera.with_canvas(self.canvas.get()).wgpu_clip())
+            .transpose()?;
         state.sub_camera_records.clear();
         state.sub_camera_indices.clear();
         state.sub_camera_diagnostics.clear();
@@ -6872,10 +6925,12 @@ fn fog_content_key(fog: Option<SceneFog>, camera: Option<&GameCamera>) -> u64 {
                     fold(value.to_bits());
                 }
                 let projection = camera.projection_state();
+                let canvas = camera.canvas();
                 for value in projection
                     .viewport_290
                     .iter()
                     .chain(&projection.viewport_2a0)
+                    .chain(&canvas)
                     .chain([
                         &projection.scale_254,
                         &projection.scale_258,
@@ -6946,6 +7001,32 @@ struct PackagePlan {
     hidden_by_script_nodes: usize,
     /// This package assembled to no paint item and draws nothing.
     empty: bool,
+}
+
+impl PackagePlan {
+    /// The plan of a package left out of a picture because it could not be
+    /// prepared: an empty package, which submits nothing.
+    fn left_out(package: &ScenePackage<'_>) -> Self {
+        Self {
+            model_camera_binding: None,
+            paint: 0,
+            renderer_constructor_flags_59d: None,
+            constructor_persistence: BTreeMap::new(),
+            morph: package.palette_morph,
+            morph_record_digest: 0,
+            texture_record_digest: 0,
+            static_texture_comparison: false,
+            bustup_slot: None,
+            items: Vec::new(),
+            sources: Vec::new(),
+            submissions: Vec::new(),
+            tints: Vec::new(),
+            hidden_at_spawn: 0,
+            hidden_by_script_items: 0,
+            hidden_by_script_nodes: 0,
+            empty: true,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -7176,6 +7257,10 @@ pub struct PreparedSceneContent {
     pub(crate) pins: Vec<crate::playback::ScenePlacement>,
     pub(crate) map_pin: Option<crate::playback::MapPlacement>,
     pub(crate) diagnostics: Vec<String>,
+    /// Unported engine behaviour met while preparing this picture. What
+    /// raised it was left out like any other unpreparable package; the
+    /// picture worker sends these to the accuracy report.
+    pub(crate) unsupported: Vec<lycoris_engine::accuracy::UnsupportedBehavior>,
     stats: ContentRewrite,
     valid: bool,
 }
@@ -7240,6 +7325,19 @@ impl PreparedSceneContent {
         ))
     }
 
+    /// Say that one package, or the particles, could not be prepared and is
+    /// left out of this picture. Unported engine behaviour is also kept for
+    /// the accuracy report.
+    fn note_left_out(&mut self, what: &str, pronoun: &str, error: &io::Error) {
+        if let Some(fault) = unsupported_behavior(error) {
+            self.unsupported.push(fault.clone());
+        }
+        self.diagnostics.push(format!(
+            "picture.package-left-out: {what} could not be prepared ({error}); the picture is \
+             drawn without {pronoun}"
+        ));
+    }
+
     pub(crate) fn invalidate(&mut self) {
         self.valid = false;
         self.builds.clear();
@@ -7262,6 +7360,7 @@ impl PreparedSceneContent {
         let was_valid = self.valid;
         self.valid = false;
         self.diagnostics.clear();
+        self.unsupported.clear();
         self.stats = ContentRewrite {
             placements: packages.len(),
             ..Default::default()
@@ -7332,14 +7431,31 @@ impl PreparedSceneContent {
                 .builds
                 .get_mut(index)
                 .ok_or_else(|| other("missing prepared package"))?;
-            let replanned = prepare_package_content(
+            let replanned = match prepare_package_content(
                 None,
                 package,
                 placement,
                 &mut context,
                 &mut self.diagnostics,
                 build,
-            )?;
+            ) {
+                Ok(replanned) => replanned,
+                Err(error) => {
+                    // One model that cannot be prepared is left out of this
+                    // picture instead of refusing the whole picture, which
+                    // reads as a black screen (event 659/1): it takes the
+                    // empty plan of a package that assembles to nothing. Its
+                    // key is kept, so it is prepared again as soon as its
+                    // content changes. Unported engine behaviour is left out
+                    // the same way, and also goes to the accuracy report.
+                    *build = PackageBuild::new(None);
+                    build.plan = Some(PackagePlan::left_out(package));
+                    build.shade.complete = true;
+                    self.keys[index] = key;
+                    self.note_left_out(&package.label, "it", &error);
+                    continue;
+                }
+            };
             self.stats.rewritten += 1;
             self.stats.replanned += usize::from(replanned);
             self.stats.vertex_bytes += build.vertex_bytes.len();
@@ -7354,13 +7470,18 @@ impl PreparedSceneContent {
             .sum();
         match particles {
             Some(particles) => {
-                build_particle_content(
+                if let Err(error) = build_particle_content(
                     particles,
                     context.options,
                     context.lights,
                     &mut self.diagnostics,
                     &mut self.particles,
-                )?;
+                ) {
+                    // As for a model: this picture's particles are left out
+                    // rather than the whole picture.
+                    self.particles.clear();
+                    self.note_left_out("particles", "them", &error);
+                }
                 self.particle_sources.clear();
                 self.particle_sources
                     .try_reserve(particles.sources.len())
@@ -7389,6 +7510,13 @@ impl PreparedSceneContent {
         self.polygon_alpha_cap_enabled = options.polygon_alpha_cap_enabled;
         Ok(())
     }
+}
+
+/// The unported engine behaviour an error carries, if it is one.
+fn unsupported_behavior(
+    error: &io::Error,
+) -> Option<&lycoris_engine::accuracy::UnsupportedBehavior> {
+    error.get_ref()?.downcast_ref()
 }
 
 /// Copy finished bytes and shadow geometry; resolve only changed paint plans.
@@ -9853,7 +9981,7 @@ fn write_item_rows<const PROBE: bool>(
             None
         }
         (Some(fog), Some(camera)) if package_fogged && !fog.always => {
-            Some(camera.projection_state().prepare_frustum(camera.world())?)
+            Some(camera.prepare_frustum()?)
         }
         _ => None,
     };
@@ -11665,3 +11793,12 @@ mod bustup_tests;
 
 #[cfg(test)]
 include!("../tests/unit/scene_pass/helpers.rs");
+
+/// The overlap of two `[x, y, width, height]` scissors (empty when apart).
+pub(crate) fn scissor_intersection(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    let x0 = a[0].max(b[0]);
+    let y0 = a[1].max(b[1]);
+    let x1 = (a[0] + a[2]).min(b[0] + b[2]);
+    let y1 = (a[1] + a[3]).min(b[1] + b[3]);
+    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+}

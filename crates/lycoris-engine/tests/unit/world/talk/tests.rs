@@ -102,3 +102,42 @@ fn a_stream_outside_the_packet_opens_no_window() -> io::Result<()> {
     );
     Ok(())
 }
+
+/// CTalk::Process USA2EB310..2EB314 latches the new-press word and the
+/// key-wait tests Cross on that copy (`_CbWaitTime` 2F2750), so a direction
+/// or shoulder edge of the same Run does not take the press away.
+#[test]
+fn cross_with_a_direction_in_the_same_run_still_ends_the_key_wait() -> io::Result<()> {
+    use crate::message::WindowInput;
+    use crate::pad::{CROSS, L1, UP};
+    assert!(session_trigger(Some(WindowInput::Up), CROSS | UP));
+    assert!(session_trigger(Some(WindowInput::PreviousTab), CROSS | L1));
+    assert!(
+        session_trigger(Some(WindowInput::Confirm), 0),
+        "the queued or policy press carries no pad word"
+    );
+    assert!(!session_trigger(Some(WindowInput::Up), UP));
+    assert!(!session_trigger(None, 0));
+
+    // One glyph, then a key-wait that never times out.
+    let mut raw: Vec<u8> = [1u32, 1, 0x14]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    raw.extend([0x0f, 0x25, 0, 0, 1, 0]);
+    raw.extend([0x07, 0x10, 0x00, 0x01]);
+    raw.extend([0x30, 0]);
+    raw.extend([0x0f, 0x20, 0xff, 0xff, 3, 0]);
+    raw.extend([0, 0]);
+    let mut state = TalkState::default();
+    assert!(state.start_asset(&request(), MessageAsset::packet_only(Arc::from(raw)), 1, 1)?);
+    for tick in 2..12 {
+        state.step_with(1.0, tick, false, false, &mut NoVoiceSink)?;
+    }
+    assert!(state.runtime.waits_forever(), "the key-wait is up");
+    // The Run's words are Cross and Up; the session's one input is Up.
+    let trigger = session_trigger(Some(WindowInput::Up), CROSS | UP);
+    state.step_with(1.0, 12, false, trigger, &mut NoVoiceSink)?;
+    assert!(!state.runtime.waits_forever(), "Cross ended the wait");
+    Ok(())
+}

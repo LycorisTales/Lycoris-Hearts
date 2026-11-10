@@ -868,15 +868,58 @@ fn retained_texture_records_filter_exact_mesh_and_replan_material() {
     assert!(!changed.same_geometry(&authored_comparison));
 }
 
+/// A package that cannot be prepared is left out of the picture instead of
+/// refusing it, which reads as a black screen: the content stays valid, the
+/// package carries the empty plan of one that assembles to nothing, and the
+/// diagnostics name it.
 #[test]
-fn failed_worker_preparation_cannot_be_submitted_as_valid_content() {
+fn an_unpreparable_package_is_left_out_of_a_valid_picture() {
     let bytes = [0xff; 32];
     let mut prepared = PreparedSceneContent::default();
-    assert!(prepared.prepare(&[package(1, &bytes)], &[], None).is_err());
-    assert!(!prepared.valid);
+    assert!(prepared.prepare(&[package(1, &bytes)], &[], None).is_ok());
+    assert!(prepared.valid);
+    assert_eq!(prepared.builds.len(), prepared.keys.len());
+    assert!(
+        prepared.builds[0]
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.empty && plan.items.is_empty())
+    );
+    assert!(
+        prepared
+            .diagnostics
+            .iter()
+            .any(|line| line.starts_with("picture.package-left-out"))
+    );
     prepared.invalidate();
     assert!(prepared.builds.is_empty());
     assert!(prepared.keys.is_empty());
+    // Bad bytes are not unported behaviour: nothing goes to the accuracy
+    // report for them.
+    assert!(prepared.unsupported.is_empty());
+}
+
+/// Unported engine behaviour leaves out what raised it, like any other
+/// preparation error, and is kept for the accuracy report. It used to refuse
+/// the whole picture, which the picture worker then emptied.
+#[test]
+fn unported_behaviour_is_left_out_and_kept_for_the_accuracy_report() {
+    let fault = lycoris_engine::accuracy::UnsupportedBehavior::new("RP01", "picture draw", 4);
+    let mut prepared = PreparedSceneContent::default();
+    prepared.note_left_out("actor", "it", &fault.clone().into_error());
+    prepared.note_left_out("particles", "them", &std::io::Error::other("bad table"));
+    assert_eq!(prepared.unsupported, [fault]);
+    assert_eq!(prepared.diagnostics.len(), 2);
+    assert!(
+        prepared
+            .diagnostics
+            .iter()
+            .all(|line| line.starts_with("picture.package-left-out: "))
+    );
+    // The next picture reports only its own.
+    assert!(prepared.prepare(&[], &[], None).is_ok());
+    assert!(prepared.valid);
+    assert!(prepared.unsupported.is_empty());
 }
 
 /// Everything a rewrite may **not** change: the slot's package, its hides,

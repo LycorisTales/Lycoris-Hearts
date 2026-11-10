@@ -961,6 +961,25 @@ pub enum Call {
         group: u16,
         value_id: u16,
     },
+
+    /// Command_a0's flag220 arms on the battle character's plugins (USA
+    /// 2DA060, 2DA480, 2DA500), for a caller with no session interpreter.
+    BattleMotion {
+        actor: ActorRef,
+        request: BattleMotion,
+    },
+}
+
+/// What a Command_a0 battle arm asks of the subject's battle character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BattleMotion {
+    /// Mode 11 without bit 26 (2DA110..2DA320): 0xFF detaches, any other
+    /// value is the Param plugin's attack parameter id.
+    AttackParameter { value: u8 },
+    /// Mode 12 (2DA4E4..2DA4F4): Action::SetStsInvincible(arg >> 7 != 0).
+    StatusInvincible { set: bool },
+    /// Mode 13 (2DA564..2DA570): Action::MagicChargeCountDownStart().
+    MagicCountdownStart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -3943,6 +3962,12 @@ pub fn command_a0(
             });
         }
         3 => {
+            // 2D9D28..2D9DD8: CheckComboBranch(word0 & 0xFF), the Control
+            // plugin's ComboBranchCallback, SetComboBranch. The callback and
+            // the branch's motion start draw on the session interpreter and
+            // its Random, which this planner's caller does not hold; a
+            // session script runs the arm in
+            // World::battle_motion_script_command_with_interpreter.
             mutation.words_consumed = 1;
             mutation.effects.push(Effect::Unimplemented(Unimplemented {
                 opcode: 0xa0,
@@ -3955,16 +3980,48 @@ pub fn command_a0(
             mutation.words_consumed = 1
                 + usize::from(word0 & 0x0100_0000 != 0)
                 + usize::from(word0 & 0x0600_0000 == 0x0600_0000);
-            mutation.effects.push(Effect::Unimplemented(Unimplemented {
-                opcode: 0xa0,
-                mode: sub_mode,
-            }));
+            // 2DA064..2DA0DC: bit 24 names the subject in the next word
+            // (number, variant byte). One that is not live returns -1 before
+            // the flag220 test.
+            let mut subject = actor;
+            if word0 & 0x0100_0000 != 0 {
+                let word = args.word(1).map_err(|_| unimplemented)?;
+                let (number, variant) = view
+                    .resolve(word & 0xFFFF, (word >> 16) & 0xFF)
+                    .map_err(|_| unimplemented)?;
+                let Some(found) = view.find(number, variant) else {
+                    return Ok(mutation);
+                };
+                subject = found;
+            }
+            if word0 & 0x0400_0000 != 0 {
+                // 2DA328..2DA470: DoDamageForVolty and its event value 0x11
+                // result, which also need the session interpreter.
+                mutation.effects.push(Effect::Unimplemented(Unimplemented {
+                    opcode: 0xa0,
+                    mode: sub_mode,
+                }));
+            } else {
+                mutation.call(Call::BattleMotion {
+                    actor: subject,
+                    request: BattleMotion::AttackParameter {
+                        value: (word0 & 0xFF) as u8,
+                    },
+                });
+            }
         }
-        12 | 13 => {
-            mutation.effects.push(Effect::Unimplemented(Unimplemented {
-                opcode: 0xa0,
-                mode: sub_mode,
-            }));
+        12 => {
+            // 2DA4F4: `sltu a1, zero, s1` with s1 = arg >> 7 (2D9CB0).
+            mutation.call(Call::BattleMotion {
+                actor,
+                request: BattleMotion::StatusInvincible { set: flag },
+            });
+        }
+        13 => {
+            mutation.call(Call::BattleMotion {
+                actor,
+                request: BattleMotion::MagicCountdownStart,
+            });
         }
         _ => {}
     }

@@ -154,7 +154,7 @@ fn framed(world: &mut World) -> io::Result<()> {
         &mut Panels,
     )?;
     manager.state = ResultsState::Experience;
-    world.application.battle_tactics_pause_byte = 1;
+    world.application.stick_as_dpad = 1;
     world.battle_results_window_message(3)?;
     Ok(())
 }
@@ -239,12 +239,12 @@ fn delivered_pad_checkpoint_replays_results_and_explicit_window_end_restores_pau
     // destroy this row or run Window3's End message (USA2B5228).
     assert_eq!(world.application.task_readiness(5), 6);
     assert!(world.battle.presentation.results.is_some());
-    assert_eq!(world.application.battle_tactics_pause_byte, 1);
+    assert_eq!(world.application.stick_as_dpad, 1);
     assert_eq!(world.application.flags_176 & 0x20, 0);
     world.battle_results_window_message(2)?;
     assert!(world.battle.presentation.results.is_none());
     assert!(world.messages.open_windows.is_empty());
-    assert_eq!(world.application.battle_tactics_pause_byte, 7);
+    assert_eq!(world.application.stick_as_dpad, 7);
     assert_eq!(world.application.flags_176 & 0x20, 0x20);
     assert!(
         world
@@ -310,7 +310,7 @@ fn results_frame_out_releases_item_source_but_keeps_cached_child_pages_until_end
         "Clear owns no common battle PAF request"
     );
     assert!(world.battle.presentation.results.is_some());
-    assert_eq!(world.application.battle_tactics_pause_byte, 7);
+    assert_eq!(world.application.stick_as_dpad, 7);
     assert_eq!(world.application.flags_176 & 0x20, 0x20);
     let frames = world.battle_results_frames();
     let published = world.battle_window_frame().unwrap();

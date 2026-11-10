@@ -167,6 +167,7 @@ fn ascii_quad(rect: [f64; 4], texture: TextureRef, color: u32, sequence: u32) ->
         tcc: 1,
         filter: 3,
         alpha_fix: None,
+        window: None,
     };
     item.alpha = GsAlpha::from_raw(0x44);
     item.blend = BlendMode::Alpha;

@@ -89,8 +89,10 @@ pub struct RenderState {
     pub hierarchy_transform: bool,
 
     pub inhibited: bool,
-
-    pub display_halt: bool,
+    /// Bit 5, the clip-out flag CCharaDispManager::Run (USA 291C90) sets when
+    /// every mesh on the character's clip-out list was culled by the last
+    /// ViewFrustumCulling, and clears when one is back in the frustum.
+    pub clip_out: bool,
 }
 
 impl RenderState {
@@ -340,6 +342,42 @@ pub struct Actor {
     /// CCharacter+5C's own `+0x200` (constructor 1.0, 1CF0A4), kept like
     /// [`Actor::root_draw_flags_6c`] while no model binds the object.
     pub root_visibility_200: f32,
+    /// CCharaDispManager+0x58[slot]: the clip-out record MakeClipOutList
+    /// (USA 291E80) builds at every mask-1 AttachData and
+    /// CharacterDettachData (291B60) frees.
+    pub clip_out_list: Option<ClipOutList>,
+}
+
+/// One CCharaDispManager clip-out record (MakeClipOutList, USA 291E80).
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ClipOutList {
+    /// Record +0x04/+0x08: the handler's mesh objects with SSF node type 1
+    /// or 8 and no shadow class (+0x6E not 0x110/0x111/0x120/0x121). Retail
+    /// fills the array from its end; CCharaDispManager::Run only asks
+    /// whether all of them or any of them are culled, so the order is kept
+    /// ascending here.
+    pub meshes: Vec<ClipOutMesh>,
+    /// Record +0x0A bit 0: Command 0x22 argument bit 1 (USA 2D3F44..2D3F60).
+    /// MakeClipOutList clears it.
+    pub armed: bool,
+}
+
+/// One mesh object on a clip-out list.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ClipOutMesh {
+    /// The node, in the actor node tree's concatenated FSS order.
+    pub node: u32,
+    /// The authored FPS sphere (+0x1C..+0x28), or (0, 0, 0, 1e6) without
+    /// a body, before the node's world matrix places and scales it.
+    pub centre: [f32; 3],
+    pub radius: f32,
+    /// The object's +0x6C bit 0x10 as the last ViewFrustumCulling (USA
+    /// 1F3DA0) left it. A no-render handler's objects carry +0x6C bit 0
+    /// (SetNoRenderFlag 239020), which the culling skips (`& 0x49`), so
+    /// the bit keeps its last value.
+    pub culled: bool,
 }
 
 impl Actor {
@@ -537,6 +575,15 @@ impl Actor {
     #[must_use]
     pub fn display_manager_runs(&self) -> bool {
         self.halt_mask == 0 && self.render.display_manager_runs(self.data_attached)
+    }
+
+    /// CCharacterManager::Run (USA 28368C..2836A4) withholds mask bit
+    /// 0x20000000 from a clipped-out character, unless its +0x54 (the clone
+    /// chain, [`Actor::clone_next`]) is set. Every sub-manager whose id
+    /// carries that bit skips the character for the Run.
+    #[must_use]
+    pub fn clip_out_skips_managers(&self) -> bool {
+        self.render.clip_out && self.clone_next.is_none()
     }
 
     #[must_use]
@@ -1433,6 +1480,7 @@ impl ActorStore {
                     // CHierarchicalObject::CHierarchicalObject 1CF054: 0x10.
                     root_draw_flags_6c: 0,
                     root_visibility_200: 1.0,
+                    clip_out_list: None,
                 });
                 self.live = self.live.saturating_add(1);
                 self.creation_order
@@ -1509,6 +1557,10 @@ impl ActorStore {
         actor.id = clone_id;
         actor.packed = packed;
         actor.created_tick = tick;
+        // A clone (+0x50 set) gets no clip-out record: MakeClipOutList
+        // returns at once for it (USA 291EB4..291EC0).
+        actor.clip_out_list = None;
+        actor.render.clip_out = false;
         actor.clone_of = Some(source);
         actor.shared_model_load = None; // Native clones do not own shared file counts.
         actor.model_load = ModelLoadState::Idle;

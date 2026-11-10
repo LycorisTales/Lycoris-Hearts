@@ -37,26 +37,6 @@ use egui_wgpu::{RenderState, wgpu};
 use lycoris_render::view::{DisplayMode, GameCamera};
 use std::time::Instant;
 
-/// Full-resolution progressive AA history.
-/// The cut may occur during a movie, after the last accepted scene picture.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct HostAaDrawMediaState {
-    pub cut_tick: u64,
-    pub prepared: crate::picture_media::PreparedStamp,
-    pub pixels: crate::host_aa_pass::HostAaMediaState,
-}
-impl HostAaDrawMediaState {
-    pub fn validate(&self, target: u64) -> Result<(), String> {
-        if self.cut_tick != target
-            || self.prepared.tick > target
-            || self.prepared.identity == [0; 32]
-        {
-            return Err("host AA media does not name the saved prepared picture".into());
-        }
-        self.pixels.validate()
-    }
-}
-
 /// Choose the native CPU packet that MainLoop selected BEFORE its rebuild.
 /// Only the initial pre-Run picture uses the constructor's initial packet.
 fn host_aa_plan(
@@ -315,6 +295,10 @@ pub struct Presenter {
     pub depth_of_field_enabled: bool,
     /// Draw the event letterbox bands (the Black Bars setting).
     pub black_bars: bool,
+    /// Fit to window's "Keep events framed": the event obi stays at the
+    /// composed frame's edges, covering the canvas beyond them as the host's
+    /// bars do. Otherwise it sits at the window's edges at its own height.
+    pub keep_events_framed: bool,
 
     pub overlay_enabled: bool,
     /// One tick whose presented picture is written to this path as a PNG, for
@@ -380,7 +364,6 @@ pub struct Presenter {
     /// speculative lookahead submit never changes these retained pixels.
     host_aa: Option<crate::host_aa_pass::HostAaPass>,
     host_aa_draw: Option<crate::picture_media::PreparedStamp>,
-    staged_host_aa: Option<HostAaDrawMediaState>,
     /// A due predecessor waiting for its asynchronous overlay inputs. Its
     /// original set remains owned here; successors cannot overtake it.
     native_waiting: Option<crate::playback::RetainedPicture>,
@@ -403,6 +386,8 @@ pub struct Presenter {
     /// The aspect the committed display image was drawn for (its packet's
     /// live wide-display bit), not a staged packet's.
     uploaded_display: Option<DisplayMode>,
+    /// The shown picture's event mode (`CameraPresentation::event_framing`).
+    uploaded_event_framing: bool,
     /// Failed selected picture, distinct from an earlier scene failure.
     failed_picture: Option<(u64, String)>,
     /// The map's prepared scene shadow pass for the uploaded scene, when a map
@@ -686,11 +671,56 @@ const MAX_NOTES: usize = 64;
 const CDB_WIDTH: i16 = 640;
 const CDB_HEIGHT: i16 = 448;
 
+/// The log code of a picture-worker line that reports a fault or a degrade:
+/// something left out of the picture, or a picture that could not be
+/// prepared. `None` for an informational line, which stays in the notes.
+fn diagnostic_fault_code(diagnostic: &str) -> Option<&'static str> {
+    const ACTOR_FAULTS: [&str; 3] = [
+        "does not compose",
+        "produced no paint items",
+        "carries no poseable hierarchy",
+    ];
+    if diagnostic.starts_with("picture.package-left-out") {
+        Some("picture.package-left-out")
+    } else if diagnostic.starts_with("picture geometry preparation failed") {
+        Some("picture.preparation-failed")
+    } else if diagnostic.starts_with("particles.pack-refused")
+        || diagnostic.starts_with("particles.draw-refused")
+    {
+        Some("picture.particles-left-out")
+    } else if diagnostic.starts_with("picture: ")
+        && ACTOR_FAULTS.iter().any(|text| diagnostic.contains(text))
+    {
+        Some("picture.actor-degraded")
+    } else {
+        None
+    }
+}
+
+/// Where an overlay step starts in the composed lists, so a step that fails
+/// part-way can be taken back out (`Presenter::leave_overlay_step_out`).
+fn overlay_mark(composed: &crate::live_message::PresentedOverlay) -> (usize, usize) {
+    (composed.items.len(), composed.images.len())
+}
+
 pub(crate) fn published_game_camera(packet: &FramePacket) -> Option<GameCamera> {
     let frame = packet.camera.frame.as_ref()?;
     let basis =
         lycoris_assets::camera::CameraProjectionState::background_defaults(CDB_WIDTH, CDB_HEIGHT);
-    lycoris_render::view::camera_from_frame(&basis, frame).ok()
+    let target = CaptureTarget::picture();
+    lycoris_render::view::camera_from_frame(&basis, frame)
+        .ok()
+        .map(|camera| camera.with_canvas(packet_canvas(packet, [target.width, target.height])))
+}
+
+/// Fit to window's canvas for `packet` drawn into a `target`-sized picture
+/// (see [`crate::geometry_view::picture_canvas`]).
+#[must_use]
+pub(crate) fn packet_canvas(
+    packet: &FramePacket,
+    target: [u32; 2],
+) -> lycoris_render::view::CanvasExtent {
+    crate::geometry_view::picture_canvas(packet_display(packet), target)
 }
 
 /// The aspect `packet` is drawn at: the engine's live wide-display bit when
@@ -709,17 +739,49 @@ pub(crate) fn packet_display(packet: &FramePacket) -> DisplayMode {
 /// The content rectangle `packet`'s picture occupies in a `target` of the
 /// given pixel size: the letterbox for its own aspect.
 pub(crate) fn packet_viewport(packet: &FramePacket, target: [u32; 2]) -> Result<[u32; 4], String> {
+    let display = packet_display(packet);
     let aspect = lycoris_render::view::frame_aspect(
-        packet_display(packet),
+        display,
         lycoris_render::view::Presentation::Display,
         [target[0] as f32, target[1] as f32],
     );
+    // Fit to window: the canvas is the target's own shape, so the picture
+    // fills it.
+    let canvas = packet_canvas(packet, target);
+    if !canvas.is_none() {
+        return Ok([0, 0, target[0], target[1]]);
+    }
     // The capture's own placement, and the same function the window's
     // picture widgets read their source rectangle from
     // (`crate::picture_placement`): 3-D, movie and capture cannot drift
     // apart because there is one rule and one call.
     crate::picture_placement::content_rect(target[0], target[1], aspect)
         .map_err(|error| error.to_string())
+}
+
+/// The composed 16:9 frame inside a Fit to window `viewport`, in target
+/// pixels: the viewport itself when there is no canvas.
+#[must_use]
+pub(crate) fn composed_viewport(
+    viewport: [u32; 4],
+    canvas: lycoris_render::view::CanvasExtent,
+) -> [u32; 4] {
+    if canvas.is_none() {
+        return viewport;
+    }
+    let [fx0, fy0, fx1, fy1] = canvas.composed_fraction();
+    let (x, y) = (f64::from(viewport[0]), f64::from(viewport[1]));
+    let (width, height) = (f64::from(viewport[2]), f64::from(viewport[3]));
+    let left = (x + width * f64::from(fx0)).round();
+    let top = (y + height * f64::from(fy0)).round();
+    let right = (x + width * f64::from(fx1)).round();
+    let bottom = (y + height * f64::from(fy1)).round();
+    [
+        left as u32,
+        top as u32,
+        (right - left).max(1.0) as u32,
+        (bottom - top).max(1.0) as u32,
+    ]
 }
 
 fn capture_epoch_admitted(after: Option<u64>, presented: u64) -> bool {
@@ -740,6 +802,7 @@ impl Default for Presenter {
             map_shadows_enabled: true,
             depth_of_field_enabled: true,
             black_bars: true,
+            keep_events_framed: false,
             overlay_enabled: true,
             capture: None,
             capture_after_epoch: None,
@@ -770,7 +833,6 @@ impl Default for Presenter {
             staged_persistence_draw: None,
             host_aa: None,
             host_aa_draw: None,
-            staged_host_aa: None,
             native_waiting: None,
             sampler_reset_pending: false,
             view: None,
@@ -783,6 +845,7 @@ impl Default for Presenter {
             uploaded_tick: None,
             uploaded_native_camera: false,
             uploaded_display: None,
+            uploaded_event_framing: false,
             failed_picture: None,
             shadows: None,
             shadow_volume_stats: None,
@@ -892,6 +955,28 @@ impl Presenter {
         self.uploaded_display.unwrap_or(self.display)
     }
 
+    /// Whether the shown picture was published in event mode.
+    #[must_use]
+    pub fn picture_event_framing(&self) -> bool {
+        self.uploaded_event_framing
+    }
+
+    /// The Fit to window canvas the shown picture was drawn into.
+    #[must_use]
+    pub fn picture_canvas(&self) -> lycoris_render::view::CanvasExtent {
+        crate::geometry_view::picture_canvas(self.picture_display(), self.display_dimensions())
+    }
+
+    /// The width : height the window shows [`Self::texture`] at: the
+    /// [`Self::picture_display`] aspect, or under Fit to window the canvas
+    /// the picture was drawn into.
+    #[must_use]
+    pub fn picture_aspect(&self) -> f32 {
+        let display = self.picture_display();
+        crate::geometry_view::picture_canvas(display, self.display_dimensions())
+            .display_aspect(display.display_aspect())
+    }
+
     /// The displayed picture's dimensions in target pixels.
     pub(crate) fn display_dimensions(&self) -> [u32; 2] {
         self.host_aa
@@ -956,67 +1041,6 @@ impl Presenter {
         Ok(Some(media))
     }
 
-    pub(crate) fn stage_host_aa_media(
-        &mut self,
-        media: Option<HostAaDrawMediaState>,
-        target: u64,
-    ) -> Result<(), String> {
-        if let Some(media) = &media {
-            media.validate(target)?;
-            // Before the first picture the selected Resolution is the target.
-            let target = self
-                .view
-                .as_ref()
-                .map_or_else(CaptureTarget::picture, |view| view.target);
-            if media.pixels.dimensions != [target.width, target.height] {
-                // The history is a host picture at the Resolution selected
-                // when the state was saved. Another Resolution has nothing to
-                // continue from, so the pass starts fresh, as on a first frame.
-                eprintln!(
-                    "load state: saved host AA history is {}x{}, the host target is {}x{}; starting the AA pass fresh",
-                    media.pixels.dimensions[0],
-                    media.pixels.dimensions[1],
-                    target.width,
-                    target.height
-                );
-                self.staged_host_aa = None;
-                return Ok(());
-            }
-        }
-        self.staged_host_aa = media;
-        Ok(())
-    }
-
-    pub(crate) fn export_host_aa_media(
-        &self,
-        render: &RenderState,
-        target: u64,
-    ) -> Result<Option<HostAaDrawMediaState>, String> {
-        if let Some(staged) = &self.staged_host_aa {
-            staged.validate(target)?;
-            return Ok(Some(staged.clone()));
-        }
-        let Some(prepared) = self.host_aa_draw else {
-            return Ok(None);
-        };
-        if let Some((_, message)) = &self.failed_picture {
-            return Err(format!(
-                "host AA media is unavailable after presentation refusal: {message}"
-            ));
-        }
-        let media = HostAaDrawMediaState {
-            cut_tick: target,
-            prepared,
-            pixels: self
-                .host_aa
-                .as_ref()
-                .ok_or("host AA export lost its retained output")?
-                .export(render)?,
-        };
-        media.validate(target)?;
-        Ok(Some(media))
-    }
-
     /// A port display derivative: the complete current host scene/overlay is
     /// blended with the previous ACCEPTED host output, using MainLoop's old
     /// compiled coefficient. This is not native Swap/Copy/FIELD scheduling.
@@ -1028,9 +1052,6 @@ impl Presenter {
         snapshot: Option<usize>,
     ) -> Result<(), String> {
         if !packet.global_visual.source_qualified_host_aa() {
-            // A restored history has no picture to attach to; the state still
-            // loads and the pass starts fresh when a qualified picture comes.
-            self.staged_host_aa = None;
             if self.host_aa.is_some() {
                 return Err("host AA history cannot attach to an unqualified picture".into());
             }
@@ -1041,33 +1062,30 @@ impl Presenter {
             tick: packet.tick.0,
             identity: packet.prepared_identity,
         };
-        let advance = host_aa_advance(self.host_aa_draw, picture)?;
-        let view = self
+        let dimensions = self
             .view
             .as_ref()
+            .map(|view| [view.target.width, view.target.height])
             .ok_or("host AA picture has no complete resolved scene")?;
-        let dimensions = [view.target.width, view.target.height];
         if self
             .host_aa
             .as_ref()
             .is_some_and(|pass| pass.dimensions() != dimensions)
         {
-            return Err("host AA target dimensions changed without a new display owner".into());
-        }
-        if let Some(staged) = &self.staged_host_aa {
-            staged.validate(packet.tick.0)?;
-            if staged.pixels.dimensions != dimensions
-                || (staged.prepared.tick == picture.tick && staged.prepared != picture)
-            {
-                // A history saved at another Resolution, or one whose replay
-                // reached a different picture, is not this picture's history:
-                // the pass starts fresh instead of refusing the restore.
-                eprintln!(
-                    "load state: restored host AA history does not match this picture; starting the AA pass fresh"
-                );
-                self.staged_host_aa = None;
+            // Fit to window resizes the picture with the window, inside one
+            // display owner. The AA history belongs to the old size, so the
+            // pass starts fresh at the new one, as on a first frame.
+            // Refusing here left the presenter failed on the old picture.
+            if let Some(pass) = self.host_aa.take() {
+                pass.retire(render);
             }
+            self.host_aa_draw = None;
         }
+        let advance = host_aa_advance(self.host_aa_draw, picture)?;
+        let view = self
+            .view
+            .as_ref()
+            .ok_or("host AA picture has no complete resolved scene")?;
         if self.host_aa.is_none() {
             self.host_aa = Some(crate::host_aa_pass::HostAaPass::new(render, dimensions)?);
         }
@@ -1075,15 +1093,6 @@ impl Presenter {
             .host_aa
             .as_mut()
             .ok_or("host AA executor is unavailable")?;
-        if let Some(staged) = &self.staged_host_aa {
-            // The movie may have held an older scene while the CPU cut advanced.
-            // Import that actual output, then tag the restore paint as consumed
-            // so neither it nor another repaint blends the history a second time.
-            pass.import(render, &staged.pixels)?;
-            self.host_aa_draw = Some(picture);
-            self.staged_host_aa = None;
-            return Ok(());
-        }
         if !advance {
             if !pass.initialized() {
                 return Err("duplicate host AA picture lost its retained output".into());
@@ -1101,7 +1110,28 @@ impl Presenter {
             }
             None => &view.texture,
         };
+        let fresh = !pass.initialized();
         pass.apply(render, source, plan.enabled, plan.coefficient)?;
+        // A new pass shows its first picture only if the texture kept it.
+        // One that kept nothing is replaced once; the picture is refused,
+        // with the reason in the log, only if the replacement is empty too.
+        if fresh && !pass.display_kept(render)? {
+            eprintln!(
+                "presentation.display-empty: tick {}: the host AA display texture kept no contents; rebuilding it",
+                packet.tick.0
+            );
+            // The replacement is made while the empty one still holds its
+            // memory, so it cannot be given the same allocation.
+            let mut replacement = crate::host_aa_pass::HostAaPass::new(render, dimensions)?;
+            replacement.apply(render, source, plan.enabled, plan.coefficient)?;
+            let kept = replacement.display_kept(render)?;
+            if let Some(empty) = self.host_aa.replace(replacement) {
+                empty.retire(render);
+            }
+            if !kept {
+                return Err("host AA display texture keeps no contents".into());
+            }
+        }
         self.host_aa_draw = Some(picture);
         Ok(())
     }
@@ -1436,6 +1466,14 @@ impl Presenter {
         !matches!(loader.packet(plate.map, plate.packet), Ok(None))
     }
 
+    /// The session's overlay assets, which carry the Smooth text font when it
+    /// is on; the menus drawn outside the presenter (Settings, Save/Load)
+    /// draw their text with it too.
+    #[must_use]
+    pub fn overlay_assets(&self) -> Option<std::sync::Arc<crate::live_message::OverlayAssets>> {
+        self.overlay_assets.clone()
+    }
+
     /// True once the overlay has something to draw a message with.
     #[must_use]
     pub fn overlay_ready(&self) -> bool {
@@ -1568,6 +1606,38 @@ impl Presenter {
             eprintln!("presenter: {message}");
         }
         self.note(message);
+    }
+
+    /// A picture fault or degrade. The notes are an in-window list the game
+    /// exe never shows, so it is also counted in the game's log, every time
+    /// it happens ([`crate::fault_log`]).
+    fn fault(&mut self, code: &str, message: String) {
+        crate::fault_log::report(code, &message);
+        self.note(message);
+    }
+
+    /// [`Self::fault`] for a message that names its tick: the log counts
+    /// every occurrence, and the notes keep the first one under `code`.
+    fn fault_once(&mut self, code: &str, message: String) {
+        crate::fault_log::report(code, &message);
+        if self.noted_codes.iter().any(|seen| seen == code) {
+            return;
+        }
+        if self.noted_codes.len() < MAX_NOTES {
+            self.noted_codes.push(code.to_owned());
+        }
+        self.note(message);
+    }
+
+    /// The picture worker's lines for one packet. Its faults and degrades are
+    /// also counted in the game's log; the rest stay in the notes.
+    fn note_diagnostics(&mut self, tick: u64, diagnostics: &[String]) {
+        for diagnostic in diagnostics {
+            if let Some(code) = diagnostic_fault_code(diagnostic) {
+                crate::fault_log::report(code, &format!("{code}: tick {tick}: {diagnostic}"));
+            }
+            self.note(diagnostic.clone());
+        }
     }
 
     /// A presenter that draws from the script camera when the Run publishes
@@ -1748,6 +1818,7 @@ impl Presenter {
                 .as_mut()
                 .ok_or("battle-entry GPU owner is absent")?
                 .import(
+                    &render.device,
                     &render.queue,
                     staged.frozen_frame,
                     staged.last_sequence,
@@ -1776,25 +1847,27 @@ impl Presenter {
             .battle_in_pass
             .as_mut()
             .ok_or("battle-entry GPU owner was not prepared")?;
-        let target = self
+        let view = self
             .view
             .as_ref()
-            .ok_or("battle-entry scene target is absent")?
-            .resolved_view();
+            .ok_or("battle-entry scene target is absent")?;
+        let target = view.resolved_view();
+        // Fit to window: the transition is re-derived over the canvas.
+        let canvas = packet_canvas(packet, [view.target.width, view.target.height]);
         if pass.frozen != Some(frame.id) {
             if !frame.capture_pending {
                 return Err(
                     "battle-entry frame was released without its retained outgoing capture".into(),
                 );
             }
-            pass.capture(&render.device, &render.queue, target, frame.id);
+            pass.capture(&render.device, &render.queue, target, frame.id, canvas);
             self.staged_battle_in_media = None;
         }
         if frame.capture_pending {
             self.battle_capture_ready = Some(frame.id);
             pass.copy_feedback(&render.device, &render.queue, target)?;
         } else {
-            pass.draw(&render.device, &render.queue, target, frame)?;
+            pass.draw(&render.device, &render.queue, target, frame, canvas)?;
         }
         Ok(())
     }
@@ -2142,6 +2215,16 @@ impl Presenter {
         };
         let tick = packet.tick.0;
         if let Err(message) = self.accept_host_aa_picture(render, packet, Some(snapshot)) {
+            // The picture drawn ahead is given up here and nothing redraws
+            // it, so this is its only line in the log.
+            self.fault(
+                "presentation.failed",
+                format!(
+                    "presentation.failed: tick {tick} layout {}: a picture drawn ahead was not \
+                     shown: {message}",
+                    packet.layout
+                ),
+            );
             self.failed_picture = Some((tick, message.clone()));
             self.state = PresentationState::Failed { message };
             return false;
@@ -2154,6 +2237,7 @@ impl Presenter {
         self.uploaded_tick = Some(tick);
         self.uploaded_native_camera = published_game_camera(packet).is_some();
         self.uploaded_display = Some(packet_display(packet));
+        self.uploaded_event_framing = packet.camera.event_framing;
         crate::metrics::cadence_probe::preparation("picture_upload", || {
             format!(
                 "{},{},{},{:.3},{:.3}",
@@ -2185,9 +2269,7 @@ impl Presenter {
         };
         self.timings.record(Stage::UploadSubmit, submission_ms);
         self.capture_tick(render, packet.epoch, tick);
-        for diagnostic in &packet.diagnostics {
-            self.note(diagnostic.clone());
-        }
+        self.note_diagnostics(tick, &packet.diagnostics);
         drop(ahead);
         self.trace_ahead(
             "promote",
@@ -2328,6 +2410,7 @@ impl Presenter {
         }
         self.observe(&packet);
         let started = Instant::now();
+        let rebuilds = self.refused_rebuilds;
         let mut outcome = (|| {
             // The work target can already contain a new scene when a required
             // overlay refuses. Pin the preceding committed display before
@@ -2375,6 +2458,12 @@ impl Presenter {
                     "layout {} was refused earlier; tick {tick} rendered nothing",
                     packet.layout
                 );
+                // The refusal is sticky: every picture it skips is counted
+                // in the log, not only the rebuild that caused it.
+                crate::fault_log::report(
+                    "presentation.layout-refused",
+                    &format!("presentation.layout-refused: {message}"),
+                );
                 self.failed_picture = Some((tick, message.clone()));
                 self.state = PresentationState::Failed { message };
             }
@@ -2384,6 +2473,7 @@ impl Presenter {
                     self.uploaded_tick = Some(tick);
                     self.uploaded_native_camera = published_game_camera(&packet).is_some();
                     self.uploaded_display = Some(packet_display(&packet));
+                    self.uploaded_event_framing = packet.camera.event_framing;
                     if packet.global_visual.source_qualified_host_aa() {
                         self.capture_tick(render, packet.epoch, tick);
                     }
@@ -2423,17 +2513,21 @@ impl Presenter {
                 // The failure also goes into the notes, so a run report states
                 // why a layout was refused instead of only showing the upload
                 // count stop rising.
-                self.note(format!(
+                let line = format!(
                     "presentation.failed: tick {} layout {}: {message}",
                     packet.tick.0, packet.layout
-                ));
+                );
+                // The notes are not shown by the game exe; the log is. A
+                // failed rebuild already logged its cause where it happened.
+                if self.refused_rebuilds == rebuilds {
+                    crate::fault_log::report("presentation.failed", &line);
+                }
+                self.note(line);
                 self.failed_picture = Some((tick, message.clone()));
                 self.state = PresentationState::Failed { message };
             }
         }
-        for diagnostic in &packet.diagnostics {
-            self.note(diagnostic.clone());
-        }
+        self.note_diagnostics(tick, &packet.diagnostics);
         slot.sets().release(packet);
         matches!(self.state, PresentationState::Presenting { .. })
             || matches!(self.state, PresentationState::Buffering { .. })
@@ -2485,9 +2579,7 @@ impl Presenter {
                 placements: packet.placements.len(),
             }
         };
-        for diagnostic in &packet.diagnostics {
-            self.note(diagnostic.clone());
-        }
+        self.note_diagnostics(tick, &packet.diagnostics);
         slot.sets().release(packet);
         Some(tick)
     }
@@ -2690,9 +2782,13 @@ impl Presenter {
             self.refused_rebuilds = self.refused_rebuilds.saturating_add(1);
             // A lookahead attempt can fail before ordinary collection. Keep
             // its first cause observable even if only Refused reaches present.
-            eprintln!(
-                "presentation.failed: tick {} layout {}: {error}",
-                packet.tick.0, packet.layout
+            crate::fault_log::report(
+                "presentation.failed",
+                &format!(
+                    "presentation.failed: tick {} layout {}: {error}; the layout is refused and \
+                     its later pictures are skipped until the layout changes",
+                    packet.tick.0, packet.layout
+                ),
             );
             for diagnostic in &packet.diagnostics {
                 if diagnostic.starts_with("picture geometry preparation failed:") {
@@ -2731,7 +2827,16 @@ impl Presenter {
                     CDB_WIDTH, CDB_HEIGHT,
                 );
                 match lycoris_render::view::camera_from_frame(&basis, frame) {
-                    Ok(camera) => Some(camera),
+                    Ok(camera) => Some(camera.with_canvas(packet_canvas(
+                        packet,
+                        self.view.as_ref().map_or_else(
+                            || {
+                                let target = CaptureTarget::picture();
+                                [target.width, target.height]
+                            },
+                            |view| [view.target.width, view.target.height],
+                        ),
+                    ))),
                     Err(error) => {
                         camera_note = Some(format!(
                             "camera.frame-refused: the published CameraFrame could not be turned \
@@ -2754,6 +2859,18 @@ impl Presenter {
             (CameraMode::Free, _) => None,
         };
         if let Some(note) = camera_note {
+            // The picture is still drawn, from the inspection orbit and not
+            // from the game's viewpoint. The note is one constant line, so
+            // each picture that draws actors or a map this way is counted in
+            // the log. A picture with neither has nothing to project.
+            let world_drawn =
+                !resolved.is_empty() || packet.map.as_ref().is_some_and(|map| map.display_visible);
+            if world_drawn {
+                crate::fault_log::report(
+                    "picture.camera-fallback",
+                    &format!("picture.camera-fallback: tick {}: {note}", packet.tick.0),
+                );
+            }
             self.note(note);
         }
 
@@ -2811,11 +2928,18 @@ impl Presenter {
                         self.shadows = Some(shadows);
                     }
                     Some((casters, Err(error))) => {
-                        self.note(format!(
-                            "playback.map-shadows: the map's shadow pass was refused ({error}); \
-                             the picture is drawn without shadows and its {casters} retained \
-                             caster(s) stay unselected"
-                        ));
+                        let refusal = format!(
+                            "the map's shadow pass was refused ({error}); the picture is drawn \
+                             without shadows and its {casters} retained caster(s) stay unselected"
+                        );
+                        crate::fault_log::report(
+                            "picture.map-shadows-left-out",
+                            &format!(
+                                "picture.map-shadows-left-out: tick {}: {refusal}",
+                                packet.tick.0
+                            ),
+                        );
+                        self.note(format!("playback.map-shadows: {refusal}"));
                         self.shadows = None;
                     }
                     None => {}
@@ -2898,6 +3022,7 @@ impl Presenter {
         view.set_mosaics(&packet.mosaics);
         view.set_light_filters(packet.light_filters);
         view.set_lens_flare_axis(packet.camera.focus.focus_distance);
+        view.set_picture_tick(Some(packet.tick.0));
         // The overlay draws the bars over the filtered picture; what they
         // cover is not spread into it.
         view.set_black_bar_rows(if self.black_bars {
@@ -3159,7 +3284,7 @@ impl Presenter {
                     self.note_once(&code, diagnostic);
                 }
             }
-            Err(error) => self.note_once(
+            Err(error) => self.fault_once(
                 "overlay.debug-text-failed",
                 format!(
                     "overlay.debug-text-failed: the debug block's text could not be composed \
@@ -3217,14 +3342,11 @@ impl Presenter {
         }
         let Some(assets) = self.overlay_assets.clone() else {
             if packet.overlay.battle_windows.is_some() {
-                return Err(self.refuse_overlay(
+                self.leave_overlay_out(
                     "overlay.battle-assets-unavailable",
                     packet.tick.0,
-                    std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "battle overlay compositor has no admitted base assets",
-                    ),
-                ));
+                    "battle overlay compositor has no admitted base assets",
+                );
             }
             if packet
                 .overlay
@@ -3239,7 +3361,7 @@ impl Presenter {
                 )?;
             }
             if published {
-                self.note_once(
+                self.fault_once(
                     "overlay.assets-absent",
                     "overlay.assets-absent: a message window is open and no overlay assets \
                      were attached to this presenter, so the dialogue line, its name \
@@ -3287,7 +3409,10 @@ impl Presenter {
         ) {
             Ok(composed) => composed,
             Err(error) => {
-                return Err(self.refuse_overlay("overlay.compose-failed", packet.tick.0, error));
+                // The message windows, fades and bars are left out; the
+                // battle, Camp and sprite steps below still draw.
+                self.leave_overlay_out("overlay.compose-failed", packet.tick.0, error);
+                crate::live_message::PresentedOverlay::default()
             }
         };
         if probe {
@@ -3300,54 +3425,86 @@ impl Presenter {
         }
 
         self.composite_debug_text(&assets, packet, &mut composed);
+        // Each step below that fails takes its own quads back out and is
+        // logged; the scene and the other steps are still drawn.
         if let Some(frame) = &packet.overlay.battle_windows {
-            crate::battle_window_draw::draw(
+            let mark = overlay_mark(&composed);
+            if let Err(error) = crate::battle_window_draw::draw(
                 &mut composed.items,
                 &mut composed.images,
                 frame,
                 display,
-            )
-            .map_err(|error| {
-                self.refuse_overlay("overlay.battle-window-draw-failed", packet.tick.0, error)
-            })?;
+            ) {
+                self.leave_overlay_step_out(
+                    &mut composed,
+                    mark,
+                    "overlay.battle-window-draw-failed",
+                    packet.tick.0,
+                    error,
+                );
+            }
             if !frame.menus.is_empty() {
-                let Some(page) = assets.battle_tactics.as_ref() else {
-                    return Err(self.refuse_overlay("overlay.battle-menu-assets-unavailable", packet.tick.0,
-                        std::io::Error::new(std::io::ErrorKind::NotFound, "active battle menus require their prepared names, descriptions and face icons")));
-                };
-                crate::battle_tactics_draw::draw(
-                    &mut composed.items,
-                    &mut composed.images,
-                    frame,
-                    page,
-                    display,
-                    &assets.font,
-                    assets.glyph_raster().as_ref(),
-                    &mut composed.diagnostics,
-                )
-                .map_err(|error| {
-                    self.refuse_overlay("overlay.battle-menu-draw-failed", packet.tick.0, error)
-                })?;
+                let mark = overlay_mark(&composed);
+                match assets.battle_tactics.as_ref() {
+                    Some(page) => {
+                        if let Err(error) = crate::battle_tactics_draw::draw(
+                            &mut composed.items,
+                            &mut composed.images,
+                            frame,
+                            page,
+                            display,
+                            &assets.font,
+                            assets.glyph_raster().as_ref(),
+                            &mut composed.diagnostics,
+                        ) {
+                            self.leave_overlay_step_out(
+                                &mut composed,
+                                mark,
+                                "overlay.battle-menu-draw-failed",
+                                packet.tick.0,
+                                error,
+                            );
+                        }
+                    }
+                    None => self.leave_overlay_out(
+                        "overlay.battle-menu-assets-unavailable",
+                        packet.tick.0,
+                        "active battle menus require their prepared names, descriptions and \
+                         face icons",
+                    ),
+                }
             }
             if !frame.results.is_empty() {
-                let Some(page) = assets.battle_results.as_ref() else {
-                    return Err(self.refuse_overlay("overlay.battle-results-assets-unavailable", packet.tick.0,
-                        std::io::Error::new(std::io::ErrorKind::NotFound, "active battle results require their prepared item, weapon and face icons")));
-                };
-                crate::battle_results_draw::draw(
-                    &mut composed.items,
-                    &mut composed.images,
-                    frame,
-                    &frame.results,
-                    page,
-                    display,
-                    &assets.font,
-                    assets.glyph_raster().as_ref(),
-                    &mut composed.diagnostics,
-                )
-                .map_err(|error| {
-                    self.refuse_overlay("overlay.battle-results-draw-failed", packet.tick.0, error)
-                })?;
+                let mark = overlay_mark(&composed);
+                match assets.battle_results.as_ref() {
+                    Some(page) => {
+                        if let Err(error) = crate::battle_results_draw::draw(
+                            &mut composed.items,
+                            &mut composed.images,
+                            frame,
+                            &frame.results,
+                            page,
+                            display,
+                            &assets.font,
+                            assets.glyph_raster().as_ref(),
+                            &mut composed.diagnostics,
+                        ) {
+                            self.leave_overlay_step_out(
+                                &mut composed,
+                                mark,
+                                "overlay.battle-results-draw-failed",
+                                packet.tick.0,
+                                error,
+                            );
+                        }
+                    }
+                    None => self.leave_overlay_out(
+                        "overlay.battle-results-assets-unavailable",
+                        packet.tick.0,
+                        "active battle results require their prepared item, weapon and face \
+                         icons",
+                    ),
+                }
             }
         }
         #[cfg(feature = "step2-debug")]
@@ -3366,15 +3523,17 @@ impl Presenter {
                         composed.items.push(item);
                         composed.images.push(image);
                     }
-                    Err(error) => self.note_once(
+                    Err(error) => self.fault_once(
                         "overlay.pause-draw-failed",
                         format!("overlay.pause-draw-failed: {error}"),
                     ),
                 }
             } else {
-                self.note_once(
+                self.fault_once(
                     "overlay.pause-artwork-unavailable",
-                    "The original pause atlas is unavailable for this source.".to_owned(),
+                    "overlay.pause-artwork-unavailable: the original pause atlas is unavailable \
+                     for this source; the pause sprite is left out"
+                        .to_owned(),
                 );
             }
         }
@@ -3415,6 +3574,7 @@ impl Presenter {
             if let (Some(items_page), Some(textures)) =
                 (assets.camp_items.as_ref(), assets.camp_menu.as_ref())
             {
+                let mark = overlay_mark(&composed);
                 if let Err(error) = crate::camp_items_draw::draw_book(
                     &mut composed.items,
                     &mut composed.images,
@@ -3426,11 +3586,13 @@ impl Presenter {
                     assets.glyph_raster().as_ref(),
                     &mut composed.diagnostics,
                 ) {
-                    return Err(self.refuse_overlay(
+                    self.leave_overlay_step_out(
+                        &mut composed,
+                        mark,
                         "overlay.camp-book-draw-failed",
                         packet.tick.0,
                         error,
-                    ));
+                    );
                 }
             } else {
                 self.require_camp_asset(
@@ -3454,7 +3616,7 @@ impl Presenter {
                         .validate_required_sources(menu, packet.overlay.camp_presentation.as_ref())
                     {
                         let code = "overlay.camp-required-source-unreadable";
-                        self.note_once(
+                        self.fault_once(
                             code,
                             format!(
                                 "{code}: omitted at tick {}: {error}; the unavailable Camp producer contributes no quad",
@@ -3462,6 +3624,7 @@ impl Presenter {
                             ),
                         );
                     }
+                    let mark = overlay_mark(&composed);
                     if let Err(error) = crate::camp_menu_draw::draw_full(
                         &mut composed.items,
                         &mut composed.images,
@@ -3474,11 +3637,13 @@ impl Presenter {
                         assets.glyph_raster().as_ref(),
                         &mut composed.diagnostics,
                     ) {
-                        return Err(self.refuse_overlay(
+                        self.leave_overlay_step_out(
+                            &mut composed,
+                            mark,
                             "overlay.camp-menu-draw-failed",
                             packet.tick.0,
                             error,
-                        ));
+                        );
                     }
                 }
                 None => self.require_camp_asset(
@@ -3504,6 +3669,7 @@ impl Presenter {
                 if let (Some(items_page), Some(textures)) =
                     (assets.camp_items.as_ref(), assets.camp_menu.as_ref())
                 {
+                    let mark = overlay_mark(&composed);
                     if let Err(error) = crate::camp_items_draw::draw(
                         &mut composed.items,
                         &mut composed.images,
@@ -3516,11 +3682,13 @@ impl Presenter {
                         assets.glyph_raster().as_ref(),
                         &mut composed.diagnostics,
                     ) {
-                        return Err(self.refuse_overlay(
+                        self.leave_overlay_step_out(
+                            &mut composed,
+                            mark,
                             "overlay.camp-items-draw-failed",
                             packet.tick.0,
                             error,
-                        ));
+                        );
                     }
                 } else {
                     self.require_camp_asset(
@@ -3539,6 +3707,7 @@ impl Presenter {
                 if let (Some(link), Some(textures)) =
                     (assets.link_camp.as_ref(), assets.camp_menu.as_ref())
                 {
+                    let mark = overlay_mark(&composed);
                     if let Err(error) = crate::link_camp_draw::draw(
                         &mut composed.items,
                         &mut composed.images,
@@ -3552,11 +3721,13 @@ impl Presenter {
                         assets.glyph_raster().as_ref(),
                         &mut composed.diagnostics,
                     ) {
-                        return Err(self.refuse_overlay(
+                        self.leave_overlay_step_out(
+                            &mut composed,
+                            mark,
                             "overlay.camp-link-draw-failed",
                             packet.tick.0,
                             error,
-                        ));
+                        );
                     }
                 } else {
                     self.require_camp_asset(
@@ -3574,7 +3745,7 @@ impl Presenter {
             && let Some(region) = map.region
         {
             match assets.warp_window.as_ref() {
-                Some(page) => {
+                Some(page) => 'map: {
                     let snapshot = lycoris_engine::message::warp::WarpSnapshot {
                         base: None,
                         name_map: None,
@@ -3593,6 +3764,7 @@ impl Presenter {
                         animation_clock_bits: 0,
                     };
                     let before = composed.items.len();
+                    let mark = overlay_mark(&composed);
                     if let Err(error) = crate::warp_window_draw::draw(
                         &mut composed.items,
                         &mut composed.images,
@@ -3600,12 +3772,18 @@ impl Presenter {
                         &snapshot,
                         &mut composed.diagnostics,
                     ) {
-                        return Err(self.refuse_overlay(
+                        // Without the map itself, its floor number, marks
+                        // and name have nothing to sit on.
+                        self.leave_overlay_step_out(
+                            &mut composed,
+                            mark,
                             "overlay.map-camp-draw-failed",
                             packet.tick.0,
                             error,
-                        ));
+                        );
+                        break 'map;
                     }
+                    let mark = overlay_mark(&composed);
                     if region == 2
                         && let Some(number) = map.floor_number.as_ref()
                         && let Err(error) = crate::warp_window_draw::draw_castle_floor(
@@ -3616,12 +3794,15 @@ impl Presenter {
                             &mut composed.diagnostics,
                         )
                     {
-                        return Err(self.refuse_overlay(
+                        self.leave_overlay_step_out(
+                            &mut composed,
+                            mark,
                             "overlay.map-camp-castle-floor-failed",
                             packet.tick.0,
                             error,
-                        ));
+                        );
                     }
+                    let mark = overlay_mark(&composed);
                     if let Err(error) = crate::warp_window_draw::draw_map_camp_marks(
                         &mut composed.items,
                         &mut composed.images,
@@ -3630,11 +3811,13 @@ impl Presenter {
                         &map,
                         &mut composed.diagnostics,
                     ) {
-                        return Err(self.refuse_overlay(
+                        self.leave_overlay_step_out(
+                            &mut composed,
+                            mark,
                             "overlay.map-camp-marks-failed",
                             packet.tick.0,
                             error,
-                        ));
+                        );
                     }
                     let name = match map.name() {
                         Some(lycoris_engine::world::game_mode::MapName::Field(field)) => assets
@@ -3667,6 +3850,7 @@ impl Presenter {
                     };
                     match name {
                         Ok(Some((name_packet, tiles))) => {
+                            let mark = overlay_mark(&composed);
                             if let Err(error) = crate::warp_window_draw::draw_map_camp_name(
                                 &mut composed.items,
                                 &mut composed.images,
@@ -3678,11 +3862,13 @@ impl Presenter {
                                 assets.glyph_raster().as_ref(),
                                 &mut composed.diagnostics,
                             ) {
-                                return Err(self.refuse_overlay(
+                                self.leave_overlay_step_out(
+                                    &mut composed,
+                                    mark,
                                     "overlay.map-camp-name-failed",
                                     packet.tick.0,
                                     error,
-                                ));
+                                );
                             }
                         }
                         Ok(None) if map.name().is_some() => self.require_camp_asset(
@@ -3691,13 +3877,11 @@ impl Presenter {
                             "the active Map name's source message packet is unavailable",
                         )?,
                         Ok(None) => {}
-                        Err(error) => {
-                            return Err(self.refuse_overlay(
-                                "overlay.map-camp-name-unreadable",
-                                packet.tick.0,
-                                error,
-                            ));
-                        }
+                        Err(error) => self.leave_overlay_out(
+                            "overlay.map-camp-name-unreadable",
+                            packet.tick.0,
+                            error,
+                        ),
                     }
                     crate::camp_dynamic_draw::widen_plane_items(
                         &mut composed.items[before..],
@@ -3711,12 +3895,16 @@ impl Presenter {
                 )?,
             }
         }
+        // The idle bar is a camp window too, hidden with the rest while the
+        // book view exists.
         if let Some(menu) = packet.overlay.camp_menu.as_ref()
             && menu.active
+            && book.is_none()
             && (menu.ctrl_info.is_some() || menu.ctrl_info_exit.is_some())
         {
             match (assets.camp_items.as_ref(), assets.camp_menu.as_ref()) {
                 (Some(items_page), Some(textures)) => {
+                    let mark = overlay_mark(&composed);
                     if let Err(error) = crate::camp_items_draw::draw_ctrl_info(
                         &mut composed.items,
                         &mut composed.images,
@@ -3728,11 +3916,13 @@ impl Presenter {
                         assets.glyph_raster().as_ref(),
                         &mut composed.diagnostics,
                     ) {
-                        return Err(self.refuse_overlay(
+                        self.leave_overlay_step_out(
+                            &mut composed,
+                            mark,
                             "overlay.camp-ctrl-info-draw-failed",
                             packet.tick.0,
                             error,
-                        ));
+                        );
                     }
                 }
                 _ => self.require_camp_asset(
@@ -3777,10 +3967,21 @@ impl Presenter {
                     composed.items.push(item);
                 }
                 Ok(None) => {}
-                Err(error) => self.note_once(
-                    &format!("script-sprite.draw-{}-{}", sprite.group, sprite.slot),
-                    format!("script-sprite draw refused (opcode 0x62 debug): {error}"),
-                ),
+                Err(error) => {
+                    // The sprite is left out; the log counts it under one
+                    // code, the notes keep one line per sprite slot.
+                    crate::fault_log::report(
+                        "overlay.script-sprite-left-out",
+                        &format!(
+                            "overlay.script-sprite-left-out: tick {} group {} slot {}: {error}",
+                            packet.tick.0, sprite.group, sprite.slot
+                        ),
+                    );
+                    self.note_once(
+                        &format!("script-sprite.draw-{}-{}", sprite.group, sprite.slot),
+                        format!("script-sprite draw refused (opcode 0x62 debug): {error}"),
+                    );
+                }
             }
         }
         lycoris_render::overlay::submission_order(&mut composed.items);
@@ -3829,12 +4030,20 @@ impl Presenter {
                     );
                 }
                 Err(error) => {
-                    return Err(self.refuse_overlay("overlay.pass-refused", packet.tick.0, error));
+                    // No 2-D item can be drawn without the pass. The scene
+                    // is already in the work target and is shown as it is.
+                    self.leave_overlay_out("overlay.pass-refused", packet.tick.0, error);
+                    return Ok(());
                 }
             }
         }
         let (Some(pass), Some(view)) = (self.overlay_pass.as_mut(), self.view.as_ref()) else {
-            return Err("required overlay lost its compositing pass or work target".into());
+            self.leave_overlay_out(
+                "overlay.pass-lost",
+                packet.tick.0,
+                "the overlay lost its compositing pass or work target",
+            );
+            return Ok(());
         };
         let box_of = |viewport: [u32; 4]| lycoris_render::overlay::PixelBox {
             x: viewport[0] as i32,
@@ -3842,10 +4051,24 @@ impl Presenter {
             width: viewport[2] as i32,
             height: viewport[3] as i32,
         };
+        // Fit to window: the frame is the whole canvas and the 2-D plane the
+        // composed frame (4:3 or 16:9) centred in it. The event obi is never
+        // stretched down: it sits at the window's top and bottom at its own
+        // height, so a taller window shows more picture between the bands;
+        // kept framed, an event's obi stays at the composed frame's edges,
+        // as 4:3 and 16:9 draw it, with the host's bars beyond.
+        let framed = self.keep_events_framed && packet.camera.event_framing;
+        for item in &mut composed.items {
+            if let lycoris_render::overlay::Reach::Band { at_frame_edge } = &mut item.reach {
+                *at_frame_edge = !framed;
+            }
+        }
+        let target = [view.target.width, view.target.height];
+        let plane = composed_viewport(viewport, packet_canvas(packet, target));
         let placement = lycoris_render::overlay::Placement {
-            canvas: [view.target.width, view.target.height],
+            canvas: target,
             frame: box_of(viewport),
-            plane: box_of(viewport),
+            plane: box_of(plane),
         };
         let outcome = view.composite_overlay(
             &render.device,
@@ -3860,6 +4083,23 @@ impl Presenter {
         }
         match outcome {
             Ok(frame) => {
+                if frame.tied != 0 || frame.reordered {
+                    self.fault_once(
+                        "overlay.order-repaired",
+                        format!(
+                            "overlay.order-repaired: tick {} drew {} item(s) that share a \
+                             submission key in emission order{}; a composer gave two items one \
+                             (priority, sequence)",
+                            packet.tick.0,
+                            frame.tied,
+                            if frame.reordered {
+                                " and sorted a list out of the primitive order"
+                            } else {
+                                ""
+                            }
+                        ),
+                    );
+                }
                 self.overlay_pictures = self.overlay_pictures.saturating_add(1);
                 self.overlay_items = self.overlay_items.saturating_add(frame.drawn as u64);
                 self.overlay_obi_bands = self
@@ -3907,7 +4147,9 @@ impl Presenter {
                 ));
             }
             Err(error) => {
-                return Err(self.refuse_overlay("overlay.composite-failed", packet.tick.0, error));
+                // The pass submits its draws only once every item is encoded,
+                // so the work target still holds the scene and nothing else.
+                self.leave_overlay_out("overlay.composite-failed", packet.tick.0, error);
             }
         }
         // A composed diagnostic carries its own `[code]`, and its body may name
@@ -3924,24 +4166,52 @@ impl Presenter {
         Ok(())
     }
 
-    fn refuse_overlay(&mut self, code: &str, tick: u64, error: impl std::fmt::Display) -> String {
-        let message = format!(
-            "{code}: required overlay of tick {tick} was refused ({error}); \
-             the incomplete work target was not published"
+    /// One overlay step could not be drawn. It is left out of this picture
+    /// and the rest of the picture stands: a refused picture is never shown,
+    /// which froze the screen for as long as the fault lasted. The log counts
+    /// every occurrence; the notes keep the first.
+    fn leave_overlay_out(&mut self, code: &str, tick: u64, error: impl std::fmt::Display) {
+        self.fault_once(
+            code,
+            format!(
+                "{code}: left out at tick {tick}: {error}; the rest of the picture is drawn \
+                 without it"
+            ),
         );
-        self.note_once(code, message.clone());
-        message
     }
 
-    /// An unavailable Camp source is noted once and its quads are omitted;
-    /// the rest of the overlay is still drawn.
+    /// [`Self::leave_overlay_out`] for a step that failed part-way: the quads
+    /// and images it had already emitted since `mark` are taken back out, so
+    /// no half-drawn window is shown.
+    fn leave_overlay_step_out(
+        &mut self,
+        composed: &mut crate::live_message::PresentedOverlay,
+        mark: (usize, usize),
+        code: &str,
+        tick: u64,
+        error: impl std::fmt::Display,
+    ) {
+        composed.items.truncate(mark.0);
+        composed.images.truncate(mark.1);
+        self.leave_overlay_out(code, tick, error);
+    }
+
+    /// An unavailable Camp source is logged and its quads are omitted; the
+    /// rest of the overlay is still drawn.
     fn require_camp_asset(
         &mut self,
         packet: &FramePacket,
         code: &str,
         detail: &str,
     ) -> Result<(), String> {
-        self.note_once(code, format!("{code}: omitted at tick {}: {detail}; the unavailable Camp producer contributes no quad", packet.tick.0));
+        self.fault_once(
+            code,
+            format!(
+                "{code}: omitted at tick {}: {detail}; the unavailable Camp producer contributes \
+                 no quad",
+                packet.tick.0
+            ),
+        );
         Ok(())
     }
 
@@ -3972,13 +4242,16 @@ impl Presenter {
         };
         self.capture = None;
         self.capture_after_epoch = None;
-        self.note(match outcome {
-            Ok(()) => format!(
+        match outcome {
+            Ok(()) => self.note(format!(
                 "playback.capture: tick {tick} written to {}",
                 path.display()
+            )),
+            Err(error) => self.fault(
+                "playback.capture-failed",
+                format!("playback.capture: tick {tick} was not written: {error}"),
             ),
-            Err(error) => format!("playback.capture: tick {tick} was not written: {error}"),
-        });
+        }
     }
 
     /// Replace scene content after validation, retaining targets and pipelines.
@@ -4219,71 +4492,85 @@ fn map_geometry_hidden_nodes(packet: &FramePacket) -> &[(usize, u32)] {
 }
 
 pub(crate) fn map_hidden_nodes(packet: &FramePacket) -> &[(usize, u32)] {
-    let Some(map) = packet.map.as_ref() else {
+    if packet.map.is_none() {
         return &[];
+    }
+    let target = CaptureTarget::picture();
+    let canvas = packet_canvas(packet, [target.width, target.height]);
+    let mut last = None;
+    for slot in &packet.map_facing_hidden {
+        let (stored, hidden) =
+            slot.get_or_init(|| (canvas, compute_map_hidden_nodes(packet, canvas)));
+        if *stored == canvas {
+            return hidden;
+        }
+        last = Some(hidden);
+    }
+    // Every slot holds another canvas: the oldest shape's answer stands.
+    last.map_or(&[], Vec::as_slice)
+}
+
+/// Map culling for one canvas: the facing gate and frustum culling over the
+/// canvas (Fit to window widens it at the retail `+0x278`), and LOD.
+fn compute_map_hidden_nodes(
+    packet: &FramePacket,
+    canvas: lycoris_render::view::CanvasExtent,
+) -> Vec<(usize, u32)> {
+    let Some(map) = packet.map.as_ref() else {
+        return Vec::new();
     };
-    packet
-        .map_facing_hidden
-        .get_or_init(|| {
-            let mut hidden = map.hidden_nodes.clone();
-            if let Some(camera) = packet.camera.frame.as_ref().and_then(|frame| {
-                let basis = lycoris_assets::camera::CameraProjectionState::background_defaults(
-                    CDB_WIDTH, CDB_HEIGHT,
-                );
-                lycoris_render::view::camera_from_frame(&basis, frame).ok()
-            }) {
-                let planes = camera.frustum_planes().ok();
-                for placement in &map.scene.prepared.placements {
-                    let live = map
-                        .pose
-                        .as_ref()
-                        .filter(|pose| pose.tree_index == placement.tree_index)
-                        .map_or_else(Default::default, |pose| {
-                            lycoris_render::object_cull::LiveWorlds::new(&pose.matrices)
-                        });
-                    let (culled, _refused) = match planes.as_ref() {
-                        Some(planes) => lycoris_render::object_cull::culled_nodes(
-                            camera.view(),
-                            planes,
-                            &placement.visibility_nodes,
-                            live,
-                        ),
-                        None => lycoris_render::object_cull::facing_culled_nodes(
-                            camera.view(),
-                            &placement.visibility_nodes,
-                            live,
-                        ),
-                    };
-                    for node in culled {
-                        hidden.push((placement.tree_index, node));
-                    }
-                    for node in lycoris_render::object_cull::lod_hidden_nodes(
-                        Some(camera.view()),
-                        &placement.lod_groups,
-                        &placement.visibility_nodes,
-                        live,
-                    ) {
-                        hidden.push((placement.tree_index, node));
-                    }
-                }
-            } else {
-                for placement in &map.scene.prepared.placements {
-                    for node in lycoris_render::object_cull::lod_hidden_nodes(
-                        None,
-                        &placement.lod_groups,
-                        &placement.visibility_nodes,
-                        Default::default(),
-                    ) {
-                        hidden.push((placement.tree_index, node));
-                    }
-                }
+    let mut hidden = map.hidden_nodes.clone();
+    if let Some(camera) = packet.camera.frame.as_ref().and_then(|frame| {
+        let basis = lycoris_assets::camera::CameraProjectionState::background_defaults(
+            CDB_WIDTH, CDB_HEIGHT,
+        );
+        lycoris_render::view::camera_from_frame(&basis, frame)
+            .ok()
+            .map(|camera| camera.with_canvas(canvas))
+    }) {
+        let planes = camera.frustum_planes().ok();
+        for placement in &map.scene.prepared.placements {
+            let live = map
+                .pose
+                .as_ref()
+                .filter(|pose| pose.tree_index == placement.tree_index)
+                .map_or_else(Default::default, |pose| {
+                    lycoris_render::object_cull::LiveWorlds::new(&pose.matrices)
+                });
+            let (culled, _refused) = match planes.as_ref() {
+                Some(planes) => lycoris_render::object_cull::culled_nodes(
+                    camera.view(),
+                    planes,
+                    &placement.visibility_nodes,
+                    live,
+                ),
+                None => lycoris_render::object_cull::facing_culled_nodes(
+                    camera.view(),
+                    &placement.visibility_nodes,
+                    live,
+                ),
+            };
+            for node in culled {
+                hidden.push((placement.tree_index, node));
             }
-            crate::map_view::apply_hide_probe(map.scene.prepared.map, &mut hidden);
-            hidden.sort_unstable();
-            hidden.dedup();
-            hidden
-        })
-        .as_slice()
+            for node in lycoris_render::object_cull::lod_hidden_nodes(
+                Some(camera.view()),
+                &placement.lod_groups,
+            ) {
+                hidden.push((placement.tree_index, node));
+            }
+        }
+    } else {
+        for placement in &map.scene.prepared.placements {
+            for node in lycoris_render::object_cull::lod_hidden_nodes(None, &placement.lod_groups) {
+                hidden.push((placement.tree_index, node));
+            }
+        }
+    }
+    crate::map_view::apply_hide_probe(map.scene.prepared.map, &mut hidden);
+    hidden.sort_unstable();
+    hidden.dedup();
+    hidden
 }
 
 pub(crate) fn map_facing_fade(packet: &FramePacket) -> Option<&crate::playback::MapFacingFade> {

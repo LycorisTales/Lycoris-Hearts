@@ -44,3 +44,37 @@ fn usa_readpad_repeats_shoulders_and_retains_phase_across_animation_and_release(
     }
     assert_eq!(pad.window_repeat_edges(0x100, 0), 0x100);
 }
+
+/// CCampCursor::Run USA31EF60..31EF78 and UpdatePadData 31F7D8..31F7F8: a
+/// newly pressed button (mask 0xFF0F) drops the directions of that Run from
+/// both words, so the button acts.
+#[test]
+fn a_new_button_press_drops_the_directions_for_that_run() {
+    use super::window_input_from_words;
+    use crate::message::window::WindowInput;
+    const L2: u16 = 0x0100;
+    const L1: u16 = 0x0400;
+    assert_eq!(
+        window_input_from_words(bit::DOWN, bit::DOWN, None),
+        Some(WindowInput::Down)
+    );
+    assert_eq!(
+        window_input_from_words(bit::CROSS | bit::DOWN, bit::CROSS | bit::DOWN, None),
+        Some(WindowInput::Confirm)
+    );
+    // A held direction's repeat pulse on the Run Circle goes down.
+    assert_eq!(
+        window_input_from_words(bit::CIRCLE, bit::CIRCLE | bit::UP, None),
+        Some(WindowInput::Cancel)
+    );
+    // A button no semantic input stands for still drops them.
+    assert_eq!(window_input_from_words(L2, L2 | bit::UP, None), None);
+    assert_eq!(
+        window_input_from_words(L1 | bit::UP, L1 | bit::UP, Some(WindowInput::PreviousTab)),
+        Some(WindowInput::PreviousTab)
+    );
+    assert_eq!(
+        window_input_from_words(0, bit::UP | bit::DOWN, None),
+        Some(WindowInput::Up)
+    );
+}

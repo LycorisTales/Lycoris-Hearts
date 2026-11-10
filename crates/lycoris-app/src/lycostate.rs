@@ -109,11 +109,8 @@ pub struct LycoState {
     saved_digest: String,
     #[serde(default)]
     saved_generation: u64,
-    /// The host's own state and media as JSON values. The host AA history's
-    /// pixels are in [`Self::host_aa_pixels`] instead.
+    /// The host's own state and media as JSON values.
     media: Value,
-    #[serde(default)]
-    host_aa_pixels: Option<RawBytes>,
     /// The engine's session snapshot (`PlaybackSession::export_snapshot`).
     snapshot: RawBytes,
     #[serde(skip)]
@@ -210,12 +207,10 @@ impl SnapshotCheck {
 
 impl LycoState {
     /// A state from a worker's snapshot and the host media frozen with it.
-    /// `host_aa_pixels` are the AA history's pixels, taken out of `media`.
     pub fn capture(
         request: &PlayRequest,
         session: SessionSnapshot,
         media: Value,
-        host_aa_pixels: Option<Vec<u8>>,
     ) -> io::Result<Self> {
         validate_digest(&session.digest)?;
         if session.bytes.is_empty() {
@@ -239,7 +234,6 @@ impl LycoState {
             saved_digest: session.digest,
             saved_generation: session.generation,
             media,
-            host_aa_pixels: host_aa_pixels.map(RawBytes),
             snapshot: RawBytes(session.bytes),
             loaded_from: None,
         })
@@ -292,21 +286,9 @@ impl LycoState {
         }
     }
 
-    /// Move the host AA history's pixels out, to re-insert them into the
-    /// media envelope they were taken from.
-    pub fn take_host_aa_pixels(&mut self) -> Option<Vec<u8>> {
-        self.host_aa_pixels.take().map(|pixels| pixels.0)
-    }
-
     #[must_use]
     pub fn snapshot_bytes(&self) -> &[u8] {
         &self.snapshot.0
-    }
-    #[must_use]
-    pub fn host_aa_pixels(&self) -> Option<&[u8]> {
-        self.host_aa_pixels
-            .as_ref()
-            .map(|pixels| pixels.0.as_slice())
     }
     #[must_use]
     pub fn media(&self) -> &Value {

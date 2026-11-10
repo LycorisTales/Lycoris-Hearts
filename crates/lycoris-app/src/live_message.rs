@@ -810,8 +810,9 @@ struct Pending {
     priority: u16,
     /// Whether `PutText`'s shadow sprites are drawn here from the glyphs'
     /// `[mes+0x04]` ([`text_layout::GlyphQuad::shadow_rect`]). The name text
-    /// is not: the name window primitive rewrites its shadow sprites' alpha
-    /// every frame, and that ramp is not published.
+    /// is not: the name window primitive moves its shadow sprites and
+    /// rewrites their alpha every frame, so a published name run goes
+    /// through [`push_name_glyph_items`] with its record's ramp instead.
     shadow_pass: bool,
 
     bank: usize,
@@ -2429,6 +2430,393 @@ fn right_justify_name_sprites(page: &mut LaidPage, position_x: i32) -> Option<i3
     Some(delta)
 }
 
+/// Whether window 6 publishes a plate the talk's commands drive: the engine's
+/// records are then the picture, whether or not the dialogue window is open.
+#[must_use]
+pub fn name_plates_live(snapshot: &lycoris_engine::message::MessageSnapshot) -> bool {
+    snapshot.windows.name_disp_routed && snapshot.windows.name_disp.is_some()
+}
+
+/// The alphas `CNameWindowPrimitive::Process` (USA 2F4E00..2F519C) writes
+/// into one name run's glyph sprites (`+0x68`) and their shadows (`+0xE8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NameTextRamp {
+    text: u8,
+    shadow: u8,
+}
+
+/// One name run's sprites as the name window primitive leaves them: the
+/// shadow sprite `PutText` created just before each glyph, one priority
+/// behind it, moved by `RefreshPrimPosition` (USA 2F564C, 2F5654, 2F5818)
+/// to two plane units right of and below the glyph, with the ramp's alpha
+/// in the glyph and 0.4 of it in the shadow.
+fn push_name_glyph_items(
+    items: &mut Vec<OverlayItem>,
+    quads: &[text_layout::GlyphQuad],
+    priority: u16,
+    ramp: NameTextRamp,
+    sequence: &mut u32,
+) {
+    use lycoris_engine::message::window::name_disp;
+    for quad in quads {
+        let mut shadow = quad.rect;
+        shadow.x += name_disp::TEXT_SHADOW_OFFSET[0];
+        shadow.y += name_disp::TEXT_SHADOW_OFFSET[1];
+        items.push(overlay::glyph_quad_at(
+            shadow,
+            (u32::from(ramp.shadow) << 24) | (quad.shadow & 0x00FF_FFFF),
+            quad.texture,
+            priority.saturating_add(1),
+            *sequence,
+        ));
+        *sequence += 1;
+        items.push(overlay::glyph_quad_at(
+            quad.rect,
+            (u32::from(ramp.text) << 24) | (quad.colour & 0x00FF_FFFF),
+            quad.texture,
+            priority,
+            *sequence,
+        ));
+        *sequence += 1;
+    }
+}
+
+/// What one name plate's text is drawn from.
+#[derive(Debug, Clone, Copy)]
+enum NameText<'a> {
+    /// `SetTextCharaName` (USA 2F5DB0): the speaker's name glyph ids.
+    Words(&'a [u16]),
+    /// `SetTextSimple` (USA 2F5C60): a packet of the attached RMF.
+    Packet(u16, &'a [u8]),
+    /// `_SetText` (USA 2F5A68): three Shift-JIS 81 48 marks.
+    Anonymous,
+}
+
+/// `None` only when the font has no Shift-JIS 81 48 entry for the marks.
+fn lay_name_text(
+    font: &Font,
+    style: PageStyle,
+    origin: [i32; 2],
+    text: NameText<'_>,
+) -> io::Result<Option<LaidPage>> {
+    let metrics = SpacingTable::new(font);
+    let mut stream: Vec<u8> = Vec::new();
+    match text {
+        NameText::Words(words) => {
+            stream
+                .try_reserve_exact(words.len() * 2)
+                .map_err(io::Error::other)?;
+            for word in words {
+                stream.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        NameText::Packet(id, raw) => {
+            let packet =
+                MessagePacket::parse(usize::from(id), raw, PageStyle::default(), MAX_TOKENS)?;
+            return Ok(Some(packet.simple_page_with_style(origin, style, &metrics)));
+        }
+        NameText::Anonymous => {
+            let Some(word) = font.glyph_for_shift_jis(0x4881) else {
+                return Ok(None);
+            };
+            for _ in 0..3 {
+                stream.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+    }
+    let tokens = walk_tokens(&stream, 0, MAX_TOKENS)?;
+    Ok(Some(lycoris_engine::message::layout::layout_page(
+        &tokens, style, origin, &metrics,
+    )))
+}
+
+/// The first glyph sprite's x and the span to the last one's right edge:
+/// `_SetText`'s `+0x194` (USA 2F5940..2F5970). Spaces make no sprite.
+fn name_glyph_span(page: &LaidPage) -> Option<(i32, i32)> {
+    let mut drawn = page
+        .lines
+        .iter()
+        .flat_map(|line| line.glyphs.iter())
+        .filter(|placed| placed.kind == lycoris_engine::message::layout::DrawKind::Glyph)
+        .map(|placed| {
+            (
+                placed.x,
+                lycoris_engine::message::glyph_box(placed.dimensions)[0],
+            )
+        });
+    let (first_x, first_width) = drawn.next()?;
+    let (last_x, last_width) = drawn.last().unwrap_or((first_x, first_width));
+    Some((first_x, last_x + last_width - first_x))
+}
+
+fn shift_name_glyphs(page: &mut LaidPage, delta: i32) {
+    for placed in page
+        .lines
+        .iter_mut()
+        .flat_map(|line| line.glyphs.iter_mut())
+    {
+        if placed.kind == lycoris_engine::message::layout::DrawKind::Glyph {
+            placed.x += delta;
+        }
+    }
+}
+
+/// `_SetText` (USA 2F5978..2F5A2C): a name whose right edge, measured from
+/// where it was laid, plus 60 passes 256 stretches the plate to that width
+/// (`+0x18C`); `None` is a name with no glyph, which keeps 256.
+#[must_use]
+pub fn name_plate_full_width(text_right_edge: Option<i32>) -> i32 {
+    use lycoris_engine::message::window::name_disp;
+    text_right_edge.map_or(name_disp::FULL_WIDTH, |edge| {
+        edge.saturating_add(name_disp::TEXT_MARGIN)
+            .max(name_disp::FULL_WIDTH)
+    })
+}
+
+/// Where a name's first glyph sprite starts (`RefreshPrimPosition`, USA
+/// 2F561C..2F5784): 20 right of the anchor, or, mirrored, the name's own
+/// width (`+0x194`) and 20 left of it.
+#[must_use]
+pub fn name_text_start(anchor_x: i32, mirror: bool, text_span: i32) -> i32 {
+    if mirror {
+        anchor_x - NAME_TEXT_X_OFFSET - text_span
+    } else {
+        anchor_x + NAME_TEXT_X_OFFSET
+    }
+}
+
+/// One record's plate sprite as `Process` left it (USA 2F4B30, 2F4D20..):
+/// `width` texels of the page with the two corner alphas, drawn `+0x3C` =
+/// `full_width / 256` wide; a mirrored sprite starts its full width left of
+/// the anchor (`RefreshPrimPosition`, USA 2F55C0).
+pub fn name_plate_sprite(
+    record: &lycoris_engine::message::window::NamePlateSnapshot,
+    full_width: i32,
+) -> io::Result<lycoris_render::sprites::SpriteG> {
+    use lycoris_engine::message::window::name_disp;
+    let x = if record.mirror {
+        record.x - full_width
+    } else {
+        record.x
+    };
+    let corner = |alpha: u8| (u32::from(alpha) << 24) | 0x0080_8080;
+    let [left, right] = record.plate_alpha;
+    Ok(lycoris_render::sprites::SpriteG {
+        position: [
+            i16::try_from(x).map_err(io::Error::other)?,
+            i16::try_from(record.y).map_err(io::Error::other)?,
+        ],
+        origin: [0, 0],
+        size: [record.width, NAME_PLATE_HEIGHT],
+        scale: [full_width as f32 / name_disp::FULL_WIDTH as f32, 1.0],
+        corners: [corner(left), corner(right), corner(left), corner(right)],
+        attribute: NAME_PLATE_ATTRIBUTE,
+        byte_pair: None,
+    })
+}
+
+/// The part of the plate's 256-texel window a sprite `width` texels wide
+/// samples: the wipe uncovers the page from its left edge.
+#[must_use]
+pub fn name_plate_wipe_uv(uv: [f32; 4], width: u16) -> [f32; 4] {
+    let share = f32::from(width) / NAME_PLATE_WIDTH as f32;
+    [uv[0], uv[1], uv[0] + (uv[2] - uv[0]) * share, uv[3]]
+}
+
+/// Window 6's plates from the engine's own records (`CCharaNameDispWindow`):
+/// each live record's sprite at the width and corner alphas its `Process`
+/// left, and its name run with the text ramp's alphas.
+#[allow(clippy::too_many_arguments)]
+fn compose_name_plates(
+    out: &mut LiveMessageOverlay,
+    pending: &mut Vec<Pending>,
+    slots: &mut Vec<BankedSlot>,
+    name_ramps: &mut Vec<(usize, NameTextRamp)>,
+    snapshot: &lycoris_engine::message::MessageSnapshot,
+    plate: &PublishedNamePlate<'_>,
+    disp: &lycoris_engine::message::window::NameDispSnapshot,
+    font: &Font,
+    first_sequence: u32,
+    text_of: &dyn Fn(&LaidPage) -> String,
+) -> io::Result<()> {
+    use lycoris_engine::message::NameSource;
+    let live = (disp.record & 1) as usize;
+    // The talk's own request: the only place a packet's bytes, or a roster
+    // name for a session without personal data, reach this path.
+    let request = snapshot
+        .name_window
+        .filter(|window| snapshot.window_open() && window.window == 6);
+    let (dimensions, y_offset) = name_text_geometry(font.build());
+    let style = PageStyle {
+        colour: NAME_TEXT_COLOUR,
+        shadow: NAME_TEXT_SHADOW,
+        dimensions,
+        speed: 0,
+        font_page: NAME_TEXT_FONT_PAGE,
+    };
+    let mut drawn = 0u32;
+    // The leaving record first; both sprites share priority 97.
+    for index in [live ^ 1, live] {
+        let Some(record) = disp.plates[index] else {
+            continue;
+        };
+        let param = record.text;
+        let mut words: Vec<u16> = Vec::new();
+        let source = if param.simple {
+            request
+                .filter(|window| {
+                    window.source() == NameSource::RmfPacket
+                        && window.message == param.simple_packet
+                })
+                .and(plate.simple_packet)
+                .map(|raw| NameText::Packet(param.simple_packet, raw))
+        } else if let Some(name) = param.name {
+            words.extend(name.iter().copied().take_while(|word| *word != 0));
+            Some(NameText::Words(&words))
+        } else if index == live
+            && request.is_some_and(|window| window.source() == NameSource::Roster)
+            && !plate.name.is_empty()
+        {
+            Some(NameText::Words(plate.name))
+        } else {
+            None
+        };
+        let origin = [
+            record.x + NAME_TEXT_X_OFFSET - if record.mirror { NAME_PLATE_WIDTH } else { 0 },
+            record.y + y_offset + lycoris_engine::message::glyph_box(dimensions)[1],
+        ];
+        let named = match source {
+            Some(source) => lay_name_text(font, style, origin, source)?,
+            None => None,
+        };
+        if named.is_none() && !param.anonymous {
+            let wanted = if param.simple {
+                format!(
+                    "packet {} of file slot {}",
+                    param.simple_packet, param.simple_file
+                )
+            } else {
+                format!("character {}", param.character)
+            };
+            out.diagnostics.push(LiveMessageDiagnostic {
+                code: "overlay.name-record-text-unresolved".to_owned(),
+                summary: format!(
+                    "window 6 record {index} (state {}) names {wanted} and this tick publishes no text for it, so the record is left out",
+                    record.state,
+                ),
+                evidence: "Disp takes the text from SetTextSimple(param+0x12, param+0x14) or SetTextCharaName(param+0x04, param+0x06); a published snapshot carries the personal name words and the live talk's own packet only"
+                    .to_owned(),
+            });
+            continue;
+        }
+        // `_SetText` measures the name itself (USA 2F5940..2F5A2C) before
+        // the anonymous marks replace its sprites (2F5A30).
+        let measured = named.as_ref().and_then(name_glyph_span);
+        let full_width =
+            name_plate_full_width(measured.map(|(first, span)| first + span - origin[0]));
+        let mut laid = if !param.anonymous {
+            named
+        } else if named.is_some() && measured.is_none() {
+            // USA 2F5918: a name with no glyph returns before the marks.
+            None
+        } else {
+            let marks = lay_name_text(font, style, origin, NameText::Anonymous)?;
+            if marks.is_none() {
+                out.diagnostics.push(LiveMessageDiagnostic {
+                    code: "overlay.name-anonymous-glyph-unresolved".to_owned(),
+                    summary: "the window requested the engine-generated full-width `???`, but the \
+                              attached font has no Shift-JIS 81 48 entry, so no substitute glyph is \
+                              drawn"
+                        .to_owned(),
+                    evidence: "set text creates three Shift-JIS 81 48 characters and routes them through text outfor sjis"
+                        .to_owned(),
+                });
+            }
+            marks
+        };
+        let mut run_origin = origin;
+        if let Some(page) = laid.as_mut()
+            && let Some((first, own_span)) = name_glyph_span(page)
+        {
+            let span = measured.map_or(own_span, |(_, span)| span);
+            let delta = name_text_start(record.x, record.mirror, span) - first;
+            shift_name_glyphs(page, delta);
+            run_origin[0] += delta;
+        }
+        out.state.push(format!(
+            "Published name window record {index}: state {}, anchor ({}, {}), mirrored {}, {} of {full_width} wide, corner alphas {:?}, text alpha {} and shadow {}",
+            record.state,
+            record.x,
+            record.y,
+            record.mirror,
+            i32::from(record.width) * full_width / NAME_PLATE_WIDTH,
+            record.plate_alpha,
+            record.text_alpha,
+            record.shadow_alpha,
+        ));
+        if let Some(laid) = laid {
+            let revealed = laid.drawn;
+            let bank = font::DIALOGUE_BANK;
+            slots.extend(page_slots(&laid, revealed, bank));
+            name_ramps.push((
+                pending.len(),
+                NameTextRamp {
+                    text: record.text_alpha,
+                    shadow: record.shadow_alpha,
+                },
+            ));
+            pending.push(Pending {
+                shadow_pass: false,
+                bank,
+                priority: NAME_TEXT_PRIORITY,
+                run: TextRun {
+                    source: format!("published name window record {index}"),
+                    priority: NAME_TEXT_PRIORITY,
+                    origin: run_origin,
+                    revealed,
+                    total: laid.drawn,
+                    text: text_of(&laid),
+                    quads: 0,
+                    live_sprites: 0,
+                    placement_deviation: None,
+                    live_origin: None,
+                    missing: Vec::new(),
+                },
+                page: laid,
+                revealed,
+                sprites: Vec::new(),
+            });
+        }
+        match plate.texture {
+            Some(texture) => {
+                let sprite = name_plate_sprite(&record, full_width)?;
+                let texture = overlay::TextureRef {
+                    key: texture.key,
+                    uv: name_plate_wipe_uv(texture.uv, record.width),
+                };
+                if let Some(item) = sprite.item(
+                    Some(texture),
+                    overlay::priority::NAME_PLATE,
+                    first_sequence + drawn,
+                )? {
+                    out.items.push(item);
+                    drawn += 1;
+                }
+            }
+            None => out.diagnostics.push(LiveMessageDiagnostic {
+                code: "overlay.name-plate-background-page-unresolved".to_owned(),
+                summary: format!(
+                    "the published plate record {index} at ({}, {}) has its geometry from the primitive's own state and no texels: its page is 2-D texture slot 1, which lives in the console's VRAM and which a published snapshot does not carry",
+                    record.x, record.y
+                ),
+                evidence: "Init make texture page(1, 0, 1, 36) with [helper+0x0C] = 1; the slot is filled by load texture file from disc file 189 + 1"
+                    .to_owned(),
+            }),
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 #[allow(dead_code)]
 pub fn compose_published(
@@ -2473,11 +2861,15 @@ pub fn compose_published(
         .message_box
         .is_some_and(|window| window.drawable())
         && !snapshot.windows.message_box_text.is_empty();
-    if !snapshot.window_open() && !message_box_text {
+    // Window 6 runs its plates out after `_CbEnd` (USA 2F31E4) hides them, so
+    // they can outlive the dialogue window by a few Runs.
+    if !snapshot.window_open() && !message_box_text && !name_plates_live(snapshot) {
         return Ok(out);
     }
     let mut pending: Vec<Pending> = Vec::new();
     let mut slots: Vec<BankedSlot> = Vec::new();
+    // Which pending rows are window 6 name runs, with their ramp's alphas.
+    let mut name_ramps: Vec<(usize, NameTextRamp)> = Vec::new();
 
     // ---- the dialogue line -------------------------------------------------
     if let Some(page) = page {
@@ -2530,7 +2922,25 @@ pub fn compose_published(
                 .to_owned(),
         });
     }
-    if let Some(window) = snapshot.name_window.filter(|window| {
+    if snapshot.windows.name_disp_routed {
+        // The talk's name commands reach window 6 (USA _CbNameWindow
+        // 2F29A0..2F29E4), so its records are the whole picture: the wipe,
+        // both alpha ramps, the latched side and the shadow sprites.
+        if let Some(disp) = snapshot.windows.name_disp {
+            compose_name_plates(
+                &mut out,
+                &mut pending,
+                &mut slots,
+                &mut name_ramps,
+                snapshot,
+                plate,
+                &disp,
+                font,
+                first_sequence,
+                &text_of,
+            )?;
+        }
+    } else if let Some(window) = snapshot.name_window.filter(|window| {
         snapshot.window_open()
             && window.window == 6
             && window.source() != lycoris_engine::message::NameSource::FrameOut
@@ -2620,30 +3030,25 @@ pub fn compose_published(
             });
         }
 
-        out.diagnostics.push(LiveMessageDiagnostic {
-            code: "overlay.name-side-display-mode".to_owned(),
-            summary: "the name plate side follows the live bust-up slot (mirrored when the \
-                      portrait is in slot 0); the two display modes that invert it again are \
-                      not published, so their inversion is not applied"
-                .to_owned(),
-            evidence: "name window sets name window param+0x07 = ((bustup+0x10 >> 6) & 3) != 1 and inverts it with param+0x0A = 184 when ([application config+0] >> 4) & 3 is 3, or 2 with dialogue runtime+0x2B set"
-                .to_owned(),
-        });
+        // The side the caller hands in is already the bust-up side inverted
+        // by the two Voice Only display modes (USA _CbNameWindow
+        // 2F2900..2F2934, published as `NameWindow::flipped`).
         out.diagnostics.push(LiveMessageDiagnostic {
             code: "overlay.name-transition-unresolved".to_owned(),
-            summary: "the name text and plate are published at their settled geometry; the 12-frame name window primitive appear/disappear phase is not yet in the session snapshot"
+            summary: "the name text and plate are drawn at their settled geometry: no talk name command has reached window 6 through the window manager in this session, so its records (the 12-unit wipe and the alpha ramps) are not published for this plate"
                 .to_owned(),
-            evidence: "name window primitive process owns the transition"
+            evidence: "name window primitive process owns the transition; WindowsSnapshot::name_disp_routed is false"
                 .to_owned(),
         });
         if let Some(laid) = name_page {
             out.diagnostics.push(LiveMessageDiagnostic {
                 code: "overlay.name-text-shadow-not-composited".to_owned(),
                 summary: format!(
-                    "the name run's message state+0x04 is {NAME_TEXT_SHADOW:#010X}, so the console draws a shadow pass behind it — the same glyph boxes offset by {SHADOW_OFFSET:?} at priority {}, with the appear ramp's alpha scaled by {NAME_TEXT_SHADOW_ALPHA_SCALE} — and neither this path nor the console-comparison composite draws it, so both stay the same picture",
-                    overlay::priority::DIALOGUE_SHADOW
+                    "the name run's message state+0x04 is {NAME_TEXT_SHADOW:#010X}, so the console draws a shadow pass behind it — the same glyph boxes offset by {:?} at priority {}, with the appear ramp's alpha scaled by {NAME_TEXT_SHADOW_ALPHA_SCALE} — and this fixed path, which has no ramp to scale, does not draw it; the routed window 6 path does",
+                    lycoris_engine::message::window::name_disp::TEXT_SHADOW_OFFSET,
+                    NAME_TEXT_PRIORITY + 1
                 ),
-                evidence: "set text writes mes+0x04 = 0x00010101 and the shadow output triple mes+0x4C/+0x50 = this+0xE8/32; put text's shadow create sprt is with x + 3 / y + 3 / z + 1; process scales its alpha by 0x3ECCCCCD. Savestate 5's name slot has five live shadow sprites"
+                evidence: "set text writes mes+0x04 = 0x00010101 and the shadow output triple mes+0x4C/+0x50 = this+0xE8/32; put text's shadow create sprt is with z + 1 and refresh prim position (USA 2F564C, 2F5654, 2F5818) moves each shadow to its glyph + 2 / + 2; process scales its alpha by 0x3ECCCCCD. Savestate 5's name slot has five live shadow sprites"
                     .to_owned(),
             });
             let revealed = laid.drawn;
@@ -3036,7 +3441,14 @@ pub fn compose_published(
             )?;
             run.quads = quads.len();
             run.missing = missing.iter().map(|(word, _)| *word).collect();
-            push_glyph_items(&mut out.items, &quads, priority, shadow_pass, &mut sequence);
+            match name_ramps.iter().find(|(at, _)| *at == index) {
+                Some((_, ramp)) => {
+                    push_name_glyph_items(&mut out.items, &quads, priority, *ramp, &mut sequence);
+                }
+                None => {
+                    push_glyph_items(&mut out.items, &quads, priority, shadow_pass, &mut sequence);
+                }
+            }
             out.runs.push(run);
         }
     }
@@ -4564,7 +4976,8 @@ pub fn compose_presented_with_name_asset(
         .message_box
         .is_some_and(|window| window.drawable())
         && !snapshot.windows.message_box_text.is_empty();
-    if snapshot.window_open() || box_text_live {
+    let plates_live = name_plates_live(snapshot);
+    if snapshot.window_open() || box_text_live || plates_live {
         // Which raster this window's text is drawn from: the presenter's note
         // list dedupes, so it is one line per run, and a report that shows
         // glyph quads should say where their texels came from. A tick with no
@@ -4625,11 +5038,13 @@ pub fn compose_presented_with_name_asset(
         out.items.extend(composed.items);
         out.images.extend(composed.images);
         if let Some(plate) = assets.plate.as_ref()
-            && snapshot.window_open()
-            && snapshot.name_window.is_some_and(|window| {
-                window.window == 6
-                    && window.source() != lycoris_engine::message::NameSource::FrameOut
-            })
+            && (plates_live
+                || (!snapshot.windows.name_disp_routed
+                    && snapshot.window_open()
+                    && snapshot.name_window.is_some_and(|window| {
+                        window.window == 6
+                            && window.source() != lycoris_engine::message::NameSource::FrameOut
+                    })))
         {
             out.images.push(plate.image.clone());
         }
@@ -4637,7 +5052,7 @@ pub fn compose_presented_with_name_asset(
             out.diagnostics
                 .push(format!("[{}] {}", diagnostic.code, diagnostic.summary));
         }
-        if page.is_none() {
+        if page.is_none() && (snapshot.window_open() || box_text_live) {
             out.diagnostics.push(
                 "[overlay.published-page-absent] the tick's window is open and no laid page was \
                  published for it, so the dialogue line contributes no quad; the name plate and \
@@ -5093,6 +5508,10 @@ mod presented_tests;
 #[cfg(test)]
 #[path = "../tests/unit/live_message/colour_and_furniture_tests.rs"]
 mod colour_and_furniture_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/live_message/name_plate_tests.rs"]
+mod name_plate_tests;
 
 #[cfg(test)]
 include!("../tests/unit/live_message/helpers.rs");

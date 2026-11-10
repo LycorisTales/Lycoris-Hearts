@@ -304,6 +304,7 @@ fn synthetic_emitter() -> EmitterParameters {
         emitter_life_enabled: false,
         emitter_life: [0.0; 2],
         record: [0, 0, 0],
+        clip_out: Default::default(),
     }
 }
 
@@ -682,7 +683,7 @@ fn synthetic_actor_pack(
         map: 1572,
         source_address: "disk 1572".to_owned(),
         content_digest: "synthetic-actor-particle-source".to_owned(),
-        package: Arc::new(synthetic_actor_package()),
+        package: Arc::from(synthetic_actor_package()),
         animation: None,
         names: Vec::new(),
         visibility_nodes: Vec::new(),
@@ -1092,7 +1093,7 @@ fn map_particles_publish_once_per_engine_and_replay_from_the_recording() -> io::
         map: 300,
         source_address: "synthetic-map-300".to_owned(),
         content_digest: "synthetic-particle-source".to_owned(),
-        package: Arc::new(Vec::new()),
+        package: Arc::from(Vec::new()),
         animation: None,
         names: Vec::new(),
         visibility_nodes: Vec::new(),

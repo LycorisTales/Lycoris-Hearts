@@ -484,3 +484,75 @@ fn held_r2_repeats_equipment_pages_after_a_warning_cross() -> io::Result<()> {
     assert_eq!(step(&mut world, R2, R2)?, (0, 0));
     Ok(())
 }
+
+#[test]
+fn camp_armor_reload_retries_selector_one_after_a_failed_load() -> io::Result<()> {
+    // USA OnPush 3FEE00..3FEEF0: `bnez v0, 3FEEE0` after LoadModelingData,
+    // then `beq s3, 1` ends and anything else loops with s3 = 1.
+    let run = |model: u16, worn: u8, codes: &[i32]| -> io::Result<(Vec<u16>, bool)> {
+        let mut tried = Vec::new();
+        let mut codes = codes.iter().copied();
+        let loaded = camp_armor_selectors(model, worn, |selector| {
+            tried.push(selector);
+            Ok(codes.next().expect("one code per load"))
+        })?;
+        Ok((tried, loaded))
+    };
+    // The file has no selection 4 (-1): model 1 is loaded instead.
+    assert_eq!(run(4, 2, &[-1, 0])?, (vec![4, 1], true));
+    // A resident model returns 1, which takes the same arm (3FEE98).
+    assert_eq!(run(4, 2, &[1, 0])?, (vec![4, 1], true));
+    // The retry is compared with the model worn before the commit (s2).
+    assert_eq!(run(4, 1, &[-1])?, (vec![4], false));
+    // Selector 1 itself failing ends the loop (3FEEE4).
+    assert_eq!(run(4, 2, &[-1, -1])?, (vec![4, 1], false));
+    assert_eq!(run(1, 2, &[-2])?, (vec![1], false));
+    assert_eq!(run(5, 2, &[0])?, (vec![5], true));
+    Ok(())
+}
+
+#[test]
+fn equipment_commit_leaves_out_an_unowned_effect_and_equips() -> io::Result<()> {
+    // USA OnPush 3FEBD0..3FEC40 reads no result of DisarmSpEffect 31A100 or
+    // DisplaySpEffect 31A190, and both skip a null manager (31A154, 31A27C).
+    struct Assets;
+    impl super::super::EventAssets for Assets {}
+    let mut world = fixture()?;
+    {
+        let seed = world.session_seed.as_mut().unwrap();
+        let items = Arc::make_mut(&mut seed.resources.item_parameters);
+        // Worn accessory 3 and candidate 4 both carry an effect word.
+        items[3 * 28 + 6..3 * 28 + 8].copy_from_slice(&0x2019u16.to_le_bytes());
+        items[4 * 28 + 6..4 * 28 + 8].copy_from_slice(&0x201au16.to_le_bytes());
+    }
+    world.special_effects = None;
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 6;
+    world.open_camp_equipment()?;
+    let list = world
+        .game_mode
+        .menu
+        .status_personal
+        .as_mut()
+        .unwrap()
+        .equipment
+        .as_mut()
+        .unwrap();
+    list.selected = 2;
+    list.move_bits = 0;
+    world.run_camp_equipment(crate::pad::CROSS, 0, 0)?;
+    world.commit_camp_equipment(&mut Assets)?;
+    let inventory = &world
+        .session_seed
+        .as_ref()
+        .unwrap()
+        .state
+        .people
+        .get(1)
+        .unwrap()
+        .inventory;
+    assert!(inventory.get(2).unwrap().equipped());
+    assert!(!inventory.get(3).unwrap().equipped());
+    assert_eq!(inventory.get(4).unwrap().0[3], 0x81);
+    assert!(world.special_effects.is_none());
+    Ok(())
+}

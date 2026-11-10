@@ -291,6 +291,17 @@ fn sprite(
     Ok(())
 }
 
+/// The deepest band `setup`'s sprites draw in, by [`sprite`]'s depth rule.
+fn art_priority(setup: &paf::Paf) -> u16 {
+    setup
+        .evaluate(0.0, [0, 0])
+        .primitives
+        .iter()
+        .map(|p| p.depth.unwrap_or(990).saturating_sub(950) as u16)
+        .max()
+        .unwrap_or(40)
+}
+
 fn art(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -518,8 +529,11 @@ pub fn draw_friend_dictionary(
         .iter()
         .filter(|row| row.state != 0 && row.state != 0xfe)
         .count();
+    // The book and completion art are pictures, not repeating textures: in
+    // Fit to window the sides are black (decision 8), in each one's band.
     if state.phase == DictionaryPhase::Complete {
         if let Some(setup) = page.members.get(&726) {
+            crate::camp_menu_draw::push_side_bars(items, art_priority(setup), &mut seq);
             for p in setup.evaluate(0.0, [0, 0]).primitives {
                 let slot = p.page().map_or(37, |word| word.texture_slot(0, 37));
                 let index = match slot {
@@ -542,6 +556,7 @@ pub fn draw_friend_dictionary(
         return Ok(items.len() - start);
     }
     if let Some(base) = page.members.get(&700) {
+        crate::camp_menu_draw::push_side_bars(items, art_priority(base), &mut seq);
         let objects: Vec<_> = (1..=usize::from(base.primitive_count)).collect();
         art(
             items,

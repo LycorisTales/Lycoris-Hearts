@@ -1608,7 +1608,9 @@ pub fn evaluate_tree_posed(
             None => None,
         };
         let composed = transform::compose_node(
-            pose.node(index).local_transform(node.local_transform()?),
+            transform::LodPlacement::of(tree, index)?.apply(node.local_transform()?, |local| {
+                pose.node(index).local_transform(local)
+            }),
             node.pivot_transform()?,
             parent.as_ref(),
             node.authored_render_flags()?,

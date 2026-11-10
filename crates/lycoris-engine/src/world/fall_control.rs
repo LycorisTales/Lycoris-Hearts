@@ -193,7 +193,7 @@ pub(super) fn motion_attribute_bit(source: &[u8]) -> io::Result<bool> {
 }
 /// Set/SetCharaDifferFromWorldPos's VU0 rows (28B47C..28B4BC): each row times
 /// the differ (W 0), summed x: (x+y)+z, y: (y+x)+z, z: (z+y)+x, then +w.
-fn set_differ_transform(matrix: &crate::dynamics::Matrix, vector: [f32; 3]) -> [f32; 3] {
+pub(super) fn set_differ_transform(matrix: &crate::dynamics::Matrix, vector: [f32; 3]) -> [f32; 3] {
     let v = [vector[0], vector[1], vector[2], 0.0];
     let p: [[f32; 4]; 3] =
         std::array::from_fn(|row| std::array::from_fn(|lane| ee::mul(matrix[row][lane], v[lane])));
@@ -206,7 +206,7 @@ fn set_differ_transform(matrix: &crate::dynamics::Matrix, vector: [f32; 3]) -> [
 
 /// CMatrix::ApplyVector 1EB700 (FPU mula/madd/adda per row) with W 0:
 /// (m2*z + (m1*y + m0*x)) + m3*w.
-fn apply_vector(matrix: &crate::dynamics::Matrix, vector: [f32; 3]) -> [f32; 3] {
+pub(super) fn apply_vector(matrix: &crate::dynamics::Matrix, vector: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|row| {
         let m = matrix[row];
         let inner = ee::add(ee::mul(m[1], vector[1]), ee::mul(m[0], vector[0]));

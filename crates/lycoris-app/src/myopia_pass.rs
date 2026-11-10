@@ -8,7 +8,11 @@ pub(crate) struct MyopiaPass {
     pipeline: wgpu::RenderPipeline,
     /// The base CFrameFilter TEST (+0x244 clear): ZTST GEQUAL.
     depth_pipeline: wgpu::RenderPipeline,
+    source_layout: wgpu::BindGroupLayout,
     source_bind: wgpu::BindGroup,
+    /// The [`crate::wave_filter_pass::WaveFilterPass::snapshot_serial`]
+    /// `source_bind` reads, once [`Self::bind_source`] has run.
+    source_serial: Option<u64>,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     draws: Vec<(std::ops::Range<u32>, bool)>,
@@ -35,14 +39,7 @@ impl MyopiaPass {
                 count: None,
             }],
         });
-        let source_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &source_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(source),
-            }],
-        });
+        let source_bind = texture_bind(device, &source_layout, source);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Myopia GS destination feedback"),
             bind_group_layouts: &[Some(&source_layout), Some(feedback_layout)],
@@ -58,7 +55,8 @@ impl MyopiaPass {
                 .into(),
             ),
         });
-        let attributes = wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x2,2=>Float32,3=>Uint32];
+        let attributes =
+            wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x2,2=>Float32,3=>Uint32,4=>Sint32x2];
         let pipeline_for = |compare: wgpu::CompareFunction| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("native world-XY Myopia rectangle"),
@@ -68,7 +66,7 @@ impl MyopiaPass {
                     entry_point: Some("vertex"),
                     compilation_options: Default::default(),
                     buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: 32,
+                        array_stride: VERTEX_BYTES,
                         step_mode: wgpu::VertexStepMode::Vertex,
                         attributes: &attributes,
                     })],
@@ -110,7 +108,9 @@ impl MyopiaPass {
         Self {
             pipeline,
             depth_pipeline,
+            source_layout,
             source_bind,
+            source_serial: None,
             vertices,
             indices,
             draws: Vec::new(),
@@ -119,6 +119,19 @@ impl MyopiaPass {
     }
     pub(crate) fn mode(&self) -> u8 {
         self.mode
+    }
+    /// Read `wave`'s shared texture, which Fit to window reallocates when the
+    /// canvas changes size. Rebinds only when the texture is a new one.
+    pub(crate) fn bind_source(
+        &mut self,
+        device: &wgpu::Device,
+        wave: &crate::wave_filter_pass::WaveFilterPass,
+    ) {
+        let serial = wave.snapshot_serial();
+        if self.source_serial != Some(serial) {
+            self.source_bind = texture_bind(device, &self.source_layout, wave.snapshot());
+            self.source_serial = Some(serial);
+        }
     }
     /// Myopia entries first, then the character mosaics, in the order
     /// [`registration_keys`] lists their admission keys.
@@ -141,7 +154,7 @@ impl MyopiaPass {
         let mut indices = Vec::new();
         let mut draws = Vec::new();
         let mut push = |(points, triangles): (Vec<u8>, Vec<u8>), depth_tested: bool| {
-            let base = (vertices.len() / 32) as u32;
+            let base = (vertices.len() / VERTEX_BYTES as usize) as u32;
             let start = (indices.len() / 4) as u32;
             vertices.extend(points);
             for word in triangles.chunks_exact(4) {
@@ -195,6 +208,21 @@ impl MyopiaPass {
     }
 }
 
+fn texture_bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    source: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(source),
+        }],
+    })
+}
+
 fn buffers(device: &wgpu::Device, size: u64) -> (wgpu::Buffer, wgpu::Buffer) {
     let size = size.max(256);
     (
@@ -225,9 +253,24 @@ pub(crate) fn registration_keys(
         .collect()
 }
 
+/// Position, UV, alpha, flags and the composed frame's texel origin.
+const VERTEX_BYTES: u64 = 40;
+
 /// Myopia's SetMosaicLevel(1) mask, carried in the vertex flags like the
 /// character filters' own level.
 const MYOPIA_MASK: u32 = 0x1f8;
+
+/// Fit to window: the shared texture spans the canvas and can pass the 512
+/// texels where REGION_REPEAT's MINU (0x1F8) wraps, so the mask keeps its
+/// block bits and sets every bit above them; the side areas never repeat
+/// the picture's left or top. Applied only when a canvas is set.
+fn canvas_mask(mask: u32) -> u32 {
+    if mask == 0 {
+        return 0;
+    }
+    let top = (u32::BITS - mask.leading_zeros()).min(16);
+    ((0xffff_u32 >> top) << top) | mask
+}
 
 /// `CMosaicFilter::PrepareForRendering` 306080: shape 0 is a fan of the
 /// centre, sixteen `(w sin, h cos)` ring points from InitObject's π/8
@@ -321,13 +364,21 @@ fn project(
 ) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let screen = lycoris_assets::transform::multiply_rows(&camera.screen_matrix()?, camera.view());
     let matrix = lycoris_assets::transform::multiply_rows(&screen, &world);
+    // Fit to window: the AA extent, the shared texture and the viewport span
+    // the canvas; see `crate::wave_filter_pass::canvas_aa_size`.
     let context = lycoris_render::wave_filter::ProjectionContext {
-        aa_size: lycoris_render::overlay::AA_SIZE.map(|value| value as f32),
+        aa_size: crate::wave_filter_pass::canvas_aa_size(camera),
         depth_bounds: [camera.placement().depth_3cc, camera.placement().depth_3d0],
         texture_scale: [texture_scale; 2],
         capture_mode: mode,
     };
-    let window = camera.window();
+    let flags = if crate::wave_filter_pass::canvas_scale(camera) == [1.0; 2] {
+        flags
+    } else {
+        flags | (canvas_mask(flags >> 16) << 16)
+    };
+    let origin = crate::wave_filter_pass::snapshot_origin(camera, mode)?;
+    let window = camera.canvas();
     let depth = context.depth_bounds;
     let mut vertices = Vec::with_capacity(points.len() * 32);
     let mut rejected = vec![false; points.len()];
@@ -354,6 +405,7 @@ fn project(
                 .flat_map(f32::to_le_bytes),
         );
         vertices.extend(flags.to_le_bytes());
+        vertices.extend(origin.into_iter().flat_map(i32::to_le_bytes));
     }
     let mut indices = Vec::with_capacity(triangles.len() * 12);
     for triangle in triangles {

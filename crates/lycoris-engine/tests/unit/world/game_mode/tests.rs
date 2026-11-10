@@ -115,6 +115,27 @@ fn camp_idle_listener_shows_ctrl_info_after_300_frames_and_hides_on_input() {
 }
 
 #[test]
+fn camp_idle_bar_waits_while_the_book_is_open() {
+    let mut menu = CampMenu::default();
+    assert!(menu.start(3));
+    for _ in 0..200 {
+        menu.run_idle(0, 1.0);
+    }
+    menu.items_book = super::super::camp_book::CampBook::open(0x2A1, 4, true).map(|(book, _)| book);
+    for _ in 0..400 {
+        menu.run_idle(0, 1.0);
+    }
+    assert!(menu.ctrl_info.is_none(), "the book hides every camp window");
+    menu.items_book = None;
+    menu.run_idle(0, 1.0);
+    assert_eq!(
+        menu.idle_clock(),
+        1.0,
+        "the wait starts over once it closes"
+    );
+}
+
+#[test]
 fn camp_saves_hero_only_with_live_field_task_then_restores() {
     // A battle Camp has no live field task: no hero save, same progression.
     let mut app = ApplicationTasks::default();

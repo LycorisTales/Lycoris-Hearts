@@ -200,6 +200,15 @@ impl PackingFiles {
         let mut hasher = Digest::new();
         hasher.update(&bytes);
         let digest = hasher.finish();
+        // The loading service read this whole disc file.
+        lycoris_core::snapshot::disc::note(
+            &bytes,
+            lycoris_core::snapshot::disc::DiscKey::Range {
+                disk: *disk,
+                offset: 0,
+                length: *expected_bytes,
+            },
+        );
         *slot = Row::Ready {
             file: *file,
             disk: *disk,
@@ -336,7 +345,18 @@ impl PackingFiles {
                         "packing member offsets descend",
                     ));
                 }
-                return Ok(Some(Arc::from(&bytes[start..end])));
+                let member: Arc<[u8]> = Arc::from(&bytes[start..end]);
+                if let Some(parent) = lycoris_core::snapshot::disc::key_of(bytes) {
+                    lycoris_core::snapshot::disc::note(
+                        &member,
+                        lycoris_core::snapshot::disc::DiscKey::Slice {
+                            parent: Box::new(parent),
+                            start: start as u64,
+                            length: (end - start) as u64,
+                        },
+                    );
+                }
+                return Ok(Some(member));
             }
         }
         Ok(None)

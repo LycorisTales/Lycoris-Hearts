@@ -2074,6 +2074,7 @@ impl CutsceneState {
             .set_texture_filtering(self.settings.texture_filtering);
         self.presenter.depth_of_field_enabled = self.settings.depth_of_field.enabled();
         self.presenter.black_bars = self.settings.black_bars;
+        crate::materials::set_smooth_cutouts(self.settings.smooth_cutouts);
     }
 
     /// Start the overlay assets for `path` on their own thread.

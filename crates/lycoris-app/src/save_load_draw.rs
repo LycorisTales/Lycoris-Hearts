@@ -1,7 +1,7 @@
 //! Save/Load source PAF3 (runtime17), texture31/35 in slots17/18.
 //! Geometry comes only from PAF. Storage and animation clocks are caller-owned.
 use crate::{
-    camp_dynamic_draw, item_window_draw,
+    camp_dynamic_draw, camp_menu_draw, item_window_draw,
     live_message::{GlyphRaster, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_TOKENS},
 };
 use lycoris_engine::message::{
@@ -416,6 +416,27 @@ fn compose_inner(
     let start = items.len();
     let mut sequence = 0x2a000;
     let back = page.plate(10, 12, clocks.background);
+    // Objects 1/2 are the camp back's parchment pair (archive 5 member 18's
+    // geometry on slot 18); in Fit to window they tile out to the canvas.
+    let rest: Vec<usize> = (3..=usize::from(back.primitive_count)).collect();
+    let parchment = items.len();
+    emit(
+        items,
+        images,
+        page,
+        &back,
+        10,
+        &rest,
+        &[],
+        mode,
+        &mut sequence,
+    )?;
+    camp_menu_draw::tile_full_screen(
+        items,
+        parchment,
+        camp_menu_draw::TileSeam::Turn,
+        &mut sequence,
+    );
     // Native card-number object5 is removed by the requested no-card workflow.
     emit(
         items,
@@ -423,7 +444,7 @@ fn compose_inner(
         page,
         &back,
         10,
-        &[4, 5, 7],
+        &[1, 2, 4, 5, 7],
         &[],
         mode,
         &mut sequence,

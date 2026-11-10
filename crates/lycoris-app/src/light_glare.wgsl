@@ -8,7 +8,7 @@ struct GlareParams {
     size: vec2<f32>,
     // A8 RGB bytes: the composite's RGBAQ colour.
     colour: vec4<f32>,
-    // x: level index, y: alpha byte trunc(128 w), z: level size; w unused.
+    // x: level index, y: alpha byte trunc(128 w), z, w: level width, height.
     layers: array<vec4<f32>, 5>,
     count: u32,
     // 1: AE masked mode, TEST_1 0x3000D (alpha GREATER 0, keep on fail).
@@ -29,8 +29,8 @@ struct GlareParams {
     return vec4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
 }
 
-fn load(level: u32, point: vec2<i32>, size: f32) -> vec4<i32> {
-    let p = clamp(point, vec2(0), vec2(i32(size) - 1));
+fn load(level: u32, point: vec2<i32>, size: vec2<f32>) -> vec4<i32> {
+    let p = clamp(point, vec2(0), vec2<i32>(size) - 1);
     var texel: vec4<f32>;
     switch level {
         case 0u: { texel = textureLoad(level0, p, 0); }
@@ -43,7 +43,7 @@ fn load(level: u32, point: vec2<i32>, size: f32) -> vec4<i32> {
 }
 
 // Full-picture stretch with UV 0..size and no half-texel offset; GS bilinear.
-fn sample_level(level: u32, size: f32, pixel: vec2<f32>) -> vec4<i32> {
+fn sample_level(level: u32, size: vec2<f32>, pixel: vec2<f32>) -> vec4<i32> {
     let texel = pixel * size / params.size - 0.5;
     let lower = vec2<i32>(floor(texel));
     let weight = vec2<i32>(floor(fract(texel) * 16.0));
@@ -65,7 +65,7 @@ fn sample_level(level: u32, size: f32, pixel: vec2<f32>) -> vec4<i32> {
     let colour = vec3<i32>(params.colour.rgb);
     for (var i = 0u; i < params.count; i++) {
         let layer = params.layers[i];
-        let texel = sample_level(u32(layer.x), layer.z, pixel);
+        let texel = sample_level(u32(layer.x), layer.zw, pixel);
         // MODULATE: (T * V) >> 7 for RGB and alpha.
         let cs = min((texel.rgb * colour) >> vec3<u32>(7u), vec3(255));
         let alpha = min((texel.a * i32(layer.y)) >> 7u, 255);

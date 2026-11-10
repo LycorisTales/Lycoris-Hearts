@@ -240,3 +240,52 @@ fn live_equipment_creation_callbacks_update_active_slot_list_and_checkpoint() ->
     }
     Ok(())
 }
+
+fn person_seven(world: &mut World) -> &mut crate::personal::PersonalData {
+    let seed = world.session_seed.as_mut().unwrap();
+    seed.state.people.get_mut(7).unwrap()
+}
+
+/// Command_1a with item 0 (2CB618..2CB640): SearchItemInfo finds no index,
+/// and ReflectArmorModelingType 2967DC..2968D4 writes record 0's model byte
+/// only behind CharaParaCode_023's equipped-armor answer (288710).
+#[test]
+fn command_1a_item_zero_reflects_record_zero_behind_the_equipped_armor_gate() -> io::Result<()> {
+    let mut raw = vec![0; ITEM_PARAMETER_BYTES];
+    // Record 0: kind 2 (+0x14 high nibble) and model word 0x0105.
+    raw[0..2].copy_from_slice(&0x0105u16.to_le_bytes());
+    raw[0x14] = 0x20;
+    // Item 2 is an armor (kind 2), item 3 a weapon (kind 1).
+    raw[2 * 28 + 0x14] = 0x20;
+    raw[3 * 28 + 0x14] = 0x10;
+    let seed = SessionSeed::blank(GameBuild::Usa, "command 1a item zero".into(), raw.into())?;
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.install_session_seed(seed.ready().unwrap().clone());
+    let request = EquipmentRequest {
+        character: 7,
+        variant: 0,
+        item: 0,
+        update_inventory_equipment: true,
+        equipment_flags: 0,
+        display_type: 0,
+        display_operation: 0,
+    };
+    person_seven(&mut world).set_armor_model(9);
+    // 2887FC..288808: an equipped weapon is passed over; the getter is 0.
+    person_seven(&mut world).inventory.second[0] = ItemInfo([3, 0, 1, 1]);
+    world.apply_equipment(&mut Source, request)?;
+    assert_eq!(person_seven(&mut world).armor_model(), 9);
+    // 2887C8..2887D0: so is an armor whose +3 bit 0 is clear.
+    person_seven(&mut world).inventory.second[1] = ItemInfo([2, 0, 1, 0]);
+    world.apply_equipment(&mut Source, request)?;
+    assert_eq!(person_seven(&mut world).armor_model(), 9);
+    // Equipped, it opens the gate, and 296820 reads record 0 (s3 is still
+    // the item operand): 296848 loads 0x0105 and 2968D4 stores its low byte.
+    person_seven(&mut world).inventory.second[1] = ItemInfo([2, 0, 1, 1]);
+    world.apply_equipment(&mut Source, request)?;
+    assert_eq!(person_seven(&mut world).armor_model(), 5);
+    // 2CB624: no index, so no entry's equipped bit changed.
+    let entries = person_seven(&mut world).inventory.second;
+    assert_eq!((entries[0].0, entries[1].0), ([3, 0, 1, 1], [2, 0, 1, 1]));
+    Ok(())
+}

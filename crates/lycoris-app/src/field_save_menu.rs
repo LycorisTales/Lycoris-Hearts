@@ -54,12 +54,16 @@ pub struct FieldSaveMenu {
     io_kind: Option<SaveLoadHostRequestKind>,
     animation_sent: Option<u64>,
     pending_close: Option<(u64, i32)>,
+    opening: Option<crate::save_load_fade::OpenFade>,
     closing: Option<(u64, i32, crate::save_load_fade::CloseFade)>,
     close_sent: bool,
     closed: bool,
     seen: bool,
     loaded: Option<SaveGame>,
     fade_corners: Option<[u32; 4]>,
+    /// The session's overlay assets: with the Smooth text font on, the
+    /// screen's text is drawn with it, as the game's own windows are.
+    glyphs: Option<std::sync::Arc<crate::live_message::OverlayAssets>>,
     surface: Option<SaveLoadSurface>,
     dirty: bool,
     display_mode: lycoris_render::view::DisplayMode,
@@ -84,6 +88,8 @@ impl FieldSaveMenu {
         let font = Font::load(source.as_ref(), build, &Limits::default())?;
         let mut page = SaveLoadPage::load(source.as_ref(), build)?;
         page.adapt_platform_text(&font)?;
+        let opening = crate::save_load_fade::OpenFade::new()?;
+        let fade_corners = opening.corners();
         Ok(Self {
             page,
             font,
@@ -102,12 +108,14 @@ impl FieldSaveMenu {
             io_kind: None,
             animation_sent: None,
             pending_close: None,
+            opening: Some(opening),
             closing: None,
             close_sent: false,
             closed: false,
             seen: false,
             loaded: None,
-            fade_corners: None,
+            fade_corners,
+            glyphs: None,
             surface: None,
             dirty: true,
             display_mode: lycoris_render::view::DisplayMode::FourThree,
@@ -274,6 +282,17 @@ impl FieldSaveMenu {
         }
         let delta = self.last_tick.map_or(0, |previous| tick.0 - previous);
         self.last_tick = Some(tick.0);
+        // winLoading's fade in, from the caller's black, as the windows
+        // come in; the close fade takes over if it starts first.
+        if self.closing.is_none()
+            && let Some(opening) = &mut self.opening
+        {
+            opening.advance(delta as f32)?;
+            self.fade_corners = opening.corners();
+            if opening.finished() {
+                self.opening = None;
+            }
+        }
         // Reconstruct accepted row-edge navigation only from authoritative
         // cursor/page movement. Physical pad ownership remains in the worker.
         if let Some(previous) = &self.model {
@@ -361,6 +380,7 @@ impl FieldSaveMenu {
             && let Some((sequence, result)) = self.pending_close.take()
         {
             self.closing = Some((sequence, result, crate::save_load_fade::CloseFade::new()?));
+            self.opening = None;
             fade_started = true;
         }
         if let Some((sequence, _, fade)) = &mut self.closing {
@@ -401,6 +421,21 @@ impl FieldSaveMenu {
             fade.painted();
         }
     }
+    /// Follow the session's text font; a change redraws the screen.
+    pub fn set_glyphs(
+        &mut self,
+        glyphs: Option<std::sync::Arc<crate::live_message::OverlayAssets>>,
+    ) {
+        let same = match (&self.glyphs, &glyphs) {
+            (None, None) => true,
+            (Some(old), Some(new)) => std::sync::Arc::ptr_eq(old, new),
+            _ => false,
+        };
+        if !same {
+            self.glyphs = glyphs;
+            self.dirty = true;
+        }
+    }
     pub fn render(
         &mut self,
         render: &egui_wgpu::RenderState,
@@ -427,6 +462,10 @@ impl FieldSaveMenu {
             let mut items = Vec::new();
             let mut images = Vec::new();
             self.diagnostics.clear();
+            let raster = self
+                .glyphs
+                .as_deref()
+                .and_then(crate::live_message::OverlayAssets::glyph_raster);
             if let Some(model) = &self.model {
                 save_load_draw::compose_with_state(
                     &mut items,
@@ -435,7 +474,7 @@ impl FieldSaveMenu {
                     &model.model,
                     &self.rows,
                     &self.font,
-                    None,
+                    raster.as_ref(),
                     self.display_mode,
                     self.visual.clocks(),
                     &mut self.diagnostics,

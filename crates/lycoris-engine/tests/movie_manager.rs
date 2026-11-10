@@ -3,8 +3,8 @@ use crate::common;
 use lycoris_engine::{
     movie::{
         FeedbackOutcome, MOVIE_FINISHED, MovieFeedback, MovieFeedbackKind, MovieInput,
-        MovieManager, MovieRequestKind, MovieStopReason, PAD_CIRCLE, PAD_START, PlayMovieCommand,
-        PlayOutcome,
+        MovieManager, MovieRequestKind, MovieStopReason, PAD_CIRCLE, PAD_CROSS, PAD_START,
+        PlayMovieCommand, PlayOutcome,
     },
     session::{PlaybackSession, PreparedEvent, SessionOptions},
     world::{EventAssets, PlaybackPolicy},
@@ -156,6 +156,32 @@ fn start_and_circle_are_explicit_one_run_skip_inputs() -> io::Result<()> {
     Ok(())
 }
 
+/// CMovieManager::Run USA2BDC4C..2BDC5C masks the pad word with 0x6008:
+/// Cross stops a skippable movie as Circle and Start do; nothing else does.
+#[test]
+fn cross_stops_a_skippable_movie_and_other_buttons_do_not() -> io::Result<()> {
+    let mut manager = MovieManager::default();
+    let _ = started(manager.play(1, 1, play(4), false, 8))?;
+    manager.run(
+        2,
+        1.0,
+        MovieInput::new(!(PAD_CROSS | PAD_CIRCLE | PAD_START)),
+        None,
+        8,
+    );
+    assert!(manager.state().state_4c);
+    manager.run(3, 1.0, MovieInput::new(PAD_CROSS), None, 8);
+    assert!(!manager.state().state_4c);
+    let publication = manager.take_publication(3, 1, 1.0);
+    assert!(publication.requests.iter().any(|request| {
+        request.kind
+            == MovieRequestKind::Stop {
+                reason: MovieStopReason::Pad,
+            }
+    }));
+    Ok(())
+}
+
 // -------------------------------------------------------------------------
 // Session fixtures
 // -------------------------------------------------------------------------
@@ -253,5 +279,50 @@ fn a_replay_restores_movie_state_and_digest() -> io::Result<()> {
     assert_eq!(digest, at_three.digest);
     assert_eq!(session.movie_state(), wanted_state);
     assert!(session.movie_state().state_4c);
+    Ok(())
+}
+
+/// CMovieManager::Run USA2BDC48..2BDC5C reads the repeat word (Radi+0x54C),
+/// not the held one: a Cross held since before the movie stops it on the
+/// first repeat pulse, thirteen samples after its edge, not on the next Run.
+#[test]
+fn a_held_cross_stops_the_movie_on_the_repeat_pulse() -> io::Result<()> {
+    use lycoris_engine::pad::{CROSS, Ps2PadState};
+    let mut words = vec![0, 0];
+    words.extend(command(0x7c, 0, &[7, 0, 9]));
+    // One wait per Run, past the fourteenth.
+    for _ in 0..20 {
+        words.extend(command(0x0f, 0, &[]));
+    }
+    let mut options = options();
+    options.policy = PlaybackPolicy::default();
+    let mut session = PlaybackSession::start(
+        prepared(500, 1, evd(&words)),
+        Box::new(Scripts::default()),
+        options,
+    )?;
+    session.set_pad_state(Ps2PadState {
+        connected: true,
+        held: CROSS,
+        pressed: CROSS,
+        ..Ps2PadState::default()
+    });
+    session.run()?;
+    assert!(
+        session.movie_state().state_4c,
+        "the script started the movie"
+    );
+    for run in 2..=13 {
+        session.run()?;
+        assert!(
+            session.movie_state().state_4c,
+            "Run {run}: a held Cross is not a repeat pulse"
+        );
+    }
+    session.run()?;
+    assert!(
+        !session.movie_state().state_4c,
+        "the first repeat pulse stops it"
+    );
     Ok(())
 }

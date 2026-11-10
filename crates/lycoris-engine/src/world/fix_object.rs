@@ -2,7 +2,10 @@
 //! one of a character's four CFixObject captures; CharacterRun 284A40 writes
 //! the captured hierarchy object's local position and rotation every Run, at
 //! sub-manager priority 0x9400 (after ReflectCharaDiffer, before the display
-//! manager). Its high priority byte is 0, so every live character runs it.
+//! manager). GetPriority 284980 returns 0x70009400, so CCharacterManager::Run
+//! (283644..2836E4) runs it only for a character whose handler is attached
+//! and drawn (0x40000000), that is not clipped out without a clone chain
+//! (0x20000000) and that is not halted (0x10000000).
 use super::{EventAssets, World};
 use crate::{
     actors::ActorId,
@@ -652,14 +655,21 @@ impl World {
         Ok(())
     }
 
-    /// The per-character walk for stage lists without the native walk.
+    /// The per-character walk for stage lists without the native walk, with
+    /// the 0x70000000 admission the native walk captures per character.
     pub(super) fn fix_object_stage(
         &mut self,
         assets: &mut dyn EventAssets,
         sync: f32,
     ) -> io::Result<()> {
         for index in 0..crate::actors::ACTOR_SLOTS {
-            if let Some(id) = self.actors.id_at_index(index) {
+            if let Some(id) = self.actors.id_at_index(index)
+                && self.actors.get(id).is_some_and(|actor| {
+                    actor.render.drawn(actor.data_attached)
+                        && actor.halt_mask == 0
+                        && !actor.clip_out_skips_managers()
+                })
+            {
                 self.fix_object_run(assets, id, sync)?;
             }
         }

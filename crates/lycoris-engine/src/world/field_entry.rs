@@ -50,6 +50,9 @@ impl World {
         // Step0 state0 ends with Radi+0x182 = 3 (385348..385350); a later
         // GameMode 5 hands that tag to CTitle::TaskStart's logo route.
         self.application.game_mode_tag = 3;
+        // Step0 state0 384F24 clears Radi+0x580: on the field the left stick
+        // sets no direction bit in the pad words.
+        *self.stick_as_dpad_mut() = 0;
 
         self.load_always_data(assets)?;
         self.initialize_field_effect_resources(assets)?;
@@ -140,6 +143,8 @@ impl World {
         self.policy.hero_loaded_at_entry = true;
         // Step0 state0's Radi+0x182 = 3 (385348..385350).
         self.application.game_mode_tag = 3;
+        // Step0 state0 384F24 clears Radi+0x580.
+        *self.stick_as_dpad_mut() = 0;
         self.load_always_data(assets)?;
         self.initialize_field_effect_resources(assets)?;
         self.hero_loading(assets)?;

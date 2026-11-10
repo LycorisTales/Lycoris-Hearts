@@ -1,6 +1,6 @@
 use super::{
     CharacterMove, ThrowParams, TickInput, VibrationCount, VibrationParams, move_state,
-    straight_set_param,
+    straight_set_param, throw_set_param_to_point,
 };
 
 fn input(position: [f32; 3]) -> TickInput {
@@ -178,4 +178,55 @@ fn native_stop_releases_special_controllers_but_preserves_other_native_owners() 
     assert_eq!(movement.catch_camera(), catch);
     assert_eq!(movement.special_pending, pending);
     assert_eq!(movement.state(), move_state::IDLE);
+}
+
+#[test]
+fn throw_to_point_zero_divisors_solve_as_the_ee_does() {
+    // CThrowVector::SetParam 2BEF48: a jump straight up divides by speed * 0.
+    // div.s gives Fmax by the sign product, held as f32::MAX; 2BEF50's
+    // 0 / speed is a zero time limit.
+    let up = throw_set_param_to_point(0, [0.0, -50.0, 0.0], true, 300.0, 980.0, 0.5);
+    assert_eq!(
+        (up.field_1c, up.field_20, up.field_0c),
+        (f32::MAX, 300.0, 0.0)
+    );
+    let down = throw_set_param_to_point(0, [0.0, 50.0, 0.0], true, 300.0, 980.0, 0.5);
+    assert_eq!(down.field_1c, -f32::MAX);
+    // 2BEF50: 0/0 is +Fmax too.
+    let still = throw_set_param_to_point(0, [0.0; 3], false, 300.0, 980.0, 0.5);
+    assert_eq!((still.field_20, still.field_0c), (0.0, f32::MAX));
+    // 2BEEB4 leaves Fmax for a zero speed and 2BEF50 divides by that word:
+    // 5 / Fmax underflows to zero.
+    let slow = throw_set_param_to_point(0, [3.0, 0.0, 4.0], false, 0.0, 980.0, 0.5);
+    assert_eq!((slow.field_20, slow.field_0c), (f32::MAX, 0.0));
+}
+
+#[test]
+fn throw_to_point_unreachable_height_takes_the_ee_root() {
+    // 2BEF04: sqrt.s of -4899975 (25 - 4900000) is the root of 4899975.
+    let params = throw_set_param_to_point(0, [3.0, -100.0, 4.0], false, 1.0, 980.0, 0.5);
+    assert_eq!(params.field_20, (-5.0 + 4_899_975.0f32.sqrt()) / -200.0);
+}
+
+#[test]
+fn throw_tick_clamps_the_fmax_rise_as_mul_s_does() {
+    // CThrowVector::Run 2BF10C: mul.s of the Fmax word SetParam 2BEF48 left
+    // in [+0x1C] by a two second clock clamps at Fmax, held as f32::MAX. The
+    // 0.5 * 980 * 2 * 2 that sub.s 2BF110 takes off is far below its last
+    // place, and neg.s 2BF114 stores the height.
+    let mut movement = CharacterMove::new();
+    assert!(movement.throw_position_to_point(ThrowParams {
+        attribute: 0,
+        field_08: 2.0,
+        field_0c: f32::MAX,
+        field_10: 980.0,
+        field_14: 0.0,
+        field_18: 0.0,
+        field_1c: f32::MAX,
+        field_20: 0.0,
+        field_24: 0.5,
+    }));
+    let first = movement.run(&input([0.0; 3]));
+    assert_eq!(first.world_position, Some([0.0, -f32::MAX, 0.0]));
+    assert_eq!(first.state, move_state::THROW_TO_POINT);
 }

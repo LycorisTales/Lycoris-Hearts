@@ -165,7 +165,7 @@ impl<'a> HostEffects<'a> {
         }
         if let Some(runtime) = &self.game.runtime {
             runtime
-                .set_wide_display(target.game.aspect_ratio == AspectRatio::Wide16x9)
+                .set_wide_display(target.game.aspect_ratio.wide_display())
                 .map_err(io::Error::other)?;
         }
         Ok(())
@@ -265,6 +265,7 @@ impl<'a> HostEffects<'a> {
             || self.game.playback_settings.texture_filtering != target.app.texture_filtering
             || self.game.playback_settings.depth_of_field != target.app.depth_of_field
             || self.game.playback_settings.black_bars != target.app.black_bars
+            || self.game.playback_settings.smooth_cutouts != target.app.smooth_cutouts
             || self.game.settings.aspect_ratio != target.game.aspect_ratio
             || !font_equal(
                 &self.game.playback_settings.message_font,
@@ -337,7 +338,8 @@ impl<'a> HostEffects<'a> {
                 &mut errors,
             )?;
         }
-        if force || resolution_changed {
+        // Fit to window sizes the picture from the window every frame.
+        if (force || resolution_changed) && !crate::geometry_view::fit_window() {
             crate::geometry_view::set_picture_target(
                 target.app.resolution.size(),
                 crate::geometry_view::CaptureTarget::picture().sample_count,
@@ -351,14 +353,15 @@ impl<'a> HostEffects<'a> {
             .set_texture_filtering(target.app.texture_filtering);
         self.game.presenter.depth_of_field_enabled = target.app.depth_of_field.enabled();
         self.game.presenter.black_bars = target.app.black_bars;
+        crate::materials::set_smooth_cutouts(target.app.smooth_cutouts);
+        self.game.presenter.keep_events_framed = target.game.keep_events_framed;
         // Only the fallback for host UI with no picture: a shown picture keeps
         // the aspect its packet was drawn for, and the engine's switch above
         // reaches the next packet at its next Run.
-        self.game.presenter.display = if target.game.aspect_ratio == AspectRatio::Wide16x9 {
-            lycoris_render::view::DisplayMode::SixteenNine
-        } else {
-            lycoris_render::view::DisplayMode::FourThree
-        };
+        self.game.presenter.display = target.game.aspect_ratio.display_mode();
+        // Fit to window changes only the picture's canvas; the engine bit
+        // above is 16:9 for it.
+        crate::geometry_view::set_fit_window(target.game.aspect_ratio.fit_window());
         if force || self.game.settings.selected_device != target.game.selected_device {
             Self::complete_step(
                 self.select_controller(target),
@@ -765,6 +768,17 @@ impl Game {
         }
         if matches!(action, A::BlockInputUntilRelease) {
             self.input_release_gate.block();
+            return;
+        }
+        if matches!(action, A::ChangeGame) {
+            // Settings closes keeping its edits; Back, because from New Game
+            // End would start a new game. Once it has finished closing the
+            // game unloads for the startup screen's list
+            // (`Game::follow_change_game`). A blocked close changes nothing.
+            self.handle_settings_action(A::Close(CloseIntent::Back));
+            self.change_game_requested = self.settings_session.is_none()
+                || self.settings_finishing.is_some()
+                || self.settings_completion.is_some();
             return;
         }
         let Some(mut service) = self.settings_service.take() else {
@@ -1264,8 +1278,14 @@ impl Game {
         } else {
             None
         };
+        session
+            .draft
+            .game
+            .recent_sources
+            .clone_from(&self.settings.recent_sources);
         session.mark_edited(SettingId::RememberGameSource);
         session.mark_edited(SettingId::BootSource);
+        session.mark_edited(SettingId::RecentSources);
         let known = service.effective_is_known;
         let result = service.save(
             &mut session,

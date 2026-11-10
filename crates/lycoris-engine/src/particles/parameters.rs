@@ -46,6 +46,8 @@ pub mod offsets {
     pub const LIFE_MODE: usize = 0x68;
 
     pub const FOLLOW_NODE: usize = 0x6b;
+    /// `+0x6D`: arms the engine's clip-out freeze (`engine+0xAEB`).
+    pub const CLIP_OUT_FREEZE: usize = 0x6d;
     /// `+0x6E`: paint bucket for the engine's draw.
     pub const LAYER: usize = 0x6e;
 
@@ -70,6 +72,8 @@ pub mod offsets {
     pub const ANGLE_RADIUS_ENABLE: usize = 0x76;
 
     pub const LIFE_PARAM: usize = 0x98;
+    /// `+0xA0`: seconds an armed engine runs while culled (`engine+0xABC`).
+    pub const CLIP_OUT_GRACE: usize = 0xa0;
 
     pub const RATE: usize = 0xa4;
 
@@ -484,6 +488,29 @@ impl ColourAttenuation {
     }
 }
 
+/// CreateParticles 2348DC..2348F4: an armed engine (`+0xAEB`) takes its
+/// `+0xABC` clock from `+0xA0`; an unarmed one keeps the constructor's zero.
+/// The facing fields come from the FSS node, not the `SSFPARTICLE`: [`decode`]
+/// leaves them clear and the tree loader fills them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ClipOut {
+    /// [`offsets::CLIP_OUT_FREEZE`] != 0.
+    pub freeze: bool,
+    /// [`offsets::CLIP_OUT_GRACE`], as authored.
+    pub grace: f32,
+    /// The engine's `+0x6C` as CreateTree stores it (23C250..23C2C4) from
+    /// the node's `+0x1C` (`ssf::Node::object_flags`): bit 0 → 0x2 (the
+    /// facing gate), 0x800 → 0x800 (its fade), 0x1000 → 0x1000, 0x8000 →
+    /// 0x4000 (test the `+0x208` parent's matrix).
+    pub object_flags: u16,
+    /// `+0x208`'s GetMatrix (`+0x90`, in the engine's column layout) at
+    /// CreateTree: the parent node's object, which 23C324..23C350 links only
+    /// for a following engine (emitter `+0x499` bit 1). Kept only when the
+    /// facing gate reads it (`object_flags` 0x2 and 0x4000).
+    pub parent_world: Option<super::Matrix>,
+}
+
 /// One decoded `SSFPARTICLE`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EmitterParameters {
@@ -562,6 +589,8 @@ pub struct EmitterParameters {
     pub emitter_life: [f32; 2],
 
     pub record: [u8; 3],
+    #[serde(default)]
+    pub clip_out: ClipOut,
 }
 
 fn f32_at(reader: Reader<'_>, at: usize) -> io::Result<f32> {
@@ -898,5 +927,10 @@ pub fn decode(
             byte_at(reader, offsets::RECORD_SPAN)?,
             byte_at(reader, offsets::RECORD_STEP)?,
         ],
+        clip_out: ClipOut {
+            freeze: byte_at(reader, offsets::CLIP_OUT_FREEZE)? != 0,
+            grace: f32_at(reader, offsets::CLIP_OUT_GRACE)?,
+            ..ClipOut::default()
+        },
     }))
 }

@@ -26,6 +26,7 @@ pub mod character_display;
 pub mod character_files;
 pub mod character_lookup;
 pub mod checkpoint;
+pub mod clip_out_model;
 pub mod combat;
 pub mod command_14;
 pub mod commands;

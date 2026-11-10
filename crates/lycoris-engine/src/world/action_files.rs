@@ -309,6 +309,8 @@ impl World {
         // CCharacter+5C survives the handler with its +6C bits.
         actor.retain_root_draw_flags();
         actor.data_attached = false;
+        // CharacterDettachData 291B60 frees the clip-out record.
+        actor.clip_out_list = None;
         actor.invalidate_model_facts();
         self.object_registration.retire_actor(id);
         self.faces.detach_model(id);

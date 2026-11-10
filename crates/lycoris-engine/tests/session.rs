@@ -88,11 +88,12 @@ fn the_run_order_is_explicit_and_publication_is_last() -> io::Result<()> {
             RunPhase::BattleVisuals,
             RunPhase::CharacterTails,
             RunPhase::Modifiers,
+            RunPhase::ClipOut,
             RunPhase::BattleVisualTail,
             RunPhase::Publication,
         ]
     );
-    assert_eq!(RUN_ORDER.len(), 21);
+    assert_eq!(RUN_ORDER.len(), 22);
     Ok(())
 }
 
@@ -273,6 +274,7 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             selected: None,
             widescreen: false,
             rail_busy: false,
+            event_framing: false,
         },
         camera_frame: None,
         debug_text: lycoris_engine::debug_text::DebugTextState::default(),

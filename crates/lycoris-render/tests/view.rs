@@ -579,3 +579,74 @@ fn a_camera_frame_places_its_stored_centre_and_depth_words() -> io::Result<()> {
     assert_eq!(placement.depth_3d0, 16_777_215.0);
     Ok(())
 }
+
+/// Fit to window: Hor+ above 16:9, Vert+ below, capped at E_max, and the
+/// composed frame itself when the shape is exactly 16:9.
+#[test]
+fn the_fit_canvas_extends_one_axis_up_to_the_cap() {
+    use lycoris_render::view::{CanvasExtent, FIT_EXTENSION_MAX};
+    let wide = 16.0f32 / 9.0;
+    assert!(CanvasExtent::for_aspect(1280.0 / 720.0, wide, FIT_EXTENSION_MAX).is_none());
+    let ultrawide = CanvasExtent::for_aspect(21.0 / 9.0, wide, FIT_EXTENSION_MAX);
+    assert!((ultrawide.x - 21.0 / 16.0).abs() < 1e-6 && ultrawide.y == 1.0);
+    let square = CanvasExtent::for_aspect(1.0, wide, FIT_EXTENSION_MAX);
+    assert!(square.x == 1.0 && (square.y - wide).abs() < 1e-6);
+    assert_eq!(
+        CanvasExtent::for_aspect(48.0 / 9.0, wide, FIT_EXTENSION_MAX),
+        CanvasExtent { x: 2.0, y: 1.0 }
+    );
+    assert_eq!(
+        CanvasExtent::for_aspect(0.5, wide, FIT_EXTENSION_MAX),
+        CanvasExtent { x: 1.0, y: 2.0 }
+    );
+    // The composed frame is the middle half of a capped Hor+ canvas.
+    assert_eq!(
+        CanvasExtent { x: 2.0, y: 1.0 }.composed_fraction(),
+        [0.25, 0.0, 0.75, 1.0]
+    );
+    let window = [1760.0, 1840.0, 2336.0, 2256.0];
+    assert_eq!(CanvasExtent::NONE.extend_window(window), window);
+    assert_eq!(
+        CanvasExtent { x: 2.0, y: 1.0 }.extend_window(window),
+        [1472.0, 1840.0, 2624.0, 2256.0]
+    );
+}
+
+/// The canvas widens the visible window and the culling planes while the
+/// focal length (+0x278), the near plane and the screen matrix stay retail.
+#[test]
+fn a_canvas_widens_the_window_at_the_retail_focal_length() -> io::Result<()> {
+    use lycoris_render::view::CanvasExtent;
+    let state = recorded_state(0);
+    let world = hand_built_world();
+    let retail = GameCamera::new(&state, ScreenPlacement::default(), &world)?;
+    let wide = retail.with_canvas(CanvasExtent { x: 2.0, y: 1.0 });
+    assert_eq!(wide.screen_scales(), retail.screen_scales());
+    assert_eq!(wide.near(), retail.near());
+    assert_eq!(wide.window(), retail.window());
+    assert_eq!(wide.screen_matrix()?, retail.screen_matrix()?);
+    let [x0, _, x1, _] = retail.window();
+    let [cx0, _, cx1, _] = wide.canvas();
+    assert!(((cx1 - cx0) - 2.0 * (x1 - x0)).abs() < 1e-3);
+    // NDC x halves: the same point lands half as far from the centre.
+    let (narrow, broad) = (retail.window_projection()?, wide.window_projection()?);
+    assert!((broad[0][0] * 2.0 - narrow[0][0]).abs() < 1e-6);
+    // No canvas: the planes are the retail ones bit for bit.
+    assert_eq!(
+        format!(
+            "{:?}",
+            retail.with_canvas(CanvasExtent::NONE).frustum_planes()?
+        ),
+        format!("{:?}", retail.frustum_planes()?)
+    );
+    // The side planes open outward; the near plane does not move.
+    let (narrow_planes, broad_planes) = (retail.frustum_planes()?, wide.frustum_planes()?);
+    for axis in 0..3 {
+        assert!((narrow_planes.normals[4][axis] - broad_planes.normals[4][axis]).abs() < 1e-5);
+    }
+    // Planes 1 and 3 are the left and right sides; 0 and 2 the horizontal
+    // edges, which a Hor+ canvas leaves where they were.
+    assert_ne!(narrow_planes.normals[1], broad_planes.normals[1]);
+    assert_ne!(narrow_planes.normals[3], broad_planes.normals[3]);
+    Ok(())
+}

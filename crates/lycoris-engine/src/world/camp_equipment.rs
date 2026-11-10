@@ -484,6 +484,33 @@ impl World {
                 }
             }
         } else {
+            // 31A150..31A154 / 31A278..31A27C: with no manager at
+            // gpCharaManager+0x60 both calls skip the effect and the equip
+            // goes on; neither has a refusing arm. The port leaves out the
+            // same way an effect whose class it does not own (retail would
+            // run it), so a ReMiX-authored ID never blocks the equip.
+            let owned = self
+                .special_effects
+                .as_ref()
+                .is_some_and(|manager| manager.equipment_owned);
+            if !owned || !super::equipment_effects::supported(effect.0) {
+                self.note_once_dynamic(
+                    format!("camp.equipment.effect_left_out:{:#06x}:{owned}", effect.0),
+                    "camp.equipment.effect_left_out",
+                    format!(
+                        "equipment special effect {:#06x} is not {} for character {character}: {}; the item is equipped without it",
+                        effect.0,
+                        if abort { "aborted" } else { "installed" },
+                        if owned {
+                            "its field class is not ported"
+                        } else {
+                            "this session has no owned field effect manager"
+                        },
+                    ),
+                    None,
+                );
+                return Ok(());
+            }
             // SetItemEquipmentSpecialEffect 2DFA70 shares the global Random
             // and the 2082 forms with every other Execute caller.
             let random = interpreter.map(|interpreter| &mut interpreter.random);
@@ -972,34 +999,13 @@ impl World {
             .map(|old| u32::from(old.index));
         let new_parameter = table.record(u32::from(row.item))?;
         let old_parameter = table.record(u32::from(list.old_item))?;
-        let effect_supported = |id: u16| {
-            in_battle
-                || id == 0
-                || (self
-                    .special_effects
-                    .as_ref()
-                    .is_some_and(|e| e.equipment_owned)
-                    && super::equipment_effects::supported(u32::from(id)))
-        };
-        let gap = if !effect_supported(new_parameter.special_effect())
-            || !effect_supported(old_parameter.special_effect())
-        {
-            Some("P24 equipment special-effect abort/install")
-        } else {
-            None
-        };
-        if let Some(gap) = gap {
-            return Err(crate::accuracy::UnsupportedBehavior::new(
-                "FL02",
-                format!("equipment commit requires {gap}; inventory unchanged"),
-                self.tick,
-            )
-            .into_error());
-        }
+        // OnPush 3FEBD0..3FEC40 never tests an effect before or after the
+        // equip: Disarm/DisplaySpEffect (31A100/31A190) return nothing it
+        // reads. An effect the port cannot run is left out below, per item.
         let armor = (personal.character == 1
             && list.kind == 2
             && new_parameter.modeling_value() != u16::from(person.armor_model()))
-        .then_some(new_parameter.modeling_value());
+        .then_some((new_parameter.modeling_value(), person.armor_model()));
         let old_effect = (
             u32::from(old_parameter.special_effect()),
             old_parameter.effect_parameter(),
@@ -1095,7 +1101,7 @@ impl World {
                 .ok_or_else(|| io::Error::other("accessory commit inventory row is absent"))?;
             item.0[3] = (item.0[3] & !0x80) | ((list.slot.saturating_sub(2) & 1) << 7);
         }
-        if let Some(model) = armor {
+        if let Some((model, worn)) = armor {
             if in_battle {
                 // USA3FEE10 stores the low byte, then3FEE28 skips the field
                 // Detach/Load/idle branch while config flag220 is set.
@@ -1108,7 +1114,7 @@ impl World {
                     .ok_or_else(|| io::Error::other("battle armor commit hero is absent"))?
                     .set_armor_model(model as u8);
             } else {
-                self.reload_camp_armor(assets, interpreter.as_deref_mut(), model)?;
+                self.reload_camp_armor(assets, interpreter.as_deref_mut(), model, worn)?;
             }
         }
         self.camp_effect_aliases_from_interpreter(interpreter.as_deref());
@@ -1133,6 +1139,24 @@ impl World {
         interpreter: Option<&mut crate::interpreter::Interpreter>,
         call: crate::commands::actor_semantics::Call,
     ) -> io::Result<()> {
+        if !self.camp_actor_call_result(assets, interpreter, call)? {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "FL02",
+                "camp equipment character call has no live owner",
+                self.tick,
+            )
+            .into_error());
+        }
+        Ok(())
+    }
+
+    /// The call with its native success flag, for callers that drop it.
+    fn camp_actor_call_result(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+        call: crate::commands::actor_semantics::Call,
+    ) -> io::Result<bool> {
         let origin = super::RequestOrigin {
             tick: self.tick,
             slot: 0,
@@ -1145,113 +1169,150 @@ impl World {
             self.apply_call_with_scripts(assets, origin, 0x20, call, &mut None, None, interpreter);
         self.slot_defaults = defaults;
         self.current_family = family;
-        if !result? {
-            return Err(crate::accuracy::UnsupportedBehavior::new(
-                "FL02",
-                "camp equipment character call has no live owner",
-                self.tick,
-            )
-            .into_error());
-        }
-        Ok(())
+        result
     }
 
     /// USA3FED18..3FEEF8. Kept inside the staged World commit above.
+    /// `worn` is the armour model byte read before the commit (3FEDFC, s2).
     fn reload_camp_armor(
         &mut self,
         assets: &mut dyn super::EventAssets,
         mut interpreter: Option<&mut crate::interpreter::Interpreter>,
         model: u16,
+        worn: u8,
     ) -> io::Result<()> {
-        use crate::commands::actor_semantics::{ActorRef, Call, ModellingSelector};
+        use crate::commands::actor_semantics::{ActorRef, Call};
         let Some(id) = self.actors.find(1, 0) else {
             return Ok(());
         };
-        let live = self.actors.get(id).unwrap();
-        let file = live
-            .file
-            .ok_or_else(|| io::Error::other("camp armor has no character file"))?;
-        let selector = u8::try_from(model).map_err(io::Error::other)?;
-        let animation = if model == 3 {
-            3
-        } else {
-            live.animation_slot(1).map_or(1, |set| set & 0x3ff)
-        };
-        let admitted = |assets: &mut dyn super::EventAssets, selector| -> io::Result<bool> {
-            assets
-                .model_selection_exists(file.disk, selector)?
-                .ok_or_else(|| {
-                    crate::accuracy::UnsupportedBehavior::new(
-                        "FL02",
-                        "camp armor model admission is unowned",
-                        self.tick,
-                    )
-                    .into_error()
-                })
-        };
-        // Native failure retries selector1 through the load-return code. The
-        // source provider does not yet model that return code/cache contract.
-        // Do not turn host I/O failures or missing packages into a fake retry.
-        if !admitted(assets, selector)? {
-            return Err(crate::accuracy::UnsupportedBehavior::new(
-                "FL02",
-                "camp armor load-failure fallback requires native residency return codes",
-                self.tick,
-            )
-            .into_error());
-        }
-        // Warm the actual model bytes inside the staged transaction. Native
-        // pending-load completion still occurs at the next character stage.
-        if assets.model_read_complete(file.disk, selector)? != Some(true) {
-            return Err(crate::accuracy::UnsupportedBehavior::new(
-                "FL02",
-                "camp armor source read has no completed receipt",
-                self.tick,
-            )
-            .into_error());
-        }
         let actor = ActorRef {
             index: u16::MAX,
             number: 1,
             variant: 0,
         };
-        self.session_seed
-            .as_mut()
-            .unwrap()
-            .state
-            .people
-            .get_mut(1)
-            .unwrap()
-            .set_armor_model(selector);
-        self.camp_actor_call(
-            assets,
-            interpreter.as_deref_mut(),
-            Call::DetachData {
-                actor,
-                mode: u32::MAX,
-            },
-        )?;
-        self.camp_actor_call(
-            assets,
-            interpreter.as_deref_mut(),
-            Call::LoadModelingData {
-                actor,
-                modelling: ModellingSelector::Literal(selector),
-                second: 1,
-                attach: false,
-            },
-        )?;
-        self.camp_actor_call(
-            assets,
-            interpreter.as_deref_mut(),
-            Call::LoadAnimationData {
-                actor,
-                slot: 1,
-                set: (0x800 | animation) as u16,
-            },
-        )?;
-        self.game_mode.equipment_return_pending = true;
+        let mut detached = false;
+        let loaded = camp_armor_selectors(model, worn, |selector| {
+            // 3FEE10 `sb s3, 0x77(s0)` precedes the load and is not undone.
+            self.session_seed
+                .as_mut()
+                .unwrap()
+                .state
+                .people
+                .get_mut(1)
+                .unwrap()
+                .set_armor_model(selector as u8);
+            // 3FEE34..3FEE58. DetachData 28E868..6C zeroed slot 1's set on
+            // the first pass, so the retry reads 0 from the same word.
+            let animation = if selector == 3 {
+                3
+            } else {
+                self.actors
+                    .get(id)
+                    .unwrap()
+                    .animation_slot(1)
+                    .map_or(u32::from(!detached), |set| set & 0x3ff)
+            };
+            self.camp_actor_call(
+                assets,
+                interpreter.as_deref_mut(),
+                Call::DetachData {
+                    actor,
+                    mode: u32::MAX,
+                },
+            )?;
+            detached = true;
+            let code = self.camp_armor_load(assets, interpreter.as_deref_mut(), id, selector)?;
+            if code == 0 {
+                // 3FEEB0: the LoadAnimationData return is not read.
+                self.camp_actor_call_result(
+                    assets,
+                    interpreter.as_deref_mut(),
+                    Call::LoadAnimationData {
+                        actor,
+                        slot: 1,
+                        set: (0x800 | animation) as u16,
+                    },
+                )?;
+            }
+            Ok(code)
+        })?;
+        // 3FEEB8..3FEED8 sets Radi+0x175 bit 0 only after a pending load.
+        if loaded {
+            self.game_mode.equipment_return_pending = true;
+        }
         Ok(())
+    }
+
+    /// `CCharacterManager::LoadModelingData(hero, selector, 1, 1, false)` as
+    /// 3FEE90 calls it, with 282370's return: 0 pending, 1 same or resident,
+    /// -1 no such selection in the character file (2ACB98), -2 clone.
+    fn camp_armor_load(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+        id: crate::actors::ActorId,
+        selector: u16,
+    ) -> io::Result<i32> {
+        use crate::commands::actor_semantics::{ActorRef, Call, ModellingSelector};
+        let tick = self.tick;
+        let live = self.actors.get(id).unwrap();
+        let file = live
+            .file
+            .ok_or_else(|| io::Error::other("camp armor has no character file"))?;
+        let shared = assets.character_file_source_owned() || live.shared_model_load.is_some();
+        // The port's selectors are bytes; a wider ITEM_PARAMETER modeling
+        // value names no selection of the hero file.
+        let Ok(byte) = u8::try_from(selector) else {
+            return Ok(-1);
+        };
+        let exists = assets.model_selection_exists(file.disk, byte)?;
+        // Warm the actual model bytes inside the staged transaction. Native
+        // pending-load completion still occurs at the next character stage.
+        // A host read failure stays an error; it is not a native -1.
+        if exists == Some(true) && assets.model_read_complete(file.disk, byte)? != Some(true) {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "FL02",
+                "camp armor source read has no completed receipt",
+                tick,
+            )
+            .into_error());
+        }
+        if shared {
+            return self.load_shared_actor_model_with_scripts(
+                assets,
+                interpreter,
+                id,
+                byte,
+                1,
+                false,
+            );
+        }
+        match exists {
+            Some(true) => {
+                self.camp_actor_call(
+                    assets,
+                    interpreter,
+                    Call::LoadModelingData {
+                        actor: ActorRef {
+                            index: u16::MAX,
+                            number: 1,
+                            variant: 0,
+                        },
+                        modelling: ModellingSelector::Literal(byte),
+                        second: 1,
+                        attach: false,
+                    },
+                )?;
+                Ok(0)
+            }
+            Some(false) => Ok(-1),
+            None => Err(crate::accuracy::UnsupportedBehavior::new(
+                "FL02",
+                "camp armor model admission is unowned",
+                tick,
+            )
+            .into_error()),
+        }
     }
 
     /// USA410864..41093C, before the camp task publishes its release.
@@ -1473,6 +1534,32 @@ impl World {
                     && actor.order.instance as u8 == 0
                     && matches!(actor.attach_status, 1..=3)
             })
+    }
+}
+
+/// USA `CCampEquipListWindow::OnPush` 3FEE00..3FEEF0, the selectors its
+/// armour reload tries. `load` is 3FEE10..3FEE98 for one selector and returns
+/// `LoadModelingData`'s code. Any code but 0 (-1 no such selection, -2 clone,
+/// 1 already resident) retries once with selector 1 (3FEEE0..3FEEF0); the
+/// retry stops at 3FEE00 when 1 is the model worn before the commit, because
+/// s2 is never reloaded. True when a load was left pending (3FEEA0 arm).
+fn camp_armor_selectors(
+    model: u16,
+    worn: u8,
+    mut load: impl FnMut(u16) -> io::Result<i32>,
+) -> io::Result<bool> {
+    let mut selector = model;
+    loop {
+        if selector == u16::from(worn) {
+            return Ok(false);
+        }
+        if load(selector)? == 0 {
+            return Ok(true);
+        }
+        if selector == 1 {
+            return Ok(false);
+        }
+        selector = 1;
     }
 }
 

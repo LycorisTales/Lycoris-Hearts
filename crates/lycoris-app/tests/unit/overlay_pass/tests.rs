@@ -68,6 +68,7 @@ fn magnified_sprite_cannot_filter_opaque_art_outside_its_uv_window() -> io::Resu
             tcc: 1,
             filter: 3,
             alpha_fix: None,
+            window: None,
         };
         if !linear {
             quad.kind = OverlayKind::Quad;
@@ -112,8 +113,14 @@ fn item(priority: u16, sequence: u32) -> OverlayItem {
 fn the_order_check_accepts_the_engine_order_and_names_a_violation() {
     assert!(verify_order(&[item(55, 0), item(50, 1), item(10, 2)]).is_ok());
     assert!(verify_order(&[item(50, 0), item(50, 1)]).is_ok());
+    // A shared key draws in emission order and is counted, not refused: a
+    // refused overlay holds the game on its last picture (§156).
+    assert_eq!(
+        verify_order(&[item(50, 1), item(50, 1), item(10, 2)]).ok(),
+        Some(1)
+    );
     let error = match verify_order(&[item(10, 0), item(50, 1)]) {
-        Ok(()) => panic!("an out-of-order list was accepted"),
+        Ok(_) => panic!("an out-of-order list was accepted"),
         Err(error) => error.to_string(),
     };
     assert!(error.contains("overlay_order_violation"), "{error}");

@@ -1874,6 +1874,12 @@ pub struct BattlePrimitiveFrame {
     #[serde_as(as = "crate::snapshot::Shared")]
     pub pose: Arc<Paf>,
     pub visible: bool,
+    /// Placed each Run at a world point through the retail battle lens
+    /// (damage numbers, status icons) rather than by window layout, and
+    /// hidden only by the owner's own test. Render-only: Fit to window draws
+    /// these over the side areas too.
+    #[serde(default)]
+    pub world_anchored: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -2030,6 +2036,7 @@ impl BattleDamageNumber {
         BattlePrimitiveFrame {
             pose: Arc::new(self.window.pose()),
             visible: self.visible,
+            world_anchored: true,
         }
     }
     fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
@@ -2166,6 +2173,7 @@ impl BattleStatusIcon {
         BattlePrimitiveFrame {
             pose: Arc::new(self.window.pose()),
             visible: self.visible,
+            world_anchored: true,
         }
     }
     fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
@@ -2307,6 +2315,7 @@ impl BattleVoltyDamage {
         BattlePrimitiveFrame {
             pose: Arc::new(pose),
             visible: self.visible,
+            world_anchored: false,
         }
     }
     fn fold_digest(&self, fold: &mut impl FnMut(u32)) {

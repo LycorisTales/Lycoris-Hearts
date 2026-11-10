@@ -346,6 +346,47 @@ pub(crate) fn draw_packet_coloured(
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<usize> {
+    draw_packet_scaled(
+        items,
+        images,
+        font,
+        raster,
+        plate,
+        object,
+        bytes,
+        local_tiles,
+        anchor,
+        key,
+        mode,
+        pitch,
+        message_colour,
+        None,
+        sequence,
+        diagnostics,
+    )
+}
+
+/// [`draw_packet_coloured`] with the text object's glyph scale replaced
+/// when `scale` is given.
+#[allow(clippy::too_many_arguments)]
+fn draw_packet_scaled(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    plate: &paf::Paf,
+    object: usize,
+    bytes: Option<&[u8]>,
+    local_tiles: Option<&lycoris_formats::font::TilePage>,
+    anchor: [i16; 2],
+    key: u64,
+    mode: DisplayMode,
+    pitch: Option<i32>,
+    message_colour: Option<u32>,
+    scale: Option<[f32; 2]>,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
     let Some(bytes) = bytes else {
         return Ok(0);
     };
@@ -353,7 +394,7 @@ pub(crate) fn draw_packet_coloured(
     let Some(primitive) = prims.get(object - 1) else {
         return Ok(0);
     };
-    let style = item_window_draw::camp_text_style(primitive.scale);
+    let style = item_window_draw::camp_text_style(scale.unwrap_or(primitive.scale));
     let packet = MessagePacket::parse(0, bytes, style, MAX_TOKENS)?;
     let mut laid = packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font));
     if let Some(pitch) = pitch {
@@ -1911,9 +1952,18 @@ fn draw_equipment_info(
 /// (`Update` 0x3F77E0, `ChangeLinesPitch` 0x20) and the looping page arrows
 /// 0x1DA/0x1D8. Retail hides every other camp window while the view exists.
 ///
-/// The window is 855 GS pixels across, which only the 16:9 squeeze fits; in
-/// 4:3 retail crops both outer panels. This port scales the whole book by
-/// 3/4 in 4:3, uniformly, so it shows the same art at the 16:9 layout's width.
+/// The book is unused on the disc and its layout unfinished. The window is
+/// one 16:9 picture, three 285-pixel panels 855 by 480 GS pixels, and none
+/// of its primitives carries the wide-scale attribute, so the camp's own
+/// 16:9 squeeze passed it by and it drew stretched and cropped. This port
+/// places the whole book itself ([`BookFrame`]): squeezed by 3/4 in 16:9,
+/// where it fills the frame, and in 4:3 scaled uniformly so its content
+/// spans the frame's width, with black above and below.
+///
+/// Its text object kept the Japanese square glyph scale (0.8125 by 0.8125),
+/// which draws the USA disc's half-width Latin glyphs twice as wide for
+/// their height and runs the English lines past the object's 512-pixel
+/// box. English draws at [`BOOK_ENGLISH_SCALE`] instead.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_book(
     items: &mut Vec<OverlayItem>,
@@ -1932,8 +1982,30 @@ pub fn draw_book(
     }
     let before = items.len();
     let mut sequence = 0x1B00;
+    // The book is one picture, not a repeating texture, and only the book
+    // draws: in Fit to window the sides are black (decision 8), and so is
+    // whatever of the frame the book leaves uncovered. 1000 is its panels'
+    // depth; the backdrop goes behind them.
+    camp_menu_draw::push_side_bars(items, 1000, &mut sequence);
+    let [width, height] = [overlay::PLANE_WIDTH, overlay::PLANE_HEIGHT].map(|side| side as i32);
+    items.push(overlay::plane_quad(
+        overlay::PlaneRect {
+            x: -width / 2,
+            y: -height / 2,
+            width,
+            height,
+        },
+        [0x8000_0000; 4],
+        None,
+        1001,
+        sequence,
+    ));
+    sequence = sequence.wrapping_add(1);
+    let art = items.len();
+    // Emitted in the art's own units; `BookFrame` squeezes it.
+    let unsqueezed = DisplayMode::FourThree;
     let window = source.member(WINDOW_PAF)?;
-    let shift = source.offset(WINDOW_PAF, mode);
+    let shift = source.offset(WINDOW_PAF, unsqueezed);
     camp_menu_draw::emit_source_member(
         items,
         images,
@@ -1943,7 +2015,7 @@ pub fn draw_book(
         &mut sequence,
         60,
         shift,
-        mode,
+        unsqueezed,
         &[],
         &[3],
         diagnostics,
@@ -1954,7 +2026,7 @@ pub fn draw_book(
         .and_then(Option::as_ref);
     match text {
         Some(pages) => {
-            draw_packet(
+            draw_packet_scaled(
                 items,
                 images,
                 font,
@@ -1965,8 +2037,10 @@ pub fn draw_book(
                 pages.local_tiles(),
                 shift,
                 0xB00C_0000 + (u64::from(book.index) << 16) + u64::from(book.page),
-                mode,
+                unsqueezed,
                 Some(0x20),
+                None,
+                (!font.fixed_pitch()).then_some(BOOK_ENGLISH_SCALE),
                 &mut sequence,
                 diagnostics,
             )?;
@@ -1996,34 +2070,88 @@ pub fn draw_book(
             id,
             &mut sequence,
             59,
-            source.offset(id, mode),
-            mode,
+            source.offset(id, unsqueezed),
+            unsqueezed,
             &[],
             &[],
             diagnostics,
         )?;
     }
-    if mode == DisplayMode::FourThree {
-        fit_book_to_four_three(&mut items[before..]);
-    }
+    BookFrame::for_mode(mode).place(&mut items[art..]);
     Ok(items.len() - before)
 }
 
-/// Scale every plane coordinate of the book by 3/4 about the plane centre,
-/// including a rotated sprite's explicit corners.
-fn fit_book_to_four_three(items: &mut [OverlayItem]) {
-    const FIT: f64 = 0.75;
-    for item in items {
-        if item.space != lycoris_render::overlay::Space::Plane {
-            continue;
+/// The USA build's camp text scale (Items members 0x15E object 4 and 0x2F6
+/// object 3; the dialogue's own glyph box, 2867 by 5734). At it the book's
+/// English lines, which were broken for it, end inside the text object's
+/// 512-pixel box, and the native line pitch (0x20) spaces them as Settings'
+/// comments are (0x1C on a box about 38 tall).
+pub(crate) const BOOK_ENGLISH_SCALE: [f32; 2] = [0.7, 1.4];
+
+/// Where the book's art lands in the frame: `x' = (x - centre) * scale[0]`,
+/// `y' = y * scale[1]`, in plane units about the plane centre.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BookFrame {
+    pub centre: f64,
+    pub scale: [f64; 2],
+}
+
+impl BookFrame {
+    /// The book's content across, in the art's units: the left page's
+    /// labels (ink from -329) to the right page's R1 label (ink to 319), with
+    /// 4 pixels either side. The text stays inside its object's box (-209 to
+    /// 303), as the widest English page (book 0 page 1, to 292) does.
+    pub const CONTENT: [f64; 2] = [-333.0, 323.0];
+
+    #[must_use]
+    pub fn for_mode(mode: DisplayMode) -> Self {
+        match mode {
+            // The art is a 16:9 picture: the squeeze fills the frame. Each
+            // panel's top-right corner comes out a pixel low (-239 against
+            // -240), so the book is enlarged uniformly by a pixel to cover
+            // the frame's top row.
+            DisplayMode::SixteenNine => {
+                let bleed = 240.0 / 239.0;
+                Self {
+                    centre: 0.0,
+                    scale: [f64::from(mode.overlay_horizontal_scale()) * bleed, bleed],
+                }
+            }
+            // Uniform, so nothing stretches: the content spans the width,
+            // centred, and the outer panels' edges are cropped.
+            DisplayMode::FourThree => {
+                let [left, right] = Self::CONTENT;
+                let fit = f64::from(overlay::PLANE_WIDTH) / (right - left);
+                Self {
+                    centre: (left + right) / 2.0,
+                    scale: [fit; 2],
+                }
+            }
         }
-        for value in &mut item.rect {
-            *value *= FIT;
-        }
-        if let lycoris_render::overlay::OverlayKind::ScriptSprite { points, .. } = &mut item.kind {
-            for point in points.iter_mut() {
-                for lane in point.iter_mut() {
-                    *lane = (f64::from_bits(*lane) * FIT).to_bits();
+    }
+
+    /// Every plane coordinate of the book, a rotated sprite's explicit
+    /// corners included. The side bars stay on the plane's edges.
+    fn place(self, items: &mut [OverlayItem]) {
+        let [sx, sy] = self.scale;
+        for item in items {
+            if item.space != lycoris_render::overlay::Space::Plane
+                || item.reach == lycoris_render::overlay::Reach::Fill
+            {
+                continue;
+            }
+            item.rect = [
+                (item.rect[0] - self.centre) * sx,
+                item.rect[1] * sy,
+                item.rect[2] * sx,
+                item.rect[3] * sy,
+            ];
+            if let lycoris_render::overlay::OverlayKind::ScriptSprite { points, .. } =
+                &mut item.kind
+            {
+                for point in points.iter_mut() {
+                    let [x, y] = point.map(f64::from_bits);
+                    *point = [((x - self.centre) * sx).to_bits(), (y * sy).to_bits()];
                 }
             }
         }

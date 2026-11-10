@@ -32,6 +32,9 @@ pub const PREVIOUS_ARROW_PAF: u16 = 0x1DA;
 pub const TEXTURE_FILES: [(u16, u16); 3] = [(0x2B, 13), (0x2C, 14), (0x2D, 15)];
 pub const FADE_FRAMES: f32 = 15.0;
 pub const FADE_FLAGS: u32 = 0x10;
+/// Fade flag bit 0: a finished fade keeps its last colour (`IsWorkingFade`
+/// 3) instead of releasing. Not retail's; see `apply_camp_book_effect`.
+pub const FADE_HOLD: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampBookStage {

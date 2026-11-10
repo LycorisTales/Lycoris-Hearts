@@ -88,6 +88,11 @@ pub struct CharacterRotate {
     speed_limited: bool,
     angular_speed: f32,
     speed_ramp: Option<RotateSpeedRamp>,
+    /// Rotate+0x08 == 3 (Command_2d operation 6, 2D1C58): BodyRotateProcess
+    /// 29EE30 takes the target from the left stick. Any other +0x08 write
+    /// ends it.
+    #[serde(default)]
+    stick: bool,
     /// BodySlopeProcess29EF70: rotate+0x10 bits 5..6, +0x70 target, +0x80
     /// current, +0x90 rate and +0x94 frame clock.
     slope_mode: u8,
@@ -138,6 +143,7 @@ impl CharacterRotate {
 
             angular_speed: std::f32::consts::PI,
             speed_ramp: None,
+            stick: false,
             // CCharacterRotate29F670 zeroes +0x10 and the quaternions; +0x90 0.2.
             slope_mode: 0,
             slope_target: [0.0, 0.0, 0.0, 1.0],
@@ -203,7 +209,8 @@ impl CharacterRotate {
         }
         sink(self.axis_mask.into());
         sink(self.rate.to_bits());
-        sink(u32::from(self.active));
+        // Bit 1 is the type-3 mode; without it the word is as it was.
+        sink(u32::from(self.active) | (u32::from(self.stick) << 1));
         sink(u32::from(self.speed_limited));
         sink(self.angular_speed.to_bits());
         sink(u32::from(self.duration.is_some()));
@@ -316,6 +323,8 @@ impl CharacterRotate {
         self.timed = None;
 
         self.speed_limited = false;
+        // SetTarget* 29E1E4/29E37C/29E5BC/29E7E0/29E978 store their own +0x08.
+        self.stick = false;
     }
 
     pub fn reset(&mut self) {
@@ -324,6 +333,34 @@ impl CharacterRotate {
         self.active = false;
         self.timed = None;
         self.speed_limited = false;
+        // Command_2d 2D16B4/2D18A8: +0x08 = 0.
+        self.stick = false;
+    }
+
+    /// Command_2d operation 6 (jump table 372BB0 entry 6), 2D1C58..2D1C64:
+    /// +0x08 = 3, +0x0C = 0, after the prologue's CaptureInitialize and
+    /// +0x40 = 0.2 (2D1840..2D18B8). +0x20/+0x30 keep their values.
+    pub fn set_stick_turn(&mut self) {
+        self.reset();
+        self.rate = 0.2;
+        self.active = true;
+        self.stick = true;
+    }
+
+    /// Rotate+0x08 == 3.
+    pub fn stick_turn(&self) -> bool {
+        self.stick
+    }
+
+    /// BodyRotateProcess 29EF28..29EF50: CQuaternion::Euler 1EA830 of
+    /// (0, yaw, 0) into +0x20.
+    pub fn set_stick_yaw(&mut self, yaw: f32) {
+        self.target = crate::placement::Posture {
+            pitch: 0.0,
+            yaw,
+            roll: 0.0,
+        };
+        self.target_quaternion = posture_quaternion(self.target);
     }
 
     pub fn rotation_pending(&self) -> bool {
@@ -347,6 +384,8 @@ impl CharacterRotate {
         self.timed = None;
 
         self.speed_limited = false;
+        // SetCharaPostureSmooth 29E9E8: +0x08 = 0.
+        self.stick = false;
     }
 
     pub fn set_speed_limit(&mut self, speed: f32, frames: f32, default_speed: Option<f32>) {
@@ -409,7 +448,9 @@ impl CharacterRotate {
         object_posture: crate::placement::Posture,
         differ: [f32; 4],
     ) -> bool {
-        if self.capture.is_some() || self.timed.is_some() {
+        // BodyRotateProcess 29EA1C: type 3 branches past type 0's product
+        // with the rotation differ (29EA48..29EA80).
+        if self.capture.is_some() || self.timed.is_some() || self.stick {
             return false;
         }
         if !self.active {
@@ -452,6 +493,8 @@ impl CharacterRotate {
         self.duration = None;
         self.speed_limited = false;
         self.active = true;
+        // SetMovePosture 29DFB8: +0x08 = 2.
+        self.stick = false;
     }
 
     pub fn set_resolved_target(&mut self, posture: crate::placement::Posture) {
@@ -2023,14 +2066,18 @@ impl CharacterMove {
             if params.field_0c != -1.0 && params.field_0c <= params.field_08 {
                 params.field_08 = params.field_0c;
             }
+            // CThrowVector::Run 2BF060: every product is a plain mul.s
+            // (2BF0D4, 2BF0E8, 2BF100..2BF10C, 2BF124) and the height is one
+            // sub.s (2BF110). None overflows to Inf: SetParam's Fmax words in
+            // [+0x1C]/[+0x20] times the clock stay at Fmax.
             let time = params.field_08;
-            let along = params.field_20 * time;
+            let along = ee_mul(params.field_20, time);
             let (sine, cosine) = sin_cos(params.field_18);
-            output[0] = along * sine;
-            output[2] = along * cosine;
-            let rise = params.field_1c * time;
-            let fall = 0.5 * (params.field_10 * time * time);
-            output[1] = -(rise - fall);
+            output[0] = ee_mul(along, sine);
+            output[2] = ee_mul(along, cosine);
+            let fall = ee_mul(0.5, ee_mul(time, ee_mul(params.field_10, time)));
+            let rise = ee_mul(params.field_1c, time);
+            output[1] = -ee_sub(rise, fall);
             if params.field_08 != params.field_0c {
                 if params.attribute & (1 << 30) == 0 {
                     params.field_08 += input.sync_count / 60.0;
@@ -3572,6 +3619,58 @@ pub fn throw_set_param(
     }
 }
 
+/// `div.s` for a solve whose divisor can be zero. A quotient the host holds
+/// as a normal number is kept as it is; anything else (a zero or exponent-255
+/// operand, an overflow, an underflow) is the COP1 divide on the words. That
+/// has no Inf or NaN: a zero divisor, 0/0 included, gives +/-Fmax by the
+/// operands' sign product, and an exponent-255 word is an ordinary number.
+fn ee_div(a: f32, b: f32) -> f32 {
+    let quotient = a / b;
+    if quotient.is_normal() {
+        quotient
+    } else {
+        crate::camera_runtime::r5900::div_register(a, b)
+    }
+}
+
+/// `mul.s` for a product that can leave the host's finite range. A product
+/// the host holds as a normal number is kept as it is; anything else is the
+/// COP1 multiply on the words, which clamps at +/-Fmax (held as `f32::MAX`)
+/// and flushes an underflow to signed zero.
+fn ee_mul(a: f32, b: f32) -> f32 {
+    let product = a * b;
+    if product.is_normal() {
+        product
+    } else {
+        ee_finite(crate::camera_runtime::r5900::mul_register(a, b))
+    }
+}
+
+/// `sub.s` under the same rule as [`ee_mul`]: COP1 subtracts by adding the
+/// negated word.
+fn ee_sub(a: f32, b: f32) -> f32 {
+    let difference = a - b;
+    if difference.is_normal() {
+        difference
+    } else {
+        ee_finite(crate::camera_runtime::r5900::add_register(a, -b))
+    }
+}
+
+/// A COP1 word as a host float: an exponent-255 word (Fmax, past every host
+/// finite number) is held as +/-`f32::MAX`.
+fn ee_finite(value: f32) -> f32 {
+    if value.to_bits() & 0x7f80_0000 == 0x7f80_0000 {
+        f32::from_bits((value.to_bits() & 0x8000_0000) | f32::MAX.to_bits())
+    } else {
+        value
+    }
+}
+
+/// CThrowVector::SetParam 2BEDC0, the CVector overload. None of its four
+/// div.s (2BEEB4, 2BEF1C, 2BEF48 and the shared 2BEF50) tests its divisor and
+/// sqrt.s 2BEF04 does not test its operand: a jump straight up or down, or a
+/// zero speed, leaves Fmax words where the host would store Inf or NaN.
 pub fn throw_set_param_to_point(
     attribute: u32,
     target: [f32; 3],
@@ -3594,9 +3693,11 @@ pub fn throw_set_param_to_point(
         let along = horizontal * along;
         let square = -speed * speed;
         field_20 = speed;
-        field_1c = (height * square + 0.5 * along) / (speed * horizontal);
+        // 2BEF48: div.s by speed * horizontal.
+        field_1c = ee_div(height * square + 0.5 * along, speed * horizontal);
     } else if height == 0.0 {
-        field_20 = (rise * horizontal) / (2.0 * speed);
+        // 2BEEB4: div.s by 2.0 * speed.
+        field_20 = ee_div(rise * horizontal, 2.0 * speed);
         field_1c = speed;
     } else {
         let along = rise * horizontal;
@@ -3605,19 +3706,24 @@ pub fn throw_set_param_to_point(
         let four = 4.0 * height;
         let discriminant = four * -half;
         let linear = speed * horizontal;
-        let root = (linear * linear - discriminant).sqrt();
-        field_20 = (-linear + root) / (2.0 * height);
+        // 2BEF04: sqrt.s of a negative operand (a height the speed cannot
+        // reach) is the root of its magnitude, not NaN.
+        let root = (linear * linear - discriminant).abs().sqrt();
+        // 2BEF1C: div.s by 2.0 * height.
+        field_20 = ee_div(-linear + root, 2.0 * height);
         field_1c = speed;
     }
     ThrowParams {
         attribute,
         field_08: 0.0,
-        field_0c: horizontal / field_20,
+        // 2BEF50: div.s by the [+0x20] word itself, so horizontal / Fmax
+        // underflows to zero; the stores hold Fmax as f32::MAX.
+        field_0c: ee_finite(ee_div(horizontal, field_20)),
         field_10: rise,
         field_14: 0.0,
         field_18: heading,
-        field_1c,
-        field_20,
+        field_1c: ee_finite(field_1c),
+        field_20: ee_finite(field_20),
         field_24,
     }
 }

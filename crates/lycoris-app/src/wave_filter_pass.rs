@@ -119,9 +119,14 @@ struct Draw {
 /// the view retires these handles; no frame-number-indexed resource cache.
 pub(crate) struct WaveFilterPass {
     snapshot: wgpu::TextureView,
+    /// Unique per snapshot allocation, so the Myopia binding can follow a
+    /// Fit to window reallocation ([`crate::myopia_pass::MyopiaPass::bind_source`]).
+    serial: u64,
     capture_pipeline: wgpu::RenderPipeline,
     capture_bind: wgpu::BindGroup,
     capture_uniform: wgpu::Buffer,
+    filter_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
     filter_bind: wgpu::BindGroup,
     pipelines: [[wgpu::RenderPipeline; 2]; 2],
     vertices: wgpu::Buffer,
@@ -135,6 +140,107 @@ pub(crate) struct WaveFilterPass {
 
 fn floats(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
     values.into_iter().flat_map(f32::to_le_bytes).collect()
+}
+
+fn next_serial() -> u64 {
+    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Fit to window: how far `camera`'s canvas window extends its retail
+/// window on each axis, exactly `[1, 1]` when no canvas is set.
+pub(crate) fn canvas_scale(camera: &lycoris_render::view::GameCamera) -> [f32; 2] {
+    let (window, canvas) = (camera.window(), camera.canvas());
+    std::array::from_fn(|axis| {
+        let span = window[axis + 2] - window[axis];
+        let wide = canvas[axis + 2] - canvas[axis];
+        if wide == span { 1.0 } else { wide / span }
+    })
+}
+
+/// The AA extent both bucket-8 filters work in: the retail 576x416 GS
+/// pixels about 2048, grown with the Fit to window canvas so the UVs and
+/// capture mode 0's right/bottom rejection span the whole canvas. Mosaic
+/// blocks and wave amplitudes stay in GS pixels, following the 3-D camera.
+/// Exactly `AA_SIZE` when no canvas is set.
+pub(crate) fn canvas_aa_size(camera: &lycoris_render::view::GameCamera) -> [f32; 2] {
+    let scale = canvas_scale(camera);
+    std::array::from_fn(|axis| lycoris_render::overlay::AA_SIZE[axis] as f32 * scale[axis])
+}
+
+/// The shared texture's size: the capture profile grown with the canvas,
+/// so a texel keeps its retail size in GS pixels (a mosaic block stays the
+/// same size on screen as in 16:9). The profile itself when no canvas is set.
+/// Where the composed 16:9 frame starts in the shared texture, in texels:
+/// half the texels the canvas added on each axis. Mosaic blocks are counted
+/// from here, so inside the frame they sit where 16:9 puts them. Zero when
+/// no canvas is set.
+pub(crate) fn snapshot_origin(
+    camera: &lycoris_render::view::GameCamera,
+    mode: u8,
+) -> io::Result<[i32; 2]> {
+    let profile = profile(mode)?;
+    let dimensions = snapshot_dimensions(profile, canvas_scale(camera))?;
+    Ok(std::array::from_fn(|axis| {
+        (i64::from(dimensions[axis]) - i64::from(profile[axis])).div_euclid(2) as i32
+    }))
+}
+
+fn snapshot_dimensions(profile: [u32; 2], scale: [f32; 2]) -> io::Result<[u32; 2]> {
+    let mut dimensions = profile;
+    for (dimension, scale) in dimensions.iter_mut().zip(scale) {
+        if scale == 1.0 {
+            continue;
+        }
+        // The canvas is capped at FIT_EXTENSION_MAX, far inside the shared
+        // texture's 4096; a degenerate camera window keeps the retail size
+        // rather than stopping the picture.
+        let size = *dimension as f32 * scale;
+        if size.is_finite() {
+            *dimension = size.clamp(1.0, 4096.0).round() as u32;
+        }
+    }
+    Ok(dimensions)
+}
+
+/// The shared bucket-8 texture and the wave filters' binding of it.
+fn allocate_snapshot(
+    device: &wgpu::Device,
+    dimensions: [u32; 2],
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+) -> (wgpu::TextureView, wgpu::BindGroup) {
+    let snapshot = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("one shared bucket8 framebuffer"),
+            size: wgpu::Extent3d {
+                width: dimensions[0],
+                height: dimensions[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: crate::scene_pass::COLOUR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&snapshot),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    });
+    (snapshot, bind)
 }
 
 fn profile(mode: u8) -> io::Result<[u32; 2]> {
@@ -389,23 +495,6 @@ impl WaveFilterPass {
         let capture_uniform = program.uniform(device);
         let capture_bind = program.bind(device, source, &capture_uniform);
         let capture_pipeline = program.pipeline;
-        let snapshot = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("one shared bucket8 framebuffer"),
-                size: wgpu::Extent3d {
-                    width: dimensions[0],
-                    height: dimensions[1],
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: crate::scene_pass::COLOUR_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&Default::default());
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
             entries: &[
@@ -444,20 +533,8 @@ impl WaveFilterPass {
             },
             ..Default::default()
         });
-        let filter_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &filter_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&snapshot),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
+        let (snapshot, filter_bind) =
+            allocate_snapshot(device, dimensions, &filter_layout, &sampler);
         let filter_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
@@ -542,9 +619,12 @@ impl WaveFilterPass {
         };
         Ok(Self {
             snapshot,
+            serial: next_serial(),
             capture_pipeline,
             capture_bind,
             capture_uniform,
+            filter_layout,
+            sampler,
             filter_bind,
             pipelines,
             vertices: buffer(wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST),
@@ -559,6 +639,11 @@ impl WaveFilterPass {
 
     pub(crate) fn mode(&self) -> u8 {
         self.mode
+    }
+
+    /// Changes whenever [`Self::snapshot`] is a new texture.
+    pub(crate) fn snapshot_serial(&self) -> u64 {
+        self.serial
     }
 
     pub(crate) fn prepare(
@@ -577,11 +662,18 @@ impl WaveFilterPass {
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
         let mut draws = Vec::new();
-        let aa = lycoris_render::overlay::AA_SIZE.map(|value| value as f32);
+        // Fit to window: the viewport is the whole canvas, so the AA extent,
+        // the snapshot and the GS-to-target mapping all span the canvas.
+        let aa = camera.map_or(
+            lycoris_render::overlay::AA_SIZE.map(|value| value as f32),
+            canvas_aa_size,
+        );
+        let dimensions =
+            snapshot_dimensions(profile(self.mode)?, camera.map_or([1.0; 2], canvas_scale))?;
         let (screen, window, depth_bounds) = if let Some(camera) = camera {
             (
                 lycoris_assets::transform::multiply_rows(&camera.screen_matrix()?, camera.view()),
-                camera.window(),
+                camera.canvas(),
                 [camera.placement().depth_3cc, camera.placement().depth_3d0],
             )
         } else {
@@ -710,6 +802,12 @@ impl WaveFilterPass {
             self.index_capacity = indices.len();
         } else if !indices.is_empty() {
             queue.write_buffer(&self.indices, 0, &indices);
+        }
+        if dimensions != self.dimensions {
+            (self.snapshot, self.filter_bind) =
+                allocate_snapshot(device, dimensions, &self.filter_layout, &self.sampler);
+            self.dimensions = dimensions;
+            self.serial = next_serial();
         }
         let data = floats(
             viewport

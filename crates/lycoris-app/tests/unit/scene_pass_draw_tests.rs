@@ -179,7 +179,7 @@ fn source_pack(digest: &str) -> std::sync::Arc<lycoris_engine::world::MapParticl
         map: 0,
         source_address: format!("test/{digest}"),
         content_digest: digest.to_owned(),
-        package: std::sync::Arc::new(Vec::new()),
+        package: std::sync::Arc::from(Vec::new()),
         animation: None,
         names: Vec::new(),
         visibility_nodes: Vec::new(),

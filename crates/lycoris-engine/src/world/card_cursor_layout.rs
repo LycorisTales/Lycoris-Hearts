@@ -305,11 +305,9 @@ impl CardCursorLayout {
             WindowProcessState::CampStyle(window) => {
                 if let Some(state) = &window.event_item_replacement {
                     use crate::message::event_item_replace::Phase;
-                    if state.exiting
-                        || state.finished
-                        || state.panel_clock() < 9.
-                        || state.confirm_closing
-                    {
+                    // The list's cursor is back on its stop while the ask
+                    // window plays its exit (CEvLastAskWindow, USA3943F0).
+                    if state.exiting || state.finished || state.panel_clock() < 9. {
                         return Ok(None);
                     }
                     return match state.phase {

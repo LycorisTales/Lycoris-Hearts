@@ -30,3 +30,10 @@ fn usa_manager_append_order_interleaves_retained_mosaics_with_later_bucket8_obje
         }
     );
 }
+
+#[test]
+fn fit_canvas_mask_keeps_block_bits_and_stops_the_512_texel_wrap() {
+    assert_eq!(canvas_mask(MYOPIA_MASK), 0xfff8);
+    assert_eq!(canvas_mask(0x1fd), 0xfffd);
+    assert_eq!(canvas_mask(0x3f0), 0xfff0);
+}

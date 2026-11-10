@@ -767,3 +767,30 @@ fn three_point_stream_vertices_keep_native_history_and_restore_it() -> io::Resul
     assert_eq!(stream, expected);
     Ok(())
 }
+
+/// Authored life 5 asks `IExtendLife::m_pExtendLife`, which no USA code stores:
+/// the procedure's arm returns at its null test (USA 261D7C..261D84), so the
+/// element outlives any life parameter and the world has nothing to report.
+#[test]
+fn a_callback_life_element_never_dies_of_its_life_and_reports_nothing() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::LIFE_MODE, 5)
+        .float(off::LIFE_PARAM, 2.0 * DT)
+        .float(off::RATE, 60.0)
+        .word(off::POOL_SIZE, 4)
+        .decode()?;
+    assert_eq!(parameters.life, Life::Callback);
+    let mut world = ParticleWorld::new(11, 12);
+    world.add_emitter(parameters, one_record_sequence(600.0), LoopMode::Restart)?;
+    assert!(world.diagnostics().is_empty(), "{:?}", world.diagnostics());
+    for _ in 0..8 {
+        let events = world.tick(DT).events.clone();
+        let died = events
+            .iter()
+            .filter(|event| matches!(event, ParticleEvent::Died { .. }))
+            .count();
+        assert_eq!(died, 0, "{events:?}");
+    }
+    assert_eq!(world.engines[0].pool.live(), 4);
+    Ok(())
+}

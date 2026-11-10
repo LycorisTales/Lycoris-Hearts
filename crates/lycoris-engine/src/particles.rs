@@ -1,3 +1,4 @@
+pub mod clip_out;
 pub mod frame;
 pub mod math;
 pub mod orbit;
@@ -94,18 +95,26 @@ pub enum Diagnostic {
         value: u8,
     },
 
+    /// A volume-11 emitter whose tree entry carries no mesh. The mode itself
+    /// is ported (`spawn::mesh_volume_point`, Emit USA 1FA814).
     MeshVolumeUnsupported,
-
+    /// A launch-6 birth with no sampled mesh normal: the console reads an
+    /// unwritten stack slot there. With a mesh the mode is ported (Emit USA
+    /// 1FBC30..1FBEA0).
     LaunchNormalUnported,
-
+    /// Retained for stored snapshots; the mode is ported (Emit USA
+    /// 1FB130..1FB1D0, 1FD310..1FD39C) and nothing pushes this.
     PositionBasedColourUnported,
 
     InvalidAngleRadius,
-
+    /// Renderer 5 simulates but has no draw. The USA disc census (723 particle
+    /// trees) found no emitter that authors it.
     FilterRendererUnported,
-
+    /// Retained for stored snapshots; plane life is `step::plane_death`
+    /// (USA 261CD0..261D10) and nothing pushes this.
     PlaneLifeUnported,
-
+    /// Retained for stored snapshots; callback life never kills on USA (the
+    /// procedure's null test at 261D7C..261D84) and nothing pushes this.
     CallbackLifeUnported,
     /// A `mathfunc.cpp` polynomial evaluated with host arithmetic.
     HostApproximation {
@@ -217,6 +226,9 @@ pub struct Engine {
     /// The pool's resolved repeat-inherit binding (`+0x50`, `+0x54`, `+0x55`,
     /// `+0x3C`, `+0x40`).
     pub repeat: Option<InheritBinding>,
+    /// The culling bit, sphere and freeze gates; see [`clip_out`].
+    #[serde(default)]
+    pub clip_out: clip_out::EngineClipOut,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -824,9 +836,11 @@ impl ParticleWorld {
         loop_mode: LoopMode,
         mesh: Option<Arc<MeshVolume>>,
     ) -> io::Result<usize> {
-        if matches!(parameters.life, Life::Callback) {
-            self.diagnostics.push(Diagnostic::CallbackLifeUnported);
-        }
+        // Authored life 5 (runtime 6) asks IExtendLife::m_pExtendLife, and the
+        // procedure skips the whole arm while that pointer is null (USA
+        // 261D7C..261D84). No USA code stores it, so a callback-life element
+        // never dies of its life: `step_motion`'s `None` is the console's
+        // result and there is nothing to report.
         let index = self.emitters.len();
         let engine = if parameters.together {
             NO_ENGINE
@@ -849,7 +863,8 @@ impl ParticleWorld {
             self.engines.push(Engine {
                 pool,
                 halt_flags_b28: 0,
-                draw_flags: 0,
+                // CreateTree stores +0x6C outright (23C250..23C2C4).
+                draw_flags: parameters.clip_out.object_flags,
                 drawn_count: 0,
                 matrix: math::IDENTITY,
                 speed_rate: 1.0,
@@ -867,6 +882,7 @@ impl ParticleWorld {
 
                 inherit: None,
                 repeat: None,
+                clip_out: clip_out::EngineClipOut::new(&parameters),
             });
         }
         self.emitters.push(Emitter {
@@ -977,10 +993,21 @@ impl ParticleWorld {
                 continue;
             }
 
+            // 1FF178..1FF1E0: a frozen engine's emitters skip the rate draw,
+            // accumulation and emission; the clock (1FEEE0) ran before.
+            let held = self
+                .engines
+                .get(self.emitters[index].engine)
+                .is_some_and(|engine| engine.clip_out.holds_emission());
             let count = {
                 let emitter = &mut self.emitters[index];
                 let elapsed = if emitter.halt_flags_4a0 == 0 { dt } else { 0.0 };
-                let requested = Self::rate_clock(emitter, elapsed, random);
+                let requested = if held {
+                    emitter.age += elapsed;
+                    0
+                } else {
+                    Self::rate_clock(emitter, elapsed, random)
+                };
                 if emitter.parameters.emitter_life_enabled
                     && emitter.age >= emitter.parameters.emitter_life[0]
                 {
@@ -1190,6 +1217,17 @@ impl ParticleWorld {
         }
     }
 
+    /// This Run's GetMatrix of the emitter's engine's +0x208 parent, which
+    /// the facing gate reads with +0x6C 0x4000 (ViewFrustumCulling 1F4368).
+    pub fn set_parent_frame(&mut self, emitter: usize, parent: Matrix) {
+        let Some(index) = self.emitters.get(emitter).map(|entry| entry.engine) else {
+            return;
+        };
+        if let Some(engine) = self.engines.get_mut(index) {
+            engine.clip_out.parent_world = Some(parent);
+        }
+    }
+
     /// This Run's world matrix of the emitter's volume-11 polygon object,
     /// which Emit refreshes before reading it (1FA828..1FA8BC).
     pub fn set_mesh_frame(&mut self, emitter: usize, mesh: Matrix) {
@@ -1311,6 +1349,10 @@ impl ParticleWorld {
         if dt == 0.0 {
             return;
         }
+        // 201028..2010F4: the empty sphere, then the clip-out freeze.
+        if !self.engines[index].clip_out.admits_run(dt) {
+            return;
+        }
         self.engines[index].drawn_count = 0;
 
         let dt = dt * self.engines[index].speed_rate;
@@ -1331,6 +1373,7 @@ impl ParticleWorld {
         live.clear();
         dead.clear();
         live.extend(self.engines[index].pool.live_slots());
+        let mut bounds = clip_out::Bounds::EMPTY;
         for slot in live.iter().copied() {
             let engine = &mut self.engines[index];
             // Rule 3: the texture pass first, and it owns life mode 4.
@@ -1372,6 +1415,14 @@ impl ParticleWorld {
                 life,
                 life_param,
             );
+            {
+                // The moved head joins the extent before its death test.
+                let pool = &self.engines[index].pool;
+                bounds.include_element(pool.position[slot]);
+                for tail in pool.trails.get(slot).into_iter().flatten() {
+                    bounds.include_vertex(tail.position);
+                }
+            }
             let cause = cause.or_else(|| {
                 let engine = &self.engines[index];
                 if life == Life::Plane {
@@ -1414,6 +1465,7 @@ impl ParticleWorld {
         dead.clear();
         self.live_scratch = live;
         self.dead_scratch = dead;
+        self.engines[index].clip_out.finish_run(&bounds);
     }
 
     fn inherit_emit(

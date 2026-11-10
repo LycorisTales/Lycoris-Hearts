@@ -79,8 +79,14 @@ pub struct ApplicationTasks {
     pub battle_fallback_map: u16,
     /// Radi+0x182, the native live game-mode tag.
     pub game_mode_tag: u16,
-    /// Radi+0x580, saved independently by the tactics pause environment.
-    pub battle_tactics_pause_byte: u8,
+    /// Radi+0x580, CRadiPad pad 0 +0x58: while it is non-zero ReadPad ORs the
+    /// left stick's directions into the held word (USA2BE0F8..2BE188). Title
+    /// TaskStart writes 1 (3844FC) and field Step0 writes 0 (384F24); camp,
+    /// the tactics pause, battle results and the windows with a cursor save
+    /// it, write 1 and write the saved value back. Window stores wait in
+    /// `WindowRuntime` until `World::stick_as_dpad_mut` applies them.
+    #[serde(alias = "battle_tactics_pause_byte")]
+    pub stick_as_dpad: u8,
     /// Radi+0x1AC.
     pub pending_1ac: bool,
     /// CRadiApp::ResetParameter's retained MainLoop tail state.
@@ -100,7 +106,7 @@ impl Default for ApplicationTasks {
             flags_175: 0,
             battle_fallback_map: 0,
             game_mode_tag: 0,
-            battle_tactics_pause_byte: 0,
+            stick_as_dpad: 0,
             pending_1ac: false,
             reset: None,
         }
@@ -135,7 +141,7 @@ impl ApplicationTasks {
             && self.flags_175 == 0
             && self.battle_fallback_map == 0
             && self.game_mode_tag == 0
-            && self.battle_tactics_pause_byte == 0
+            && self.stick_as_dpad == 0
             && !self.pending_1ac
             && self.reset.is_none()
     }
@@ -146,7 +152,7 @@ impl ApplicationTasks {
         fold(u32::from(self.flags_174));
         fold(u32::from(self.battle_fallback_map));
         fold(u32::from(self.game_mode_tag));
-        fold(u32::from(self.battle_tactics_pause_byte));
+        fold(u32::from(self.stick_as_dpad));
         fold(u32::from(self.pending_1ac));
         // Folded only while set, so states without a reload request keep
         // their earlier digests.

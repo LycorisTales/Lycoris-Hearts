@@ -279,7 +279,7 @@ pub(crate) fn prepare_animation_bytes(
         .enumerate()
         .map(|(index, node)| {
             Ok(PreparedNode {
-                local: transform::created_transform(node.node_type(), node.local_transform()?),
+                local: transform::created_local_transform(&tree, index)?,
                 pivot: transform::created_transform(node.node_type(), node.pivot_transform()?),
                 parent: hierarchy.parents[index],
                 flags: node.authored_render_flags()?,
@@ -692,6 +692,13 @@ pub(crate) fn sample_with_camera(
                             follows_root && entry.parameters.follow_node,
                         )
                     }),
+                    // A particle node is never Root, so its parent moves
+                    // with Root exactly when the node does.
+                    parent: entry
+                        .parameters
+                        .clip_out
+                        .parent_world
+                        .map(|parent| translated(parent, follows_root)),
                     mesh,
                     writes: Vec::new(),
                 })
@@ -780,6 +787,7 @@ pub(crate) fn sample_with_camera(
             }
         }
 
+        let mut parent_world = None;
         let engine = if entry.parameters.together {
             None
         } else {
@@ -789,6 +797,9 @@ pub(crate) fn sample_with_camera(
             } else {
                 None
             };
+            if entry.parameters.clip_out.parent_world.is_some() {
+                parent_world = parent.map(|parent| transpose(&parent.world));
+            }
             Some(transpose(
                 &transform::compose_node(
                     if entry.parameters.follow_node {
@@ -809,6 +820,7 @@ pub(crate) fn sample_with_camera(
             emitter: transpose(&matrix.world),
             engine,
             mesh: mesh_frame(entry, matrices),
+            parent: parent_world,
             writes,
         });
     }
@@ -938,11 +950,17 @@ fn sample_static_camera(
             } else {
                 Some(entry.engine_matrix)
             };
+            let parent = entry.parameters.clip_out.parent_world.and_then(|_| {
+                let parent = hierarchy.nodes.get(entry.node_index)?.parent?;
+                let parent = matrices.get(parent).copied().flatten()?;
+                Some(transpose(&parent.world))
+            });
             Ok(ParticleFrame {
                 slot,
                 emitter: transpose(&emitter.world),
                 engine,
                 mesh: mesh_frame(entry, &matrices),
+                parent,
                 writes: Vec::new(),
             })
         })
@@ -969,7 +987,7 @@ fn prepare_camera_hierarchy(
             .any(|command| command.opcode == 4 && command.payload.get(0x1d) == Some(&1));
         for (index, node) in tree.nodes.iter().enumerate() {
             prepared.nodes.push(PreparedNode {
-                local: transform::created_transform(node.node_type(), node.local_transform()?),
+                local: transform::created_local_transform(&tree, index)?,
                 pivot: transform::created_transform(node.node_type(), node.pivot_transform()?),
                 parent: hierarchy.parents[index].map(|parent| base + parent),
                 flags: node.authored_render_flags()?,
@@ -1128,6 +1146,15 @@ pub(crate) fn decode(
                 node.authored_render_flags()?,
                 mode,
             )?;
+            // CreateTree stores the engine's +0x6C from the node (23C250..
+            // 23C2C4) and links a following engine's +0x208 to the parent
+            // node's object (23C324..23C350), whose matrix the facing gate
+            // reads with 0x4000.
+            parameters.clip_out.object_flags = node.object_flags()?;
+            let parent_gate = ssf::OBJECT_FACING_GATE | ssf::OBJECT_FACING_USES_PARENT;
+            if parameters.clip_out.object_flags & parent_gate == parent_gate {
+                parameters.clip_out.parent_world = parent.map(|parent| transpose(&parent.world));
+            }
             let (material, sequence, loop_mode) = if parameters.together {
                 (None, Vec::new(), fisp::LoopMode::Restart)
             } else {
@@ -1213,7 +1240,7 @@ pub(crate) fn decode(
         map,
         source_address: address,
         content_digest,
-        package: Arc::new(package),
+        package: Arc::from(package),
         animation: None,
         camera_hierarchy,
         tree: emitters,

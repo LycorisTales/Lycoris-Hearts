@@ -45,6 +45,7 @@ pub(crate) fn draw(
     }
     for primitive in &frame.primitives {
         if primitive.visible {
+            let start = items.len();
             draw_pose(
                 items,
                 images,
@@ -55,6 +56,15 @@ pub(crate) fn draw(
                 display,
                 &mut sequence,
             )?;
+            // Damage numbers and status icons sit where the retail lens puts
+            // them and keep only their own hide tests, so in Fit to window
+            // they also show over side-area characters. Volty and tactics
+            // windows stay in the composed frame.
+            if primitive.world_anchored {
+                for item in &mut items[start..] {
+                    item.reach = overlay::Reach::World;
+                }
+            }
         }
     }
     Ok(())

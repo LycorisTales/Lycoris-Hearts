@@ -44,12 +44,9 @@ struct PreparedAutomaticWrite {
     boundary: crate::playtest_log::BoundaryContext,
 }
 
-/// Host media frozen with a capture: JSON values, plus the host AA history's
-/// pixels, which the state file stores as raw binary rather than as a JSON
-/// array of numbers.
+/// Host media frozen with a capture, as JSON values.
 struct FrozenMedia {
     json: serde_json::Value,
-    host_aa_pixels: Option<Vec<u8>>,
 }
 
 /// The saved boundary a load expects its restored session to report.
@@ -405,7 +402,7 @@ impl Game {
             endpoint: self
                 .endpoint
                 .map(|e| matches!(e, TitleEndpoint::ContinueSelectionRequired)),
-            widescreen: self.settings.aspect_ratio == AspectRatio::Wide16x9,
+            widescreen: self.settings.aspect_ratio.wide_display(),
             title_picture_pending: self.title_picture_epoch.is_some(),
             native_title_reset_boot: self.native_title_reset_boot,
             media,
@@ -427,8 +424,7 @@ impl Game {
         self.ui_redraw_pending = true;
         std::thread::spawn(move || {
             let result = (|| {
-                let state =
-                    LycoState::capture(&request, snapshot, media.json, media.host_aa_pixels)?;
+                let state = LycoState::capture(&request, snapshot, media.json)?;
                 crate::lycostate::write(&path, &state)?;
                 Ok(path.clone())
             })()
@@ -444,7 +440,6 @@ impl Game {
         build: lycoris_core::GameBuild,
     ) -> Result<(), String> {
         let snapshot = state.take_session_snapshot();
-        let host_aa_pixels = state.take_host_aa_pixels();
         let saved_tick = snapshot.tick;
         let host: HostState =
             serde_json::from_value(state.media().clone()).map_err(|e| e.to_string())?;
@@ -471,8 +466,6 @@ impl Game {
         }
         let mut media: MediaEnvelope =
             serde_json::from_value(host.media).map_err(|e| e.to_string())?;
-        media.restore_host_aa_pixels(host_aa_pixels);
-        media.validate_host_aa(saved_tick)?;
         let boot = match host.boot.as_str() {
             "Init" => BootState::Init,
             "ReturnTitle" => BootState::ReturnTitle,
@@ -524,11 +517,11 @@ impl Game {
         // Validate the media leaves before retiring the current session.
         let mut presenter = game_presenter(self.settings.aspect_ratio);
         presenter.stage_persistence_media(media.persistence.take(), saved_tick)?;
-        presenter.stage_host_aa_media(media.host_aa.take(), saved_tick)?;
         presenter.set_texture_filter(self.playback_settings.texture_filter);
         presenter.set_texture_filtering(self.playback_settings.texture_filtering);
         presenter.depth_of_field_enabled = self.playback_settings.depth_of_field.enabled();
         presenter.black_bars = self.playback_settings.black_bars;
+        crate::materials::set_smooth_cutouts(self.playback_settings.smooth_cutouts);
         let mut movies = movie_view::MovieWorkspace::default();
         movies.set_media_output(self.media.client());
         movies.require_picture_paint_ack();
@@ -630,46 +623,11 @@ impl Game {
 struct MediaEnvelope {
     #[serde(default)]
     persistence: Option<crate::picture_media::PersistenceDrawMediaState>,
-    #[serde(default)]
-    host_aa: Option<presentation::HostAaDrawMediaState>,
     dissolve: Option<presentation::DissolveMediaState>,
     #[serde(default)]
     battle_in: Option<presentation::BattleInMediaState>,
     movie: Option<movie_view::MovieMediaState>,
 }
-impl MediaEnvelope {
-    fn validate_host_aa(&self, target: u64) -> Result<(), String> {
-        self.host_aa
-            .as_ref()
-            .map_or(Ok(()), |host| host.validate(target))
-    }
-
-    /// Move the host AA history's pixels out; the JSON media keeps the
-    /// history's stamp and dimensions with an empty pixel array.
-    fn take_host_aa_pixels(&mut self) -> Option<Vec<u8>> {
-        self.host_aa
-            .as_mut()
-            .map(|host| std::mem::take(&mut host.pixels.pixels))
-    }
-
-    /// Put back the pixels a state file stored as raw binary. A history
-    /// whose pixels are missing is dropped, so the AA pass starts fresh as
-    /// it does on a first frame.
-    fn restore_host_aa_pixels(&mut self, pixels: Option<Vec<u8>>) {
-        let Some(host) = self.host_aa.as_mut() else {
-            return;
-        };
-        if let Some(pixels) = pixels {
-            host.pixels.pixels = pixels;
-        } else {
-            eprintln!(
-                "load state: saved host AA history has no pixels; starting the AA pass fresh"
-            );
-            self.host_aa = None;
-        }
-    }
-}
-
 impl Game {
     pub(super) fn begin_automatic_state_save(
         &mut self,
@@ -1025,8 +983,7 @@ impl Game {
                 let result = (|| -> std::io::Result<AutomaticStateArtifact> {
                     let tick = snapshot.tick;
                     let digest = snapshot.digest.clone();
-                    let state =
-                        LycoState::capture(&request, snapshot, media.json, media.host_aa_pixels)?;
+                    let state = LycoState::capture(&request, snapshot, media.json)?;
                     write_automatic_state(&capture.path, &state, capture.max_bytes)?;
                     Ok(AutomaticStateArtifact {
                         path: capture.path,
@@ -1205,10 +1162,10 @@ impl Game {
             {
                 return Err("The active script movie has no portable presented media snapshot; no movie frame was fabricated.".into());
             }
-            let mut envelope = MediaEnvelope {
-                host_aa: self
-                    .presenter
-                    .export_host_aa_media(window.surface.render_state(), target)?,
+            // The AA history is not saved: a full-resolution image (44.6 MB
+            // at 5160x2160) that only let the first picture after a load
+            // blend with the one before it. A load starts the AA pass fresh.
+            let envelope = MediaEnvelope {
                 persistence: self
                     .presenter
                     .export_persistence_media(window.surface.render_state(), target)?,
@@ -1216,11 +1173,9 @@ impl Game {
                 battle_in,
                 movie,
             };
-            let host_aa_pixels = envelope.take_host_aa_pixels();
             let media = serde_json::to_value(envelope).map_err(|e| e.to_string())?;
             Ok(FrozenMedia {
                 json: serde_json::to_value(self.host_state(media)).map_err(|e| e.to_string())?,
-                host_aa_pixels,
             })
         })();
         match result {
@@ -1341,7 +1296,7 @@ impl Game {
                 // Reapply the host choice only after the restored session has
                 // published its saved boundary, so loading never changes it.
                 if let Err(error) =
-                    runtime.set_wide_display(self.settings.aspect_ratio == AspectRatio::Wide16x9)
+                    runtime.set_wide_display(self.settings.aspect_ratio.wide_display())
                 {
                     self.state_io.was_paused = true;
                     self.finish_state_io(format!("Could not restore display preference: {error}"));
@@ -1364,49 +1319,5 @@ impl Game {
             }
             _ => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod visual_tests {
-    use super::*;
-
-    #[test]
-    fn host_aa_media_roundtrips_and_validates_against_its_cut() -> Result<(), String> {
-        let host = presentation::HostAaDrawMediaState {
-            cut_tick: 0,
-            prepared: crate::picture_media::PreparedStamp {
-                tick: 0,
-                identity: [9; 32],
-            },
-            pixels: crate::host_aa_pass::HostAaMediaState::new(
-                [1280, 720],
-                vec![35; 1280 * 720 * 4],
-            )?,
-        };
-        let mut envelope = MediaEnvelope {
-            host_aa: Some(host.clone()),
-            ..Default::default()
-        };
-        // The pixels leave the JSON media; the state file stores them raw.
-        let pixels = envelope.take_host_aa_pixels();
-        assert_eq!(pixels.as_ref().map(Vec::len), Some(1280 * 720 * 4));
-        let bytes = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
-        assert!(bytes.len() < 4096, "JSON media carries no pixel array");
-        let mut restored: MediaEnvelope =
-            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        assert!(restored.validate_host_aa(0).is_err(), "pixels are missing");
-        let mut missing: MediaEnvelope =
-            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        missing.restore_host_aa_pixels(None);
-        assert!(
-            missing.host_aa.is_none(),
-            "a history without pixels starts fresh"
-        );
-        restored.restore_host_aa_pixels(pixels);
-        restored.validate_host_aa(0)?;
-        assert_eq!(restored.host_aa.as_ref(), Some(&host));
-        assert!(restored.validate_host_aa(1).is_err());
-        MediaEnvelope::default().validate_host_aa(0)
     }
 }

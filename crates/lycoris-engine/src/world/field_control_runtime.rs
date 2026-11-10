@@ -118,6 +118,17 @@ impl World {
         } else {
             pad
         };
+        // CGame::CharacterControlByJoyPad USA387FCC..387FE0: a newly pressed
+        // Circle removes Cross from the new-press word before every later
+        // test, so the kick (3889E4) cannot start in that Run.
+        let pad = if pad.pressed & crate::pad::CIRCLE != 0 {
+            Ps2PadState {
+                pressed: pad.pressed & !crate::pad::CROSS,
+                ..pad
+            }
+        } else {
+            pad
+        };
         let invalidated = interpreter.flags.get(0) || interpreter.flags.get(99);
         let clock_invalidated = invalidated || self.talk_action_running;
         let lucky = self.lottery_lucky_effect();

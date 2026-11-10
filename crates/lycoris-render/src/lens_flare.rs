@@ -19,7 +19,8 @@ const TWO_PI: u32 = 0x40c9_0fdb;
 const HALF_PI: u32 = 0x3fc9_0fdb;
 /// 4095.9375, the largest 12.4 coordinate every element culls against.
 const GS_EDGE: u32 = 0x457f_f000;
-/// 0.004 per GS pixel outside the window (1DC0D0).
+/// 0.004 per GS pixel outside the window (1DC0D0); the canvas under Fit to
+/// window ([`FlareCamera::canvas`]).
 const EDGE_FADE: u32 = 0x3b83_126f;
 
 /// The `CCamera` fields PrepareForRendering reads.
@@ -32,15 +33,37 @@ pub struct FlareCamera {
     /// `InverseRotateMatrix(+0x90)` applied to `(0, 0, +0x244)`: the view
     /// axis out to the camera's target distance.
     pub axis: [f32; 3],
-    /// `+0x290`, `+0x294`, `+0x2A0`, `+0x2A4`.
+    /// `+0x290`, `+0x294`, `+0x2A0`, `+0x2A4`: the retail lens. The
+    /// elements' per-axis scale reads it, so a flare keeps its retail size.
     pub window: [f32; 4],
+    /// The picture the frame shows, `[x0, y0, x1, y1]` in GS pixels:
+    /// `window`, or the wider Fit to window canvas ([`GameCamera::canvas`]).
+    /// The edge fade, the coverage query and the GS-to-target mapping read
+    /// it, so a flare dims only as its light leaves what is visible.
+    pub canvas: [f32; 4],
     /// `+0x278`.
     pub scale_278: f32,
     /// `-(+0x280)`: PrepareCameraForRendering 1B4BC0 stores the negated
     /// Euler z of the camera posture there.
     pub roll: f32,
-    /// `CDB+0x3C6C/+0x3C6E`, the screen the wash covers.
+    /// `CDB+0x3C6C/+0x3C6E`, the screen the wash covers ([`wash_screen`]).
     pub screen: [i32; 2],
+}
+
+/// The screen the wash covers: the retail `CDB` W×H (the window's size), or
+/// under Fit to window the smallest screen about GS 2048 that covers the
+/// whole canvas, its width a whole number of the wash's 64-pixel strips.
+#[must_use]
+pub fn wash_screen(window: [f32; 4], canvas: [f32; 4]) -> [i32; 2] {
+    if canvas == window {
+        // GameCamera::framebuffer_size.
+        let [x0, y0, x1, y1] = window;
+        return [(x1 - x0) as i32, (y1 - y0) as i32];
+    }
+    let half =
+        |low: f32, high: f32| (2048.0 - low).max(high - 2048.0).clamp(0.0, 2048.0).ceil() as i32;
+    let width = (half(canvas[0], canvas[2]) * 2 + 63) & !63;
+    [width, half(canvas[1], canvas[3]) * 2]
 }
 
 impl FlareCamera {
@@ -48,7 +71,6 @@ impl FlareCamera {
         let world = camera.world();
         let projection =
             lycoris_assets::transform::multiply_rows(&camera.screen_matrix()?, camera.view());
-        let [width, height] = camera.framebuffer_size();
         Ok(Self {
             projection,
             position: [world[0][3], world[1][3], world[2][3]],
@@ -58,9 +80,10 @@ impl FlareCamera {
                 mul(axis_distance, world[2][2]),
             ],
             window: camera.window(),
+            canvas: camera.canvas(),
             scale_278: camera.screen_scales()[0],
             roll: lycoris_engine::particles::frame::matrix_to_euler(world)[2],
-            screen: [width as i32, height as i32],
+            screen: wash_screen(camera.window(), camera.canvas()),
         })
     }
 
@@ -87,6 +110,7 @@ impl FlareCamera {
 
 /// What PrepareForRendering hands `CFlareCoverageInvestigator`
 /// (`+0x420/+0x424/+0x428`): window-relative pixel and the light's GS Z.
+/// Under Fit to window the pixel is relative to [`FlareCamera::canvas`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CoverageQuery {
     pub x: i32,
@@ -456,9 +480,11 @@ pub fn prepare(
     flare: &LensFlarePresentation,
     coverage: Option<f32>,
 ) -> io::Result<FlareFrame> {
-    let [x0, y0, x1, y1] = camera.window;
-    let xs = div(sub(x1, x0), 640.0);
-    let ys = div(sub(y1, y0), 448.0);
+    // The elements scale with the retail window; the fade and the query
+    // measure against the visible canvas (the same window outside Fit).
+    let xs = div(sub(camera.window[2], camera.window[0]), 640.0);
+    let ys = div(sub(camera.window[3], camera.window[1]), 448.0);
+    let [x0, y0, x1, y1] = camera.canvas;
     let scale = mul(f32::from_bits(0x3b00_0000), camera.scale_278);
     let target =
         std::array::from_fn::<f32, 3, _>(|lane| add(camera.position[lane], camera.axis[lane]));
@@ -599,7 +625,8 @@ fn normalize(vector: [f32; 3]) -> [f32; 3] {
 }
 
 /// 1DC2C0..1DC4DC: `W/64` untextured sprites (PRIM 0x46), each 64 pixels
-/// wide and the screen's height, centred on GS 2048.
+/// wide and the screen's height, centred on GS 2048. `screen` is
+/// [`FlareCamera::screen`], the canvas under Fit to window.
 fn screen_wash(pen: &mut Pen<'_>, screen: [i32; 2], rgba: u32) {
     let half = |value: i32| {
         if value >= 0 {

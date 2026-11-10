@@ -564,6 +564,8 @@ impl World {
         self.faces.detach_model(id);
         self.object_registration.register_actor(id)?;
         self.install_package_facts(assets, id)?;
+        // CharacterAttachData 292090 (mask 1) → MakeClipOutList 291E80.
+        self.make_clip_out_list(assets, id)?;
         // The 757/2 console dump has hidden 1142's handler made at the PRS it
         // held when its model attached, before its first move dirtied it.
         // The make itself is not placed yet (hidden 3001 stays unmade); an
