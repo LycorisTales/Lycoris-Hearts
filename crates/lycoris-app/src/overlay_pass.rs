@@ -1,4 +1,5 @@
 use crate::geometry_view::CaptureTarget;
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 use lycoris_render::{
     blend::{self, BlendMode},
@@ -807,7 +808,7 @@ impl OverlayPass {
         queue.write_buffer(buffer, 0, &vertices);
         let mut encoder = device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("overlay pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,

@@ -511,6 +511,10 @@ struct Core {
     /// The event lane has a current music track (CSoundManager `+0x38 >= 0`),
     /// as the last completed Run left it.
     music_current: bool,
+    /// An output device the player chose while a producer owns the stream
+    /// (`Some(None)` is the system default). The owner's audio thread makes
+    /// the switch through its loss handshake, so it re-renders from the gap.
+    pending_device: Option<Option<Arc<str>>>,
 }
 
 impl Default for Core {
@@ -539,6 +543,7 @@ impl Default for Core {
             movie_sample_base: 0,
             sink_pristine: true,
             music_current: false,
+            pending_device: None,
         }
     }
 }
@@ -647,6 +652,26 @@ impl MediaOutputClient {
 
     pub fn set_live_settings(&self, settings: &AudioSettings) -> io::Result<()> {
         let _ = self.preview_settings(settings)?;
+        Ok(())
+    }
+
+    /// Move the output to another device now (`None` is the system default),
+    /// with the Settings menu's own stream. An idle output switches at once;
+    /// a playing one switches on its audio thread's next pass, which resumes
+    /// the sound where the wall clock reached. A device that cannot be opened
+    /// leaves the sound on the device that is playing, with a note.
+    pub fn switch_device(&self, device: Option<&str>) -> io::Result<()> {
+        let shared = self.shared()?;
+        let device: Option<Arc<str>> = device.map(Arc::from);
+        lock_core(shared)?.request_device(device.clone())?;
+        let menu = shared
+            .menu
+            .lock()
+            .map_err(|_| io::Error::other("menu media output state poisoned"))?
+            .clone();
+        if let Some(menu) = menu {
+            lock_core(&menu)?.request_device(device)?;
+        }
         Ok(())
     }
 
@@ -1444,6 +1469,9 @@ impl BlockSink for MediaEventSink {
     fn poll_loss(&mut self) -> Option<LossCause> {
         self.with_core(|core| {
             if core.selected == (MediaSelector::Event { token: self.token }) {
+                if core.pending_device.is_some() && core.sink.is_some() {
+                    return Some(LossCause::DeviceChanged);
+                }
                 core.sink.as_mut().and_then(|sink| sink.poll_loss())
             } else {
                 None
@@ -1460,7 +1488,11 @@ impl BlockSink for MediaEventSink {
         if core.selected != (MediaSelector::Event { token: self.token }) {
             return virtual_gap(&core, route.generation, route.cursor);
         }
-        let gap = core.sink_mut()?.recover(cause)?;
+        let gap = if cause == LossCause::DeviceChanged {
+            core.switch_pending_device()?
+        } else {
+            core.sink_mut()?.recover(cause)?
+        };
         core.event_pcm.clear();
         core.event_pcm_start = gap.timeline_sample_resumed_at;
         core.counters.device_recoveries = core.counters.device_recoveries.saturating_add(1);
@@ -1702,6 +1734,59 @@ impl Core {
         Ok(())
     }
 
+    /// Take a device choice. With no producer on the stream it switches here;
+    /// otherwise the owner's audio thread switches on its next pass.
+    fn request_device(&mut self, device: Option<Arc<str>>) -> io::Result<()> {
+        if self.sink.is_none() {
+            // Nothing is open yet: the next claim opens the chosen device.
+            if let Some(config) = self.config.as_mut() {
+                config.device_name = device;
+            }
+            self.pending_device = None;
+            return Ok(());
+        }
+        self.pending_device = Some(device);
+        if self.selected == MediaSelector::None {
+            self.switch_pending_device()?;
+        }
+        Ok(())
+    }
+
+    /// Make the pending device switch on the open sink. A device that cannot
+    /// be opened keeps the sound where it is: the queue is re-primed in place
+    /// at what the device has played, so the owner resumes without a gap.
+    fn switch_pending_device(&mut self) -> io::Result<SinkGap> {
+        let Some(device) = self.pending_device.take() else {
+            let at = self.sink_ref()?.consumed_timeline_sample();
+            return self.sink_mut()?.reprime_at(at);
+        };
+        match self.sink_mut()?.switch_device(device.clone()) {
+            Ok(gap) => {
+                if let Some(config) = self.config.as_mut() {
+                    config.device_name = device.clone();
+                }
+                self.effective_device_name = device.as_deref().map(str::to_owned);
+                self.physical_device_name = device.as_deref().map(str::to_owned);
+                let sink = self.sink_ref()?;
+                self.endpoint = MediaEndpoint {
+                    audible: true,
+                    description: sink.describe(),
+                    device_rate: sink.device_rate(),
+                    note: None,
+                };
+                Ok(gap)
+            }
+            Err(error) => {
+                self.endpoint.note = Some(format!(
+                    "Could not switch to {} ({error}); the sound stays on the current output.",
+                    device.as_deref().unwrap_or("the system default")
+                ));
+                let at = self.sink_ref()?.consumed_timeline_sample();
+                self.sink_mut()?.reprime_at(at)
+            }
+        }
+    }
+
     fn sink_ref(&self) -> io::Result<&dyn BlockSink> {
         self.sink
             .as_deref()
@@ -1847,10 +1932,20 @@ impl Core {
     }
 
     fn recover_if_needed(&mut self) -> io::Result<()> {
-        let Some(cause) = self.sink_mut()?.poll_loss() else {
+        let switching = self.pending_device.is_some();
+        let cause = if switching {
+            LossCause::DeviceChanged
+        } else if let Some(cause) = self.sink_mut()?.poll_loss() {
+            cause
+        } else {
             return Ok(());
         };
-        match self.sink_mut()?.recover(cause) {
+        let result = if switching {
+            self.switch_pending_device()
+        } else {
+            self.sink_mut()?.recover(cause)
+        };
+        match result {
             Ok(_) => {
                 self.counters.device_recoveries = self.counters.device_recoveries.saturating_add(1);
                 if let Some(movie) = self.movie.as_mut()

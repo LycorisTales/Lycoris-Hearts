@@ -178,6 +178,9 @@ a text file `lycoris-args.txt` in that same top folder, one per line:
 LYCORIS_SCENE_TIMING=1
 ```
 
+`LYCORIS_GPU_PASS_TIMING=1` writes the GPU time of every render pass to the
+log every two seconds (`GPU passes:` lines), to find what makes a scene slow.
+
 ## Run the tests
 
 ```sh

@@ -4,6 +4,7 @@
 //! session. The caller supplies the same ordered overlay items and decoded
 //! images used by the scene presenter; OverlayPass retains the GS equations.
 use crate::overlay_pass::{OverlayDraw, OverlayFrame, OverlayPass};
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::{RenderState, wgpu};
 use lycoris_render::overlay::{OverlayImage, OverlayItem, Placement};
 use std::io;
@@ -91,7 +92,7 @@ impl SaveLoadSurface {
                 label: Some("save/load source overlay clear"),
             });
         {
-            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let _clear = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("save/load source overlay clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,

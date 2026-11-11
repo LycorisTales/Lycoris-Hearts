@@ -17,6 +17,8 @@ struct FakeFacts {
     rebases: AtomicUsize,
     /// Model the endpoint taking everything queued on the next advance.
     drain_on_advance: AtomicBool,
+    switches: Mutex<Vec<Option<String>>>,
+    fail_switch: AtomicBool,
 }
 
 struct FakeSink {
@@ -173,6 +175,18 @@ impl BlockSink for FakeSink {
         self.reprime_at(self.consumed)
     }
 
+    fn switch_device(&mut self, device: Option<Arc<str>>) -> io::Result<SinkGap> {
+        if self.facts.fail_switch.load(Ordering::Relaxed) {
+            return Err(io::Error::other("fake device would not open"));
+        }
+        self.facts
+            .switches
+            .lock()
+            .map_err(|_| io::Error::other("fake switch state poisoned"))?
+            .push(device.as_deref().map(str::to_owned));
+        self.reprime_at(self.consumed)
+    }
+
     fn reprime_at(&mut self, timeline_sample: u64) -> io::Result<SinkGap> {
         let before = self.generation;
         self.generation += 1;
@@ -215,6 +229,66 @@ impl BlockSink for FakeSink {
     fn describe(&self) -> String {
         "fake shared sink".to_owned()
     }
+}
+
+/// Output Device applies live: an idle output switches at once; a playing
+/// one waits for its owner's audio thread, which takes the switch as a loss
+/// and resumes from the gap. A device that will not open keeps the sound on
+/// the output that is playing.
+#[test]
+fn output_device_switches_live_and_a_failed_device_keeps_the_sound() -> io::Result<()> {
+    let facts = Arc::new(FakeFacts::default());
+    let output = MediaOutput::with_sink(
+        FakeSink::new(Arc::clone(&facts), 4096),
+        MediaOutputConfig::default(),
+    );
+    let client = output.client();
+    client.switch_device(Some("Speakers"))?;
+    assert_eq!(
+        *facts.switches.lock().unwrap(),
+        [Some("Speakers".to_owned())]
+    );
+    assert_eq!(client.effective_device_name()?, Some("Speakers".to_owned()));
+
+    let config = client.effective_config()?;
+    let (mut event, _) = client.event_sink(config, 1)?;
+    assert!(event.submit(1, &[[1, 1]])?.accepted());
+    client.switch_device(Some("Headphones"))?;
+    assert_eq!(
+        facts.switches.lock().unwrap().len(),
+        1,
+        "the owner switches"
+    );
+    assert_eq!(event.poll_loss(), Some(LossCause::DeviceChanged));
+    let gap = event.recover(LossCause::DeviceChanged)?;
+    assert_eq!((gap.generation_before, gap.generation_after), (1, 2));
+    assert_eq!(
+        facts.switches.lock().unwrap().last(),
+        Some(&Some("Headphones".to_owned()))
+    );
+    assert_eq!(
+        client.effective_device_name()?,
+        Some("Headphones".to_owned())
+    );
+    assert_eq!(event.poll_loss(), None);
+    assert!(event.submit(2, &[[2, 2]])?.accepted());
+
+    facts.fail_switch.store(true, Ordering::Relaxed);
+    client.switch_device(Some("Missing"))?;
+    assert_eq!(event.poll_loss(), Some(LossCause::DeviceChanged));
+    event.recover(LossCause::DeviceChanged)?;
+    assert_eq!(
+        client.effective_device_name()?,
+        Some("Headphones".to_owned())
+    );
+    assert!(
+        client
+            .endpoint()?
+            .note
+            .is_some_and(|note| note.contains("Missing"))
+    );
+    assert_eq!(event.poll_loss(), None);
+    Ok(())
 }
 
 fn movie_block(epoch: u64, start_sample: u64, value: i16) -> MovieAudioBlock {

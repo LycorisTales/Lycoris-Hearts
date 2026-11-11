@@ -184,6 +184,24 @@ where
     Err(BackendSelectionError { request, failures })
 }
 
+/// Ask the device for no more than the adapter offers. egui-wgpu requests
+/// wgpu's default limits, and the iOS Simulator's Metal adapter is below one
+/// of them (`max_inter_stage_shader_variables`: 15 against 16), so creating
+/// the device failed there and the app stayed black. The game's shaders pass
+/// at most eight locations between stages. Register it after every other
+/// descriptor change, so it trims the final request.
+pub(crate) fn fit_limits_to_adapter(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
+    let previous = std::sync::Arc::clone(&setup.device_descriptor);
+    setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let mut descriptor = previous(adapter);
+        descriptor.required_limits = descriptor
+            .required_limits
+            .clone()
+            .or_worse_values_from(&adapter.limits());
+        descriptor
+    });
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/backend_selection/tests.rs"]
 mod tests;

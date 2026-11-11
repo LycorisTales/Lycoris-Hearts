@@ -1,5 +1,6 @@
 //! USA CPersistence207420. This pass belongs to one accepted native Draw,
 //! between object-manager buckets3 and4. GUI redraws must not advance it.
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 use lycoris_engine::world::global_visual::persistence::{
     HISTORY_HEIGHT, HISTORY_WIDTH, PersistencePlan, PersistenceState,
@@ -383,7 +384,7 @@ impl PersistencePass {
                 ],
             });
             {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = encoder.timed_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("CPersistence warp and alpha-tested image capture"),
                     timestamp_writes: None,
                 });
@@ -529,7 +530,7 @@ fn render(
     bindings: &wgpu::BindGroup,
     label: &str,
 ) {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view,

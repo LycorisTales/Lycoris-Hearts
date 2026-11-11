@@ -908,7 +908,7 @@ impl NativeSettings {
                     if *second {
                         "Lane two is rendered for recording and is not played through a device."
                     } else {
-                        "Use the system's default output. Changes apply at the next game session."
+                        "Use the system's default output."
                     },
                     RowAction::AudioOutput {
                         second: *second,
@@ -923,7 +923,11 @@ impl NativeSettings {
                         } else {
                             ""
                         },
-                        "Select this configured endpoint for the next game session.",
+                        if *second {
+                            "Select this configured endpoint for the next game session."
+                        } else {
+                            "Play sound through this device."
+                        },
                         RowAction::AudioOutput {
                             second: *second,
                             name: Some(name.clone()),
@@ -3732,7 +3736,9 @@ mod tests {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert!(labels.contains(&"Press keyboard key. Escape cancels."));
+        // The prompt comes from settings_text.toml, whose wording changes.
+        let prompt = words::text("capture.keyboard_body");
+        assert!(labels.contains(&prompt.as_str()));
         assert!(!labels.iter().any(|label| label.contains("Release held")));
         assert!(harness.controls.waiting_for_release());
         assert!(close_intents(&harness.key(egui::Key::Escape)).is_empty());

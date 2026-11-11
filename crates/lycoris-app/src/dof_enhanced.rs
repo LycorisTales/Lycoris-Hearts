@@ -8,6 +8,7 @@
 //!
 //! Resources are built at scene admission and reused for every filtered frame.
 use crate::dof_pass::FrameFocus;
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 
 /// `Lens`'s size in bytes: eight `vec4<f32>`.
@@ -560,7 +561,7 @@ impl EnhancedPass {
                     })
                 })
                 .collect();
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),
                 color_attachments: &attachments,
                 depth_stencil_attachment: None,
@@ -617,7 +618,7 @@ impl EnhancedPass {
             &self.groups.gather,
             half,
         );
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("enhanced dof composite"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: output,

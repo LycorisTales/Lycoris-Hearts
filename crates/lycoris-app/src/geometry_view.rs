@@ -6,6 +6,7 @@
 //! shadow-volume plumbing — and the scene itself is built and submitted by
 //! [`crate::scene_pass::ScenePass`] in engine paint order. The public surface is
 //! unchanged so the capture path, the GPU checks and the viewport keep working.
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 use std::io;
 #[path = "gpu_timing.rs"]
@@ -2191,7 +2192,7 @@ impl GeometryView {
             // Native map admission appends CStencilClearObject after the shadow
             // prefix. It writes alpha128 before later actor geometry (313478,
             // MakePaintingListSub1F1940), regardless of whether any volume drew.
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("native post-shadow alpha clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: continued_view,
@@ -2369,7 +2370,7 @@ impl GeometryView {
                         )?;
                     }
                     crate::wave_filter_pass::Command::Filter(index) => {
-                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("bucket8 filter"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                                 view: continued_view,
@@ -2407,7 +2408,7 @@ impl GeometryView {
                             continued_source,
                             request.viewport,
                         )?;
-                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("bucket8 Myopia GS filter"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                                 view: continued_view,
@@ -2496,10 +2497,12 @@ impl GeometryView {
         }
 
         // A portrait's 576x416 window is the composed frame: 16:9 mode draws
-        // it over the whole picture, Fit to window over the composed 16:9
-        // frame of the canvas at the same relative size, its scissor mapped
-        // the same way. With no canvas this is the request's own viewport.
-        let portrait_viewport = if canvas.is_none() {
+        // it over the whole picture. Under Fit to window its camera is
+        // widened to the canvas (`prepare_bustups`), so it draws over the
+        // whole picture too and the frame lands at the same relative size;
+        // a retail SetScissor still maps onto that frame.
+        let portrait_viewport = request.viewport;
+        let portrait_frame = if canvas.is_none() {
             request.viewport
         } else {
             Some(crate::presentation::composed_viewport(
@@ -2513,7 +2516,7 @@ impl GeometryView {
             let mut scissor = portrait_viewport;
             if let Some(rect) = draw.scissor
                 && let Some([vx, vy, vw, vh]) =
-                    portrait_viewport.or(Some([0, 0, self.target.width, self.target.height]))
+                    portrait_frame.or(Some([0, 0, self.target.width, self.target.height]))
             {
                 let scale_x = f32::from(vw as u16) / 576.0;
                 let scale_y = f32::from(vh as u16) / 416.0;
@@ -2999,7 +3002,7 @@ impl GeometryView {
             label: Some("clear-only picture"),
         });
         {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let _pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("clear-only picture"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.views.resolved,

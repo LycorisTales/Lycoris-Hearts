@@ -11,6 +11,7 @@
 //! mask at its native density, and the stored images at CStoreImage's
 //! 640x224 density over the composed frame. Without a canvas every bit is
 //! the native one.
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 use lycoris_engine::combat::presentation::BattleInFrame;
 use lycoris_render::view::CanvasExtent;
@@ -595,7 +596,7 @@ impl BattleInPass {
         pipeline: &wgpu::RenderPipeline,
         bind: &wgpu::BindGroup,
     ) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("battle-entry native image blit"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
@@ -854,7 +855,7 @@ impl BattleInPass {
             ],
         });
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("battle-entry black-alpha additive fan"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: blurred,

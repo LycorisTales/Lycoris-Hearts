@@ -1,6 +1,7 @@
 //! Full PC-resolution AA display history. The caller supplies the already
 //! compiled CDB coefficient once per accepted prepared picture. Native S/H,
 //! FIELD, strip resampling, and Draw/VSync ownership remain separate.
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::{RenderState, wgpu};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -235,7 +236,7 @@ impl HostAaPass {
         });
         let mut encoder = render.device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.timed_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("host AA one accepted picture"),
                 timestamp_writes: None,
             });
@@ -267,7 +268,7 @@ impl HostAaPass {
                 .fxaa
                 .get_or_insert_with(|| Fxaa::new(render, &self.display));
             {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = encoder.timed_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("host FXAA shown picture"),
                     timestamp_writes: None,
                 });

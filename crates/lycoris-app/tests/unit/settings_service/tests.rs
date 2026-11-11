@@ -817,23 +817,33 @@ fn next_session_promotion_applies_deferred_preferences_and_preserves_cli_choices
     );
     let mut session = service.begin_session(SettingsCaller::NewGame);
     session.draft.app.audio.primary_language = Some(crate::audio_language::AudioLanguage::Japanese);
-    session.draft.app.audio.device = Some("next-session-output".into());
+    session.draft.app.audio.device = Some("live-output".into());
     session.mark_edited(SettingId::AudioOutput);
+    session.draft.app.audio.device_2 = Some("next-session-output".into());
+    session.mark_edited(SettingId::SecondAudioOutput);
     let mut effects = Effects::new(&service);
     service.save(&mut session, &mut effects).unwrap();
-    // Audio Language applies live; the output device still waits.
-    assert_eq!(
-        effects.state.app.audio.primary_language,
-        Some(crate::audio_language::AudioLanguage::Japanese)
-    );
-    assert!(!service.pending_restart().is_empty());
-    service.promote_pending_with_effects(&mut effects).unwrap();
+    // Audio Language and the output device apply live; the second output
+    // waits for the next session.
     assert_eq!(
         effects.state.app.audio.primary_language,
         Some(crate::audio_language::AudioLanguage::Japanese)
     );
     assert_eq!(
         effects.state.app.audio.device.as_deref(),
+        Some("live-output")
+    );
+    assert_eq!(
+        service.pending_restart(),
+        vec![SettingId::SecondAudioOutput]
+    );
+    service.promote_pending_with_effects(&mut effects).unwrap();
+    assert_eq!(
+        effects.state.app.audio.primary_language,
+        Some(crate::audio_language::AudioLanguage::Japanese)
+    );
+    assert_eq!(
+        effects.state.app.audio.device_2.as_deref(),
         Some("next-session-output")
     );
     assert_eq!(effects.state.game.aspect_ratio, AspectRatio::Wide16x9);

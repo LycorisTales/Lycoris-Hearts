@@ -1,3 +1,4 @@
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu::{self, util::DeviceExt};
 use lycoris_render::wave_filter::{Instance, Mesh};
 use std::{io, ops::Range};
@@ -459,7 +460,7 @@ impl FilterTextureCapture {
             queue.write_buffer(&self.uniform, 0, &data);
             self.mode.set(Some(mode));
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("CFilterTexture before bucket8"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &self.view,
@@ -829,7 +830,7 @@ impl WaveFilterPass {
     }
 
     pub(crate) fn capture(&self, encoder: &mut wgpu::CommandEncoder) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shared framebuffer before bucket8"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &self.snapshot,

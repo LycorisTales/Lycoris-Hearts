@@ -1,5 +1,6 @@
 //! Qualified structural Alpha path. Scene boundaries and legacy non-Alpha draws stay owned by ScenePass.
 use super::*;
+use crate::pass_timing::TimedPasses;
 #[path = "scene_ordered_alpha_gpu.rs"]
 pub(super) mod gpu;
 
@@ -224,7 +225,7 @@ impl OrderedAlpha {
         if target.clear_colour.is_some() || target.clear_depth {
             let _pass = encoder
                 .raw()
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                .timed_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("scene colour clear"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: target.colour,

@@ -4,6 +4,7 @@
 //! blur; and CLightGlarePrepare (0x1E3E20), the masked mode's alpha clear.
 //! See `docs/research/light_glare_lens_flare.md`. Both filters share one set
 //! of mip textures, as retail shares VRAM cache key 0x4C694067.
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 use lycoris_engine::world::background_environment::LightState;
 use lycoris_render::view::{CanvasExtent, FIT_EXTENSION_MAX};
@@ -594,7 +595,7 @@ impl LightFlarePass {
         if width == 0 || height == 0 {
             return;
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("CLightGlarePrepare alpha clear"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
@@ -678,7 +679,7 @@ impl LightFlarePass {
             ),
         );
         for (stage, level) in (0..count).enumerate() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("CLightGlare level"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.levels[level].view,
@@ -713,7 +714,7 @@ impl LightFlarePass {
             );
             pass.draw(0..3, 0..1);
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("CLightGlare composite (ALPHA44)"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
@@ -843,7 +844,7 @@ impl LightFlarePass {
                     pipeline: &wgpu::RenderPipeline,
                     source: &wgpu::BindGroup,
                     stage: usize| {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("CLightFlare level"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
@@ -916,7 +917,7 @@ impl LightFlarePass {
             );
             stage += 1;
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("CLightFlare composite (ALPHA48)"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,

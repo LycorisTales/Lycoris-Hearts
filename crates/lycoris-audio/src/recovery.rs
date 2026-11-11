@@ -39,6 +39,9 @@ pub enum LossCause {
     /// The caller closed and reopened the stream deliberately, to exercise
     /// this path. Reported as such, never as a real device error.
     Simulated,
+    /// The player chose another output device. The new device was opened
+    /// before the old one closed.
+    DeviceChanged,
 }
 
 impl LossCause {
@@ -51,6 +54,7 @@ impl LossCause {
             Self::Reported(DeviceLoss::Fatal) => "stream_error",
             Self::StartFailed => "stream_start_failed",
             Self::Simulated => "simulated",
+            Self::DeviceChanged => "device_changed",
         }
     }
 }
@@ -579,53 +583,84 @@ impl DeviceSession {
     /// and this module deliberately does not own a timeline to seek.
     pub fn recover(&mut self, cause: LossCause, resume: Resume) -> io::Result<DeviceGap> {
         let started = Instant::now();
-        let generation_before = self.generation;
-        let rate_before = self.device_rate;
-        let consumed_timeline = self.consumed_timeline_sample();
-        let mut device_frames_discarded = 0;
-        if let Some(mut live) = self.live.take() {
-            let consumed = live.device.stats.generation_rendered(live.generation);
-            device_frames_discarded = self.device_frames_submitted.saturating_sub(consumed);
-            self.totals.absorb(&live.device.stats);
-            // Stop the callback consumer cleanly, then invalidate so nothing
-            // that is still queued can be taken as this session's audio, then
-            // drop the stream — which drops the queue's consumer with it.
-            let _ = live.device.pause();
-            let _ = live.control.invalidate();
-            drop(live);
-        }
+        let before = self.retire_live();
         let mut attempts = 0u32;
         let mut opened = None;
         let mut last_error: Option<io::Error> = None;
         while attempts < self.config.policy.max_attempts.max(1) {
             attempts += 1;
-            match open_live(
-                &self.config,
-                self.config.requested_device_rate,
-                &self.listener,
-            ) {
+            match open_with_fallback(&self.config, &self.listener) {
                 Ok(live) => {
                     opened = Some(live);
                     break;
                 }
                 Err(error) => last_error = Some(error),
             }
-            if self.config.allow_rate_fallback && self.config.requested_device_rate.is_some() {
-                match open_live(&self.config, None, &self.listener) {
-                    Ok(live) => {
-                        opened = Some(live);
-                        break;
-                    }
-                    Err(error) => last_error = Some(error),
-                }
-            }
             std::thread::sleep(self.config.policy.retry_delay);
         }
-        let Some((live, device_rate)) = opened else {
+        let Some(opened) = opened else {
             self.state = SessionState::Failed;
             return Err(last_error
                 .unwrap_or_else(|| io::Error::other("audio device could not be reopened")));
         };
+        self.install(cause, resume, started, attempts, before, opened)
+    }
+
+    /// Move the session to another output device (`None` is the system
+    /// default), re-priming at the resume position as [`Self::recover`] does.
+    /// The new device is opened first and the old one closes only after that
+    /// succeeded: a device that cannot be opened returns the error and leaves
+    /// the session playing where it was.
+    pub fn switch_device(
+        &mut self,
+        device_name: Option<Arc<str>>,
+        resume: Resume,
+    ) -> io::Result<DeviceGap> {
+        let started = Instant::now();
+        let mut config = self.config.clone();
+        config.device_name = device_name;
+        let opened = open_with_fallback(&config, &self.listener)?;
+        self.config = config;
+        let before = self.retire_live();
+        self.install(LossCause::DeviceChanged, resume, started, 1, before, opened)
+    }
+
+    /// Stop and drop the current device, keeping what it played in the totals.
+    fn retire_live(&mut self) -> Retired {
+        let retired = Retired {
+            generation: self.generation,
+            rate: self.device_rate,
+            consumed_timeline: self.consumed_timeline_sample(),
+            device_frames_discarded: 0,
+        };
+        let Some(mut live) = self.live.take() else {
+            return retired;
+        };
+        let consumed = live.device.stats.generation_rendered(live.generation);
+        self.totals.absorb(&live.device.stats);
+        // Stop the callback consumer cleanly, then invalidate so nothing
+        // that is still queued can be taken as this session's audio, then
+        // drop the stream — which drops the queue's consumer with it.
+        let _ = live.device.pause();
+        let _ = live.control.invalidate();
+        drop(live);
+        Retired {
+            device_frames_discarded: self.device_frames_submitted.saturating_sub(consumed),
+            ..retired
+        }
+    }
+
+    /// Run a freshly opened device as the session's next generation, primed
+    /// at the resume position, and record the gap.
+    fn install(
+        &mut self,
+        cause: LossCause,
+        resume: Resume,
+        started: Instant,
+        attempts: u32,
+        before: Retired,
+        (live, device_rate): (Live, u32),
+    ) -> io::Result<DeviceGap> {
         if device_rate != self.device_rate {
             // A new rate is a new filter bank. Building it here, during
             // recovery, keeps allocation off the steady-state path.
@@ -648,20 +683,22 @@ impl DeviceSession {
         let outage_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         let resume_timeline_sample = match resume {
             Resume::At(sample) => sample,
-            Resume::RealTime => self.realtime_resume_position(consumed_timeline, outage_micros),
+            Resume::RealTime => {
+                self.realtime_resume_position(before.consumed_timeline, outage_micros)
+            }
         };
         self.origin = resume_timeline_sample;
         self.cursor = resume_timeline_sample;
         self.device_frames_submitted = 0;
         let gap = DeviceGap {
             cause,
-            generation_before,
+            generation_before: before.generation,
             generation_after: self.generation,
-            timeline_sample_lost_from: consumed_timeline,
+            timeline_sample_lost_from: before.consumed_timeline,
             timeline_sample_resumed_at: resume_timeline_sample,
-            timeline_frames_missed: resume_timeline_sample.saturating_sub(consumed_timeline),
-            device_frames_discarded,
-            rate_before,
+            timeline_frames_missed: resume_timeline_sample.saturating_sub(before.consumed_timeline),
+            device_frames_discarded: before.device_frames_discarded,
+            rate_before: before.rate,
             rate_after: self.device_rate,
             reopen_attempts: attempts,
             outage_micros,
@@ -690,6 +727,31 @@ pub fn resume_position(
     let block = block_frames.max(1) as u128;
     let aligned = target.div_ceil(block) * block;
     u64::try_from(aligned).unwrap_or(u64::MAX)
+}
+
+/// What the outgoing device left behind, for the gap report.
+struct Retired {
+    generation: u64,
+    rate: u32,
+    consumed_timeline: u64,
+    device_frames_discarded: u64,
+}
+
+/// Open at the requested rate, then at the device's own rate when allowed.
+fn open_with_fallback(
+    config: &SessionConfig,
+    listener: &crate::device::ListenerControl,
+) -> io::Result<(Live, u32)> {
+    match open_live(config, config.requested_device_rate, listener) {
+        Ok(opened) => Ok(opened),
+        Err(error) => {
+            if config.allow_rate_fallback && config.requested_device_rate.is_some() {
+                open_live(config, None, listener)
+            } else {
+                Err(error)
+            }
+        }
+    }
 }
 
 fn open_live(

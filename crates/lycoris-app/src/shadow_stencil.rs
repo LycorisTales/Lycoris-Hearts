@@ -1,4 +1,5 @@
 //! Rasterized stencil contract for the volume and threshold passes.
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 
 pub fn counter_state() -> wgpu::DepthStencilState {
@@ -543,7 +544,7 @@ pub fn check_carried_copy_with(
             {
                 // The receiver: a per-pixel colour in slot zero and a depth the
                 // volumes' 0.25..0.75 span straddles, so every one of them counts.
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("carried copy fixture receiver"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &views[0],
@@ -956,7 +957,7 @@ pub fn check_at(
         let (initial, front, back, rejected, lit) = cases[case];
         let mut encoder = device.create_command_encoder(&Default::default());
         if colour {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("distinct destination colour per MSAA sample"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &destination_view,
@@ -986,7 +987,7 @@ pub fn check_at(
         if mode >= 4 && case >= 8 {
             // Seed receiver depth separately: the shared pass must Load it.
             {
-                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let _pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("receiver depth before shared shadow pass"),
                     color_attachments: &[],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1069,7 +1070,7 @@ pub fn check_at(
                 )?;
             }
         } else {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("stencil count and resolve"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: if multisampled {

@@ -5,6 +5,7 @@
 //! egui's renderer and the same surface/MSAA configuration, but expose the
 //! acquisition boundary to the application's frame loop. No predicted tick,
 //! engine clock change, or extra presentation is involved.
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration, wgpu};
 use egui_winit::winit::window::Window;
 
@@ -679,7 +680,7 @@ impl FrameSurface {
             .as_ref()
             .map_or((&target, None), |multisample| (multisample, Some(&target)));
         {
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("window egui paint"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
@@ -703,7 +704,7 @@ impl FrameSurface {
             self.render
                 .renderer
                 .read()
-                .render(&mut pass.forget_lifetime(), primitives, &screen);
+                .render(&mut pass, primitives, &screen);
         }
         let capture_due = self
             .captures
@@ -814,6 +815,7 @@ impl FrameSurface {
         let present_seconds = start.elapsed().as_secs_f64();
         submission_seconds += present_seconds;
         let presented_at = Instant::now();
+        crate::pass_timing::frame_presented();
         if crate::metrics::cadence_probe::enabled() {
             crate::metrics::cadence_probe::record(
                 "surface_submit_present",

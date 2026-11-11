@@ -1,6 +1,7 @@
 //! Class110 uses the original SPF's geometry, texture and GS tests. It is a
 //! projected polygon, never a closed volume/stencil resolve (216A8C).
 use super::*;
+use crate::pass_timing::TimedPasses;
 use wgpu::util::DeviceExt;
 
 /// Propagate the first shader dot product's uncertainty through the second.
@@ -814,7 +815,7 @@ impl ScenePass {
         if !reference && target.resolve.is_some() {
             // Feedback reads stored MSAA samples. No intermediate consumer
             // needs the resolved image, so resolve once after all SPF shadows.
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let _pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("projected shadow final resolve"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target.colour,
@@ -911,7 +912,7 @@ impl ScenePass {
         if let Some(scissor) = capture {
             snapshot.capture(encoder, source, scissor)?;
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("native projected shadow SPF"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target.colour,

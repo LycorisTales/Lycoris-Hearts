@@ -6,6 +6,7 @@
 //! runs the manager walk, the selection-with-cap, the per-survivor colour rate
 //! and the closed-volume extrusion, in the engine's order
 //! (`render-evidence-decisions.md` §2, cap before rejection).
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 #[path = "shadow_projected.rs"]
 mod projected;
@@ -649,7 +650,7 @@ pub fn encode(
     };
     let copies_everything = copy.is_none_or(|rect| Some(rect) == plan.full);
     let copy_empty = copy.is_some_and(empty_rect);
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("ordered shadow volume and colour batch"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: attachments.output,
@@ -1027,7 +1028,7 @@ fn encode_scene_fetched(
         (slots[0], Some(resolved))
     };
     let opening = Plan::new(Some(viewport), scissor, None, first.setup);
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("fetched shadow volume and colour batches"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: output,

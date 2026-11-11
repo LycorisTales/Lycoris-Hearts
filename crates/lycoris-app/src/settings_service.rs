@@ -1640,9 +1640,9 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
 
 fn default_capability(id: SettingId) -> SettingCapability {
     match id {
-        SettingId::AudioOutput => {
-            SettingCapability::deferred("The output device changes on the next game boot.")
-        }
+        // The output moves to the chosen device at once
+        // (MediaOutputClient::switch_device).
+        SettingId::AudioOutput => SettingCapability::live(),
         SettingId::BootSource | SettingId::RememberGameSource | SettingId::RecentSources => {
             SettingCapability::deferred("This preference affects future game boots.")
         }

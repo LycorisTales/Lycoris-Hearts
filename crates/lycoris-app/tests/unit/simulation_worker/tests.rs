@@ -399,68 +399,84 @@ fn camp_music_handoff_requires_a_paused_matching_boundary_without_executing_a_ru
     Ok(())
 }
 
+/// Run `body` on a thread with the simulation worker's own stack
+/// (`SIMULATION_STACK_BYTES`). Saving and loading a whole-session snapshot
+/// recurses deeper than the default 2 MB test thread allows; the worker
+/// itself always has the larger stack.
+fn on_worker_stack<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .name("simulation-test".to_owned())
+        .stack_size(SIMULATION_STACK_BYTES)
+        .spawn(body)
+        .expect("test thread")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 #[test]
 fn tick_zero_accuracy_stop_captures_and_restores_without_advancing() -> std::io::Result<()> {
-    let mut source = preparing_worker(1)?;
-    source
-        .session
-        .as_mut()
-        .expect("source session")
-        .halt_for_accuracy(lycoris_engine::accuracy::UnsupportedBehavior::new(
-            "SC17",
-            "unowned loading manager bit 0x0040",
-            1,
-        ));
-    let (reply, receiver) = sync_channel(1);
-    source.capture_lycostate(reply);
-    let saved = receiver
-        .recv()
-        .map_err(std::io::Error::other)?
-        .map_err(std::io::Error::other)?;
-    assert_eq!(saved.tick, 0);
-    assert!(!saved.digest.is_empty());
-    assert!(!saved.bytes.is_empty());
+    on_worker_stack(|| {
+        let mut source = preparing_worker(1)?;
+        source
+            .session
+            .as_mut()
+            .expect("source session")
+            .halt_for_accuracy(lycoris_engine::accuracy::UnsupportedBehavior::new(
+                "SC17",
+                "unowned loading manager bit 0x0040",
+                1,
+            ));
+        let (reply, receiver) = sync_channel(1);
+        source.capture_lycostate(reply);
+        let saved = receiver
+            .recv()
+            .map_err(std::io::Error::other)?
+            .map_err(std::io::Error::other)?;
+        assert_eq!(saved.tick, 0);
+        assert!(!saved.digest.is_empty());
+        assert!(!saved.bytes.is_empty());
 
-    // A load installs into a fresh session before visual preparation and
-    // publishes the boundary after it; no Run executes in between.
-    let mut restored = preparing_worker(2)?;
-    let installed = restored
-        .session
-        .as_mut()
-        .expect("restored session")
-        .install_snapshot(&saved.bytes, lycoris_snapshot::CODEC)?;
-    assert_eq!(installed.tick, 0);
-    restored.restored = Some(RestoredBoundary {
-        tick: installed.tick,
-        saved_digest: saved.digest.clone(),
-    });
-    let generation = restored
-        .session
-        .as_ref()
-        .expect("restored session")
-        .generation();
-    restored.mailbox.retire(generation, 2);
-    restored.restore_lycostate();
-    assert!(restored.restored.is_none());
-    assert!(restored.halted, "the saved accuracy stop is session state");
-    let status = restored
-        .status
-        .lock()
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    assert_eq!(status.tick, Tick(0));
-    assert!(
-        matches!(status.phase, PlaybackPhase::Paused),
-        "phase={:?} diagnostics={:?}",
-        status.phase,
-        status.diagnostics
-    );
-    assert!(
-        status
-            .unsupported_pause
-            .as_deref()
-            .is_some_and(|message| message.contains("SC17"))
-    );
-    Ok(())
+        // A load installs into a fresh session before visual preparation and
+        // publishes the boundary after it; no Run executes in between.
+        let mut restored = preparing_worker(2)?;
+        let installed = restored
+            .session
+            .as_mut()
+            .expect("restored session")
+            .install_snapshot(&saved.bytes, lycoris_snapshot::CODEC)?;
+        assert_eq!(installed.tick, 0);
+        restored.restored = Some(RestoredBoundary {
+            tick: installed.tick,
+            saved_digest: saved.digest.clone(),
+        });
+        let generation = restored
+            .session
+            .as_ref()
+            .expect("restored session")
+            .generation();
+        restored.mailbox.retire(generation, 2);
+        restored.restore_lycostate();
+        assert!(restored.restored.is_none());
+        assert!(restored.halted, "the saved accuracy stop is session state");
+        let status = restored
+            .status
+            .lock()
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        assert_eq!(status.tick, Tick(0));
+        assert!(
+            matches!(status.phase, PlaybackPhase::Paused),
+            "phase={:?} diagnostics={:?}",
+            status.phase,
+            status.diagnostics
+        );
+        assert!(
+            status
+                .unsupported_pause
+                .as_deref()
+                .is_some_and(|message| message.contains("SC17"))
+        );
+        Ok(())
+    })
 }
 
 #[test]

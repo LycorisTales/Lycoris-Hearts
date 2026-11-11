@@ -2,6 +2,7 @@
 //! pass, captures the destination, then draws only primitives that cannot
 //! overlap one another while sampling this snapshot.
 
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 use std::io;
 
@@ -190,7 +191,7 @@ impl GsBlendSnapshot {
         let Some([x, y, width, height]) = capture_scissor(scissor, self.target)? else {
             return Ok(());
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("GS destination snapshot capture"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &self.scratch_view,

@@ -1,4 +1,5 @@
 //! Native captured-image dissolve. All capture and blending stays on the GPU.
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 
 pub(crate) struct DissolvePass {
@@ -353,7 +354,7 @@ impl DissolvePass {
             label: Some("native dissolve image pass"),
         });
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("native dissolve image"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,

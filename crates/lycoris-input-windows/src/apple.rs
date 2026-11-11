@@ -37,6 +37,8 @@ pub struct InputManager {
     touch: Option<(DeviceInfo, RawInputState)>,
     /// What `shouldMonitorBackgroundEvents` was last set to.
     background: Option<bool>,
+    /// Controllers last seen at rest, for [`InputManager::pressed_pad`].
+    idle: Vec<String>,
 }
 
 impl InputManager {
@@ -50,6 +52,7 @@ impl InputManager {
             revision: 0,
             touch: None,
             background: None,
+            idle: Vec::new(),
         })
     }
     /// Whether controllers report while another app is in front. macOS
@@ -121,6 +124,29 @@ impl InputManager {
     }
     pub fn selected_device(&self) -> Option<&str> {
         self.selected.as_deref()
+    }
+    /// A listed controller, other than the selected one, that was at rest and
+    /// now has a button, the d-pad, a trigger or a stick past halfway held.
+    /// Every connected controller reports, selected or not. One held when
+    /// first seen counts only after it is let go.
+    pub fn pressed_pad(&mut self) -> Option<String> {
+        let mut pressed = None;
+        let mut idle = Vec::with_capacity(self.pads.len());
+        for pad in &self.pads {
+            // SAFETY: main-thread reads of the framework's current values.
+            let engaged = unsafe { pad.controller.extendedGamepad() }
+                .is_some_and(|gamepad| unsafe { engaged(&gamepad) });
+            if !engaged {
+                idle.push(pad.info.id.clone());
+            } else if pressed.is_none()
+                && self.selected.as_deref() != Some(pad.info.id.as_str())
+                && self.idle.contains(&pad.info.id)
+            {
+                pressed = Some(pad.info.id.clone());
+            }
+        }
+        self.idle = idle;
+        pressed
     }
     pub fn poll(&mut self) -> RawInputState {
         if let Some((info, state)) = &self.touch
@@ -323,6 +349,19 @@ unsafe fn read(gamepad: &GCExtendedGamepad, kind: DeviceKind) -> RawInputState {
         state.hats[0] = hat(&gamepad.dpad());
     }
     state
+}
+
+/// Whether anything on the pad is held. The XInput layout reads every
+/// element: sticks in axes 0 to 3, triggers (resting at -1) in 4 and 5.
+///
+/// # Safety
+/// Main thread only, like every GameController read.
+unsafe fn engaged(gamepad: &GCExtendedGamepad) -> bool {
+    let state = unsafe { read(gamepad, DeviceKind::Xbox) };
+    state.buttons.iter().any(|&held| held)
+        || state.hats.iter().any(Option::is_some)
+        || state.axes[..4].iter().any(|value| value.abs() > 0.5)
+        || state.axes[4..6].iter().any(|&value| value > 0.0)
 }
 
 /// GameController's Y is up-positive; `RawInputState` is down-positive.

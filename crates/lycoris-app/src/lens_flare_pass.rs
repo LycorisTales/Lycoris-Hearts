@@ -4,6 +4,7 @@
 //! Each investigator's Run counts the window the previous frame stored, so
 //! a frame encodes its readback after the scene and the next frame maps it
 //! before preparing: the console's one frame of latency.
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 use lycoris_engine::lens_flare::FlareCoverage;
 use lycoris_render::lens_flare::{CoverageInvestigator, FlareCamera};
@@ -466,7 +467,7 @@ impl LensFlarePass {
         let Some(vertices) = self.vertices.as_ref().filter(|_| self.vertex_count > 0) else {
             return;
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("CLensFlare packet"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
@@ -522,7 +523,7 @@ impl LensFlarePass {
             ],
         });
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.timed_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("CFlareCoverageInvestigator Z store"),
                 timestamp_writes: None,
             });

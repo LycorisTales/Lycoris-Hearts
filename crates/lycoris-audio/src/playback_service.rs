@@ -1422,6 +1422,16 @@ pub trait BlockSink: Send {
     fn poll_loss(&mut self) -> Option<LossCause>;
     /// Recover from a loss, resuming where the wall clock reached.
     fn recover(&mut self, cause: LossCause) -> io::Result<SinkGap>;
+    /// Move to another output device (`None` is the system default),
+    /// resuming where the wall clock reached, as [`Self::recover`] does. A
+    /// device that cannot be opened is an error and leaves the sink as it was.
+    fn switch_device(&mut self, device: Option<std::sync::Arc<str>>) -> io::Result<SinkGap> {
+        let _ = device;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this audio sink has no output device to change",
+        ))
+    }
     /// Re-prime at an explicit timeline sample, discarding what is queued for
     /// the outgoing generation and bumping the session generation.
     fn reprime_at(&mut self, timeline_sample: u64) -> io::Result<SinkGap>;
@@ -1508,6 +1518,9 @@ impl BlockSink for DeviceSession {
     }
     fn recover(&mut self, cause: LossCause) -> io::Result<SinkGap> {
         Ok(DeviceSession::recover(self, cause, Resume::RealTime)?.into())
+    }
+    fn switch_device(&mut self, device: Option<std::sync::Arc<str>>) -> io::Result<SinkGap> {
+        Ok(DeviceSession::switch_device(self, device, Resume::RealTime)?.into())
     }
     fn reprime_at(&mut self, timeline_sample: u64) -> io::Result<SinkGap> {
         // A restore or owner switch is not a device loss: invalidate the queue's

@@ -431,6 +431,27 @@ fn hot_plug_target<'a>(
     })?;
     (selected != Some(target.id.as_str())).then_some(target)
 }
+/// With the touch controls (iOS), which are always attached, a controller
+/// becomes the selection by being pressed, not by appearing: the Simulator
+/// lists a "Gamepad" that comes and goes on its own. A tap on the game, or
+/// the selected controller going away, hands it back to the touch controls.
+fn touch_hot_plug_target<'a>(
+    devices: &'a [ControllerDeviceView],
+    selected: Option<&str>,
+    pressed: Option<&str>,
+    tapped: bool,
+) -> Option<&'a ControllerDeviceView> {
+    let touch = devices
+        .iter()
+        .find(|device| device.id == crate::touch_overlay::DEVICE_ID)?;
+    let gone = selected.is_some_and(|id| !devices.iter().any(|device| device.id == id));
+    let target = match pressed.and_then(|id| devices.iter().find(|device| device.id == id)) {
+        Some(pad) => pad,
+        None if tapped || gone => touch,
+        None => return None,
+    };
+    (selected != Some(target.id.as_str())).then_some(target)
+}
 fn load_startup_splash() -> Result<egui::ColorImage, String> {
     let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(include_bytes!(
         "../assets/startup-splash.jpg"
@@ -576,6 +597,12 @@ struct Game {
     /// The touch controls (`touch_overlay`) and their icons, read from the
     /// attached disc.
     touch_overlay: crate::touch_overlay::TouchOverlay,
+    /// What the log last said about the controllers and the touch controls,
+    /// so each change is written once.
+    controls_logged: Option<String>,
+    /// iOS: a finger touched the game while the touch controls were not the
+    /// selected controller; the next frame selects them.
+    touch_tapped: bool,
     touch_icons: crate::touch_icons::TouchIcons,
     /// Installation identity survives transport tick resets and runtime replacement.
     runtime_generation: u64,
@@ -817,6 +844,8 @@ impl Game {
             window_icon: Default::default(),
             touch_bar: Default::default(),
             touch_overlay: Default::default(),
+            controls_logged: None,
+            touch_tapped: false,
             touch_icons: Default::default(),
             source,
             pending_source_setup: None,
@@ -1102,6 +1131,16 @@ impl Game {
         {
             self.change_game_requested = false;
             self.change_game();
+        }
+    }
+
+    /// Write a new error to the log once.
+    fn log_error_once(&mut self) {
+        if self.error != self.logged_error {
+            if let Some(error) = &self.error {
+                eprintln!("game.error: {error}");
+            }
+            self.logged_error.clone_from(&self.error);
         }
     }
 
@@ -3342,8 +3381,10 @@ impl ApplicationHandler for Game {
                     );
                     setup.power_preference = egui_wgpu::wgpu::PowerPreference::HighPerformance;
                     crate::geometry_view::gpu_timing::configure(&mut setup);
+                    crate::pass_timing::configure(&mut setup);
                     crate::scene_pass::request_framebuffer_fetch(&mut setup);
                     crate::msaa_support::configure(&mut setup);
+                    crate::backend_selection::fit_limits_to_adapter(&mut setup);
 
                     if std::env::var_os("WGPU_DX12_USE_FRAME_LATENCY_WAITABLE_OBJECT").is_none() {
                         setup
@@ -3423,9 +3464,14 @@ impl ApplicationHandler for Game {
             };
             crate::geometry_view::set_picture_target(picture_size, picture_samples);
             eprintln!(
-                "game picture: resolution={} anti_aliasing={} picture_samples={picture_samples}",
+                "game picture: resolution={} ({} lines) anti_aliasing={} picture_samples={picture_samples}",
                 self.playback_settings.resolution.label(),
+                self.playback_settings.resolution.size()[1],
                 self.playback_settings.anti_aliasing.label(),
+            );
+            crate::pass_timing::install(
+                &surface.render_state().device,
+                &surface.render_state().queue,
             );
             let adapter = surface.render_state().adapter.get_info();
             eprintln!(
@@ -3507,6 +3553,18 @@ impl ApplicationHandler for Game {
         }
     }
     fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if crate::touch_overlay::TOUCH_CONTROLS
+            && let WindowEvent::Touch(touch) = &event
+            && touch.phase == egui_winit::winit::event::TouchPhase::Started
+            && !self.touch_controls_visible()
+            && touch_controls_shown(
+                self.source.is_some(),
+                self.settings_session.is_some(),
+                Some(crate::touch_overlay::DEVICE_ID),
+            )
+        {
+            self.touch_tapped = true;
+        }
         // A touch that lands on the on-screen pad is the pad's alone.
         if let WindowEvent::Touch(touch) = &event
             && self.touch_controls_visible()
@@ -3713,6 +3771,11 @@ impl ApplicationHandler for Game {
     }
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         self.window_interacting = false;
+        // An error from before there is a window to paint it in (the renderer
+        // failing to start) is written to the log here. On iOS run_app never
+        // returns, so nothing after the loop reports it: it left only a black
+        // screen and an empty log.
+        self.log_error_once();
         self.frame_work(events);
     }
     fn suspended(&mut self, _events: &ActiveEventLoop) {
@@ -4005,11 +4068,22 @@ impl Game {
                 && self.settings_finishing.is_none()
                 && self.settings_completion.is_none()
             {
+                // iOS starts on the touch controls; a controller takes over
+                // once pressed.
+                let attached: &[ControllerDeviceView] = if crate::touch_overlay::TOUCH_CONTROLS {
+                    let touch = self
+                        .devices
+                        .iter()
+                        .position(|device| device.id == crate::touch_overlay::DEVICE_ID);
+                    touch.map_or(&[], |index| &self.devices[index..=index])
+                } else {
+                    &self.devices
+                };
                 let initialized = if let Some(service) = &mut self.settings_service {
                     let result = if let Some(session) = &mut self.settings_session {
-                        service.initialize_connected_controller_in_session(session, &self.devices)
+                        service.initialize_connected_controller_in_session(session, attached)
                     } else {
-                        service.initialize_connected_controller(&self.devices)
+                        service.initialize_connected_controller(attached)
                     };
                     match result {
                         Ok(initialized) => {
@@ -4024,7 +4098,7 @@ impl Game {
                         }
                     }
                 } else if self.settings_session.is_none() {
-                    self.settings.initialize_connected_controller(&self.devices)
+                    self.settings.initialize_connected_controller(attached)
                 } else {
                     false
                 };
@@ -4035,12 +4109,28 @@ impl Game {
                     self.controls_editor.require_release();
                 }
             }
-            if devices_refreshed
-                && !self.controls_editor.capturing()
+            #[cfg(target_os = "ios")]
+            let pressed = manager.pressed_pad();
+            #[cfg(not(target_os = "ios"))]
+            let pressed: Option<String> = None;
+            let tapped = std::mem::take(&mut self.touch_tapped);
+            let may_follow = !self.controls_editor.capturing()
                 && self.controls_editor.pending_conflict().is_none()
                 && self.settings_finishing.is_none()
-                && self.settings_completion.is_none()
-            {
+                && self.settings_completion.is_none();
+            if crate::touch_overlay::TOUCH_CONTROLS && may_follow {
+                let selected = match &self.settings_session {
+                    Some(session) => session.draft.game.selected_device.clone(),
+                    None => self.settings.selected_device.clone(),
+                };
+                follow = touch_hot_plug_target(
+                    &self.devices,
+                    selected.as_deref(),
+                    pressed.as_deref(),
+                    tapped,
+                )
+                .cloned();
+            } else if devices_refreshed && may_follow {
                 let selected = match &self.settings_session {
                     Some(session) => session.draft.game.selected_device.clone(),
                     None => self.settings.selected_device.clone(),
@@ -4074,7 +4164,7 @@ impl Game {
                 self.input_release_gate.block();
                 self.controller_applications.clear();
                 let started = Instant::now();
-                if let Err(error) = manager.select_device(selected) {
+                if let Err(error) = manager.select_device(selected.clone()) {
                     eprintln!("controller.select_failed: {error}");
                 }
                 if crate::metrics::cadence_probe::enabled() {
@@ -4083,6 +4173,43 @@ impl Game {
                         &format!("{:.3}", started.elapsed().as_secs_f64() * 1000.0),
                     );
                 }
+            }
+            // The controllers seen, the one selected and whether the touch
+            // controls show, written when any of it changes: without them a
+            // touch device with no pad on screen has nothing to go by.
+            let controls = format!(
+                "controls: devices [{}]; selected {:?}; touch controls {}",
+                self.devices
+                    .iter()
+                    .map(|device| format!("{} ({})", device.name, device.id))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                selected,
+                if touch_controls_shown(
+                    self.source.is_some(),
+                    self.settings_session.is_some(),
+                    selected.as_deref(),
+                ) {
+                    "shown".to_owned()
+                } else {
+                    format!(
+                        "hidden (game {}, settings {})",
+                        if self.source.is_some() {
+                            "running"
+                        } else {
+                            "none"
+                        },
+                        if self.settings_session.is_some() {
+                            "open"
+                        } else {
+                            "closed"
+                        },
+                    )
+                }
+            );
+            if self.controls_logged.as_ref() != Some(&controls) {
+                eprintln!("{controls}");
+                self.controls_logged = Some(controls);
             }
             let was_connected = self.controller_connected;
             let poll_started = Instant::now();

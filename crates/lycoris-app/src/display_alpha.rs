@@ -1,3 +1,4 @@
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 
 pub(crate) struct DisplayAlpha(wgpu::RenderPipeline);
@@ -44,7 +45,7 @@ impl DisplayAlpha {
     }
 
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("seal completed GUI picture alpha"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,

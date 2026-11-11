@@ -342,6 +342,17 @@ impl<'a> HostEffects<'a> {
             best_effort,
             &mut errors,
         )?;
+        if self.game.playback_settings.audio.device != target.app.audio.device {
+            Self::complete_step(
+                self.game
+                    .media
+                    .client()
+                    .switch_device(target.app.audio.device.as_deref()),
+                "audio output device",
+                best_effort,
+                &mut errors,
+            )?;
+        }
         if force || self.game.playback_settings.audio.output_mode != target.app.audio.output_mode {
             Self::complete_step(
                 self.set_sound_output(target),

@@ -371,6 +371,48 @@ fn hot_plug_follows_a_new_controller_or_the_one_left() {
 }
 
 #[test]
+fn touch_controls_give_way_only_to_a_pressed_controller() {
+    use crate::game_settings::ControllerDeviceView;
+    let touch = crate::touch_overlay::DEVICE_ID;
+    let target = |now: &[&str], selected: Option<&str>, pressed: Option<&str>, tapped: bool| {
+        let devices: Vec<_> = now
+            .iter()
+            .map(|id| ControllerDeviceView {
+                id: (*id).to_owned(),
+                name: (*id).to_owned(),
+                buttons: Vec::new(),
+                axes: Vec::new(),
+                hats: Vec::new(),
+                available_buttons: Vec::new(),
+                available_axes: Vec::new(),
+                available_hats: Vec::new(),
+                connected: false,
+                kind: lycoris_input_windows::DeviceKind::Generic,
+            })
+            .collect();
+        super::touch_hot_plug_target(&devices, selected, pressed, tapped)
+            .map(|device| device.id.clone())
+    };
+    let both = ["gc:MFi:Gamepad", touch];
+    // A controller that appears is not followed until it is pressed.
+    assert_eq!(target(&both, Some(touch), None, false), None);
+    assert_eq!(
+        target(&both, Some(touch), Some("gc:MFi:Gamepad"), false),
+        Some("gc:MFi:Gamepad".into())
+    );
+    // A tap on the game, or the selected controller leaving, returns to touch.
+    assert_eq!(
+        target(&both, Some("gc:MFi:Gamepad"), None, true),
+        Some(touch.into())
+    );
+    assert_eq!(
+        target(&[touch], Some("gc:MFi:Gamepad"), None, false),
+        Some(touch.into())
+    );
+    assert_eq!(target(&both, Some("gc:MFi:Gamepad"), None, false), None);
+}
+
+#[test]
 fn macos_launcher_arguments_are_dropped_before_parsing() {
     let args = |list: &[&str]| -> Vec<std::ffi::OsString> {
         list.iter().map(std::ffi::OsString::from).collect()

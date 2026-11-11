@@ -1,4 +1,5 @@
 //! Bounded ordered Alpha storage/mask engine. No scene scheduling or GPU waits.
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu::{self, util::DeviceExt};
 use std::{
     io,
@@ -990,7 +991,7 @@ impl Gpu {
         mut draws: impl FnMut(&mut wgpu::RenderPass<'_>, usize, &Self) -> io::Result<()>,
     ) -> io::Result<()> {
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            let mut pass = encoder.timed_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ordered Alpha span initialize"),
                 ..Default::default()
             });
@@ -1027,7 +1028,7 @@ impl Gpu {
                 })
                 .collect();
             {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("ordered Alpha hardware survivor capture"),
                     color_attachments: &masks,
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1049,7 +1050,7 @@ impl Gpu {
                 draws(&mut pass, index, self)?;
             }
             {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = encoder.timed_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("ordered Alpha integer replay"),
                     ..Default::default()
                 });
@@ -1063,7 +1064,7 @@ impl Gpu {
             }
         }
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ordered Alpha span commit"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: colour,

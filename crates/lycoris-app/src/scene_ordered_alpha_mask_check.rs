@@ -1,6 +1,7 @@
 //! Fixed finite qualification for the RGBA16Float acceptance mask.
 //! The arithmetic workload is the centrally qualified 11,264-transition oracle;
 //! startup uses a bounded map wait and never reads back gameplay targets.
+use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu::{self, util::DeviceExt};
 use std::time::{Duration, Instant};
 
@@ -244,7 +245,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
     );
     let mut encoder = device.create_command_encoder(&Default::default());
     {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &view,
                 depth_slice: None,
@@ -264,7 +265,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         pass.draw(0..3, 0..1);
     }
     {
-        let mut pass = encoder.begin_compute_pass(&Default::default());
+        let mut pass = encoder.timed_compute_pass(&Default::default());
         pass.set_pipeline(&read);
         pass.set_bind_group(0, &read_bind, &[]);
         pass.dispatch_workgroups(WIDTH.div_ceil(8), HEIGHT.div_ceil(8), 1);

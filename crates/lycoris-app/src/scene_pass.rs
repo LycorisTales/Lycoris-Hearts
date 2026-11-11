@@ -1,4 +1,5 @@
 use crate::materials::{self, MaterialLibrary};
+use crate::pass_timing::TimedPasses;
 use crate::scene_feedback::{self, GsBlendSnapshot};
 use egui_wgpu::wgpu::{self, util::DeviceExt};
 use lycoris_formats::{chain, fps, model, palette_morph, texture, texture_order};
@@ -5023,6 +5024,13 @@ impl ScenePass {
             let Some((camera, draw)) = bustup_camera(&self.builds, slot)? else {
                 continue;
             };
+            // Fit to window: the portrait's 576x416 window is the composed
+            // frame, and the camera is widened to the canvas as the scene's
+            // own is, so the portrait draws over the whole picture. What the
+            // console's screen edge cut off then shows in the window's extra
+            // room, as the layout UI does (fix log §218), instead of a
+            // straight cut at the frame's edge. No canvas leaves it as it was.
+            let camera = camera.with_canvas(self.canvas.get());
             let clip = camera.wgpu_clip()?;
             let written =
                 self.prepare_bustup(queue, &clip, camera.view(), &camera, slot, index_base)?;
@@ -5548,7 +5556,7 @@ impl ScenePass {
         if target.clear_colour.is_some() || target.clear_depth {
             let _pass = encoder
                 .raw()
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                .timed_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("scene colour clear"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: target.colour,
@@ -5620,7 +5628,7 @@ impl ScenePass {
             }
             let mut pass = encoder
                 .raw()
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                .timed_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(if feedback {
                         "scene GS integer Alpha"
                     } else {
@@ -11834,7 +11842,7 @@ pub(crate) fn check_colour_arithmetic_on(
         }
         let mut encoder = device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("colour check"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
@@ -11867,7 +11875,7 @@ pub(crate) fn check_colour_arithmetic_on(
             snapshot.capture(&mut encoder, &snapshot_source, None)?;
         }
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("colour check source"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,

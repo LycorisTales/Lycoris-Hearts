@@ -81,6 +81,7 @@ pub mod myopia_pass;
 pub mod native_settings;
 pub mod overlay_pass;
 pub mod party_window_decor;
+pub(crate) mod pass_timing;
 pub mod pause_draw;
 pub mod persistence_pass;
 pub mod picture_media;

@@ -394,8 +394,9 @@ impl AntiAliasing {
     }
 }
 
-/// Size of the live 3-D picture. The PC picture renders at that 16:9 size
-/// and the window scales it.
+/// Resolution Scale: the live 3-D picture's height in steps of 720 lines.
+/// Outside Fit to window it renders at the 16:9 size here, and the window
+/// scales it; Fit to window keeps the height and follows the window's shape.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Resolution {
     #[default]
@@ -423,10 +424,10 @@ impl Resolution {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Hd720 => "720p",
-            Self::Hd1080 => "1080p",
-            Self::Qhd1440 => "1440p",
-            Self::Uhd2160 => "4K",
+            Self::Hd720 => "1x",
+            Self::Hd1080 => "1.5x",
+            Self::Qhd1440 => "2x",
+            Self::Uhd2160 => "3x",
         }
     }
 
@@ -443,10 +444,10 @@ impl Resolution {
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "720p" | "720" => Some(Self::Hd720),
-            "1080p" | "1080" => Some(Self::Hd1080),
-            "1440p" | "1440" => Some(Self::Qhd1440),
-            "4k" | "2160p" | "2160" => Some(Self::Uhd2160),
+            "720p" | "720" | "1x" => Some(Self::Hd720),
+            "1080p" | "1080" | "1.5x" => Some(Self::Hd1080),
+            "1440p" | "1440" | "2x" => Some(Self::Qhd1440),
+            "4k" | "2160p" | "2160" | "3x" => Some(Self::Uhd2160),
             _ => None,
         }
     }
