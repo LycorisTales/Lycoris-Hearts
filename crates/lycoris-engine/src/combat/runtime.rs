@@ -658,6 +658,12 @@ impl BattleRuntime {
     pub fn result_word(&self) -> u16 {
         self.result_word
     }
+    /// A direct write of the result halfword (USA Radi+0x31C), as the debug
+    /// build's battle quick exit makes. BattleLoop leaves on it at its next
+    /// run, as it does when a finish term sets it.
+    pub fn set_result_word(&mut self, word: u16) {
+        self.result_word = word;
+    }
     pub fn finish(&self) -> Option<&FinishCheck> {
         self.finish.as_ref()
     }

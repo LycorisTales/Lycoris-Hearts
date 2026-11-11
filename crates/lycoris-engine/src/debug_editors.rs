@@ -13,7 +13,21 @@ pub enum DebugEditorKind {
     FriendList,
     EventFlags,
     EventValues,
+    /// CBattleResultSelect (debug step2_99 464060), opened by
+    /// FuncNishiBtlQuickExit (46B4B0).
+    BattleResult,
 }
+
+/// CBattleResultSelect's two columns (s_pszName 472C00, s_pszName2 472C20).
+/// Row 0 is the empty string; the cursor never reaches it.
+pub(crate) const BATTLE_RESULT_NAMES: [&str; 5] = ["", "win", "lose", "draw", "game over"];
+pub(crate) const BATTLE_REASON_NAMES: [&str; 5] = [
+    "",
+    "chara status",
+    "time passing",
+    "hero action",
+    "chara HP check",
+];
 
 /// DataCenter kind1 records in the common sixteen-word-name layout, and
 /// immutable kind0 source names indexed by personal ID. The editor changes

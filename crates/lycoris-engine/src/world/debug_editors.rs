@@ -86,8 +86,31 @@ impl World {
                     self.system_parameters.app_flags_177() | 0x80,
                 );
         }
-        self.debug_editors.active = Some(Editor::new(kind, character, roster));
+        let mut editor = Editor::new(kind, character, roster);
+        if kind == DebugEditorKind::BattleResult {
+            // CBattleResultSelect() 4646D0: cursor +38 = 1, choice +3C = -1,
+            // column +40 = 0. The choice is only read in column 1.
+            editor.selected = 1;
+        }
+        self.debug_editors.active = Some(editor);
         true
+    }
+
+    /// The person record Edit Character Parameters is about to change, for
+    /// [`World::battle_reflect_person_life`]. None for other editors and for
+    /// enemies, whose table no live battle character reads.
+    pub(crate) fn debug_editor_person_prefix(&self) -> Option<(u32, [u8; 0x84])> {
+        let editor = self.debug_editors.active.as_ref()?;
+        if editor.kind != DebugEditorKind::CharacterParameters || editor.character >= 305 {
+            return None;
+        }
+        let person = self
+            .session_seed
+            .as_ref()?
+            .state
+            .people
+            .get(editor.character)?;
+        Some((editor.character, *person.prefix()))
     }
 
     /// Yoko TaskEnd restoration occurs after the closing Scene Run has used
@@ -117,6 +140,13 @@ impl World {
         let Some(mut editor) = self.debug_editors.active.take() else {
             return false;
         };
+        if editor.kind == DebugEditorKind::BattleResult {
+            let close = self.debug_battle_result_run_pad(&mut editor, held, edge);
+            if !close {
+                self.debug_editors.active = Some(editor);
+            }
+            return close;
+        }
         if matches!(
             editor.kind,
             DebugEditorKind::EventFlags | DebugEditorKind::EventValues
@@ -139,7 +169,9 @@ impl World {
                 }
             }
             DebugEditorKind::FriendList => editor.roster.len(),
-            DebugEditorKind::EventFlags | DebugEditorKind::EventValues => unreachable!(),
+            DebugEditorKind::EventFlags
+            | DebugEditorKind::EventValues
+            | DebugEditorKind::BattleResult => unreachable!(),
         };
         let vertical = if repeated & UP != 0 {
             Some(true)
@@ -234,12 +266,55 @@ impl World {
                 }
                 held & SELECT != 0
             }
-            DebugEditorKind::EventFlags | DebugEditorKind::EventValues => unreachable!(),
+            DebugEditorKind::EventFlags
+            | DebugEditorKind::EventValues
+            | DebugEditorKind::BattleResult => unreachable!(),
         };
         if !close {
             self.debug_editors.active = Some(editor);
         }
         close
+    }
+
+    /// CBattleResultSelect::Process (debug 464060), its input half. GetPad
+    /// (464470) gives it the repeat word on the 20/0 clock for Up/Down and the
+    /// new-press word for Cross, Circle and Select. Column 0 picks the result
+    /// (win, lose, draw, game over), column 1 the reason; Cross on column 1
+    /// writes `(result << 8) + reason` to the result halfword (debug
+    /// Radi+0x320 = USA +0x31C, 4643D8..4643F4), which BattleLoop's next run
+    /// ends on. A true result closes the debug menu (FuncNishiBtlQuickExit
+    /// returns 1).
+    fn debug_battle_result_run_pad(&mut self, editor: &mut Editor, held: u16, edge: u16) -> bool {
+        let repeated = editor.repeat.run(held, edge);
+        if repeated & UP != 0 && editor.selected >= 2 {
+            editor.selected -= 1;
+        }
+        // 464378..464398: both columns stop at row 4.
+        if repeated & DOWN != 0 && editor.selected < 4 {
+            editor.selected += 1;
+        }
+        if edge & CROSS != 0 {
+            if editor.column == 0 {
+                editor.column = 1;
+                editor.top = editor.selected;
+                editor.selected = 1;
+            } else {
+                let word = ((editor.top as u16) << 8) + editor.selected as u16;
+                self.battle.result_word = word;
+                if let Some(runtime) = self.battle.runtime.as_mut() {
+                    runtime.set_result_word(word);
+                }
+                return true;
+            }
+        }
+        if edge & CIRCLE != 0 {
+            if editor.column == 0 {
+                return true;
+            }
+            editor.column -= 1;
+            editor.selected = editor.top;
+        }
+        edge & SELECT != 0
     }
 
     fn debug_event_editor_run_pad(
@@ -606,6 +681,34 @@ impl World {
                         "\"maru\" : ChangeFlag",
                     ]
                 });
+            }
+            DebugEditorKind::BattleResult => {
+                // CBattleResultSelect::Process 464088..464340.
+                frame.text(20, 20, WHITE, "battle result select");
+                for (row, name) in BATTLE_RESULT_NAMES.iter().enumerate() {
+                    let color = if e.column != 0 && e.top == row {
+                        SELECTED
+                    } else {
+                        WHITE
+                    };
+                    if !name.is_empty() {
+                        frame.text(100, 40 + 18 * row as u16, color, *name);
+                    }
+                }
+                for (row, name) in BATTLE_REASON_NAMES.iter().enumerate() {
+                    if !name.is_empty() {
+                        frame.text(240, 40 + 18 * row as u16, WHITE, *name);
+                    }
+                }
+                // The cursor grows with Radi+0x168 bits 4..5 (the frame
+                // count): ">", ">>", ">>>", ">>".
+                let cursor = [">", ">>", ">>>", ">>"][((self.tick() >> 4) & 3) as usize];
+                frame.text(
+                    if e.column == 0 { 60 } else { 200 },
+                    40 + 18 * e.selected as u16,
+                    WHITE,
+                    cursor,
+                );
             }
             DebugEditorKind::CharacterParameters => {
                 frame.text(

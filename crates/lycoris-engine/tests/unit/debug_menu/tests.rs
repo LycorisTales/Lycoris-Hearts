@@ -53,7 +53,7 @@ fn rows_pages_wrap_and_cursor_lags_one_run() {
     s.run(edge(pad::L1), false, &live());
     assert_eq!((s.page, s.row), (1, 0));
     s.run(edge(pad::UP), false, &live());
-    assert_eq!(s.row, 7);
+    assert_eq!(s.row, 8);
     s.run(edge(pad::R1), false, &live());
     assert_eq!((s.page, s.row), (0, 0));
 }

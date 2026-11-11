@@ -25,6 +25,9 @@ pub enum DebugMenuItem {
     StartNewDay,
     StopTime,
     ShowAllFriends,
+    /// FuncNishiBtlQuickExit (debug step2_99 46B4B0): pick a result and the
+    /// battle ends on it. Only offered while a battle runs.
+    EndBattle,
     BattleParameters,
     LoadScript,
     ExecuteScript,
@@ -52,6 +55,7 @@ impl DebugMenuItem {
             Self::StartNewDay => "Start Newday",
             Self::StopTime => "Stop time",
             Self::ShowAllFriends => "Show All Friends",
+            Self::EndBattle => "End Battle",
             Self::BattleParameters => "Edit Battle Parameters",
             Self::LoadScript => "Load Script",
             Self::ExecuteScript => "Execute Script",
@@ -118,7 +122,10 @@ pub const DEBUG_MENU_PAGES: [&[DebugMenuItem]; 2] = [
         DebugMenuItem::StopTime,
         DebugMenuItem::ShowAllFriends,
     ],
+    // TaskStart's table has the battle quick exit just before the Yoko flag
+    // editor (Edit Battle Parameters).
     &[
+        DebugMenuItem::EndBattle,
         DebugMenuItem::BattleParameters,
         DebugMenuItem::LoadScript,
         DebugMenuItem::ExecuteScript,
@@ -506,6 +513,7 @@ impl DebugMenuState {
                     DebugMenuItem::FriendList => Some(DebugEditorKind::FriendList),
                     DebugMenuItem::EventFlags => Some(DebugEditorKind::EventFlags),
                     DebugMenuItem::EventValues => Some(DebugEditorKind::EventValues),
+                    DebugMenuItem::EndBattle => Some(DebugEditorKind::BattleResult),
                     _ => None,
                 };
                 if let Some(kind) = kind {
@@ -756,6 +764,15 @@ impl World {
                     self.apply_debug_menu_command(assets, interpreter, command)?
                 }
                 Action::Editor(kind) => {
+                    // FuncNishiBtlQuickExit returns to the main menu when
+                    // config flag 0xDC (in battle) is clear or a result is
+                    // already set (debug Radi+0x320, USA +0x31C).
+                    if kind == DebugEditorKind::BattleResult
+                        && (!interpreter.flags.get(0xDC) || self.battle.result_word != 0)
+                    {
+                        self.debug_menu.mode = Mode::Main;
+                        continue;
+                    }
                     if matches!(
                         kind,
                         DebugEditorKind::BattleParameters
@@ -775,8 +792,15 @@ impl World {
                     }
                 }
                 Action::EditorPad { held, edge, repeat } => {
+                    // The editor writes a person's record itself; a battle
+                    // reads a party member's record live (see
+                    // battle_reflect_person_life).
+                    let shared = self.debug_editor_person_prefix();
                     let closed = self.debug_editor_run_pad(interpreter, held, edge, repeat);
                     self.run_experience(assets, 0.0)?;
+                    if let Some((character, before)) = shared {
+                        self.battle_reflect_person_life(character, &before);
+                    }
                     if closed {
                         self.debug_menu.mode = Mode::Closed;
                     }

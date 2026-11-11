@@ -2221,6 +2221,87 @@ mod status_reference_tests {
         assert_eq!(snapshot, world.battle.effects);
         Ok(())
     }
+    #[cfg(feature = "step2-debug")]
+    #[test]
+    fn a_person_record_write_shows_in_battle_as_retail_reads_it_live() {
+        use crate::combat::{runtime::BattleRuntime, setup::BattleSetup};
+        fn person(world: &mut World) -> &mut crate::personal::PersonalData {
+            let seed = world.session_seed.as_mut().unwrap();
+            seed.state.people.get_mut(2).unwrap()
+        }
+        let mut world = world();
+        let mut setup = BattleSetup::default();
+        for actor in [id(1), id(2), id(3)] {
+            setup.add(world.battle.character(actor).unwrap().order);
+        }
+        world.battle.runtime = Some(BattleRuntime::new(setup, false));
+        let before = *person(&mut world).prefix();
+        let status2 = world.battle.parameters[&id(2)].status2;
+        {
+            let prefix = person(&mut world).prefix_mut();
+            prefix[0..4].copy_from_slice(&40i32.to_le_bytes());
+            prefix[4..8].copy_from_slice(&150i32.to_le_bytes());
+            prefix[0x0c..0x10].copy_from_slice(&999i32.to_le_bytes());
+            prefix[0x24] = 90;
+            prefix[0x20..0x22].copy_from_slice(&300i16.to_le_bytes());
+        }
+        world.battle_reflect_person_life(2, &before);
+        let character = world.battle.character(id(2)).unwrap();
+        assert_eq!((character.hp, character.hp_max), (40, 150));
+        assert_eq!(character.owned_volty.value, 90);
+        assert_eq!(character.damage_stats.luck, 300);
+        assert_eq!(
+            world.battle.parameters[&id(2)].status2,
+            status2,
+            "RecalcuAll's cache waits for its next run"
+        );
+        world.battle_publish_effect_parameters();
+        assert_eq!(
+            &person(&mut world).prefix()[0..4],
+            &40i32.to_le_bytes(),
+            "publication keeps the edit instead of the battle's old copy"
+        );
+        assert_eq!(world.battle.character(id(1)).unwrap().hp, 100);
+    }
+    #[cfg(feature = "step2-debug")]
+    #[test]
+    fn end_battle_picks_a_result_and_reason_and_writes_the_result_word() {
+        use crate::{
+            combat::{runtime::BattleRuntime, setup::BattleSetup},
+            debug_editors::DebugEditorKind,
+            interpreter::Interpreter,
+            pad::{CIRCLE, CROSS, DOWN},
+        };
+        let mut world = world();
+        world.battle.runtime = Some(BattleRuntime::new(BattleSetup::default(), false));
+        let flags = world.session_seed.as_ref().unwrap().state.flags.clone();
+        let mut interpreter = Interpreter::new(flags, EngineRandom::from_seed(1));
+        let mut press = |world: &mut World, button: u16| {
+            let close = world.debug_editor_run_pad(&mut interpreter, button, button, button);
+            world.debug_editor_run_pad(&mut interpreter, 0, 0, 0);
+            close
+        };
+        assert!(world.debug_editor_open(DebugEditorKind::BattleResult, 1));
+        // Down to "lose", Cross; Circle back and the choice stays on "lose".
+        assert!(!press(&mut world, DOWN));
+        assert!(!press(&mut world, CROSS));
+        assert!(!press(&mut world, CIRCLE));
+        let editor = world.debug_editors.active.as_ref().unwrap();
+        assert_eq!((editor.column, editor.selected), (0, 2));
+        // Cross on "lose", Down twice to "hero action", Cross.
+        assert!(!press(&mut world, CROSS));
+        assert!(!press(&mut world, DOWN));
+        assert!(!press(&mut world, DOWN));
+        assert!(press(&mut world, CROSS), "the picker closes the menu");
+        assert_eq!(world.battle.result_word, 0x0203);
+        assert_eq!(world.battle.runtime.as_ref().unwrap().result_word(), 0x0203);
+        assert!(world.debug_editors.active.is_none());
+        // Circle on the first column closes without a result.
+        world.battle.result_word = 0;
+        assert!(world.debug_editor_open(DebugEditorKind::BattleResult, 1));
+        assert!(press(&mut world, CIRCLE));
+        assert_eq!(world.battle.result_word, 0);
+    }
 }
 use super::battle_formation::BattleFormationRuntime;
 use super::*;
@@ -6115,6 +6196,96 @@ impl World {
                     character.owned_volty.value,
                     character.ailment,
                 );
+            }
+        }
+    }
+    /// The other direction of [`Self::battle_publish_effect_parameters`]: a
+    /// write to a party member's person record from outside the battle (the
+    /// debug Character Parameter Editor). Retail's ParamStandard for an
+    /// instance-0 person holds that very CLifeData (StatusParameter+0x60) and
+    /// reads it on every call: GetHpMax 3AD9F0, GetStatusAtt..Luk
+    /// 3ADC20..3ADD10, GetVoltyPercent 3ADFE0 (through +0x90), the level. So
+    /// the change shows at once. RecalcuAll's cache (3BB4C0, +0x78..+0x7E:
+    /// the port's `status2`) and SetEquipment's elements keep their values
+    /// until those run again. `before` is the record before the write; only
+    /// changed bytes are taken, so battle-only state (a challenge's PushParams
+    /// HP) is kept.
+    #[cfg(feature = "step2-debug")]
+    pub(crate) fn battle_reflect_person_life(&mut self, character: u32, before: &[u8; 0x84]) {
+        if !self.battle.active() {
+            return;
+        }
+        let Ok(person_id) = u16::try_from(character) else {
+            return;
+        };
+        let Some(after) = self
+            .session_seed
+            .as_ref()
+            .and_then(|seed| seed.state.people.get(character))
+            .map(|person| *person.prefix())
+        else {
+            return;
+        };
+        let changed: Vec<usize> = (0..after.len())
+            .filter(|&at| before[at] != after[at])
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        // The same owners battle_publish_effect_parameters writes from.
+        let owners: Vec<ActorId> = self
+            .battle
+            .characters
+            .iter()
+            .filter(|character| {
+                self.battle
+                    .plugins
+                    .get(&character.actor)
+                    .is_some_and(|plugin| {
+                        plugin.ids[3] == 0x401 && plugin.parameter_alias.is_none()
+                    })
+            })
+            .filter(|character| {
+                self.battle
+                    .parameters
+                    .get(&character.actor)
+                    .is_some_and(|parameter| parameter.persistent_person == Some(person_id))
+            })
+            .map(|character| character.actor)
+            .collect();
+        for actor in owners {
+            let Some(parameter) = self.battle.parameters.get_mut(&actor) else {
+                continue;
+            };
+            for &at in &changed {
+                if let Some(byte) = parameter.life.get_mut(at) {
+                    *byte = after[at];
+                }
+            }
+            parameter.core = CoreStats::from_base_bonus([0x14, 0x18, 0x1c, 0x20].map(|at| {
+                [
+                    i16::from_le_bytes([parameter.life[at], parameter.life[at + 1]]),
+                    i16::from_le_bytes([parameter.life[at + 2], parameter.life[at + 3]]),
+                ]
+            }));
+            let hp = parameter.hp();
+            let hp_max = parameter.hp_max();
+            let volty = parameter.volty().min(100);
+            let damage_stats = parameter.damage_stats();
+            for character in &mut self.battle.characters {
+                if character.actor == actor {
+                    if character.hp_writable {
+                        character.hp_max = hp_max;
+                        character.hp = hp.min(hp_max);
+                    }
+                    character.damage_stats = damage_stats;
+                    character.owned_volty.value = volty;
+                }
+                if character.volty_enabled
+                    && character.volty_reference.unwrap_or(character.actor) == actor
+                {
+                    character.volty.value = volty;
+                }
             }
         }
     }
