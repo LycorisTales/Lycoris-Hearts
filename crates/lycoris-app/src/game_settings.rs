@@ -848,6 +848,10 @@ pub(crate) struct GameSettings {
     /// With `fullscreen`: an exclusive display mode instead of borderless.
     pub exclusive_fullscreen: bool,
     pub selected_device: Option<String>,
+    /// Background Input: the controller keeps working while the window is
+    /// not in focus. Off by default.
+    #[serde(default)]
+    pub background_input: bool,
     /// A saved explicit selection, including None, must not be replaced by
     /// first-controller initialization or disconnect discovery.
     pub controls_initialized: bool,
@@ -935,6 +939,7 @@ impl Default for GameSettings {
             fullscreen: false,
             exclusive_fullscreen: false,
             selected_device: None,
+            background_input: false,
             controls_initialized: false,
             profiles: Vec::new(),
             remember_boot_source: true,

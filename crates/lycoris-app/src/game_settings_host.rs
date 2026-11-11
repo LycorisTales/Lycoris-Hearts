@@ -63,6 +63,57 @@ pub(super) fn append_navigation_events(events: &mut Vec<egui::Event>, previous: 
     }
 }
 
+/// A held pad button in Settings repeats as the Camp's cursor word does
+/// (ReadPad 2BE2C0..2BE340, `PadState::window_repeat_edges`): thirteen 60 Hz
+/// samples after the press, then every fourth. Up, Down, L2 and R2 repeat;
+/// the host polls at the display's rate, so the clock is wall time.
+#[derive(Default)]
+pub(super) struct NavigationRepeat {
+    held: u16,
+    next: Option<std::time::Instant>,
+}
+
+impl NavigationRepeat {
+    const KEYS: [(u16, egui::Key); 4] = [
+        (16, egui::Key::ArrowUp),
+        (64, egui::Key::ArrowDown),
+        (256, egui::Key::Home),
+        (512, egui::Key::End),
+    ];
+    const DELAY: std::time::Duration = std::time::Duration::from_micros(13 * 1_000_000 / 60);
+    const INTERVAL: std::time::Duration = std::time::Duration::from_micros(4 * 1_000_000 / 60);
+
+    pub(super) fn run(
+        &mut self,
+        events: &mut Vec<egui::Event>,
+        held: u16,
+        now: std::time::Instant,
+    ) {
+        let held = Self::KEYS
+            .iter()
+            .fold(0, |word, (bit, _)| word | (held & bit));
+        if held == 0 || held != self.held {
+            self.held = held;
+            self.next = (held != 0).then(|| now + Self::DELAY);
+            return;
+        }
+        if self.next.is_some_and(|next| now >= next) {
+            self.next = Some(now + Self::INTERVAL);
+            for (bit, key) in Self::KEYS {
+                if held & bit != 0 {
+                    events.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: true,
+                        modifiers: Default::default(),
+                    });
+                }
+            }
+        }
+    }
+}
+
 fn font_equal(
     first: &crate::live_message::MessageFontRequest,
     second: &crate::live_message::MessageFontRequest,
@@ -277,7 +328,6 @@ impl<'a> HostEffects<'a> {
             || self.game.playback_settings.texture_filtering != target.app.texture_filtering
             || self.game.playback_settings.depth_of_field != target.app.depth_of_field
             || self.game.playback_settings.black_bars != target.app.black_bars
-            || self.game.playback_settings.smooth_cutouts != target.app.smooth_cutouts
             || self.game.settings.aspect_ratio != target.game.aspect_ratio
             || !font_equal(
                 &self.game.playback_settings.message_font,
@@ -368,7 +418,6 @@ impl<'a> HostEffects<'a> {
             .set_texture_filtering(target.app.texture_filtering);
         self.game.presenter.depth_of_field_enabled = target.app.depth_of_field.enabled();
         self.game.presenter.black_bars = target.app.black_bars;
-        crate::materials::set_smooth_cutouts(target.app.smooth_cutouts);
         self.game.presenter.keep_events_framed = target.game.keep_events_framed;
         // Only the fallback for host UI with no picture: a shown picture keeps
         // the aspect its packet was drawn for, and the engine's switch above
@@ -1319,9 +1368,7 @@ impl Game {
         }
         let kind = match picker {
             P::BootIso | P::AlternateAudioIso | P::SecondVoiceIso => source_picker::SourceKind::Iso,
-            P::BootFolder | P::AlternateAudioFolder | P::SecondVoiceFolder => {
-                source_picker::SourceKind::Folder
-            }
+            P::BootFolder | P::SecondVoiceFolder => source_picker::SourceKind::Folder,
             P::MessageFont => source_picker::SourceKind::MessageFont,
         };
         match source_picker::SourcePicker::open(
@@ -1367,11 +1414,8 @@ impl Game {
                 session.mark_edited(SettingId::RememberGameSource);
                 SettingId::BootSource
             }
-            P::AlternateAudioIso
-            | P::AlternateAudioFolder
-            | P::SecondVoiceIso
-            | P::SecondVoiceFolder => {
-                let id = if matches!(kind, P::AlternateAudioIso | P::AlternateAudioFolder) {
+            P::AlternateAudioIso | P::SecondVoiceIso | P::SecondVoiceFolder => {
+                let id = if kind == P::AlternateAudioIso {
                     SettingId::AlternateAudioSource
                 } else {
                     SettingId::SecondVoiceSource

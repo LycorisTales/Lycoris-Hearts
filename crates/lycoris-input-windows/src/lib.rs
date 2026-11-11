@@ -295,6 +295,7 @@ impl InputManager {
         Ok(())
     }
     pub fn set_hid_rumble(&mut self, _: bool) {}
+    pub fn set_background_input(&mut self, _: bool) {}
 }
 
 #[cfg(test)]

@@ -74,7 +74,6 @@ pub enum SettingId {
     TextureSampling,
     DepthOfField,
     BlackBars,
-    CutoutEdges,
     AntiAliasing,
     Resolution,
     AudioEnabled,
@@ -86,6 +85,7 @@ pub enum SettingId {
     AudioLanguage,
     AlternateAudioSource,
     ControllerDevice,
+    BackgroundInput,
     ControlBindings,
     Vibration,
     DualSenseFeedback,
@@ -116,7 +116,6 @@ impl SettingId {
         Self::TextureSampling,
         Self::DepthOfField,
         Self::BlackBars,
-        Self::CutoutEdges,
         Self::AntiAliasing,
         Self::Resolution,
         Self::AudioEnabled,
@@ -128,6 +127,7 @@ impl SettingId {
         Self::AudioLanguage,
         Self::AlternateAudioSource,
         Self::ControllerDevice,
+        Self::BackgroundInput,
         Self::ControlBindings,
         Self::Vibration,
         Self::DualSenseFeedback,
@@ -158,7 +158,6 @@ impl SettingId {
             Self::TextureSampling => "screen.texture_sampling",
             Self::DepthOfField => "screen.depth_of_field",
             Self::BlackBars => "screen.black_bars",
-            Self::CutoutEdges => "screen.cutout_edges",
             Self::AntiAliasing => "screen.anti_aliasing",
             Self::Resolution => "screen.resolution",
             Self::AudioEnabled => "sound.enabled",
@@ -170,6 +169,7 @@ impl SettingId {
             Self::AudioLanguage => "sound.language",
             Self::AlternateAudioSource => "sound.alternate_source",
             Self::ControllerDevice => "controls.device",
+            Self::BackgroundInput => "controls.background_input",
             Self::ControlBindings => "controls.bindings",
             Self::Vibration => "controls.vibration",
             Self::DualSenseFeedback => "controls.dualsense_feedback",
@@ -201,7 +201,6 @@ impl SettingId {
             | Self::TextureSampling
             | Self::DepthOfField
             | Self::BlackBars
-            | Self::CutoutEdges
             | Self::AntiAliasing
             | Self::Resolution => SettingsTab::Screen,
             Self::AudioEnabled
@@ -213,6 +212,7 @@ impl SettingId {
             | Self::AudioLanguage
             | Self::AlternateAudioSource => SettingsTab::Sound,
             Self::ControllerDevice
+            | Self::BackgroundInput
             | Self::ControlBindings
             | Self::Vibration
             | Self::DualSenseFeedback
@@ -797,10 +797,16 @@ impl SettingsService {
             requested.app.audio.alternate_voice_source = None;
             changed.push(SettingId::AlternateAudioSource);
         }
+        // Without a valid other-language source the new game speaks its own
+        // language: a whole-language choice and a mix (Mixed, Mixed-Inverse,
+        // Custom) both go back to it. Custom's rows are kept.
+        let audio = &mut requested.app.audio;
         if (self_alternate || (region_changed && !valid_opposite))
-            && requested.app.audio.primary_language.is_some()
+            && (audio.primary_language.is_some()
+                || audio.voice_mix != crate::audio_language::VoiceMix::Whole)
         {
-            requested.app.audio.primary_language = None;
+            audio.primary_language = None;
+            audio.voice_mix = crate::audio_language::VoiceMix::Whole;
             changed.push(SettingId::AudioLanguage);
         }
         if !changed.is_empty() {
@@ -819,6 +825,7 @@ impl SettingsService {
         // Before a new output is prepared, the new active game is the known
         // route. Preparation then reports any validated opposite route.
         self.effective.app.audio.primary_language = language;
+        self.effective.app.audio.voice_mix = configured.app.audio.voice_mix;
         self.refresh_pending_restart();
         Ok(changed)
     }
@@ -1545,7 +1552,6 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
         SettingId::TextureSampling => target.app.texture_filtering = source.app.texture_filtering,
         SettingId::DepthOfField => target.app.depth_of_field = source.app.depth_of_field,
         SettingId::BlackBars => target.app.black_bars = source.app.black_bars,
-        SettingId::CutoutEdges => target.app.smooth_cutouts = source.app.smooth_cutouts,
         SettingId::AntiAliasing => target.app.anti_aliasing = source.app.anti_aliasing,
         SettingId::Resolution => target.app.resolution = source.app.resolution,
         SettingId::AudioEnabled => target.app.audio.enabled = source.app.audio.enabled,
@@ -1578,6 +1584,7 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
             target.app.audio.alternate_voice_source =
                 source.app.audio.alternate_voice_source.clone()
         }
+        SettingId::BackgroundInput => target.game.background_input = source.game.background_input,
         SettingId::ControllerDevice => {
             target.game.selected_device = source.game.selected_device.clone();
             target.game.controls_initialized = source.game.controls_initialized;

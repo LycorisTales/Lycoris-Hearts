@@ -3023,7 +3023,19 @@ pub fn draw_party_sort_type(
     let prims = primitives(&setup);
     let offset = page.setup_offset(revise(setup_id), widescreen);
     let mut seq = CARD_FIRST_SEQUENCE + 0x38000;
+    // Objects 2 and 3 only mark where the L1 and R1 change icons go (Run
+    // 39CF64..39CF90 reads their sprite position): the PAF leaves them
+    // hidden, as a camp object is until a frame shows it. Drawing them put a
+    // still copy under each moving icon.
+    let authored = setup.evaluate(0.0, [0, 0]);
     for object in 2..=prims.len() {
+        if authored
+            .primitives
+            .get(object - 1)
+            .is_some_and(|primitive| primitive.hidden(paf::SEED_ATTRIBUTE))
+        {
+            continue;
+        }
         draw_select_primitive(items, images, page, &setup, object, offset, &mut seq)?;
     }
     let mut runs = Vec::<CardRun>::new();

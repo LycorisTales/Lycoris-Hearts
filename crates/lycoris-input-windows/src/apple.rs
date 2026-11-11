@@ -35,6 +35,8 @@ pub struct InputManager {
     /// The app's on-screen pad (iOS): its ID and name, listed after every
     /// real controller, and its current state.
     touch: Option<(DeviceInfo, RawInputState)>,
+    /// What `shouldMonitorBackgroundEvents` was last set to.
+    background: Option<bool>,
 }
 
 impl InputManager {
@@ -47,7 +49,22 @@ impl InputManager {
             rumble_refused: None,
             revision: 0,
             touch: None,
+            background: None,
         })
+    }
+    /// Whether controllers report while another app is in front. macOS
+    /// (11.3 and later) withholds them unless asked; iOS ignores the
+    /// property.
+    pub fn set_background_input(&mut self, enabled: bool) {
+        if self.background == Some(enabled) {
+            return;
+        }
+        self.background = Some(enabled);
+        #[cfg(target_os = "macos")]
+        // SAFETY: a class property of GCController, set on the main thread.
+        unsafe {
+            GCController::setShouldMonitorBackgroundEvents(enabled);
+        }
     }
     /// Offer the app's on-screen pad as a device, `id` and `name`, filling
     /// the DualShock 4 slots; `None` withdraws it.

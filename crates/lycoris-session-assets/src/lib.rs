@@ -3630,7 +3630,8 @@ impl SourceAssets {
                     block,
                     lycoris_engine::model_resources::LIMIT,
                 )?;
-                while !decoder.step(u32::MAX)? {}
+                // The largest budget `step` takes: a native budget is an i32.
+                while !decoder.step(i32::MAX as u32)? {}
                 Arc::from(decoder.output())
             }
             DiscKey::MapAttachment { map, attachment } => {

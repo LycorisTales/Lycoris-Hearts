@@ -249,7 +249,7 @@ impl Game {
             epoch: s.epoch,
         });
         let publication = status.as_ref().and_then(|s| s.motor_publication);
-        let eligible = self.focused
+        let eligible = (self.focused || self.settings.background_input)
             && !self.paused
             && self.error.is_none()
             && self.settings_session.is_none()

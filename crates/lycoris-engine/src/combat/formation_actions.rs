@@ -1421,6 +1421,20 @@ impl FormationActionState {
         manager: &mut FormationManager,
         host: &mut impl FormationActionHost,
     ) -> io::Result<()> {
+        // CBtlFormationManager::DeleteThis 3C61A0..3C61B4 runs DeleteMember
+        // for all four slots, and DeleteMember(int) 3C5D58..3C5D74 gives a
+        // started manager (+0x13 == 1) its own DeleteMemberEffect (vt+0x20)
+        // for the member: Wave's 3C4B70 releases the member's FunctionHalt
+        // (mask 0, signal 1, 3C4B8C..3C4BA0) and deletes its summon. Without
+        // it a formation ended in the middle of a member's wave left that
+        // member's controls halted: the leader could no longer move.
+        if manager.started {
+            for slot in 0..4u8 {
+                if manager.members[usize::from(slot)].is_some() {
+                    self.member_removed(manager, slot, host)?;
+                }
+            }
+        }
         for slot in 0..4 {
             if let Some(member) = manager.members[slot] {
                 self.delete_wave_summon(slot, member.actor, host)?;

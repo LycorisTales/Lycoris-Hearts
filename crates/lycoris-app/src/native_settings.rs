@@ -23,7 +23,6 @@ pub(crate) enum NativeSettingsPicker {
     BootIso,
     BootFolder,
     AlternateAudioIso,
-    AlternateAudioFolder,
     SecondVoiceIso,
     SecondVoiceFolder,
     MessageFont,
@@ -195,6 +194,8 @@ impl PageFocus {
 const PAGE_ROWS: usize = 6;
 /// Speaker Settings' four speakers; the row after them is Default Positions.
 const ROOM_ROWS: usize = 4;
+/// Mouse wheel travel (egui points) that moves a list one row: one notch.
+const WHEEL_POINTS_PER_ROW: f32 = 40.0;
 /// Flau's walk in room units per second at full tilt, the stick's dead
 /// zone, and how near to and far from the listener she may stand.
 const FLAU_SPEED: f32 = 260.0;
@@ -231,6 +232,8 @@ pub(crate) struct NativeSettings {
     opening_fade: Option<SettingsFade>,
     closing_fade: Option<SettingsFade>,
     binding_column: usize,
+    /// Wheel and finger travel not yet turned into a row, in rows.
+    scroll_carry: f32,
     /// 16:9: the windows' objects are squeezed toward the centre.
     wide: bool,
     /// Where the art's page was last painted: the menu's frame, or the
@@ -260,6 +263,7 @@ impl NativeSettings {
             modal_kind: None,
             reset: None,
             binding_column: 0,
+            scroll_carry: 0.0,
             retired_artwork: Vec::new(),
             cursor_current: None,
             cursor_destination: None,
@@ -416,9 +420,10 @@ impl NativeSettings {
     /// L2/R2 on a list longer than its window, as the Camp's lists page
     /// (OnScrollPagePrev 31D3A0 / OnScrollPageNext 31D0B0): the window moves
     /// a windowful and the cursor keeps its place in it; on the last
-    /// windowful the cursor goes to the last row, and from there a press
-    /// wraps to the top (the mirror upward). False when the list fits.
-    fn page_focus(&mut self, next: bool, count: usize) -> bool {
+    /// windowful the cursor goes to the last row, and from there a fresh
+    /// press wraps to the top (the mirror upward); a held button stops there
+    /// (Radi+54E). False when the list fits or nothing moved.
+    fn page_focus(&mut self, next: bool, count: usize, fresh: bool) -> bool {
         let page = self.current_mut();
         let visible = page.page.visible_rows();
         let Focus::Row(cursor) = page.focus else {
@@ -435,6 +440,9 @@ impl NativeSettings {
                 let first = (first + visible).min(last_first);
                 (first, first + point)
             } else if point + 1 == visible {
+                if !fresh {
+                    return false;
+                }
                 (0, 0)
             } else {
                 (first, count - 1)
@@ -443,12 +451,37 @@ impl NativeSettings {
             let first = first.saturating_sub(visible);
             (first, first + point)
         } else if point == 0 {
+            if !fresh {
+                return false;
+            }
             (last_first, count - 1)
         } else {
             (0, 0)
         };
         page.first_row = first;
         page.focus = Focus::Row(cursor);
+        true
+    }
+    /// The mouse wheel or a finger moves a list longer than its window by
+    /// `rows` (down is positive), without wrapping. The cursor keeps its
+    /// place in the window. False when the list fits or is at its end.
+    fn scroll_rows(&mut self, rows: i32, count: usize) -> bool {
+        let page = self.current_mut();
+        let visible = page.page.visible_rows();
+        if visible == 0 || count <= visible || rows == 0 {
+            return false;
+        }
+        let last_first = count - visible;
+        let before = page.first_row.min(last_first);
+        let first = (before as i64 + i64::from(rows)).clamp(0, last_first as i64) as usize;
+        if first == before {
+            return false;
+        }
+        if let Focus::Row(cursor) = page.focus {
+            let point = cursor.saturating_sub(before).min(visible - 1);
+            page.focus = Focus::Row(first + point);
+        }
+        page.first_row = first;
         true
     }
     /// Up/Down walk a ring (CCampCursor POINTDATA prev/next); the top menu's
@@ -1215,9 +1248,11 @@ struct MenuInput {
     /// The pad's Select (the host sends it as Backspace).
     select: bool,
     /// The pad's L2 and R2 (the host sends them as Home and End): a list
-    /// longer than its window pages.
+    /// longer than its window pages; held, they keep paging.
     page_up: bool,
     page_down: bool,
+    /// Whether that page key is newly down this frame, not a held repeat.
+    page_fresh: bool,
 }
 impl MenuInput {
     fn read(ui: &egui::Ui, armed: bool) -> Self {
@@ -1234,6 +1269,17 @@ impl MenuInput {
             select: armed && input.key_pressed(egui::Key::Backspace),
             page_up: armed && input.key_pressed(egui::Key::Home),
             page_down: armed && input.key_pressed(egui::Key::End),
+            page_fresh: input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Home | egui::Key::End,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            }),
         })
     }
 }
@@ -1702,7 +1748,8 @@ impl NativeSettings {
             if input.up || input.down {
                 self.move_focus(if input.up { -1 } else { 1 }, count);
                 sound(actions, MenuSound::Cursor);
-            } else if (input.page_up || input.page_down) && self.page_focus(input.page_down, count)
+            } else if (input.page_up || input.page_down)
+                && self.page_focus(input.page_down, count, input.page_fresh)
             {
                 sound(actions, MenuSound::Cursor);
             }
@@ -1724,10 +1771,54 @@ impl NativeSettings {
             1.0
         };
         let wide = |x: f32| 320.0 + (x - 320.0) * squeeze;
-        let focus = self.current().clone();
-        let mouse_moved = ui.input(|input| input.pointer.delta().length_sq() > 0.0);
-        let visible = focus.first_row..count.min(focus.first_row + focus.page.visible_rows());
         let layout = self.layout();
+        // A list longer than its window also moves with the mouse wheel (a
+        // notch a row) and with a finger or the mouse dragged over its rows
+        // (a row's height a row). Rows under it still take their taps.
+        let shown = self.current().page.visible_rows();
+        if armed && !blocked && count > shown {
+            let pitch = match view.kind {
+                WindowKind::Top => 40.0,
+                WindowKind::Option => 30.0,
+            };
+            let [_, top] = layout.row(view.kind, 0);
+            let area = map.rect(
+                wide(300.0),
+                top + 2.0,
+                300.0 * squeeze,
+                pitch * shown as f32,
+            );
+            let drag = ui.interact(
+                area,
+                ui.id().with("settings-native-scroll"),
+                egui::Sense::drag(),
+            );
+            let wheel = ui.input(|input| input.smooth_scroll_delta.y);
+            if drag.drag_started() {
+                self.scroll_carry = 0.0;
+            }
+            // Both in rows, positive towards the list's end.
+            let row_height = area.height() / shown as f32;
+            if drag.dragged() && row_height > 0.0 {
+                self.scroll_carry -= drag.drag_delta().y / row_height;
+            }
+            self.scroll_carry -= wheel / WHEEL_POINTS_PER_ROW;
+            let rows = self.scroll_carry.trunc();
+            if rows != 0.0 {
+                self.scroll_carry -= rows;
+                if self.scroll_rows(rows as i32, count) {
+                    sound(actions, MenuSound::Cursor);
+                } else {
+                    self.scroll_carry = 0.0;
+                }
+            }
+        } else {
+            self.scroll_carry = 0.0;
+        }
+        let focus = self.current().clone();
+        let mouse_moved = ui.input(|input| input.pointer.delta().length_sq() > 0.0)
+            && !ui.input(|input| input.pointer.is_decidedly_dragging());
+        let visible = focus.first_row..count.min(focus.first_row + focus.page.visible_rows());
         for index in visible {
             let [row_x, top] = layout.row(view.kind, index - focus.first_row);
             let pitch = match view.kind {
@@ -2811,7 +2902,13 @@ impl NativeSettings {
                 sound(actions, MenuSound::Confirm);
             }
             RowAction::ClearAlternateSource if confirm => {
-                session.draft.app.audio.alternate_voice_source = None;
+                // With the other source gone, the game speaks its own
+                // language: no other-language choice and no mix.
+                let audio = &mut session.draft.app.audio;
+                audio.alternate_voice_source = None;
+                audio.primary_language = None;
+                audio.voice_mix = crate::audio_language::VoiceMix::Whole;
+                changed(session, actions, SettingId::AudioLanguage);
                 changed(session, actions, SettingId::AlternateAudioSource);
                 sound(actions, MenuSound::Confirm);
             }

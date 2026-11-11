@@ -645,6 +645,7 @@ struct Game {
     editor_events: Vec<egui::Event>,
     editor_keyboard: menu_input::KeyboardNavigation,
     editor_held: u16,
+    editor_repeat: settings_host::NavigationRepeat,
     smoke_cycles: Option<u64>,
     completed_cycles: u64,
     smoke_deadline: Instant,
@@ -781,7 +782,6 @@ impl Game {
         presenter.set_texture_filtering(playback_settings.texture_filtering);
         presenter.depth_of_field_enabled = playback_settings.depth_of_field.enabled();
         presenter.black_bars = playback_settings.black_bars;
-        crate::materials::set_smooth_cutouts(playback_settings.smooth_cutouts);
         let settings_captures =
             args.settings_capture_dir
                 .as_ref()
@@ -953,6 +953,7 @@ impl Game {
             editor_events: Vec::new(),
             editor_keyboard: menu_input::KeyboardNavigation::default(),
             editor_held: 0,
+            editor_repeat: Default::default(),
             persist_boot_source: args.smoke_frames.is_none() && args.smoke_cycles.is_none(),
             present_pacer: crate::frame_pacing::AudioPresentPacer::default(),
             ui_redraw_pending: true,
@@ -2395,7 +2396,6 @@ impl Game {
             .set_texture_filtering(self.playback_settings.texture_filtering);
         self.presenter.depth_of_field_enabled = self.playback_settings.depth_of_field.enabled();
         self.presenter.black_bars = self.playback_settings.black_bars;
-        crate::materials::set_smooth_cutouts(self.playback_settings.smooth_cutouts);
         self.presenter.keep_events_framed = self.settings.keep_events_framed;
         self.presenter.display = if self.settings.aspect_ratio.wide_display() {
             lycoris_render::view::DisplayMode::SixteenNine
@@ -3586,16 +3586,23 @@ impl ApplicationHandler for Game {
             }
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
-                if !focused {
+                // Background Input: the controller carries on across a focus
+                // change, so its motors and held buttons are left alone.
+                let background = self.settings.background_input;
+                if !focused && !background {
                     self.stop_motor_output(false);
                 }
-                self.input_release_gate.block();
+                if !background {
+                    self.input_release_gate.block();
+                }
                 if !focused {
                     self.keyboard = 0;
                     self.held_keys.clear();
                     self.editor_keyboard.clear(&mut self.editor_events);
-                    self.input_release_gate.block();
-                    self.controller_applications.clear();
+                    if !background {
+                        self.input_release_gate.block();
+                        self.controller_applications.clear();
+                    }
                 }
             }
             WindowEvent::KeyboardInput { ref event, .. } => {
@@ -4079,6 +4086,10 @@ impl Game {
             }
             let was_connected = self.controller_connected;
             let poll_started = Instant::now();
+            manager.set_background_input(self.settings.background_input);
+            // Whether the controller is listened to: the keyboard always
+            // needs the window's focus.
+            let pad_focus = self.focused || self.settings.background_input;
             let mut raw = manager.poll();
             self.controller_connected = raw.connected;
             if raw.connected != was_connected {
@@ -4119,7 +4130,7 @@ impl Game {
             } else {
                 raw.connected = false;
             }
-            if self.settings_session.is_some() && self.focused {
+            if self.settings_session.is_some() && pad_focus {
                 let mut held = 0;
                 let mut stick = [0.0; 2];
                 if raw.connected
@@ -4163,10 +4174,13 @@ impl Game {
                     self.editor_held,
                     held,
                 );
+                self.editor_repeat
+                    .run(&mut self.editor_events, held, Instant::now());
                 self.editor_held = held;
                 self.settings_stick = stick;
             } else {
                 self.editor_held = 0;
+                self.editor_repeat = Default::default();
                 self.settings_stick = [0.0; 2];
             }
             for device in &mut self.devices {
@@ -4232,7 +4246,7 @@ impl Game {
                     self.input_release_gate
                         .controller_context_changed(previous.held, resolved.held);
                 }
-                if self.focused {
+                if pad_focus {
                     held |= self
                         .input_release_gate
                         .filter_controller_held(resolved.held);
@@ -4256,8 +4270,7 @@ impl Game {
             } else {
                 Default::default()
             };
-            if self.focused && !self.settings_session.is_some() && self.input_release_gate.allows()
-            {
+            if pad_focus && !self.settings_session.is_some() && self.input_release_gate.allows() {
                 let pressed = controller_input
                     .applications
                     .iter()
@@ -4294,7 +4307,7 @@ impl Game {
                 32, 128, 16, 64, 4096, 8192, 16384, 32768, 1024, 2048, 256, 512,
             ]
             .map(|bit| if held & bit != 0 { 255 } else { 0 });
-            if !self.paused && self.focused && sample_allowed {
+            if !self.paused && pad_focus && sample_allowed {
                 for (i, value) in controller_input.pressure.iter().enumerate() {
                     let bit = [
                         32, 128, 16, 64, 4096, 8192, 16384, 32768, 1024, 2048, 256, 512,

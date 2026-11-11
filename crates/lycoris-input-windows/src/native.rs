@@ -201,6 +201,10 @@ impl InputManager {
     pub fn stop_motors(&mut self) -> Result<(), InputError> {
         self.motors.stop()
     }
+    /// Nothing to switch here: XInput reports whatever window is in front,
+    /// and the DirectInput devices are acquired `DISCL_BACKGROUND`. The app
+    /// decides whether to use what it reads.
+    pub fn set_background_input(&mut self, _: bool) {}
     /// Allow or forbid HID rumble reports to the selected Sony pad.
     pub fn set_hid_rumble(&mut self, enabled: bool) {
         if self.hid_rumble == enabled {

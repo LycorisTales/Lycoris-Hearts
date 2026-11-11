@@ -14539,9 +14539,16 @@ impl World {
             Event::PlaySound {
                 channel,
                 speaker: index,
+                lip,
                 ..
             } => {
-                if *channel == crate::message::talk::VOICE_CHANNEL {
+                // USA CTalk::_CbPlaySe 2F14E4..2F156C: a voice (channel -1)
+                // sets the speaker's face voice-driven (+0x2C8 bit 5) with
+                // its handle (+0x2E4), unless the speaker's mode byte +0x1DA
+                // carries bit 2 (2F14F8..2F1504). A speaker whose mouth the
+                // script poses (a held scream) is left out, so the voice
+                // starts no flaps on it.
+                if *channel == crate::message::talk::VOICE_CHANNEL && *lip {
                     let handle = self.audio.voice.alias.unwrap_or(0);
                     let target = speaker(*index, &self.talk).and_then(|(character, variant)| {
                         self.find_character(u32::from(character), u32::from(variant))

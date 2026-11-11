@@ -403,6 +403,41 @@ fn wave_leader_uses_wrapped_predecessor_and_native_hermite_owner() {
     }));
 }
 
+#[test]
+fn deleting_a_started_wave_releases_a_member_halted_mid_attack() {
+    let mut host = Host::new();
+    let mut manager = host.manager(1);
+    let mut state = FormationActionState::default();
+    // The leader starts a wave attack: its controls are halted (0x7f, 1).
+    host.actor_mut(0).actor.action_status = 13;
+    state
+        .post_base(&mut manager, &mut host, frame(1.0))
+        .unwrap();
+    assert_eq!(state.wave[0].stage, WaveMemberStage::WaitingContact);
+    assert!(
+        host.commands
+            .contains(&FormationActionCommand::FunctionHalt {
+                actor: id(0),
+                mask: 0x7f,
+                signal: 1,
+            })
+    );
+    // The formation ends there (DeleteThis 3C5ED0 -> DeleteMember 3C5D30 ->
+    // Wave DeleteMemberEffect 3C4B70): every member's halt is released.
+    host.commands.clear();
+    state.delete(&mut manager, &mut host).unwrap();
+    for member in 0..3 {
+        assert!(
+            host.commands
+                .contains(&FormationActionCommand::FunctionHalt {
+                    actor: id(member),
+                    mask: 0,
+                    signal: 1,
+                })
+        );
+    }
+}
+
 // Host facts stand in for the synchronous character/terrain callbacks. The
 // actual formation and Hermite owners are saved through WorldState, including
 // their serials, control points and active summon handles.

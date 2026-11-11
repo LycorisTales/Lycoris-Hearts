@@ -100,13 +100,6 @@ on_help = "Enable the Depth of Field (blur) effect."
 off = "Off"
 off_help = "Disable the Depth of Field (blur) effect."
 
-[cutout_edges]
-title = "Cut-out Edges"
-console = "Console"
-console_help = "Edges as the PS2 draws them."
-smooth = "Smooth"
-smooth_help = "Smooth edges at any resolution."
-
 [black_bars]
 title = "Letterboxing"
 show = "On"
@@ -198,8 +191,6 @@ custom_help = "Choose a language for each character."
 both_missing = "Needs both languages. Locate the other game below."
 locate_iso = "Locate Other ISO"
 locate_iso_help = "Choose the other language's game disc image."
-locate_folder = "Locate Other Folder"
-locate_folder_help = "Choose the other language's extracted game folder."
 clear = "Clear Other Source"
 clear_help = "Forget the other language's game source. Nothing is deleted."
 
@@ -269,6 +260,13 @@ none_help = "Use the keyboard and mouse. Controller settings stay saved."
 device_help = "Use this controller."
 saved = "Saved Controller"
 saved_help = "The saved controller is not attached. Its settings are kept."
+
+[background_input]
+title = "Background Input"
+on = "On"
+on_help = "The controller keeps working while the window is not in focus."
+off = "Off"
+off_help = "The controller works only while the window is in focus."
 
 [button_mapping]
 title = "Button Mapping"

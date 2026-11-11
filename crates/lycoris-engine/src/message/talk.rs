@@ -282,6 +282,10 @@ pub enum MessageEvent {
         channel: u8,
         id: u16,
         speaker: Option<usize>,
+        /// Whether a voice attaches to the speaker's face (USA `_CbPlaySe`
+        /// 2F14F8..2F1504): not when the speaker's `_CbSpeaker` mode
+        /// (`+0x1DA`) carries bit 2.
+        lip: bool,
     },
 
     Face {
@@ -2134,6 +2138,7 @@ impl TalkRuntime {
                     channel,
                     id,
                     speaker,
+                    lip: self.speaker_mode & 4 == 0,
                 });
                 Ok((0, false))
             }

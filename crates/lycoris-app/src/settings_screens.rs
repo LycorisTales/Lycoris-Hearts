@@ -339,8 +339,6 @@ pub(crate) enum OptionId {
     TextureQuality,
     DepthOfField,
     BlackBars,
-    /// Smooth or console cut-out edges (temporary, for comparison).
-    CutoutEdges,
     SoundMode,
     Speakers,
     Volume,
@@ -356,6 +354,8 @@ pub(crate) enum OptionId {
     HapticStrength,
     TouchControls,
     Controller,
+    /// The controller works while the window is not in focus, or not.
+    BackgroundInput,
     StickDeadzone,
     BattleCamera,
     TextFont,
@@ -379,7 +379,6 @@ impl OptionId {
             Self::TextureQuality => "texture_quality.title",
             Self::DepthOfField => "depth_of_field.title",
             Self::BlackBars => "black_bars.title",
-            Self::CutoutEdges => "cutout_edges.title",
             Self::SoundMode => "sound_mode.title",
             Self::Volume => "volume.title",
             Self::Mute => "mute.title",
@@ -391,6 +390,7 @@ impl OptionId {
             Self::HapticStrength => "haptic_strength.title",
             Self::TouchControls => "touch_controls.title",
             Self::Controller => "controller.title",
+            Self::BackgroundInput => "background_input.title",
             Self::StickDeadzone => "stick_deadzone.title",
             Self::TextFont => "text_font.title",
             Self::ChangeGame => "change_game.title",
@@ -439,7 +439,6 @@ pub(crate) fn category_rows(
             OptionId::Resolution,
             OptionId::AntiAliasing,
             OptionId::TextureQuality,
-            OptionId::CutoutEdges,
             OptionId::DepthOfField,
             OptionId::BlackBars,
         ]
@@ -494,6 +493,10 @@ pub(crate) fn category_rows(
                     ),
                     CategoryRow::option(OptionId::StickDeadzone),
                 ]);
+                // A phone or tablet has no window that loses focus.
+                if !crate::touch_overlay::TOUCH_CONTROLS {
+                    rows.push(CategoryRow::option(OptionId::BackgroundInput));
+                }
                 if crate::touch_overlay::TOUCH_CONTROLS {
                     rows.push(CategoryRow::option(OptionId::TouchControls));
                 }
@@ -815,6 +818,13 @@ pub(crate) fn option_window(
             ],
             on_off(game.keep_events_framed),
         ),
+        OptionId::BackgroundInput => (
+            vec![
+                OptionRow::keyed("background_input.on"),
+                OptionRow::keyed("background_input.off"),
+            ],
+            on_off(game.background_input),
+        ),
         OptionId::MovieAspect => (
             vec![
                 OptionRow::keyed("movie_aspect.4:3"),
@@ -879,13 +889,6 @@ pub(crate) fn option_window(
             TEXTURE_QUALITY.iter().position(|(_, filter, filtering)| {
                 *filter == app.texture_filter && *filtering == app.texture_filtering
             }),
-        ),
-        OptionId::CutoutEdges => (
-            vec![
-                OptionRow::keyed("cutout_edges.console"),
-                OptionRow::keyed("cutout_edges.smooth"),
-            ],
-            Some(usize::from(app.smooth_cutouts)),
         ),
         OptionId::DepthOfField => (
             vec![
@@ -1023,36 +1026,35 @@ pub(crate) fn option_window(
                     row.disabled(Some(missing))
                 });
             }
-            // The other source's state (found, refused and why) shows on the
-            // rows that locate it.
-            for (key, picker) in [
-                (
+            // One row for the other source: Locate Other ISO until a valid
+            // one is attached (both languages available), Clear Other Source
+            // from then on (user, 2026-11-10). A source that was refused
+            // leaves the Locate row, whose help says why.
+            if both && app.audio.alternate_voice_source.is_some() {
+                rows.push(OptionRow::keyed_command(
+                    "voice_language.clear",
+                    RowAction::ClearAlternateSource,
+                ));
+            } else {
+                let mut row = OptionRow::keyed_command(
                     "voice_language.locate_iso",
-                    NativeSettingsPicker::AlternateAudioIso,
-                ),
-                (
-                    "voice_language.locate_folder",
-                    NativeSettingsPicker::AlternateAudioFolder,
-                ),
-            ] {
-                let mut row = OptionRow::keyed_command(key, RowAction::Picker(picker));
+                    RowAction::Picker(NativeSettingsPicker::AlternateAudioIso),
+                );
                 if let Some(status) = context.audio_language_status {
                     row.comment = ScreenText::plain(status);
                 }
                 rows.push(row);
             }
-            let clear =
-                OptionRow::keyed_command("voice_language.clear", RowAction::ClearAlternateSource);
-            rows.push(if app.audio.alternate_voice_source.is_some() {
-                clear
-            } else {
-                clear.disabled(None)
-            });
             use crate::audio_language::VoiceMix;
             let selected = match app.audio.voice_mix {
                 VoiceMix::Whole => {
                     language.map(|language| usize::from(language == AudioLanguage::Japanese))
                 }
+                // A mix whose other source is not there plays the loaded
+                // game's language; the list shows what plays.
+                _ if !both => context
+                    .active_audio_language
+                    .map(|language| usize::from(language == AudioLanguage::Japanese)),
                 VoiceMix::Mixed => Some(2),
                 VoiceMix::MixedInverse => Some(3),
                 VoiceMix::Custom => Some(4),
@@ -1316,6 +1318,10 @@ pub(crate) fn choose(
             game.keep_events_framed = index == 0;
             edit(SettingId::KeepEventsFramed);
         }
+        OptionId::BackgroundInput => {
+            game.background_input = index == 0;
+            edit(SettingId::BackgroundInput);
+        }
         OptionId::MovieAspect => {
             game.movie_aspect = Some(
                 [
@@ -1363,10 +1369,6 @@ pub(crate) fn choose(
         OptionId::BlackBars => {
             app.black_bars = index == 0;
             edit(SettingId::BlackBars);
-        }
-        OptionId::CutoutEdges => {
-            app.smooth_cutouts = index == 1;
-            edit(SettingId::CutoutEdges);
         }
         OptionId::SoundMode => {
             app.audio.output_mode = [

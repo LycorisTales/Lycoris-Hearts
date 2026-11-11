@@ -490,33 +490,65 @@ impl Game {
         // for the next fresh session. Validate before retiring the caller.
         let mut audio_options =
             audio_lane::AudioOptions::from_settings(&self.playback_settings.audio);
-        audio_options.primary_voice_source = request.primary_voice_source.clone();
-        audio_options.primary_voice_plan = request.primary_voice_plan.clone();
-        audio_options.voice_source_2 = request.voice_source_2.clone();
         let active_language = crate::audio_language::identify_language(&request.game_path)
             .ok()
             .or(crate::audio_language::AudioLanguage::from_build(build));
-        let restored_language = request
-            .primary_voice_source
-            .as_deref()
-            .map(crate::audio_language::identify_language)
-            .transpose()
-            .map_err(|error| error.to_string())?
-            .or(active_language);
-        if let Some(path) = request.primary_voice_source.as_deref() {
+        // The snapshot names its other-language source by path. A state from
+        // another machine names a path that is not here: this machine's own
+        // other-language source stands in when it speaks the same language,
+        // else the loaded game's voices do. The state still loads.
+        let spoken = |path: &std::path::Path| {
+            let language =
+                crate::audio_language::identify_language(path).map_err(|e| e.to_string())?;
             let validated =
                 crate::audio_language::validate_alternate_source(&request.game_path, path)
-                    .map_err(|error| {
-                        format!("The snapshot's spoken source is unavailable: {error}")
-                    })?;
-            if !validated.coverage.complete() {
-                return Err(format!(
-                    "The snapshot's spoken source has incomplete coverage: {}",
-                    validated.coverage.unresolved.join("; ")
-                ));
+                    .map_err(|e| e.to_string())?;
+            if validated.coverage.complete() {
+                Ok((language, validated.coverage.movie_policy))
+            } else {
+                Err(validated.coverage.unresolved.join("; "))
             }
-            audio_options.primary_movie_policy = validated.coverage.movie_policy;
+        };
+        let mut restored_language = active_language;
+        if let Some(path) = request.primary_voice_source.clone() {
+            let found = spoken(&path).map(|found| (path.clone(), found)).or_else(|reason| {
+                let local = self
+                    .playback_settings
+                    .audio
+                    .alternate_voice_source
+                    .clone()
+                    .filter(|local| *local != path);
+                match local.and_then(|local| spoken(&local).ok().map(|found| (local, found))) {
+                    Some(found) => {
+                        eprintln!(
+                            "lycostate: the snapshot's spoken source {} is unavailable ({reason}); using {}",
+                            path.display(),
+                            found.0.display()
+                        );
+                        Ok(found)
+                    }
+                    None => Err(reason),
+                }
+            });
+            match found {
+                Ok((path, (language, movie_policy))) => {
+                    request.primary_voice_source = Some(path);
+                    restored_language = Some(language);
+                    audio_options.primary_movie_policy = movie_policy;
+                }
+                Err(reason) => {
+                    eprintln!(
+                        "lycostate: the snapshot's spoken source {} is unavailable ({reason}); the loaded game's voices are used",
+                        path.display()
+                    );
+                    request.primary_voice_source = None;
+                    request.primary_voice_plan = Default::default();
+                }
+            }
         }
+        audio_options.primary_voice_source = request.primary_voice_source.clone();
+        audio_options.primary_voice_plan = request.primary_voice_plan.clone();
+        audio_options.voice_source_2 = request.voice_source_2.clone();
         // Validate the media leaves before retiring the current session.
         let mut presenter = game_presenter(self.settings.aspect_ratio);
         presenter.stage_persistence_media(media.persistence.take(), saved_tick)?;
@@ -524,7 +556,6 @@ impl Game {
         presenter.set_texture_filtering(self.playback_settings.texture_filtering);
         presenter.depth_of_field_enabled = self.playback_settings.depth_of_field.enabled();
         presenter.black_bars = self.playback_settings.black_bars;
-        crate::materials::set_smooth_cutouts(self.playback_settings.smooth_cutouts);
         let mut movies = movie_view::MovieWorkspace::default();
         movies.set_media_output(self.media.client());
         movies.require_picture_paint_ack();

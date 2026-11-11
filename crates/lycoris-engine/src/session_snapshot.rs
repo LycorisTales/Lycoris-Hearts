@@ -372,6 +372,12 @@ impl PlaybackSession {
         self.field_pad = carry.field_pad;
         self.field_active = carry.field_active;
         self.held_pad = carry.held_pad;
+        // What the host attached for this session, should the snapshot's own
+        // source not be on this machine.
+        let host_voice = (
+            self.voice_source.take(),
+            std::mem::take(&mut self.voice_plan),
+        );
         self.voice_source = carry.voice_source;
         self.voice_plan = carry.voice_plan;
         self.movie_boundaries.clear();
@@ -398,7 +404,17 @@ impl PlaybackSession {
         self.assets.reset_map_preparation();
         self.world.warp_preparation_owner = None;
         self.assets.set_packing_files(&self.world.packing_files);
-        self.sync_primary_voice_source()?;
+        // The snapshot names its other-language voice source by path. A
+        // state from another machine names a path that is not here: the
+        // source the host attached stands in, else the loaded game's voices.
+        if self.sync_primary_voice_source().is_err() {
+            (self.voice_source, self.voice_plan) = host_voice;
+            if self.sync_primary_voice_source().is_err() {
+                self.voice_source = None;
+                self.voice_plan = Default::default();
+                self.sync_primary_voice_source()?;
+            }
+        }
         self.pending_map_loads.clear();
         self.queue_world_map_load_requests();
         self.collect_visual_map_dependencies();

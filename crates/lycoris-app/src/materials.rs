@@ -100,25 +100,14 @@ pub enum TextureFiltering {
     Anisotropic(Anisotropy),
 }
 
-/// Settings' Cut-out Edges: `true` draws alpha-tested cut-outs (hair, crowns,
-/// fences) with smooth, anti-aliased edges at the host resolution instead of
-/// the console's per-native-pixel test. A presentation preference: the scene
-/// camera uniform carries it ([`cutout_word`]); nothing in the engine reads it.
-static SMOOTH_CUTOUTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn set_smooth_cutouts(smooth: bool) {
-    SMOOTH_CUTOUTS.store(smooth, std::sync::atomic::Ordering::Relaxed);
-}
-
-#[must_use]
-pub fn smooth_cutouts() -> bool {
-    SMOOTH_CUTOUTS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// The scene shader's `camera.fog.w`: 1 for Smooth, 0 for Console.
+/// The scene shader's `camera.fog.w`: 1 draws alpha-tested cut-outs (hair,
+/// crowns, fences) with smooth, anti-aliased edges at the host resolution
+/// instead of the console's per-native-pixel test (0). Always smooth: the
+/// Cut-out Edges setting that chose between them is gone (user, 2026-11-10).
+/// A presentation matter; nothing in the engine reads it.
 #[must_use]
 pub fn cutout_word() -> f32 {
-    f32::from(u8::from(smooth_cutouts()))
+    1.0
 }
 
 /// The process-wide selection, so that every scene-building path — the event
