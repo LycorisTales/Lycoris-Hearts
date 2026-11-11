@@ -223,3 +223,259 @@ impl<'a> Kods<'a> {
         Ok(Some(start..end))
     }
 }
+
+/// An owned Kods table: the control word's flags (shift, width and the
+/// second-table bit, exactly as stored) and the slot values. Writers rebuild
+/// a table from this; the count is the length of `first`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KodsTable {
+    /// The control word without its count (bits 16..32).
+    pub flags: u32,
+    pub first: Vec<u32>,
+    /// The second (alias) table, present exactly when bit 29 is set.
+    pub second: Option<Vec<u32>>,
+}
+
+impl KodsTable {
+    /// Read the table of the Kods at `base`, with the same checks as
+    /// [`Kods::parse`].
+    pub fn read(bytes: &[u8], base: usize) -> io::Result<Self> {
+        let kods = Kods::parse(bytes, base)?;
+        let control = Reader::new(bytes)
+            .u32(base + 4)
+            .map_err(|e| invalid(&e.to_string()))?;
+        let column = |second: bool| -> io::Result<Vec<u32>> {
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(kods.count)
+                .map_err(io::Error::other)?;
+            for slot in 0..kods.count {
+                values.push(kods.raw(slot, second)?);
+            }
+            Ok(values)
+        };
+        Ok(Self {
+            flags: control & 0xffff_0000,
+            first: column(false)?,
+            second: if kods.has_second_table {
+                Some(column(true)?)
+            } else {
+                None
+            },
+        })
+    }
+    pub fn shift(&self) -> u32 {
+        (self.flags >> 16) & 15
+    }
+    pub fn width(&self) -> usize {
+        if (self.flags >> 20) & 3 == 1 { 2 } else { 4 }
+    }
+    pub fn sentinel(&self) -> u32 {
+        if self.width() == 2 { 0xffff } else { u32::MAX }
+    }
+    /// Header and table(s): where an internal Kods' payload starts.
+    pub fn byte_len(&self) -> usize {
+        8 + self.first.len() * self.width() * if self.second.is_some() { 2 } else { 1 }
+    }
+    /// The header and table(s). Refuses a count or value the stored width
+    /// cannot hold, and a second table that does not match the flags or the
+    /// first table's length.
+    pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
+        let count = u16::try_from(self.first.len())
+            .map_err(|_| invalid("Kods count does not fit sixteen bits"))?;
+        if self.flags & 0x8000_0000 != 0 {
+            return Err(invalid("absolute Kods addresses are not file offsets"));
+        }
+        if !matches!((self.flags >> 20) & 3, 0 | 1) {
+            return Err(invalid("unsupported Kods table width"));
+        }
+        if (self.flags & 0x2000_0000 != 0) != self.second.is_some() {
+            return Err(invalid("Kods second table does not match its flag"));
+        }
+        if self
+            .second
+            .as_ref()
+            .is_some_and(|second| second.len() != self.first.len())
+        {
+            return Err(invalid("Kods second table length differs from the first"));
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(self.byte_len())
+            .map_err(io::Error::other)?;
+        out.extend_from_slice(b"Kods");
+        out.extend_from_slice(&(self.flags | u32::from(count)).to_le_bytes());
+        for value in self.first.iter().chain(self.second.iter().flatten()) {
+            if self.width() == 2 {
+                let value = u16::try_from(*value)
+                    .map_err(|_| invalid("Kods value does not fit a sixteen-bit table"))?;
+                out.extend_from_slice(&value.to_le_bytes());
+            } else {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// One edit of a byte buffer: bytes `start..end` become `len` bytes long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Splice {
+    pub start: u64,
+    pub end: u64,
+    pub len: u64,
+}
+
+/// Where `position` lands once `splices` (sorted by `start`, not
+/// overlapping) are applied. A position at a splice's start stays at its
+/// start, one at or past its end moves by the splice's growth, and one strictly
+/// inside it keeps its distance from the start. Positions past the end of the
+/// buffer move with the end, so a pointer that addressed nothing still does.
+pub fn relocate(position: u64, splices: &[Splice]) -> u64 {
+    let mut moved = i128::from(position);
+    for splice in splices {
+        if position <= splice.start || position < splice.end {
+            break;
+        }
+        moved += i128::from(splice.len) - i128::from(splice.end - splice.start);
+    }
+    u64::try_from(moved).unwrap_or(0)
+}
+
+/// `bytes` with `splices` applied, each replaced by the matching entry of
+/// `contents` (one per splice, `len` bytes each).
+pub fn apply_splices(bytes: &[u8], splices: &[Splice], contents: &[&[u8]]) -> io::Result<Vec<u8>> {
+    if splices.len() != contents.len() {
+        return Err(invalid("splice and content counts differ"));
+    }
+    let grown = splices
+        .iter()
+        .try_fold(bytes.len() as u64, |total, splice| {
+            total
+                .checked_add(splice.len)
+                .and_then(|total| total.checked_sub(splice.end - splice.start))
+        });
+    let total = grown
+        .and_then(|total| usize::try_from(total).ok())
+        .ok_or_else(|| invalid("spliced buffer length overflow"))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total).map_err(io::Error::other)?;
+    let mut at = 0usize;
+    for (splice, content) in splices.iter().zip(contents) {
+        let start = usize::try_from(splice.start).map_err(|_| invalid("splice start overflow"))?;
+        let end = usize::try_from(splice.end).map_err(|_| invalid("splice end overflow"))?;
+        if start < at || end < start || end > bytes.len() || content.len() as u64 != splice.len {
+            return Err(invalid("splices are unsorted, overlapping or out of range"));
+        }
+        out.extend_from_slice(&bytes[at..start]);
+        out.extend_from_slice(content);
+        at = end;
+    }
+    out.extend_from_slice(&bytes[at..]);
+    Ok(out)
+}
+
+/// The lowest set bit of `value`, capped at `cap` (`cap` for zero).
+fn alignment_of(value: u64, cap: u64) -> u64 {
+    if value == 0 {
+        cap
+    } else {
+        (1u64 << value.trailing_zeros()).min(cap)
+    }
+}
+
+/// Zero-pad `member` to a whole number of `granule`s unless it is exactly
+/// `original` bytes long, which moves nothing.
+fn pad_member(member: &[u8], original: u64, granule: u64) -> io::Result<Vec<u8>> {
+    let mut out = member.to_vec();
+    if out.len() as u64 != original {
+        let rounded = (out.len() as u64).div_ceil(granule) * granule;
+        out.resize(
+            usize::try_from(rounded).map_err(|_| invalid("member length overflow"))?,
+            0,
+        );
+    }
+    Ok(out)
+}
+
+/// Replace whole members of the internal Kods that fills `bytes` (header at
+/// byte 0) and move every member after them.
+///
+/// A member is a live slot's bytes up to the next distinct live offset (or
+/// the end), as [`Kods::internal_slices`] sizes it, so an aliased run is one
+/// member and replacing it replaces it for every slot of the run. Untouched
+/// members keep their bytes exactly, and so do any gap bytes stored between
+/// them (they belong to the member before). A changed member is zero-padded so
+/// every member after it keeps a representable offset (`value << shift`) and
+/// the alignment all member offsets share, up to 64 bytes. A slot pointing past the
+/// buffer keeps pointing past it; sentinel slots and the second table are
+/// kept. Replacing an absent slot is refused: adding members is not a
+/// replacement.
+pub fn replace_members(bytes: &[u8], replacements: &[(usize, Vec<u8>)]) -> io::Result<Vec<u8>> {
+    let kods = Kods::parse(bytes, 0)?;
+    let mut table = KodsTable::read(bytes, 0)?;
+    let slices = kods.internal_slices()?;
+    let mut edits: Vec<(u64, u64, &[u8])> = Vec::new();
+    for (slot, content) in replacements {
+        let slice = slices
+            .iter()
+            .find(|slice| slice.slot == *slot)
+            .ok_or_else(|| invalid("replaced Kods slot is absent"))?;
+        let (start, end) = (slice.offset as u64, (slice.offset + slice.bytes) as u64);
+        match edits.iter().find(|edit| edit.0 == start) {
+            Some(edit) if edit.2 != content.as_slice() => {
+                return Err(invalid("two replacements for one aliased Kods member"));
+            }
+            Some(_) => {}
+            None => edits.push((start, end, content.as_slice())),
+        }
+    }
+    edits.sort_by_key(|edit| edit.0);
+    if edits.is_empty() {
+        return Ok(bytes.to_vec());
+    }
+    // `GetKodsAddress` can only address `value << shift`, so the table's unit
+    // is the one hard rule. Beyond it, moved members keep the alignment every
+    // stored member offset shares (a power of two, at most 64).
+    let unit = 1u64 << table.shift();
+    let granule = slices
+        .iter()
+        .map(|slice| alignment_of(slice.offset as u64, 64))
+        .min()
+        .map_or(unit, |alignment| alignment.max(unit));
+    let mut padded = Vec::new();
+    let mut splices = Vec::new();
+    for &(start, end, content) in &edits {
+        let member = pad_member(content, end - start, granule)?;
+        splices.push(Splice {
+            start,
+            end,
+            len: member.len() as u64,
+        });
+        padded.push(member);
+    }
+    let payload = kods.payload_offset as u64;
+    let sentinel = table.sentinel();
+    let shift = table.shift();
+    for value in &mut table.first {
+        if *value == sentinel {
+            continue;
+        }
+        let position = payload + (u64::from(*value) << shift);
+        let moved = relocate(position, &splices) - payload;
+        if moved & (unit - 1) != 0 {
+            return Err(invalid("relocated Kods member is not representable"));
+        }
+        *value = u32::try_from(moved >> shift)
+            .ok()
+            .filter(|&value| value != sentinel)
+            .ok_or_else(|| invalid("relocated Kods offset overflows its table"))?;
+    }
+    let header = table.to_bytes()?;
+    if header.len() != kods.payload_offset {
+        return Err(invalid("rebuilt Kods table changed length"));
+    }
+    let contents: Vec<&[u8]> = padded.iter().map(Vec::as_slice).collect();
+    let mut out = apply_splices(bytes, &splices, &contents)?;
+    out[..header.len()].copy_from_slice(&header);
+    Ok(out)
+}

@@ -140,3 +140,100 @@ fn aliased_runs_share_one_payload_and_name_their_highest_slot() -> std::io::Resu
     );
     Ok(())
 }
+
+mod writer {
+    use super::table;
+    use lycoris_formats::kods::{Kods, KodsTable, Splice, relocate, replace_members};
+
+    fn members(bytes: &[u8]) -> std::io::Result<Vec<(usize, Vec<u8>)>> {
+        let k = Kods::parse(bytes, 0)?;
+        Ok(k.internal_slices()?
+            .into_iter()
+            .map(|s| (s.slot, bytes[s.offset..s.offset + s.bytes].to_vec()))
+            .collect())
+    }
+
+    #[test]
+    fn table_round_trips_flags_widths_and_second_table() -> std::io::Result<()> {
+        for (control, entries) in [
+            (0x0012_0003u32, vec![0, 0xffff, 3]),
+            (0x2011_0002, vec![0, 2, 7, 8]),
+            (0x401b_0004, vec![0, 1, 1, 3]),
+            (0x0002_0002, vec![0, u32::MAX]),
+        ] {
+            let bytes = table(control, &entries);
+            let read = KodsTable::read(&bytes, 0)?;
+            assert_eq!(read.to_bytes()?, bytes);
+            assert_eq!(read.byte_len(), bytes.len());
+        }
+        let mut wide = KodsTable::read(&table(0x0010_0001, &[0]), 0)?;
+        wide.first[0] = 0x1_0000;
+        assert!(wide.to_bytes().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn relocation_keeps_starts_moves_ends_and_past_the_end() {
+        let splices = [Splice {
+            start: 8,
+            end: 16,
+            len: 24,
+        }];
+        assert_eq!(relocate(4, &splices), 4);
+        assert_eq!(relocate(8, &splices), 8);
+        assert_eq!(relocate(12, &splices), 12);
+        assert_eq!(relocate(16, &splices), 32);
+        assert_eq!(relocate(100, &splices), 116);
+        // An insertion at an empty member's position leaves that position.
+        let insert = [Splice {
+            start: 8,
+            end: 8,
+            len: 4,
+        }];
+        assert_eq!(relocate(8, &insert), 8);
+        assert_eq!(relocate(9, &insert), 13);
+    }
+
+    #[test]
+    fn replacing_a_member_moves_later_slots_and_keeps_the_rest() -> std::io::Result<()> {
+        // Shift 2, members at 0, 4 (aliased by slot 2), 12 and a sentinel.
+        let mut bytes = table(0x0002_0005, &[0, 1, 1, 3, u32::MAX]);
+        bytes.extend_from_slice(b"aaaabbbbbbbbcccc");
+        let before = members(&bytes)?;
+        let out = replace_members(&bytes, &[(1, b"BBBBBBBBBBBBB".to_vec())])?;
+        let after = members(&out)?;
+        assert_eq!(after[0], before[0]);
+        // Thirteen bytes padded to sixteen; slots 1 and 2 share it.
+        assert_eq!(after[1].1, b"BBBBBBBBBBBBB\0\0\0");
+        assert_eq!(after[2].1, after[1].1);
+        assert_eq!(after[3], before[3]);
+        let k = Kods::parse(&out, 0)?;
+        assert_eq!(k.raw(3, false)?, 5);
+        assert_eq!(k.internal_address(4)?, None);
+        // Nothing replaced, or the same bytes back: identical output.
+        assert_eq!(replace_members(&bytes, &[])?, bytes);
+        assert_eq!(replace_members(&bytes, &[(3, b"cccc".to_vec())])?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn shrinking_keeps_alignment_and_past_the_end_pointers() -> std::io::Result<()> {
+        // Shift 0, members 16-aligned at 0 and 16 past a 16-byte table; slot 2
+        // points past the end and must keep doing so.
+        let mut bytes = table(0x0000_0002, &[0, 16]);
+        bytes.extend([0x11; 16]);
+        bytes.extend([0x22; 16]);
+        let out = replace_members(&bytes, &[(0, vec![0x33; 3])])?;
+        let k = Kods::parse(&out, 0)?;
+        assert_eq!(k.internal_address(1)?, Some(16 + 16));
+        assert_eq!(&out[32..], [0x22; 16]);
+        let mut past = table(0x0000_0003, &[0, 4, 64]);
+        past.extend([1u8; 8]);
+        let out = replace_members(&past, &[(0, vec![9; 12])])?;
+        let k = Kods::parse(&out, 0)?;
+        assert!(k.internal_address(2).is_err());
+        assert_eq!(k.raw(2, false)?, 72);
+        assert!(replace_members(&past, &[(2, vec![0])]).is_err());
+        Ok(())
+    }
+}

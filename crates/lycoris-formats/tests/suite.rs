@@ -30,6 +30,7 @@ mod package;
 mod paf;
 mod palette_morph;
 mod physique;
+mod rebuild;
 mod rlf;
 mod rmf;
 mod rta;

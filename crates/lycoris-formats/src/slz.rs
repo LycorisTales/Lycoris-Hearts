@@ -285,3 +285,404 @@ pub fn decode_chain(
             .ok_or_else(|| invalid("SLZ chain offset overflow"))?;
     }
 }
+
+// ---------------------------------------------------------------------------
+// Encoder. The console decoders (`CDecompress::Decode`, USA 0x12B480) define
+// what a stream must hold:
+//
+// - mode 0: `memcpy` of `raw_size` bytes;
+// - mode 1: `DecodeLZOnly` (0x12ADF0) takes no length and stops only on a
+//   zero-distance token (0x12AE5C), so the stream ends with one;
+// - mode 2: `DecodeLZRun` (0x12A8E0) stops when the output reaches
+//   `raw_size` (0x12ADD0) and has no zero-distance check;
+// - mode 3: `DecodeLZWord` (0x12A440) takes no length, reads every literal
+//   as a whole halfword (0x12A484..0x12A48C) and stops only on a
+//   zero-distance token (0x12A4A0), so an odd last byte is a full literal
+//   with a zero pad byte, and the stream ends with a zero token.
+//
+// None of them bounds a token by `raw_size`, so no token here reaches past
+// it. Copies with a distance under 18 (mode 1: 19) units go unit by unit
+// forwards (0x12A898, 0x12AC70, 0x12B1B0) and longer distances cannot overlap
+// the longest token, so a match may overlap its own output exactly as in
+// [`decode_payload`]. Distances never reach before the first output byte.
+
+/// Hash-chain probes per position; bounds the work on degenerate input.
+const SEARCH_DEPTH: usize = 128;
+const HASH_BITS: u32 = 15;
+/// Largest distance a token holds, in units (bytes; halfwords in mode 3).
+const MAX_DISTANCE: usize = 4095;
+
+#[derive(Clone, Copy)]
+enum Token {
+    Literal,
+    Match {
+        units: usize,
+        distance: usize,
+    },
+    /// Mode 2 only: `units` bytes of `value`.
+    Run {
+        units: usize,
+        value: u8,
+    },
+}
+impl Token {
+    fn units(self) -> usize {
+        match self {
+            Self::Literal => 1,
+            Self::Match { units, .. } | Self::Run { units, .. } => units,
+        }
+    }
+}
+
+struct Matcher<'a> {
+    raw: &'a [u8],
+    /// Bytes per unit: 1, or 2 in mode 3.
+    unit: usize,
+    /// Whole units in `raw`.
+    units: usize,
+    min_units: usize,
+    max_units: usize,
+    runs: bool,
+    /// Last position + 1 per hash; 0 is none.
+    head: Vec<u32>,
+    /// Previous position + 1 with the same hash, by position modulo 4096.
+    prev: Vec<u32>,
+}
+impl<'a> Matcher<'a> {
+    fn new(raw: &'a [u8], mode: u8) -> io::Result<Self> {
+        let (unit, min_units, max_units) = match mode {
+            1 => (1, 3, 18),
+            // A length nibble of 15 reads as a run.
+            2 => (1, 3, 17),
+            _ => (2, 2, 17),
+        };
+        let table = |length: usize| -> io::Result<Vec<u32>> {
+            let mut table = Vec::new();
+            table.try_reserve_exact(length).map_err(io::Error::other)?;
+            table.resize(length, 0);
+            Ok(table)
+        };
+        Ok(Self {
+            raw,
+            unit,
+            units: raw.len() / unit,
+            min_units,
+            max_units,
+            runs: mode == 2,
+            head: table(1 << HASH_BITS)?,
+            prev: table(MAX_DISTANCE + 1)?,
+        })
+    }
+    fn hash(&self, at: usize) -> Option<usize> {
+        let start = at * self.unit;
+        let key = self.raw.get(start..start + self.min_units * self.unit)?;
+        let mut value = 0u32;
+        for &byte in key {
+            value = (value << 8) | u32::from(byte);
+        }
+        Some((value.wrapping_mul(0x9E37_79B1) >> (32 - HASH_BITS)) as usize)
+    }
+    fn insert(&mut self, at: usize) {
+        if let Some(hash) = self.hash(at) {
+            self.prev[at & MAX_DISTANCE] = self.head[hash];
+            self.head[hash] = (at + 1) as u32;
+        }
+    }
+    /// The longest match (units, distance) at unit `at`, not inserted yet.
+    fn longest_match(&self, at: usize) -> Option<(usize, usize)> {
+        let limit = self.max_units.min(self.units - at);
+        if limit < self.min_units {
+            return None;
+        }
+        let hash = self.hash(at)?;
+        let target = &self.raw[at * self.unit..(at + limit) * self.unit];
+        let mut best: Option<(usize, usize)> = None;
+        let mut candidate = self.head[hash] as usize;
+        for _ in 0..SEARCH_DEPTH {
+            let Some(from) = candidate.checked_sub(1) else {
+                break;
+            };
+            let distance = at - from;
+            if distance == 0 || distance > MAX_DISTANCE {
+                break;
+            }
+            // Comparing with the input itself gives overlapping matches the
+            // forward copy's meaning.
+            let bytes = target
+                .iter()
+                .zip(&self.raw[from * self.unit..])
+                .take_while(|(a, b)| a == b)
+                .count();
+            let units = bytes / self.unit;
+            if units >= self.min_units && best.is_none_or(|(length, _)| units > length) {
+                best = Some((units, distance));
+                if units == limit {
+                    break;
+                }
+            }
+            candidate = self.prev[from & MAX_DISTANCE] as usize;
+            // A ring slot reused by a later position points forwards.
+            if candidate > from {
+                break;
+            }
+        }
+        best
+    }
+    fn best(&self, at: usize) -> Token {
+        let mut token = match self.longest_match(at) {
+            Some((units, distance)) => Token::Match { units, distance },
+            None => Token::Literal,
+        };
+        if self.runs {
+            let value = self.raw[at];
+            let limit = (self.units - at).min(274);
+            let run = self.raw[at..at + limit]
+                .iter()
+                .take_while(|&&byte| byte == value)
+                .count();
+            // Four to 18 bytes take two token bytes, 19 to 274 three; a match
+            // of the same length takes two.
+            if run >= 4 && run > token.units() {
+                token = Token::Run { units: run, value };
+            }
+        }
+        token
+    }
+}
+
+/// Flag groups: one flag bit per token (1 literal), LSB first, written before
+/// the group's tokens; 8 tokens a group, 16 in mode 3.
+struct TokenWriter {
+    out: Vec<u8>,
+    flags_at: usize,
+    used: u32,
+    group: u32,
+}
+impl TokenWriter {
+    fn flag(&mut self, literal: bool) {
+        if self.used == self.group {
+            self.flags_at = self.out.len();
+            self.out.push(0);
+            if self.group == 16 {
+                self.out.push(0);
+            }
+            self.used = 0;
+        }
+        if literal {
+            let bit = 1u16 << self.used;
+            self.out[self.flags_at] |= bit as u8;
+            if self.group == 16 {
+                self.out[self.flags_at + 1] |= (bit >> 8) as u8;
+            }
+        }
+        self.used += 1;
+    }
+    fn token(&mut self, lo: u8, hi: u8) {
+        self.flag(false);
+        self.out.extend_from_slice(&[lo, hi]);
+    }
+}
+
+fn encode_tokens(raw: &[u8], mode: u8) -> io::Result<Vec<u8>> {
+    let mut matcher = Matcher::new(raw, mode)?;
+    let unit = matcher.unit;
+    let group = if mode == 3 { 16 } else { 8 };
+    let mut writer = TokenWriter {
+        out: reserve(raw.len() / 2 + 64)?,
+        flags_at: 0,
+        used: group,
+        group,
+    };
+    let units = matcher.units;
+    let mut at = 0;
+    let mut pending: Option<Token> = None;
+    while at < units {
+        let token = pending.take().unwrap_or_else(|| matcher.best(at));
+        matcher.insert(at);
+        if !matches!(token, Token::Literal) && at + 1 < units {
+            // One step of lazy evaluation: a longer token one unit on wins.
+            let next = matcher.best(at + 1);
+            if next.units() > token.units() {
+                writer.flag(true);
+                writer
+                    .out
+                    .extend_from_slice(&raw[at * unit..(at + 1) * unit]);
+                at += 1;
+                pending = Some(next);
+                continue;
+            }
+        }
+        match token {
+            Token::Literal => {
+                writer.flag(true);
+                writer
+                    .out
+                    .extend_from_slice(&raw[at * unit..(at + 1) * unit]);
+            }
+            Token::Match { units, distance } => {
+                let length = (units - matcher.min_units) as u8;
+                writer.token(distance as u8, (length << 4) | (distance >> 8) as u8);
+            }
+            Token::Run { units, value } => {
+                if units >= 19 {
+                    writer.token((units - 19) as u8, 0xf0);
+                    writer.out.push(value);
+                } else {
+                    writer.token(value, 0xf0 | (units - 3) as u8);
+                }
+            }
+        }
+        for covered in at + 1..at + token.units() {
+            matcher.insert(covered);
+        }
+        at += token.units();
+    }
+    if let (3, [.., last]) = (mode, raw)
+        && raw.len() % 2 == 1
+    {
+        // The console stores a whole halfword: the pad lands one byte past
+        // `raw_size` there, and is never read here.
+        writer.flag(true);
+        writer.out.extend_from_slice(&[*last, 0]);
+    }
+    if mode != 2 {
+        writer.token(0, 0);
+    }
+    Ok(writer.out)
+}
+
+/// Compress `raw` as a payload of `mode` (0 stored, 1 LZ, 2 LZ with runs,
+/// 3 LZ in halfwords) that [`decode_payload`] and the console decoders both
+/// read back to `raw`. Not encrypted; see [`encrypt`].
+pub fn encode_payload(raw: &[u8], mode: u8) -> io::Result<Vec<u8>> {
+    match mode {
+        0 => {
+            let mut out = reserve(raw.len())?;
+            out.extend_from_slice(raw);
+            Ok(out)
+        }
+        1..=3 => encode_tokens(raw, mode),
+        _ => Err(invalid(format!("unsupported SLZ mode {mode}"))),
+    }
+}
+
+/// One whole block: header (`next_delta` 0) and payload, without padding.
+pub fn encode_block(raw: &[u8], mode: u8, encrypted: bool) -> io::Result<Vec<u8>> {
+    let mut payload = encode_payload(raw, mode)?;
+    if encrypted {
+        encrypt(&mut payload);
+    }
+    let field = |value: usize| {
+        u32::try_from(value)
+            .map(u32::to_le_bytes)
+            .map_err(|_| invalid("SLZ block size exceeds 32 bits"))
+    };
+    let mut out = reserve(16 + payload.len())?;
+    out.extend_from_slice(if encrypted { b"SLE" } else { b"SLZ" });
+    out.push(mode);
+    out.extend_from_slice(&field(payload.len())?);
+    out.extend_from_slice(&field(raw.len())?);
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
+/// Where a chained block starts after a re-encoded one, counted from the
+/// chain's first byte. The decoders follow `next_delta` and need no
+/// alignment; this copies the retail discs, whose chained blocks all start
+/// on four-byte boundaries.
+pub const CHAIN_ALIGNMENT: usize = 4;
+
+/// One stored block of a chain: its offset in the chain and its header.
+#[derive(Debug, Clone, Copy)]
+pub struct ChainBlock {
+    pub offset: usize,
+    pub header: Header,
+}
+impl ChainBlock {
+    /// End of the stored header and payload; past the end of a chain whose
+    /// stream runs past its buffer (see [`stream_runs_past`]).
+    pub fn payload_end(&self) -> usize {
+        self.offset
+            .saturating_add(16)
+            .saturating_add(self.header.compressed_size as usize)
+    }
+}
+
+/// The blocks of the chain at the start of `data`, following `next_delta`
+/// as [`decode_chain`] does, without decoding them.
+pub fn chain_blocks(data: &[u8], max_blocks: usize) -> io::Result<Vec<ChainBlock>> {
+    let mut blocks = Vec::new();
+    let mut offset = 0usize;
+    loop {
+        if blocks.len() >= max_blocks {
+            return Err(invalid("SLZ chain exceeds block budget"));
+        }
+        let tail = data
+            .get(offset..)
+            .ok_or_else(|| invalid("SLZ chain offset out of bounds"))?;
+        let header = Header::parse(tail)?;
+        blocks.push(ChainBlock { offset, header });
+        if header.next_delta == 0 {
+            return Ok(blocks);
+        }
+        if u64::from(header.next_delta) < 16 + u64::from(header.compressed_size) {
+            return Err(invalid("SLZ next block overlaps current payload"));
+        }
+        offset = usize::try_from(header.next_delta)
+            .ok()
+            .and_then(|delta| offset.checked_add(delta))
+            .ok_or_else(|| invalid("SLZ chain offset overflow"))?;
+    }
+}
+
+/// Rebuild an SLZ chain: blocks named in `replacements` (block index, new raw
+/// bytes) are re-encoded with their original mode and encryption; every other
+/// block keeps its stored bytes exactly; `next_delta` links are recomputed;
+/// bytes after the last block's payload are kept.
+///
+/// A re-encoded block that is not the last is followed by zeros up to the
+/// next [`CHAIN_ALIGNMENT`] boundary from the chain's start. A stored block
+/// keeps its gap bytes too, so with no replacements the output is `data`.
+pub fn rebuild_chain(
+    data: &[u8],
+    replacements: &[(usize, Vec<u8>)],
+    max_blocks: usize,
+) -> io::Result<Vec<u8>> {
+    let blocks = chain_blocks(data, max_blocks)?;
+    if let Some((index, _)) = replacements
+        .iter()
+        .find(|(index, _)| *index >= blocks.len())
+    {
+        return Err(invalid(format!(
+            "SLZ replacement names block {index} of a {}-block chain",
+            blocks.len()
+        )));
+    }
+    let mut out = reserve(data.len())?;
+    for (index, block) in blocks.iter().enumerate() {
+        let next = blocks.get(index + 1);
+        // The last replacement of a block wins.
+        let Some((_, raw)) = replacements.iter().rev().find(|(at, _)| *at == index) else {
+            // Header, payload and gap as stored; the link is the same length.
+            let end = next.map_or(data.len(), |next| next.offset);
+            out.extend_from_slice(&data[block.offset..end]);
+            continue;
+        };
+        let start = out.len();
+        out.extend_from_slice(&encode_block(
+            raw,
+            block.header.mode,
+            block.header.encrypted,
+        )?);
+        if next.is_some() {
+            out.resize(out.len().next_multiple_of(CHAIN_ALIGNMENT), 0);
+            let delta = u32::try_from(out.len() - start)
+                .map_err(|_| invalid("SLZ chain delta exceeds 32 bits"))?;
+            out[start + 12..start + 16].copy_from_slice(&delta.to_le_bytes());
+        } else {
+            out.extend_from_slice(data.get(block.payload_end()..).unwrap_or_default());
+        }
+    }
+    Ok(out)
+}
