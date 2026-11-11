@@ -157,6 +157,14 @@ impl SettingsArtwork {
     pub(crate) fn layout(&self) -> &MenuLayout {
         &self.layout
     }
+    /// The Japanese source's font has only full-width Latin glyphs, which
+    /// space the port's own English words a cell apart. With such a font the
+    /// windows leave those words out and the host draws them with its own
+    /// font at the same places (`NativeSettings::paint_host_words`); the
+    /// disc's own packets are drawn here as ever.
+    pub(crate) fn host_latin(&self) -> bool {
+        self.font.fixed_pitch()
+    }
     /// The room's listener and Flau's starting place (x, z), when the room
     /// is drawn at all.
     pub(crate) fn room_places(&self) -> Option<([f32; 2], [f32; 2])> {
@@ -562,6 +570,9 @@ impl SettingsArtwork {
                 sequence,
             );
         }
+        if self.host_latin() {
+            return Ok(());
+        }
         let words = plain_words(&self.font, text.english());
         if !comment {
             return self.words(plate, index, words, alpha, anchor, items, sequence);
@@ -700,7 +711,25 @@ fn menu_layout(top: &paf::Paf, option: &paf::Paf) -> MenuLayout {
             .collect()
     };
     let mut layout = MenuLayout::default();
+    let boxes = |plate: &paf::Paf| -> Vec<f32> {
+        crate::item_window_draw::primitives(plate)
+            .iter()
+            .map(|primitive| 32.0 * primitive.scale[1])
+            .collect()
+    };
+    layout.top_boxes = boxes(top);
+    layout.option_boxes = boxes(option);
     let top = at(top);
+    if let Some(Some(title)) = top.first() {
+        layout.top_title = *title;
+    }
+    let option_objects = at(option);
+    if let Some(Some(title)) = option_objects.first() {
+        layout.option_title = *title;
+    }
+    if let Some(Some(comment)) = option_objects.get(7) {
+        layout.comment_at = *comment;
+    }
     if top.len() >= 3
         && let Some(rows) = top[1..top.len() - 1]
             .iter()

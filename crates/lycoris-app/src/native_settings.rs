@@ -1292,7 +1292,7 @@ impl NativeSettings {
         } else {
             egui::Color32::from_rgba_unmultiplied(59, 43, 33, alpha)
         };
-        if let Some(artwork) = &mut self.artwork {
+        if let Some(artwork) = self.artwork.as_mut().filter(|art| !art.host_latin()) {
             artwork.bitmap_text(ui.ctx()).paint(
                 ui.painter(),
                 map.point(position[0], position[1]),
@@ -1320,7 +1320,7 @@ impl NativeSettings {
         size: f32,
         width: f32,
     ) -> egui::Rect {
-        if let Some(artwork) = &mut self.artwork {
+        if let Some(artwork) = self.artwork.as_mut().filter(|art| !art.host_latin()) {
             artwork.bitmap_text(ui.ctx()).measure(
                 ui.painter(),
                 text,
@@ -1349,7 +1349,7 @@ impl NativeSettings {
     ) {
         let alpha = self.text_alpha(alpha);
         let colour = egui::Color32::from_rgba_unmultiplied(59, 43, 33, alpha);
-        if let Some(artwork) = &mut self.artwork {
+        if let Some(artwork) = self.artwork.as_mut().filter(|art| !art.host_latin()) {
             artwork.bitmap_text(ui.ctx()).lines(
                 ui.painter(),
                 map.point(position[0], position[1]),
@@ -1465,6 +1465,13 @@ impl NativeSettings {
                 .rect_filled(map.rect, 0.0, egui::Color32::from_rgb(225, 214, 192));
         }
         self.wide = session.draft.game.aspect_ratio.wide_display();
+        // The windows the art above was drawn from (last frame's), so the
+        // host's words change on the picture the art's do.
+        if self.artwork.as_ref().is_some_and(|art| art.host_latin()) {
+            for window in self.frame.windows.clone() {
+                self.paint_host_words(ui, map, &window);
+            }
+        }
         let recovery_armed = self.arm_input(ui);
         let armed = recovery_armed && !self.opening_active() && self.closing_fade.is_none();
         let mut input = if self.closing_fade.is_some() {
@@ -1957,6 +1964,128 @@ impl NativeSettings {
                 }
             }
             _ => {}
+        }
+    }
+    /// A native window's own English words in the host's font, over artwork
+    /// whose font has only full-width Latin glyphs (the Japanese source;
+    /// `SettingsArtwork::host_latin`). The artwork draws the disc's packets
+    /// and leaves these out. Each word is centred down its window object's
+    /// text box, where the artwork's own text stands: the layout's place
+    /// through the 16:9 squeeze the objects take, on the artwork's plane
+    /// (480 high about the frame's centre), at the window's alpha. Sizes are
+    /// [`Self::paint_window`]'s, so the words look as they do before a game
+    /// is loaded.
+    fn paint_host_words(&mut self, ui: &egui::Ui, map: MenuMap, window: &FrameWindow) {
+        if window.alpha == 0 {
+            return;
+        }
+        let layout = self.layout();
+        let squeeze = if self.wide {
+            lycoris_render::view::DisplayMode::SixteenNine.overlay_horizontal_scale()
+        } else {
+            1.0
+        };
+        let fade = f32::from(window.alpha.min(128)) / 128.0;
+        let colour = |alpha: f32| {
+            egui::Color32::from_rgba_unmultiplied(59, 43, 33, (alpha * fade).round() as u8)
+        };
+        let option = window.kind == WindowKind::Option;
+        let centre = map.rect.center();
+        let across = map.rect.width() / 640.0;
+        let down = map.rect.height() / 480.0;
+        // The left end and the middle line of a window object's text box.
+        let line = |object: usize, [x, y]: [f32; 2], offset: f32| {
+            let boxes = if option {
+                &layout.option_boxes
+            } else {
+                &layout.top_boxes
+            };
+            let tall = boxes.get(object).copied().unwrap_or(32.0);
+            egui::pos2(
+                centre.x + (x + offset - 320.0) * squeeze * across,
+                centre.y + (y - 224.0 + tall / 2.0) * down,
+            )
+        };
+        let painter = ui.painter();
+        let word = |at: egui::Pos2, text: &str, size: f32, width: f32, alpha: f32| {
+            let height = map.height(size);
+            let width = map.width(width);
+            let ink = crate::settings_draw::fallback_measure(painter, text, height, width);
+            crate::settings_draw::fallback_text(
+                painter,
+                egui::pos2(at.x, at.y - ink.center().y),
+                text,
+                height,
+                width,
+                colour(alpha),
+            );
+        };
+        // Speaker Settings over the room shows its title at the room's own
+        // anchor and no rows or comment; its title is a disc packet.
+        let room = option && window.room.is_some();
+        if let ScreenText::Plain(title) = &window.title
+            && !room
+        {
+            let at = if option {
+                layout.option_title
+            } else {
+                layout.top_title
+            };
+            word(line(0, at, 0.0), title.trim(), 40.0, 330.0, 255.0);
+        }
+        if room {
+            return;
+        }
+        let (kind, limit, size) = if option {
+            (WindowKind::Option, screens::OPTION_ROWS, 27.0)
+        } else {
+            (WindowKind::Top, layout.top_slots(), 31.0)
+        };
+        for (slot, row) in window.rows.iter().take(limit).enumerate() {
+            let at = layout.row(kind, slot);
+            let alpha = if row.dim { 105.0 } else { 245.0 };
+            if let ScreenText::Plain(text) = &row.text {
+                // A label beside a value keeps to its column.
+                let width = if row.value.is_some() { 165.0 } else { 330.0 };
+                word(line(1 + slot, at, 0.0), text.trim(), size, width, alpha);
+            }
+            if let Some(value) = &row.value {
+                word(
+                    line(1 + slot, at, screens::VALUE_OFFSET),
+                    value,
+                    size,
+                    150.0,
+                    alpha,
+                );
+            }
+        }
+        if option && let Some(ScreenText::Plain(comment)) = &window.comment {
+            // The first line centred on the comment's first line; the rest
+            // follow at the host font's own spacing.
+            let height = map.height(screens::COMMENT_PITCH);
+            let first = line(7, layout.comment_at, 0.0);
+            let ink = crate::settings_draw::fallback_measure(painter, "Ag", height, f32::MAX);
+            crate::settings_draw::fallback_lines(
+                painter,
+                egui::pos2(first.x, first.y - ink.center().y),
+                &comment.replace('\n', " "),
+                height,
+                map.width(440.0 * squeeze),
+                screens::COMMENT_LINES,
+                colour(245.0),
+            );
+        }
+        if !option
+            && window.end
+            && let ScreenText::Plain(end) = words::screen("menu.end")
+        {
+            word(
+                line(layout.top_rows.len() + 1, layout.end_at, 0.0),
+                &end,
+                31.0,
+                105.0,
+                245.0,
+            );
         }
     }
     /// Host text for a native window when the source artwork is absent.

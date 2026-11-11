@@ -102,6 +102,16 @@ pub(crate) struct MenuLayout {
     pub end_at: [f32; 2],
     /// Option rows: objects 2..6.
     pub option_rows: Vec<[f32; 2]>,
+    /// The top menu's title (object 1) and the option window's (object 1).
+    pub top_title: [f32; 2],
+    pub option_title: [f32; 2],
+    /// The option window's comment (object 8).
+    pub comment_at: [f32; 2],
+    /// Each window object's text box height in plane units (32 times its
+    /// vertical scale), by object index: the top menu's and the option
+    /// window's. Empty without a source.
+    pub top_boxes: Vec<f32>,
+    pub option_boxes: Vec<f32>,
 }
 impl Default for MenuLayout {
     /// USA PAF 0x1B2/0x1B8.
@@ -114,6 +124,11 @@ impl Default for MenuLayout {
             option_rows: (0..OPTION_ROWS)
                 .map(|row| [ROW_X, OPTION_ROW_Y + row as f32 * OPTION_PITCH])
                 .collect(),
+            top_title: TITLE_AT,
+            option_title: TITLE_AT,
+            comment_at: COMMENT_AT,
+            top_boxes: Vec::new(),
+            option_boxes: Vec::new(),
         }
     }
 }
