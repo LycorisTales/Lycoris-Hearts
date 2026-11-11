@@ -269,6 +269,26 @@ impl Placement {
         })
     }
 
+    /// A `frame`-sized target whose plane is the `plane`-sized box centred
+    /// in it (clamped to it): a host menu page under Fit to window, laid out
+    /// in the composed frame while its fills and tiled art reach the
+    /// target's edges. Equal to [`Self::draw_target`] when the sizes agree.
+    pub fn centred_plane(frame: [u32; 2], plane: [u32; 2]) -> io::Result<Self> {
+        let mut placement = Self::draw_target(frame)?;
+        if plane[0] == 0 || plane[1] == 0 {
+            return Err(invalid("overlay plane has a zero dimension"));
+        }
+        let width = plane[0].min(frame[0]);
+        let height = plane[1].min(frame[1]);
+        placement.plane = PixelBox {
+            x: ((frame[0] - width) / 2) as i32,
+            y: ((frame[1] - height) / 2) as i32,
+            width: width as i32,
+            height: height as i32,
+        };
+        Ok(placement)
+    }
+
     pub fn draw_target(canvas: [u32; 2]) -> io::Result<Self> {
         if canvas[0] == 0 || canvas[1] == 0 {
             return Err(invalid("overlay canvas has a zero dimension"));
@@ -324,9 +344,26 @@ impl Placement {
         match reach {
             Reach::Side(Axis::Across) => self.plane.width < self.frame.width,
             Reach::Side(Axis::Down) => self.plane.height < self.frame.height,
-            Reach::Layout | Reach::World | Reach::Fill | Reach::Band { .. } => true,
+            Reach::Layout | Reach::World | Reach::Fill | Reach::Cover | Reach::Band { .. } => true,
         }
     }
+
+    /// Whether a rectangle in output pixels hides the whole plane box: the
+    /// test a [`Reach::Cover`] item is carried out to the frame by.
+    #[must_use]
+    pub fn covers_plane(&self, rect: PixelRect) -> bool {
+        let (x0, y0) = (f64::from(self.plane.x), f64::from(self.plane.y));
+        let x1 = x0 + f64::from(self.plane.width);
+        let y1 = y0 + f64::from(self.plane.height);
+        rect.x0 <= x0 + Self::EDGE_SLACK
+            && rect.y0 <= y0 + Self::EDGE_SLACK
+            && rect.x1 >= x1 - Self::EDGE_SLACK
+            && rect.y1 >= y1 - Self::EDGE_SLACK
+    }
+
+    /// How far inside a plane edge, in output pixels, a rectangle's edge may
+    /// stop and still count as reaching it.
+    const EDGE_SLACK: f64 = 0.5;
 
     /// A [`Reach::Fill`] rectangle: each edge at or past the plane box's edge
     /// moves out to the frame box's edge. Identity while the plane fills the
@@ -342,7 +379,7 @@ impl Placement {
         let (fx0, fy0) = (f64::from(self.frame.x), f64::from(self.frame.y));
         let fx1 = fx0 + f64::from(self.frame.width);
         let fy1 = fy0 + f64::from(self.frame.height);
-        const SLACK: f64 = 0.5;
+        const SLACK: f64 = Placement::EDGE_SLACK;
         PixelRect {
             x0: if rect.x0 <= px0 + SLACK {
                 rect.x0.min(fx0)
@@ -400,22 +437,6 @@ impl Placement {
             x1: across.x1,
             y1: rect.y1 + shift,
         }
-    }
-
-    /// The scissor a [`Reach::Layout`] item draws under, `[x, y, width,
-    /// height]` in canvas pixels: the plane box when it is inset, else none.
-    #[must_use]
-    pub fn layout_scissor(&self) -> Option<[u32; 4]> {
-        if !self.plane_inset() {
-            return None;
-        }
-        let clamp = |value: i32| u32::try_from(value.max(0)).unwrap_or(0);
-        Some([
-            clamp(self.plane.x),
-            clamp(self.plane.y),
-            clamp(self.plane.width),
-            clamp(self.plane.height),
-        ])
     }
 
     /// A plane rectangle in output pixels.
@@ -526,16 +547,25 @@ impl OverlayKind {
 /// same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Reach {
-    /// Layout UI: scissored to the plane box, so boxes and slide-ins appear
-    /// from the composed frame's edge as from the console picture's.
+    /// Layout UI: placed in the plane box at the console's positions and not
+    /// clipped to it, so in a wider frame the parts the console's screen
+    /// edge cut off show, and slide-ins come from further out (what the
+    /// console's own widescreen patches show).
     #[default]
     Layout,
     /// World-anchored 2-D (damage numbers, status icons): placed by the
     /// engine's retail projection and drawn wherever it lands on the canvas.
+    /// Drawn as [`Reach::Layout`]; the name records why it may leave the
+    /// plane.
     World,
     /// A full-screen fill (colour fades): every edge that reaches the plane
     /// box's edge is carried to the frame's.
     Fill,
+    /// A flat sheet a script draws over the picture (a flash, a tint). While
+    /// it hides the whole plane box it is carried to the frame's edges like
+    /// [`Reach::Fill`], because on the console it hid the whole picture; one
+    /// that leaves any plane edge showing draws as [`Reach::Layout`].
+    Cover,
     /// A band along the top or bottom of the plane (the event obi), never
     /// stretched down: across, carried to the frame's ends like
     /// [`Reach::Fill`]; down, at its own height, at the frame's edge on its
@@ -719,6 +749,22 @@ pub struct OverlayItem {
     pub note: Option<&'static str>,
 }
 
+/// The box four corners span.
+fn corner_bounds(points: &[[f64; 2]; 4]) -> PixelRect {
+    PixelRect {
+        x0: points.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min),
+        y0: points.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min),
+        x1: points
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::NEG_INFINITY, f64::max),
+        y1: points
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max),
+    }
+}
+
 impl OverlayItem {
     /// Helper submission first, then local primitive depth and creation order.
     /// Lower priorities land on top because the overlay uses painter order.
@@ -732,11 +778,27 @@ impl OverlayItem {
 
     pub fn pixel_corners(&self, placement: &Placement) -> [[f64; 2]; 4] {
         if let OverlayKind::ScriptSprite { points, .. } = self.kind {
-            return points.map(|p| {
+            let corners = points.map(|p| {
                 std::array::from_fn(|axis| match self.space {
                     Space::Plane => placement.plane_edge(f64::from_bits(p[axis]), axis),
                     Space::Screen => f64::from_bits(p[axis]),
                 })
+            });
+            if self.reach != Reach::Cover || !placement.plane_inset() {
+                return corners;
+            }
+            let bounds = corner_bounds(&corners);
+            if !placement.covers_plane(bounds) {
+                return corners;
+            }
+            // Each corner sits on two of the sheet's edges and moves with
+            // them.
+            let filled = placement.fill_rect(bounds);
+            return corners.map(|[x, y]| {
+                [
+                    if x == bounds.x0 { filled.x0 } else { filled.x1 },
+                    if y == bounds.y0 { filled.y0 } else { filled.y1 },
+                ]
             });
         }
         let r = self.pixels(placement);
@@ -746,19 +808,7 @@ impl OverlayItem {
     #[must_use]
     pub fn pixels(&self, placement: &Placement) -> PixelRect {
         if matches!(self.kind, OverlayKind::ScriptSprite { .. }) {
-            let points = self.pixel_corners(placement);
-            return PixelRect {
-                x0: points.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min),
-                y0: points.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min),
-                x1: points
-                    .iter()
-                    .map(|p| p[0])
-                    .fold(f64::NEG_INFINITY, f64::max),
-                y1: points
-                    .iter()
-                    .map(|p| p[1])
-                    .fold(f64::NEG_INFINITY, f64::max),
-            };
+            return corner_bounds(&self.pixel_corners(placement));
         }
         match self.space {
             Space::Plane => {

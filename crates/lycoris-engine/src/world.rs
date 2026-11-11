@@ -3216,6 +3216,10 @@ pub struct World {
     /// Checkpoints leave it with the live host session.
     #[cfg(feature = "step2-debug")]
     pub debug_menu_enabled: bool,
+    /// Host window, not game state: how far the shown picture extends past
+    /// the camera's own window, across and down ([`World::set_view_extent`]).
+    /// Checkpoints leave it with the live host session.
+    pub(crate) view_extent: [f32; 2],
     pub application: application::ApplicationTasks,
     pub game_mode: game_mode::GameMode,
     pub(crate) camp_cursor_layout: Option<Arc<camp_cursor_layout::CampCursorLayout>>,
@@ -3675,6 +3679,7 @@ impl World {
             debug_editors: Default::default(),
             #[cfg(feature = "step2-debug")]
             debug_menu_enabled: true,
+            view_extent: [1.0; 2],
             application: application::ApplicationTasks::default(),
             game_mode: game_mode::GameMode::default(),
             camp_technique_costs: std::collections::BTreeMap::new(),

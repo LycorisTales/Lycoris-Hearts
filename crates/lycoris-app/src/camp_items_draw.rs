@@ -200,6 +200,15 @@ impl CampItemsPage {
     }
 }
 
+/// The idle control bar (CCampCtrlInfoWindow): PAF 350's plate and ticker,
+/// with PAF 352's lift once the pad is touched.
+///
+/// `extent_x` is how far the picture extends the composed frame across (1 in
+/// 4:3, 16:9 and Fit in a window of the base's shape). The bar is authored to
+/// start just past the console's right edge; in a wider picture that point is
+/// on screen, so the bar starts at the picture's right edge instead and
+/// travels the extra way at its own speed, reaching each console position
+/// that much later. The engine's clock is untouched.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_ctrl_info(
     items: &mut Vec<OverlayItem>,
@@ -208,6 +217,7 @@ pub fn draw_ctrl_info(
     textures: &CampMenuPage,
     menu: &CampMenu,
     mode: DisplayMode,
+    extent_x: f32,
     font: &Font,
     raster: Option<&GlyphRaster<'_>>,
     diagnostics: &mut Vec<String>,
@@ -233,9 +243,8 @@ pub fn draw_ctrl_info(
         {
             continue;
         }
-        // PAF350 interpolates its own two keys; PAF352's relative 0 -> -60
-        // lift (the same on all four objects) lies over the running ticker.
-        let clock = window.clock().min(f32::from(base.duration));
+        // PAF352's relative 0 -> -60 lift (the same on all four objects)
+        // lies over the running ticker.
         let lift = window
             .exit_clock()
             .and_then(|clock| {
@@ -245,61 +254,140 @@ pub fn draw_ctrl_info(
                     .and_then(|primitive| primitive.position)
             })
             .unwrap_or([0, 0]);
-        camp_menu_draw::emit_source_member_at(
+        let draw = |items: &mut Vec<OverlayItem>,
+                    images: &mut Vec<OverlayImage>,
+                    clock: f32,
+                    sequence: &mut u32,
+                    diagnostics: &mut Vec<String>|
+         -> io::Result<()> {
+            // PAF350 interpolates its own two keys.
+            camp_menu_draw::emit_source_member_at(
+                items,
+                images,
+                textures,
+                base,
+                350,
+                sequence,
+                40,
+                lift,
+                mode,
+                &[],
+                &[3],
+                clock,
+                diagnostics,
+            )?;
+            // draw_packet lays object 4 from its authored pose; shift it by
+            // the ticker's travel since then and the exit lift.
+            let object4 = |clock: f32| {
+                base.evaluate(clock, [0, 0])
+                    .primitives
+                    .get(3)
+                    .and_then(|primitive| primitive.position)
+                    .unwrap_or([0, 0])
+            };
+            let [from, to] = [object4(0.0), object4(clock)];
+            let offset = source.offset(350, mode);
+            let anchor = [
+                offset[0] + (to[0] - from[0]) + lift[0],
+                offset[1] + (to[1] - from[1]) + lift[1],
+            ];
+
+            let text_start = items.len();
+
+            draw_packet_pooled(
+                items,
+                images,
+                font,
+                raster,
+                base,
+                4,
+                Some(&source.ctrl_info_text),
+                source.ctrl_info_tiles.as_deref(),
+                anchor,
+                0xC51A_0027,
+                mode,
+                None,
+                Some(0x8080_8080),
+                text.as_ref(),
+                sequence,
+                diagnostics,
+            )
+            .map_err(|error| io::Error::other(format!("CtrlInfo packet27: {error}")))?;
+            camp_dynamic_draw::widen_plane_items(&mut items[text_start..], mode);
+            Ok(())
+        };
+        // Where the bar's left end starts, and how fast it travels: measured
+        // over frames 2 to 10, because the first step is a half one (0.75 of
+        // a plane unit, then 1.5 a frame).
+        let mut lead = 0.0f32;
+        let mut speed = 0.0f64;
+        if extent_x > 1.0 {
+            let left_at = |clock: f32| -> io::Result<Option<f64>> {
+                let (mut scratch, mut scratch_images) = (Vec::new(), Vec::new());
+                draw(
+                    &mut scratch,
+                    &mut scratch_images,
+                    clock,
+                    &mut 0,
+                    &mut Vec::new(),
+                )?;
+                Ok(left_edge(&scratch))
+            };
+            if let (Some(start), Some(early), Some(late)) =
+                (left_at(0.0)?, left_at(2.0)?, left_at(10.0)?)
+                && late < early
+            {
+                let edge =
+                    f64::from(lycoris_render::overlay::PLANE_WIDTH / 2) * f64::from(extent_x);
+                speed = (early - late) / 8.0;
+                lead = ((edge - start) / speed).max(0.0) as f32;
+            }
+        }
+        let shown = window.clock() - lead;
+        let start = items.len();
+        draw(
             items,
             images,
-            textures,
-            base,
-            350,
+            shown.clamp(0.0, f32::from(base.duration)),
             &mut sequence,
-            40,
-            lift,
-            mode,
-            &[],
-            &[3],
-            clock,
             diagnostics,
         )?;
-        // draw_packet lays object 4 from its authored pose; shift it by the
-        // ticker's travel since then and the exit lift.
-        let object4 = |clock: f32| {
-            base.evaluate(clock, [0, 0])
-                .primitives
-                .get(3)
-                .and_then(|primitive| primitive.position)
-                .unwrap_or([0, 0])
-        };
-        let [from, to] = [object4(0.0), object4(clock)];
-        let offset = source.offset(350, mode);
-        let anchor = [
-            offset[0] + (to[0] - from[0]) + lift[0],
-            offset[1] + (to[1] - from[1]) + lift[1],
-        ];
-
-        let text_start = items.len();
-
-        draw_packet_pooled(
-            items,
-            images,
-            font,
-            raster,
-            base,
-            4,
-            Some(&source.ctrl_info_text),
-            source.ctrl_info_tiles.as_deref(),
-            anchor,
-            0xC51A_0027,
-            mode,
-            None,
-            Some(0x8080_8080),
-            text.as_ref(),
-            &mut sequence,
-            diagnostics,
-        )
-        .map_err(|error| io::Error::other(format!("CtrlInfo packet27: {error}")))?;
-        camp_dynamic_draw::widen_plane_items(&mut items[text_start..], mode);
+        if shown < 0.0 {
+            shift_across(&mut items[start..], speed * f64::from(-shown));
+        }
     }
     Ok(items.len() - before)
+}
+
+/// The least plane x of a list's plane items.
+fn left_edge(items: &[OverlayItem]) -> Option<f64> {
+    items
+        .iter()
+        .filter(|item| item.space == lycoris_render::overlay::Space::Plane)
+        .map(|item| match item.kind {
+            lycoris_render::overlay::OverlayKind::ScriptSprite { points, .. } => points
+                .iter()
+                .map(|point| f64::from_bits(point[0]))
+                .fold(f64::INFINITY, f64::min),
+            _ => item.rect[0],
+        })
+        .filter(|x| x.is_finite())
+        .reduce(f64::min)
+}
+
+/// Move plane items across by `distance` plane units.
+fn shift_across(items: &mut [OverlayItem], distance: f64) {
+    for item in items {
+        if item.space != lycoris_render::overlay::Space::Plane {
+            continue;
+        }
+        item.rect[0] += distance;
+        if let lycoris_render::overlay::OverlayKind::ScriptSprite { points, .. } = &mut item.kind {
+            for point in points {
+                point[0] = (f64::from_bits(point[0]) + distance).to_bits();
+            }
+        }
+    }
 }
 
 const DIMMED_TEXT: u32 = 0x8028_2828;

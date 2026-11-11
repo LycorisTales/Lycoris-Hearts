@@ -4169,6 +4169,7 @@ impl PlaybackSession {
         interpreter.values = self.interpreter.values.clone();
 
         let mut world = World::new_session(self.world.build, self.world.policy.clone());
+        world.set_view_extent(self.world.view_extent());
         if let Some(seed) = self.world.session_seed.clone() {
             world.install_session_seed(seed);
         }
@@ -4627,6 +4628,16 @@ impl PlaybackSession {
 
     pub fn set_wide_display(&mut self, on: bool) {
         self.pending_wide_display = Some(on);
+    }
+
+    /// Fit to window: how far the host's picture extends the camera's window
+    /// ([`World::set_view_extent`]). The host's window, so it is neither a
+    /// recorded input nor part of a snapshot.
+    pub fn set_view_extent(&mut self, extent: [f32; 2]) {
+        if self.world.view_extent() != extent {
+            self.resolve_deferred_digest();
+            self.world.set_view_extent(extent);
+        }
     }
 
     /// Host launch choice: the development Select menu and its processing

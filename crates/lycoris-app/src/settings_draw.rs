@@ -168,12 +168,16 @@ impl SettingsArtwork {
         render: &egui_wgpu::RenderState,
         mode: DisplayMode,
         canvas: [u32; 2],
+        page: [u32; 2],
         cursor_target: Option<[f32; 2]>,
         frame: &SettingsFrame,
     ) -> io::Result<egui::TextureId> {
         // Native source geometry occupies a 640x448 plane. This adaptation uses
-        // that plane for both display aspects; the host fits the requested target.
-        let placement = Placement::draw_target(canvas)?;
+        // that plane for both display aspects; the host fits the requested
+        // `canvas`. Under Fit to window the target is the larger `page` the
+        // picture fills, with that canvas centred in it as the plane, so the
+        // parchment reaches the window's edges.
+        let placement = Placement::centred_plane(page, canvas)?;
         if self
             .surface
             .as_ref()
@@ -239,28 +243,43 @@ impl SettingsArtwork {
         mode: DisplayMode,
         room: Option<(TextureKey, u8)>,
     ) -> io::Result<Vec<OverlayItem>> {
-        let mut items = Vec::new();
+        let mut back = Vec::new();
         let mut sequence = 0;
         let count = self.background.evaluate(0.0, [0, 0]).primitives.len();
         for index in 0..count {
-            let start = items.len();
+            let start = back.len();
             emit_primitive(
                 &self.background,
                 &self.texture,
                 &mut self.images,
-                &mut items,
+                &mut back,
                 index,
                 [0, 0],
                 None,
                 &mut sequence,
             )?;
             crate::camp_dynamic_draw::widen_native_primitive(
-                &mut items[start..],
+                &mut back[start..],
                 mode,
                 &self.background,
                 index,
             );
         }
+        // The deepest prims are the camp back's parchment pair (prims 0 and
+        // 3, depth 1000; archive 5 member 18's geometry). Under Fit to
+        // window they tile out to the page's edges as the Camp's do, and the
+        // brush art over them stays centred.
+        let deepest = back.iter().map(|item| item.priority).max();
+        let (mut items, art): (Vec<_>, Vec<_>) = back
+            .into_iter()
+            .partition(|item| Some(item.priority) == deepest);
+        crate::camp_menu_draw::tile_full_screen(
+            &mut items,
+            0,
+            crate::camp_menu_draw::TileSeam::Turn,
+            &mut sequence,
+        );
+        items.extend(art);
         if let Some((key, alpha)) = room {
             // Over the whole background (prims at depth 1000..998), under
             // every window. The picture already has the display's aspect.

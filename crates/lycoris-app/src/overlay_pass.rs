@@ -651,11 +651,10 @@ impl OverlayPass {
             textures: self.textures.stats(),
             ..Default::default()
         };
-        // `(pipeline blend, bind group, scissor)` per drawn item, in
-        // submission order. Layout items are scissored to the composed frame
-        // when the plane is inset (Fit to window); nothing else is.
-        let layout_scissor = placement.layout_scissor();
-        let mut draws: Vec<(BlendMode, Option<TextureKey>, Option<[u32; 4]>)> = Vec::new();
+        // `(pipeline blend, bind group)` per drawn item, in submission order.
+        // Nothing is scissored: under Fit to window whatever a layout places
+        // past the composed frame shows in the side areas.
+        let mut draws: Vec<(BlendMode, Option<TextureKey>)> = Vec::new();
         draws.try_reserve(items.len()).map_err(other)?;
         for item in items {
             if item.note.is_some() {
@@ -773,14 +772,7 @@ impl OverlayPass {
                     vertices.extend_from_slice(&word.to_le_bytes());
                 }
             }
-            let scissor = match item.reach {
-                lycoris_render::overlay::Reach::Layout => layout_scissor,
-                lycoris_render::overlay::Reach::World
-                | lycoris_render::overlay::Reach::Fill
-                | lycoris_render::overlay::Reach::Band { .. }
-                | lycoris_render::overlay::Reach::Side(_) => None,
-            };
-            draws.push((item.blend, item.texture.as_ref().map(|r| r.key), scissor));
+            draws.push((item.blend, item.texture.as_ref().map(|r| r.key)));
             frame.drawn += 1;
         }
         if draws.is_empty() {
@@ -833,21 +825,8 @@ impl OverlayPass {
             pass.set_bind_group(0, &self.canvas_bind, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             let mut index = 0;
-            let mut scissored = None;
             while index < draws.len() {
-                let (mode, key, scissor) = &draws[index];
-                if *scissor != scissored {
-                    let [x, y, width, height] = scissor.unwrap_or([0, 0, canvas[0], canvas[1]]);
-                    let x = x.min(canvas[0]);
-                    let y = y.min(canvas[1]);
-                    pass.set_scissor_rect(
-                        x,
-                        y,
-                        width.min(canvas[0] - x),
-                        height.min(canvas[1] - y),
-                    );
-                    scissored = *scissor;
-                }
+                let (mode, key) = &draws[index];
                 let mut end = index + 1;
                 // Only consecutive equal state can share a draw. The vertex
                 // stream, triangle order, and each quad's UV/colour/flags stay

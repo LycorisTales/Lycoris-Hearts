@@ -191,6 +191,12 @@ pub fn compose(
         _ => published.sprite.textured(),
     };
     if !textured {
+        // An upright flat sheet may be a flash or tint over the whole
+        // picture; `Reach::Cover` carries it out only when it hides it all.
+        // The three-vertex packet is a triangle and never does.
+        if published.sprite.rotation == 0.0 && !matches!(draw, PacketDraw::WithoutVertex1) {
+            item.reach = crate::overlay::Reach::Cover;
+        }
         return Ok(Some((item, None)));
     }
     let page = published

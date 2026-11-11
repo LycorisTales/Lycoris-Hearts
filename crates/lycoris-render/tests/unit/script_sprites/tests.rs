@@ -87,3 +87,61 @@ fn a_packet_without_vertex_one_draws_triangle_v0_v2_v3() -> io::Result<()> {
     assert_eq!(item.corners, [1, 1, 4, 3]);
     Ok(())
 }
+
+/// Fit to window: a flat sheet a script draws over the whole picture (the
+/// heal circle's flash) reaches the window's edges, wider or taller. One that
+/// leaves an edge of the picture showing, a turned one, and any sheet in a
+/// window of the picture's own shape stay as they are.
+#[test]
+fn a_flat_sheet_over_the_whole_picture_reaches_the_window_edges() -> io::Result<()> {
+    use crate::overlay::{PixelBox, Placement, Reach};
+    let boxed = |x, y, width, height| PixelBox {
+        x,
+        y,
+        width,
+        height,
+    };
+    let edges = |item: &OverlayItem, placement: &Placement| {
+        let rect = item.pixels(placement);
+        (rect.x0, rect.y0, rect.x1, rect.y1)
+    };
+    let composed = |sprite: &PublishedSprite| -> io::Result<OverlayItem> {
+        let (item, image) = compose(sprite, &mut TextureCache::new(), false)?.unwrap();
+        assert!(image.is_none());
+        Ok(item)
+    };
+    let wide = Placement {
+        canvas: [1720, 720],
+        frame: boxed(0, 0, 1720, 720),
+        plane: boxed(220, 0, 1280, 720),
+    };
+    let tall = Placement {
+        canvas: [1280, 1000],
+        frame: boxed(0, 0, 1280, 1000),
+        plane: boxed(0, 140, 1280, 720),
+    };
+    let exact = Placement::draw_target([1280, 720])?;
+
+    let mut sheet = wash(64);
+    sheet.sprite.position = [-320, -240];
+    sheet.sprite.size = [640, 480];
+    let item = composed(&sheet)?;
+    assert_eq!(item.reach, Reach::Cover);
+    assert_eq!(edges(&item, &wide), (0.0, 0.0, 1720.0, 720.0));
+    assert!(wide.covers_plane(item.pixels(&wide)));
+    assert_eq!(edges(&item, &tall), (0.0, 0.0, 1280.0, 1000.0));
+    assert_eq!(edges(&item, &exact), (0.0, 0.0, 1280.0, 720.0));
+
+    let mut band = sheet.clone();
+    band.sprite.size = [640, 100];
+    let item = composed(&band)?;
+    let (left, top, right, bottom) = edges(&item, &wide);
+    assert_eq!((left, top, right), (220.0, 0.0, 1500.0));
+    assert!(bottom < 160.0);
+    assert!(!wide.covers_plane(item.pixels(&wide)));
+
+    let mut turned = sheet.clone();
+    turned.sprite.rotation = 0.5;
+    assert_eq!(composed(&turned)?.reach, Reach::Layout);
+    Ok(())
+}

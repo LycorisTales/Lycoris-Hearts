@@ -739,6 +739,11 @@ impl PlaybackRuntime {
             .map_err(|error| error.to_string())
     }
 
+    /// Fit to window: the picture's extent past the camera's window.
+    pub fn set_view_extent(&self, extent: [f32; 2]) {
+        self.simulation.set_view_extent(extent);
+    }
+
     pub fn set_dialogue_mode(
         &self,
         mode: lycoris_engine::game_state::DialogueMode,

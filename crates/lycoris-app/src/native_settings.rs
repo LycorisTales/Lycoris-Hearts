@@ -51,6 +51,10 @@ pub(crate) enum NativeSettingsAction {
 /// Availability is host evidence. A unavailable choice never claims a working effect.
 pub(crate) struct NativeSettingsContext<'a> {
     pub art: Option<egui::TextureId>,
+    /// How far the art's page extends the menu's own frame, across and down
+    /// (1 unless Fit to window shows more than the frame): the art is
+    /// painted that much larger about the frame's centre.
+    pub art_extent: [f32; 2],
     pub source: Option<&'a Path>,
     pub audio_devices: &'a [String],
     pub audio_output_status: Option<&'a str>,
@@ -79,6 +83,7 @@ impl Default for NativeSettingsContext<'_> {
     fn default() -> Self {
         Self {
             art: None,
+            art_extent: [1.0; 2],
             source: None,
             audio_devices: &[],
             audio_output_status: None,
@@ -330,6 +335,7 @@ impl NativeSettings {
         render: &egui_wgpu::RenderState,
         mode: lycoris_render::view::DisplayMode,
         canvas: [u32; 2],
+        page: [u32; 2],
     ) -> io::Result<Option<egui::TextureId>> {
         for mut old in self.retired_artwork.drain(..) {
             old.retire(render);
@@ -338,7 +344,7 @@ impl NativeSettings {
         let frame = &self.frame;
         self.artwork
             .as_mut()
-            .map(|art| art.render(render, mode, canvas, target, frame))
+            .map(|art| art.render(render, mode, canvas, page, target, frame))
             .transpose()
     }
     pub(crate) fn retire(&mut self, render: &egui_wgpu::RenderState) {
@@ -1442,9 +1448,15 @@ impl NativeSettings {
             rect: egui::Rect::from_center_size(available.center(), size),
         };
         if let Some(art) = context.art {
-            ui.painter().image(
+            // The page may be larger than the menu's frame; the layout stays
+            // in the frame.
+            let page = egui::Rect::from_center_size(
+                map.rect.center(),
+                map.rect.size() * egui::vec2(context.art_extent[0], context.art_extent[1]),
+            );
+            ui.painter().with_clip_rect(egui::Rect::EVERYTHING).image(
                 art,
-                map.rect,
+                page,
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
             );

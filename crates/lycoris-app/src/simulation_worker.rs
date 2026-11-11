@@ -633,7 +633,38 @@ pub struct SimulationWorker {
     freeze_for_capture: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
     lens_flare_coverage: LensFlareCoverageSender,
+    view_extent: ViewExtentSlot,
     thread: Option<JoinHandle<()>>,
+}
+
+/// Fit to window: how far the shown picture extends the camera's window,
+/// across and down (`World::set_view_extent`). A latest-value slot the worker
+/// reads before each Run, so it reaches every session it starts or restores
+/// and never competes for the command queue.
+#[derive(Clone)]
+struct ViewExtentSlot(Arc<AtomicU64>);
+
+impl Default for ViewExtentSlot {
+    fn default() -> Self {
+        let slot = Self(Arc::new(AtomicU64::new(0)));
+        slot.set([1.0; 2]);
+        slot
+    }
+}
+
+impl ViewExtentSlot {
+    fn set(&self, extent: [f32; 2]) {
+        let bits = u64::from(extent[0].to_bits()) | (u64::from(extent[1].to_bits()) << 32);
+        self.0.store(bits, Ordering::Release);
+    }
+
+    fn get(&self) -> [f32; 2] {
+        let bits = self.0.load(Ordering::Acquire);
+        [
+            f32::from_bits(bits as u32),
+            f32::from_bits((bits >> 32) as u32),
+        ]
+    }
 }
 
 /// A picture consumer can stop the authoritative session without owning it.
@@ -824,6 +855,12 @@ impl SimulationWorker {
                 TrySendError::Disconnected(_) => TransportError::Gone,
             })
     }
+    /// Fit to window: the picture's extent past the camera's window, read by
+    /// the worker before its next Run.
+    pub fn set_view_extent(&self, extent: [f32; 2]) {
+        self.view_extent.set(extent);
+    }
+
     /// Move the live widescreen option, applied at the next Run boundary the
     /// way the console's own config menu moves it under a running scene.
     pub fn set_wide_display(&self, on: bool) -> Result<(), TransportError> {
@@ -940,7 +977,9 @@ impl SimulationWorker {
         let freeze_for_capture = Arc::new(AtomicBool::new(false));
         let epoch = Arc::new(AtomicU64::new(0));
         let lens_flare_coverage = LensFlareCoverageSender::default();
+        let view_extent = ViewExtentSlot::default();
         let thread = {
+            let view_extent = view_extent.clone();
             let status = Arc::clone(&status);
             let cancel_start = Arc::clone(&cancel_start);
             let freeze_for_capture = Arc::clone(&freeze_for_capture);
@@ -1015,6 +1054,7 @@ impl SimulationWorker {
                         restored: None,
                         run_observer: None,
                         lens_flare_coverage,
+                        view_extent,
                     };
                     if worker.restore_snapshot.is_some() {
                         worker.start();
@@ -1030,6 +1070,7 @@ impl SimulationWorker {
             freeze_for_capture,
             epoch,
             lens_flare_coverage,
+            view_extent,
             thread,
         }
     }
@@ -1411,6 +1452,7 @@ struct Worker {
     cancel_start: Arc<AtomicBool>,
     freeze_for_capture: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
+    view_extent: ViewExtentSlot,
     session: Option<PlaybackSession>,
     pending_normal_save_reply:
         Option<SyncSender<Result<lycoris_engine::normal_save::SaveGame, String>>>,
@@ -2368,6 +2410,15 @@ impl Worker {
             }
         }
 
+        // The window's shape as of this Run (Fit to window).
+        let extent = self.view_extent.get();
+        if session.world().view_extent() != extent {
+            eprintln!(
+                "fit.view: the engine's on-screen test now spans {}x{} of the camera window",
+                extent[0], extent[1]
+            );
+            session.set_view_extent(extent);
+        }
         let started = Instant::now();
         self.measuring.set(true);
         let diagnostic_start = session.diagnostics_total();

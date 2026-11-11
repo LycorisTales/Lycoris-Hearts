@@ -3925,6 +3925,7 @@ impl Presenter {
                         textures,
                         menu,
                         display,
+                        self.picture_canvas().x,
                         &assets.font,
                         assets.glyph_raster().as_ref(),
                         &mut composed.diagnostics,

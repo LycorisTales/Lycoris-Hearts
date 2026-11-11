@@ -59,7 +59,7 @@ pub(crate) fn draw(
             // Damage numbers and status icons sit where the retail lens puts
             // them and keep only their own hide tests, so in Fit to window
             // they also show over side-area characters. Volty and tactics
-            // windows stay in the composed frame.
+            // windows are laid out in the composed frame.
             if primitive.world_anchored {
                 for item in &mut items[start..] {
                     item.reach = overlay::Reach::World;

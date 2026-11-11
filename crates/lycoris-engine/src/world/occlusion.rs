@@ -171,12 +171,8 @@ impl World {
         if occluders.is_empty() {
             return Ok(());
         }
-        let camera = OcclusionCamera::new(
-            &frame.world,
-            frame.viewport_290,
-            frame.viewport_2a0,
-            frame.scale_x,
-        );
+        let (low, high) = self.shown_window(frame.viewport_290, frame.viewport_2a0);
+        let camera = OcclusionCamera::new(&frame.world, low, high, frame.scale_x);
         let (listed, nearest) = make_occluder_list(&occluders, &camera);
         if listed.is_empty() {
             return Ok(());

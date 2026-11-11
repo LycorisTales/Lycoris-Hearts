@@ -441,12 +441,16 @@ impl FieldSaveMenu {
         render: &egui_wgpu::RenderState,
         mode: lycoris_render::view::DisplayMode,
         canvas: [u32; 2],
+        frame: [u32; 2],
     ) -> io::Result<egui::TextureId> {
         self.set_display_mode(mode);
         // Source alias offsets and per-primitive wide squeeze are already
-        // applied by compose. Map that native plane to the entire fitted target;
-        // a centered 4:3 plane here would apply a second aspect correction.
-        let placement = lycoris_render::overlay::Placement::draw_target(canvas)?;
+        // applied by compose. Map that native plane to the entire fitted
+        // `canvas`; a centered 4:3 plane here would apply a second aspect
+        // correction. Under Fit to window the target is the larger `frame`
+        // the picture fills, with that canvas centred in it as the plane, so
+        // the page's tiled parchment and fades reach the window's edges.
+        let placement = lycoris_render::overlay::Placement::centred_plane(frame, canvas)?;
         if self
             .surface
             .as_ref()

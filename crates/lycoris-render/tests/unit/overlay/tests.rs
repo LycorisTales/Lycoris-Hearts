@@ -282,10 +282,10 @@ fn atlas_uvs_land_on_texel_edges_and_refuse_an_absent_cell() {
 }
 
 /// Fit to window: the plane is the composed 16:9 frame inside a wider frame.
-/// Fills reach the frame's edges, layout items are scissored to the plane,
-/// and with the plane filling the frame both are identities.
+/// Fills reach the frame's edges, and with the plane filling the frame that
+/// is an identity.
 #[test]
-fn an_inset_plane_extends_fills_and_scissors_layout() {
+fn an_inset_plane_extends_fills() {
     let full = PixelBox {
         x: 0,
         y: 0,
@@ -304,7 +304,6 @@ fn an_inset_plane_extends_fills_and_scissors_layout() {
         plane: composed,
     };
     assert!(fit.plane_inset());
-    assert_eq!(fit.layout_scissor(), Some([640, 0, 1280, 720]));
     let fade = fade_quad([0x8000_0000; 4], 0);
     assert_eq!(fade.reach, Reach::Fill);
     let rect = fade.pixels(&fit);
@@ -327,7 +326,6 @@ fn an_inset_plane_extends_fills_and_scissors_layout() {
         plane: composed_at_origin(),
     };
     assert!(!sixteen_nine.plane_inset());
-    assert_eq!(sixteen_nine.layout_scissor(), None);
     let same = fade.pixels(&sixteen_nine);
     assert_eq!((same.x0, same.x1), (0.0, 1280.0));
 }
@@ -398,4 +396,39 @@ fn obi_bands_move_with_the_frame_edge_at_their_own_height() {
     };
     let r = wide.band_rect(band, true);
     assert_eq!([r.x0, r.y0, r.x1, r.y1], [0.0, 0.0, 2000.0, 60.0]);
+}
+
+/// A host menu page under Fit to window: the plane is the composed frame's
+/// box centred in the larger target, and with equal sizes the placement is
+/// the plain draw target's.
+#[test]
+fn a_centred_plane_sits_in_the_middle_of_its_frame() {
+    let wide = match Placement::centred_plane([1720, 720], [1280, 720]) {
+        Ok(placement) => placement,
+        Err(error) => panic!("{error}"),
+    };
+    assert_eq!(wide.canvas, [1720, 720]);
+    assert_eq!(
+        (wide.frame.x, wide.frame.width, wide.frame.height),
+        (0, 1720, 720)
+    );
+    assert_eq!(
+        (
+            wide.plane.x,
+            wide.plane.y,
+            wide.plane.width,
+            wide.plane.height
+        ),
+        (220, 0, 1280, 720)
+    );
+    assert!(wide.plane_inset());
+    let same = match (
+        Placement::centred_plane([1280, 720], [1280, 720]),
+        Placement::draw_target([1280, 720]),
+    ) {
+        (Ok(a), Ok(b)) => (a, b),
+        _ => panic!("placement refused"),
+    };
+    assert_eq!(same.0, same.1);
+    assert!(Placement::centred_plane([1280, 720], [0, 720]).is_err());
 }

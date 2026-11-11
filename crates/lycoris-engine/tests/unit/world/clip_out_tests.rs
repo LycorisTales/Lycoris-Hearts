@@ -126,3 +126,76 @@ fn a_new_list_starts_on_screen() -> io::Result<()> {
     assert_eq!(entry.halt_mask, 0);
     Ok(())
 }
+
+/// Fit to window: the planes span what the window shows. A sphere beside the
+/// camera's own window is off screen at no extent (the console's planes) and
+/// on screen once the window shows that far; the other axis is untouched, and
+/// an axis with no extent keeps its window's exact bits.
+#[test]
+fn the_planes_span_what_the_window_shows() -> io::Result<()> {
+    use lycoris_core::frustum::SphereFrustumClass;
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    world.camera_system.frame = Some(crate::camera_runtime::CameraFrame {
+        world: identity,
+        eye: [0.0; 3],
+        target: [0.0, 0.0, 1.0],
+        roll: 0.0,
+        ratio_27c: 1.0,
+        viewport_290: [1760.0, 1840.0, 10.0, 1.0],
+        viewport_2a0: [2336.0, 2256.0, 5000.0, 1.0],
+        scale_254: 1.0,
+        scale_258: 1.0,
+        angle_260: 1.0,
+        field_274: 1.0,
+        flag_3dd: 0,
+        shake_3f0: 0.0,
+        shake_3f4: 0.0,
+        scale_x: 500.0,
+        scale_y: 500.0,
+        near_z: 10.0,
+        centre_284: None,
+        centre_288: None,
+        depth_3cc: None,
+        depth_3d0: None,
+        context_3dc: None,
+    });
+    // The window is 288 either side at depth 500: this sphere is beside it.
+    let beside = ([400.0, 0.0, 500.0], 10.0);
+    let above = ([0.0, 300.0, 500.0], 10.0);
+    let class = |world: &World, (centre, radius): ([f32; 3], f32)| {
+        world
+            .clip_out_planes()
+            .unwrap()
+            .classify_sphere(centre, radius)
+    };
+    assert_eq!(world.view_extent(), [1.0; 2]);
+    assert_eq!(
+        world.shown_window([1760.0, 1840.0, 10.0, 1.0], [2336.0, 2256.0, 5000.0, 1.0]),
+        ([1760.0, 1840.0, 10.0, 1.0], [2336.0, 2256.0, 5000.0, 1.0])
+    );
+    assert_eq!(class(&world, beside)?, SphereFrustumClass::Outside);
+    assert_eq!(class(&world, above)?, SphereFrustumClass::Outside);
+
+    world.set_view_extent([1.5, 1.0]);
+    assert_eq!(
+        world.shown_window([1760.0, 1840.0, 10.0, 1.0], [2336.0, 2256.0, 5000.0, 1.0]),
+        ([1616.0, 1840.0, 10.0, 1.0], [2480.0, 2256.0, 5000.0, 1.0])
+    );
+    assert_ne!(class(&world, beside)?, SphereFrustumClass::Outside);
+    assert_eq!(class(&world, above)?, SphereFrustumClass::Outside);
+
+    world.set_view_extent([1.0, 1.5]);
+    assert_eq!(class(&world, beside)?, SphereFrustumClass::Outside);
+    assert_ne!(class(&world, above)?, SphereFrustumClass::Outside);
+
+    // A window never shows less than the console's.
+    world.set_view_extent([0.5, f32::NAN]);
+    assert_eq!(world.view_extent(), [1.0; 2]);
+    Ok(())
+}

@@ -12,8 +12,10 @@
 //! - The next Run's CCharacterManager::Run reads bit 5 (the one-Run lag of
 //!   retail's task order).
 //!
-//! The engine's own 16:9 lens decides it, never the renderer's canvas, so a
-//! wider window shows more picture but never changes the simulation.
+//! Fit to window shows more picture than the camera's own window, so the
+//! planes span what the window shows ([`World::set_view_extent`]): a
+//! character the player can see is not off screen. With no extent (4:3, 16:9,
+//! Fit in a window of the base's shape) they are the console's planes.
 use super::*;
 use lycoris_core::frustum::{FrustumPlanes, SphereFrustumClass};
 
@@ -25,14 +27,44 @@ impl World {
     #[must_use]
     pub(crate) fn clip_out_planes(&self) -> Option<FrustumPlanes> {
         let frame = self.camera_system.frame?;
-        FrustumPlanes::from_camera_fields(
-            &frame.world,
-            frame.viewport_290,
-            frame.viewport_2a0,
-            frame.scale_x,
-            frame.ratio_27c,
-        )
-        .ok()
+        let (low, high) = self.shown_window(frame.viewport_290, frame.viewport_2a0);
+        FrustumPlanes::from_camera_fields(&frame.world, low, high, frame.scale_x, frame.ratio_27c)
+            .ok()
+    }
+
+    /// Fit to window: the host's picture extends the camera's window about
+    /// its centre by these factors, across and down (1 = the console's
+    /// window). The lens, the near and far planes and the guard band are
+    /// untouched; only what counts as on screen grows.
+    pub fn set_view_extent(&mut self, extent: [f32; 2]) {
+        self.view_extent = extent.map(|factor| {
+            if factor.is_finite() {
+                factor.max(1.0)
+            } else {
+                1.0
+            }
+        });
+    }
+
+    #[must_use]
+    pub fn view_extent(&self) -> [f32; 2] {
+        self.view_extent
+    }
+
+    /// The camera window (+0x290, +0x2A0) widened to what the host shows. An
+    /// axis with no extent keeps its exact bits.
+    pub(crate) fn shown_window(&self, low: [f32; 4], high: [f32; 4]) -> ([f32; 4], [f32; 4]) {
+        let extend = |low: f32, high: f32, factor: f32| {
+            if factor == 1.0 {
+                return (low, high);
+            }
+            let centre = low + (high - low) / 2.0;
+            let half = (high - low) / 2.0 * factor;
+            (centre - half, centre + half)
+        };
+        let (x0, x1) = extend(low[0], high[0], self.view_extent[0]);
+        let (y0, y1) = extend(low[1], high[1], self.view_extent[1]);
+        ([x0, y0, low[2], low[3]], [x1, y1, high[2], high[3]])
     }
 
     /// CCharaDispManager::MakeClipOutList (USA 291E80), which

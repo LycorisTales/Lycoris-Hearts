@@ -2520,6 +2520,16 @@ impl Game {
                 eprintln!("fit.base: the engine refused the switch: {error}");
             }
         }
+        // What the window shows past the engine's own frame is on screen for
+        // the engine too: nothing extra unless Fit to window widens it.
+        if let Some(runtime) = &self.runtime {
+            let target = crate::geometry_view::CaptureTarget::picture();
+            let extent = crate::geometry_view::picture_canvas(
+                crate::geometry_view::fit_base(),
+                [target.width, target.height],
+            );
+            runtime.set_view_extent([extent.x, extent.y]);
+        }
         let ratio = f64::from(menu_display.display_aspect());
         let menu_canvas = [
             (f64::from(window_pixels.height) * ratio)
@@ -2531,6 +2541,32 @@ impl Game {
                 .round()
                 .max(1.0) as u32,
         ];
+        // Fit to window: a Save/Load page fills what the picture fills (the
+        // window, up to the canvas cap) and keeps its layout in the centred
+        // `menu_canvas`.
+        let menu_frame = if crate::geometry_view::fit_window() {
+            let composed = menu_display.display_aspect();
+            let shown = f64::from(
+                lycoris_render::view::CanvasExtent::for_aspect(
+                    window_pixels.width.max(1) as f32 / window_pixels.height.max(1) as f32,
+                    composed,
+                    lycoris_render::view::FIT_EXTENSION_MAX,
+                )
+                .display_aspect(composed),
+            );
+            [
+                (f64::from(window_pixels.height) * shown)
+                    .min(f64::from(window_pixels.width))
+                    .round()
+                    .max(f64::from(menu_canvas[0])) as u32,
+                (f64::from(window_pixels.width) / shown)
+                    .min(f64::from(window_pixels.height))
+                    .round()
+                    .max(f64::from(menu_canvas[1])) as u32,
+            ]
+        } else {
+            menu_canvas
+        };
         // Settings and Save/Load draw their text with the session's text
         // font, Smooth included.
         let glyphs = self.presenter.overlay_assets();
@@ -2544,18 +2580,37 @@ impl Game {
         let title_load_texture = self
             .title_load_menu
             .as_mut()
-            .map(|menu| menu.render(state.surface.render_state(), menu_display, menu_canvas))
+            .map(|menu| {
+                menu.render(
+                    state.surface.render_state(),
+                    menu_display,
+                    menu_canvas,
+                    menu_frame,
+                )
+            })
             .transpose()
             .map_err(|error| error.to_string())?;
         let field_save_texture = self
             .field_save_menu
             .as_mut()
-            .map(|menu| menu.render(state.surface.render_state(), menu_display, menu_canvas))
+            .map(|menu| {
+                menu.render(
+                    state.surface.render_state(),
+                    menu_display,
+                    menu_canvas,
+                    menu_frame,
+                )
+            })
             .transpose()
             .map_err(|error| error.to_string())?;
         let settings_texture = if self.settings_session.is_some() {
             self.native_settings
-                .render_art(state.surface.render_state(), menu_display, menu_canvas)
+                .render_art(
+                    state.surface.render_state(),
+                    menu_display,
+                    menu_canvas,
+                    menu_frame,
+                )
                 .map_err(|error| error.to_string())?
         } else {
             None
@@ -2779,7 +2834,16 @@ impl Game {
                         crate::startup_screen::show(ui, self.startup_splash.as_ref(), None, false, None);
                     }
                     if let Some(texture) = field_save_texture.or(title_load_texture) {
-                        ui.painter().image(texture,picture,egui::Rect::from_min_max(egui::pos2(0.0,0.0),egui::pos2(1.0,1.0)),egui::Color32::WHITE);
+                        // The page's own frame: the picture's box, wider or
+                        // taller under Fit to window.
+                        let page = egui::Rect::from_center_size(
+                            available.center(),
+                            crate::picture_placement::fit(
+                                available.size(),
+                                menu_frame[0] as f32 / menu_frame[1] as f32,
+                            ),
+                        );
+                        ui.painter().image(texture,page,egui::Rect::from_min_max(egui::pos2(0.0,0.0),egui::pos2(1.0,1.0)),egui::Color32::WHITE);
                     } else if let Some(endpoint) = self.endpoint
                         && self.settings_session.is_none()
                     {
@@ -2804,6 +2868,10 @@ impl Game {
                         settings_actions = self.native_settings.show(ui, session, &mut self.controls_editor,
                             &self.devices, crate::native_settings::NativeSettingsContext {
                                 art: settings_texture,
+                                art_extent: [
+                                    menu_frame[0] as f32 / menu_canvas[0] as f32,
+                                    menu_frame[1] as f32 / menu_canvas[1] as f32,
+                                ],
                                 source: self.source.as_deref(),
                                 audio_devices: &self.settings_audio_devices,
                                 audio_output_status: self.settings_output_status.as_deref(),

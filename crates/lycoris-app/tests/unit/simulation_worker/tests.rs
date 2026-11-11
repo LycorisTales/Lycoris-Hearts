@@ -296,6 +296,7 @@ fn preparing_worker_with_payload(
     let playback_policy = Arc::new(session.world().policy.clone());
     Ok(Worker {
         lens_flare_coverage: LensFlareCoverageSender::default(),
+        view_extent: ViewExtentSlot::default(),
         fast_forward: None,
         capture_hold: None,
         window_capture_holds: VecDeque::new(),

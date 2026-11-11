@@ -707,12 +707,8 @@ impl super::World {
                 );
             }
         }
-        let camera = super::occlusion::OcclusionCamera::new(
-            &frame.world,
-            frame.viewport_290,
-            frame.viewport_2a0,
-            frame.scale_x,
-        );
+        let (low, high) = self.shown_window(frame.viewport_290, frame.viewport_2a0);
+        let camera = super::occlusion::OcclusionCamera::new(&frame.world, low, high, frame.scale_x);
         let (listed, nearest) = super::occlusion::make_occluder_list(&occluders, &camera);
         Some(MapCulling {
             planes,
