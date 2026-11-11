@@ -748,7 +748,10 @@ impl World {
                 return Ok(());
             };
             let mut actions = std::mem::take(&mut manager.actions);
-            let result = if slot == 0 {
+            // DeleteMember(int) 3C5D58..3C5D74 runs the link's own
+            // DeleteMemberEffect only for a started manager (+0x13 == 1);
+            // before that it clears the member flags alone (delete_member).
+            let result = if slot == 0 || !manager.started {
                 Ok(())
             } else {
                 actions.member_removed(

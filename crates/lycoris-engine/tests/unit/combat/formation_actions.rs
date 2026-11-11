@@ -438,6 +438,97 @@ fn deleting_a_started_wave_releases_a_member_halted_mid_attack() {
     }
 }
 
+/// The other links that halt members mid-move release them the same way
+/// when the link ends: Wide's DeleteMemberEffect 3C23A0 and Square's 3C0B70
+/// for every member, Arrow's 3C2090 for the leader together with its rush
+/// flag and movement. Line, Guard, Circle, Kamikaze, Surround and Attack
+/// only change attack rules, which the base removal resets.
+#[test]
+fn deleting_a_started_link_releases_every_halt_it_set() {
+    fn halted(host: &Host) -> bool {
+        host.commands.iter().any(|command| {
+            matches!(
+                command,
+                FormationActionCommand::FunctionHalt { mask: 0x7f, .. }
+            )
+        })
+    }
+    fn released(host: &Host, member: u16) -> bool {
+        host.commands
+            .contains(&FormationActionCommand::FunctionHalt {
+                actor: id(member),
+                mask: 0,
+                signal: 1,
+            })
+    }
+    // Wide: the leader's first swing halts it.
+    let mut host = Host::new();
+    let mut manager = host.manager(6);
+    let mut state = FormationActionState::default();
+    host.actor_mut(0).attack_refused = true;
+    host.actor_mut(0).pad_controlled = true;
+    state
+        .post_base(&mut manager, &mut host, frame(1.0))
+        .unwrap();
+    assert!(halted(&host));
+    host.commands.clear();
+    state.delete(&mut manager, &mut host).unwrap();
+    assert!((0..3).all(|member| released(&host, member)));
+
+    // Arrow: the leader's rush halts it and sets its rush flag.
+    let mut host = Host::new();
+    let mut manager = host.manager(7);
+    let mut state = FormationActionState::default();
+    host.actor_mut(0).attack_refused = true;
+    state.pre_base(&mut manager, &mut host, frame(1.0)).unwrap();
+    assert!(state.arrow.active && halted(&host));
+    host.commands.clear();
+    state.delete(&mut manager, &mut host).unwrap();
+    assert!(released(&host, 0));
+    assert!(
+        host.commands
+            .contains(&FormationActionCommand::MoveStop { actor: id(0) })
+    );
+    assert!(host.commands.contains(&FormationActionCommand::RushFlag {
+        actor: id(0),
+        value: false,
+    }));
+
+    // Square: the spin halts the ready members and turns their collision off.
+    let mut host = Host::new();
+    let mut manager = host.manager(9);
+    let mut state = FormationActionState::default();
+    state.mark_square_ready(1, true).unwrap();
+    state.mark_square_ready(2, true).unwrap();
+    host.actor_mut(0).attack_refused = true;
+    host.actor_mut(0).actor.save_volty = 50;
+    state
+        .post_base(
+            &mut manager,
+            &mut host,
+            FormationActionFrame {
+                sync: 1.0,
+                square_accumulator: Some([0.0; 3]),
+            },
+        )
+        .unwrap();
+    assert_eq!(state.square.stage, SquareStage::Spinning);
+    assert!(halted(&host));
+    host.commands.clear();
+    state.delete(&mut manager, &mut host).unwrap();
+    for member in 0..3 {
+        assert!(released(&host, member));
+        assert!(
+            host.commands
+                .contains(&FormationActionCommand::CollisionAttribute {
+                    actor: id(member),
+                    mask: 5,
+                    value: 5,
+                })
+        );
+    }
+}
+
 // Host facts stand in for the synchronous character/terrain callbacks. The
 // actual formation and Hermite owners are saved through WorldState, including
 // their serials, control points and active summon handles.
