@@ -233,6 +233,9 @@ pub(crate) struct NativeSettings {
     binding_column: usize,
     /// 16:9: the windows' objects are squeezed toward the centre.
     wide: bool,
+    /// Where the art's page was last painted: the menu's frame, or the
+    /// whole window under Fit to window. The fades cover it.
+    page_rect: Option<egui::Rect>,
     /// Speaker Settings: the focused speaker is picked up and the
     /// directional buttons move it.
     room_held: bool,
@@ -271,6 +274,7 @@ impl NativeSettings {
             opening_fade: None,
             closing_fade: None,
             wide: false,
+            page_rect: None,
             room_held: false,
             flau: None,
         }
@@ -408,6 +412,44 @@ impl NativeSettings {
             first_row: row.saturating_sub(OPTION_ROWS - 1),
         });
         self.input_armed = false;
+    }
+    /// L2/R2 on a list longer than its window, as the Camp's lists page
+    /// (OnScrollPagePrev 31D3A0 / OnScrollPageNext 31D0B0): the window moves
+    /// a windowful and the cursor keeps its place in it; on the last
+    /// windowful the cursor goes to the last row, and from there a press
+    /// wraps to the top (the mirror upward). False when the list fits.
+    fn page_focus(&mut self, next: bool, count: usize) -> bool {
+        let page = self.current_mut();
+        let visible = page.page.visible_rows();
+        let Focus::Row(cursor) = page.focus else {
+            return false;
+        };
+        if visible == 0 || count <= visible {
+            return false;
+        }
+        let last_first = count - visible;
+        let first = page.first_row.min(last_first);
+        let point = cursor.saturating_sub(first).min(visible - 1);
+        let (first, cursor) = if next {
+            if first < last_first {
+                let first = (first + visible).min(last_first);
+                (first, first + point)
+            } else if point + 1 == visible {
+                (0, 0)
+            } else {
+                (first, count - 1)
+            }
+        } else if first > 0 {
+            let first = first.saturating_sub(visible);
+            (first, first + point)
+        } else if point == 0 {
+            (last_first, count - 1)
+        } else {
+            (0, 0)
+        };
+        page.first_row = first;
+        page.focus = Focus::Row(cursor);
+        true
     }
     /// Up/Down walk a ring (CCampCursor POINTDATA prev/next); the top menu's
     /// ring includes End.
@@ -619,6 +661,7 @@ impl NativeSettings {
                     })
                     .collect(),
                 end: view.end,
+                value_offset: value_offset(&page.page),
                 markers,
                 // Over the room the floor's own prompts stand in for it.
                 comment: focused
@@ -693,6 +736,8 @@ pub(crate) enum RowAction {
     RestoreAll,
     /// Either window's No: back to the category.
     KeepPlaying,
+    /// A Custom Voices shortcut's Yes.
+    ApplyVoiceShortcut(screens::VoiceShortcut),
     Unsupported,
 }
 #[derive(Clone)]
@@ -1169,6 +1214,10 @@ struct MenuInput {
     triangle: bool,
     /// The pad's Select (the host sends it as Backspace).
     select: bool,
+    /// The pad's L2 and R2 (the host sends them as Home and End): a list
+    /// longer than its window pages.
+    page_up: bool,
+    page_down: bool,
 }
 impl MenuInput {
     fn read(ui: &egui::Ui, armed: bool) -> Self {
@@ -1183,7 +1232,17 @@ impl MenuInput {
                 || (armed && input.pointer.secondary_clicked()),
             triangle: armed && input.key_pressed(egui::Key::Tab),
             select: armed && input.key_pressed(egui::Key::Backspace),
+            page_up: armed && input.key_pressed(egui::Key::Home),
+            page_down: armed && input.key_pressed(egui::Key::End),
         })
+    }
+}
+/// Where a page's rows put their values ([`screens::VALUE_OFFSET`]).
+fn value_offset(page: &Page) -> f32 {
+    if *page == Page::Option(OptionId::VoiceCustom) {
+        screens::VOICE_VALUE_OFFSET
+    } else {
+        screens::VALUE_OFFSET
     }
 }
 #[derive(Clone, Copy)]
@@ -1384,6 +1443,8 @@ impl NativeSettings {
                     egui::Key::Space,
                     egui::Key::PageUp,
                     egui::Key::PageDown,
+                    egui::Key::Home,
+                    egui::Key::End,
                     egui::Key::Tab,
                 ]
                 .into_iter()
@@ -1447,13 +1508,14 @@ impl NativeSettings {
         let map = MenuMap {
             rect: egui::Rect::from_center_size(available.center(), size),
         };
+        // The page may be larger than the menu's frame (Fit to window); the
+        // layout stays in the frame, the art and the fades cover the page.
+        let page = egui::Rect::from_center_size(
+            map.rect.center(),
+            map.rect.size() * egui::vec2(context.art_extent[0], context.art_extent[1]),
+        );
+        self.page_rect = Some(page);
         if let Some(art) = context.art {
-            // The page may be larger than the menu's frame; the layout stays
-            // in the frame.
-            let page = egui::Rect::from_center_size(
-                map.rect.center(),
-                map.rect.size() * egui::vec2(context.art_extent[0], context.art_extent[1]),
-            );
             ui.painter().with_clip_rect(egui::Rect::EVERYTHING).image(
                 art,
                 page,
@@ -1640,6 +1702,9 @@ impl NativeSettings {
             if input.up || input.down {
                 self.move_focus(if input.up { -1 } else { 1 }, count);
                 sound(actions, MenuSound::Cursor);
+            } else if (input.page_up || input.page_down) && self.page_focus(input.page_down, count)
+            {
+                sound(actions, MenuSound::Cursor);
             }
             if (input.left || input.right)
                 && let Focus::Row(index) = self.current().focus
@@ -1688,8 +1753,9 @@ impl NativeSettings {
                     .map_or(0.0, |pos| {
                         (pos.x - map.rect.left()) * 640.0 / map.rect.width()
                     });
-                if x >= wide(row_x + screens::VALUE_OFFSET - 8.0) {
-                    let middle = wide(row_x + screens::VALUE_OFFSET + 45.0);
+                let value_at = value_offset(&focus.page);
+                if x >= wide(row_x + value_at - 8.0) {
+                    let middle = wide(row_x + value_at + 45.0);
                     activation = Some((Some(index), if x < middle { -1 } else { 1 }, false));
                 }
             } else {
@@ -1926,6 +1992,13 @@ impl NativeSettings {
                             sound(actions, MenuSound::Cursor);
                         }
                     }
+                    // Confirm on a Custom Voices row changes it too.
+                    OptionKind::Step if *option == OptionId::VoiceCustom => {
+                        if let Some(id) = screens::step(*option, index, 1, session, controls) {
+                            changed(session, actions, id);
+                            sound(actions, MenuSound::Confirm);
+                        }
+                    }
                     OptionKind::Step => {}
                     OptionKind::Choice if confirm => {
                         // OnPush 0x419E0C: confirming the stored value fades
@@ -2044,14 +2117,31 @@ impl NativeSettings {
         for (slot, row) in window.rows.iter().take(limit).enumerate() {
             let at = layout.row(kind, slot);
             let alpha = if row.dim { 105.0 } else { 245.0 };
-            if let ScreenText::Plain(text) = &row.text {
+            // A character the disc's roster does not name falls to its
+            // English name here.
+            let unnamed = match &row.text {
+                ScreenText::Name { character, english } => self
+                    .artwork
+                    .as_ref()
+                    .is_some_and(|art| !art.names(*character))
+                    .then_some(english),
+                _ => None,
+            };
+            if let Some(text) = unnamed.or(match &row.text {
+                ScreenText::Plain(text) => Some(text),
+                _ => None,
+            }) {
                 // A label beside a value keeps to its column.
-                let width = if row.value.is_some() { 165.0 } else { 330.0 };
+                let width = if row.value.is_some() {
+                    window.value_offset - 5.0
+                } else {
+                    330.0
+                };
                 word(line(1 + slot, at, 0.0), text.trim(), size, width, alpha);
             }
             if let Some(value) = &row.value {
                 word(
-                    line(1 + slot, at, screens::VALUE_OFFSET),
+                    line(1 + slot, at, window.value_offset),
                     value,
                     size,
                     150.0,
@@ -2122,7 +2212,7 @@ impl NativeSettings {
                 self.paint(
                     ui,
                     map,
-                    [screens::ROW_X + screens::VALUE_OFFSET, top],
+                    [screens::ROW_X + window.value_offset, top],
                     value,
                     size,
                     150.0,
@@ -2570,6 +2660,16 @@ impl NativeSettings {
                     }
                 }
             }
+            // A Custom Voices shortcut asks first, with the cursor on No.
+            RowAction::Page(Page::Option(option @ OptionId::VoiceShortcut(_))) if confirm => {
+                self.nested.push(PageFocus {
+                    page: Page::Option(*option),
+                    focus: Focus::Row(1),
+                    first_row: 0,
+                });
+                self.input_armed = false;
+                sound(actions, MenuSound::Confirm);
+            }
             RowAction::Page(page) if confirm => {
                 self.push_page(page.clone());
                 if matches!(page, Page::AudioOutputs { .. }) {
@@ -2696,6 +2796,15 @@ impl NativeSettings {
                 actions.push(NativeSettingsAction::BlockInputUntilRelease);
             }
             RowAction::KeepPlaying if confirm => self.back(actions),
+            RowAction::ApplyVoiceShortcut(shortcut) if confirm => {
+                shortcut.apply(&mut session.draft.app.audio.voice_custom_japanese);
+                changed(session, actions, SettingId::AudioLanguage);
+                sound(actions, MenuSound::Confirm);
+                // Back to the list the shortcut was chosen from.
+                self.nested.pop();
+                self.input_armed = false;
+                actions.push(NativeSettingsAction::BlockInputUntilRelease);
+            }
             RowAction::ResetSpeakers if confirm => {
                 session.draft.app.audio.speaker_angles = crate::config::DEFAULT_SPEAKER_DEGREES;
                 changed(session, actions, SettingId::SpeakerAngles);
@@ -3760,8 +3869,11 @@ impl NativeSettings {
         if let Some(fade) = self.closing_fade.as_mut().or(self.opening_fade.as_mut()) {
             // Phase 0 is a uniform viewport quad. GS alpha 128 is fully opaque.
             let alpha = (((fade.corners[0] >> 24).min(128) * 255 + 64) / 128) as u8;
+            // Over the whole page, which is the window under Fit to window.
+            let page = self.page_rect.unwrap_or_else(|| ui.max_rect());
             ui.painter()
-                .rect_filled(ui.max_rect(), 0.0, egui::Color32::from_black_alpha(alpha));
+                .with_clip_rect(egui::Rect::EVERYTHING)
+                .rect_filled(page, 0.0, egui::Color32::from_black_alpha(alpha));
             fade.rendered = fade.finished;
         }
     }

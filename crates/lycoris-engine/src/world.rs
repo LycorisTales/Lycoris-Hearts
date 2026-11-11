@@ -2162,9 +2162,19 @@ pub trait EventAssets {
         None
     }
 
+    /// Which speakers take the primary spoken-audio source.
+    fn primary_voice_plan(&self) -> lycoris_formats::voice_cast::VoicePlan {
+        Default::default()
+    }
+
     /// A live Audio Language change, applied at a recorded Run boundary.
     /// `None` returns speech to the game's own source.
-    fn set_primary_voice_source(&mut self, path: Option<&std::path::Path>) -> io::Result<()> {
+    fn set_primary_voice_source(
+        &mut self,
+        path: Option<&std::path::Path>,
+        plan: &lycoris_formats::voice_cast::VoicePlan,
+    ) -> io::Result<()> {
+        let _ = plan;
         if path.is_none() {
             return Ok(());
         }

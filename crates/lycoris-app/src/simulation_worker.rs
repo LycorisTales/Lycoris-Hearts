@@ -750,7 +750,10 @@ enum WorkerCommand {
 
     WideDisplay(bool),
     DialogueMode(lycoris_engine::game_state::DialogueMode),
-    PrimaryVoiceSource(Option<std::path::PathBuf>),
+    PrimaryVoiceSource(
+        Option<std::path::PathBuf>,
+        lycoris_formats::voice_cast::VoicePlan,
+    ),
     SpeakerAngles([f32; 4]),
     SoundOutput(u8),
     BattleCamera {
@@ -890,8 +893,9 @@ impl SimulationWorker {
     pub fn set_primary_voice_source(
         &self,
         path: Option<std::path::PathBuf>,
+        plan: lycoris_formats::voice_cast::VoicePlan,
     ) -> Result<(), TransportError> {
-        self.enqueue(WorkerCommand::PrimaryVoiceSource(path))
+        self.enqueue(WorkerCommand::PrimaryVoiceSource(path, plan))
     }
     pub fn set_battle_camera_homing(
         &self,
@@ -1946,12 +1950,12 @@ impl Worker {
                         }
                         true
                     }
-                    WorkerCommand::PrimaryVoiceSource(path) => {
+                    WorkerCommand::PrimaryVoiceSource(path, plan) => {
                         if self.halted {
                             continue;
                         }
                         if let Some(session) = self.session.as_mut() {
-                            session.set_primary_voice_source(path);
+                            session.set_primary_voice_source(path, plan);
                         }
                         true
                     }

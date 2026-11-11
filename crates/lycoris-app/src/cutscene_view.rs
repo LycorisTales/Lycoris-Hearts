@@ -219,6 +219,9 @@ impl PlaybackRuntime {
         options
             .primary_voice_source
             .clone_from(&request.primary_voice_source);
+        options
+            .primary_voice_plan
+            .clone_from(&request.primary_voice_plan);
         match crate::audio_language::policy_for_primary_source(
             &request.game_path,
             request.primary_voice_source.as_deref(),
@@ -759,11 +762,12 @@ impl PlaybackRuntime {
     pub fn set_primary_voice_source(
         &mut self,
         path: Option<std::path::PathBuf>,
+        plan: lycoris_formats::voice_cast::VoicePlan,
     ) -> Result<(), String> {
         self.simulation
-            .set_primary_voice_source(path.clone())
+            .set_primary_voice_source(path.clone(), plan.clone())
             .map_err(|error| error.to_string())?;
-        self.audio.switch_primary_voice_source(path);
+        self.audio.switch_primary_voice_source(path, plan);
         Ok(())
     }
 
@@ -2612,10 +2616,10 @@ impl CutsceneState {
 
     pub fn request(&self) -> Option<PlayRequest> {
         let path = self.source.clone()?;
-        let primary_voice_source =
-            crate::audio_language::resolve_primary_source(&path, &self.settings.audio)
-                .ok()?
-                .primary_voice_source;
+        let language =
+            crate::audio_language::resolve_primary_source(&path, &self.settings.audio).ok()?;
+        let (primary_voice_source, primary_voice_plan) =
+            (language.primary_voice_source, language.plan);
         let rows = self.filtered();
         let row = rows.get(self.selection?)?;
         let mut session_seed = self.profiles.seed_for_play().ok()?;
@@ -2671,6 +2675,7 @@ impl CutsceneState {
                 .filter(|_| self.settings.preload_trigger_map),
             // The Settings > Audio dual-language rows.
             primary_voice_source,
+            primary_voice_plan,
             voice_source_2: self.settings.audio.voice_source_2.clone(),
             dual_voice_wait: self.settings.audio.dual_voice_wait,
             session_seed: Some(session_seed),
@@ -2820,6 +2825,9 @@ impl CutsceneState {
         options
             .primary_voice_source
             .clone_from(&request.primary_voice_source);
+        options
+            .primary_voice_plan
+            .clone_from(&request.primary_voice_plan);
         options.primary_movie_policy = crate::audio_language::policy_for_primary_source(
             &request.game_path,
             request.primary_voice_source.as_deref(),

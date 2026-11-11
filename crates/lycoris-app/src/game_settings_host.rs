@@ -43,6 +43,9 @@ pub(super) fn append_navigation_events(events: &mut Vec<egui::Event>, previous: 
         (8192, egui::Key::Escape),
         (1024, egui::Key::PageUp),
         (2048, egui::Key::PageDown),
+        // L2 and R2: a list longer than its window pages, as the Camp's do.
+        (256, egui::Key::Home),
+        (512, egui::Key::End),
         // Triangle: Speaker Settings opens and plays Flau's voice with it.
         (4096, egui::Key::Tab),
         // Select: Speaker Settings puts the speakers back.
@@ -139,19 +142,28 @@ impl<'a> HostEffects<'a> {
         let language = crate::audio_language::resolve_primary_source(&path, &target.app.audio)?;
         if let Some(runtime) = &mut self.game.runtime {
             runtime
-                .set_primary_voice_source(language.primary_voice_source.clone())
+                .set_primary_voice_source(
+                    language.primary_voice_source.clone(),
+                    language.plan.clone(),
+                )
                 .map_err(io::Error::other)?;
         }
         self.game
             .movies
             .set_primary_movie_policy(language.movie_policy);
+        let cast = lycoris_formats::voice_cast::cast().rows().len();
         eprintln!(
-            "settings.audio-language live: effective={} source={}",
+            "settings.audio-language live: effective={} mix={} source={} ({} of {cast} speakers from it)",
             language.effective.label(),
+            target.app.audio.voice_mix.setting(),
             language
                 .primary_voice_source
                 .as_deref()
-                .map_or_else(|| "active game".into(), |path| path.display().to_string())
+                .map_or_else(|| "active game".into(), |path| path.display().to_string()),
+            (0..cast)
+                .filter(|row| language.primary_voice_source.is_some()
+                    && language.plan.row_uses_other(*row))
+                .count(),
         );
         self.game.settings_audio_status = Some(language.status);
         self.game.settings_alternate_audio = language.alternate;
@@ -299,6 +311,9 @@ impl<'a> HostEffects<'a> {
             )?;
         }
         if self.game.playback_settings.audio.primary_language != target.app.audio.primary_language
+            || self.game.playback_settings.audio.voice_mix != target.app.audio.voice_mix
+            || self.game.playback_settings.audio.voice_custom_japanese
+                != target.app.audio.voice_custom_japanese
             || self.game.playback_settings.audio.alternate_voice_source
                 != target.app.audio.alternate_voice_source
         {
@@ -1402,10 +1417,7 @@ impl Game {
     }
 
     fn refresh_settings_language_status(&mut self) {
-        let Some(active) = self
-            .normal_save_build
-            .and_then(crate::audio_language::AudioLanguage::from_build)
-        else {
+        let Some(active) = self.loaded_voice_language() else {
             return;
         };
         let effective = self
@@ -1570,8 +1582,10 @@ impl Game {
                     .audio
                     .primary_language
                     .or_else(|| {
-                        self.normal_save_build
-                            .and_then(crate::audio_language::AudioLanguage::from_build)
+                        self.normal_save_build.and_then(|build| {
+                            self.active_voice_language
+                                .or(crate::audio_language::AudioLanguage::from_build(build))
+                        })
                     })
                     .map_or("the current game's audio", |language| language.label());
                 let configured = session

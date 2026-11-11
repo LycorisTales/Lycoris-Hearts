@@ -161,3 +161,102 @@ fn retail_sources_validate_all_required_vocals_and_event_failures_before_route_s
     }
     Ok(())
 }
+
+/// Voice Language's mixes as ReMiX builds them, and Custom.
+#[test]
+fn each_choice_gives_every_speaker_a_language() {
+    use crate::config::AudioSettings;
+    use AudioLanguage::{English, Japanese};
+    let cast = lycoris_formats::voice_cast::cast();
+    let at = |name: &str| cast.row_named(name).unwrap();
+    let with = |mix: VoiceMix| AudioSettings {
+        voice_mix: mix,
+        ..AudioSettings::default()
+    };
+
+    // One language: everyone, the rest included; the default is the game's.
+    let (rows, rest) = cast_languages(&with(VoiceMix::Whole), Japanese);
+    assert!(rows.iter().all(|language| *language == Japanese) && rest == Japanese);
+
+    // Mixed: humans English, non-humans and Genius Japanese, the rest English.
+    let (rows, rest) = cast_languages(&with(VoiceMix::Mixed), English);
+    assert_eq!(
+        (rows[at("Jack")], rows[at("Zane")], rows[at("Genius")], rest),
+        (English, Japanese, Japanese, English)
+    );
+    assert_eq!(
+        (rows[at("Lucian")], rows[at("Aphelion")]),
+        (English, Japanese)
+    );
+    assert_eq!(
+        (rows[at("Male Knight")], rows[at("Blood orc")]),
+        (English, Japanese)
+    );
+    // Mixed-Inverse: the opposite on every count.
+    let (inverse, rest) = cast_languages(&with(VoiceMix::MixedInverse), English);
+    assert!(rows.iter().zip(&inverse).all(|(a, b)| a != b));
+    assert_eq!(rest, Japanese);
+
+    // Custom: the named rows Japanese, the others English; the rest keep the
+    // game's own voices.
+    let mut custom = with(VoiceMix::Custom);
+    custom.voice_custom_japanese.insert("Ganz".to_owned());
+    for active in [English, Japanese] {
+        let (rows, rest) = cast_languages(&custom, active);
+        assert_eq!(
+            (rows[at("Jack")], rows[at("Ganz")], rest),
+            (English, Japanese, active)
+        );
+    }
+}
+
+/// A speaker takes the other source exactly when their language is not the
+/// loaded game's own.
+#[test]
+fn the_plan_sends_the_other_language_to_the_other_source() {
+    use crate::config::AudioSettings;
+    let cast = lycoris_formats::voice_cast::cast();
+    let jack = cast.rows()[cast.row_named("Jack").unwrap()].characters[0];
+    let zane = cast.rows()[cast.row_named("Zane").unwrap()].characters[0];
+    let mixed = AudioSettings {
+        voice_mix: VoiceMix::Mixed,
+        ..AudioSettings::default()
+    };
+    // A USA game: Zane's Japanese comes from the other disc.
+    let plan = voice_plan(&mixed, AudioLanguage::English);
+    assert!(!plan.uses_other(1, jack.into()) && plan.uses_other(1, zane.into()));
+    assert!(
+        !plan.uses_other(3, 30201025),
+        "an unlabelled line stays English"
+    );
+    // An UNDUB game speaks Japanese itself: Jack's English is the other disc's.
+    let plan = voice_plan(&mixed, AudioLanguage::Japanese);
+    assert!(plan.uses_other(1, jack.into()) && !plan.uses_other(1, zane.into()));
+    // Nothing to fetch when everyone speaks the game's own language.
+    let whole = AudioSettings::default();
+    assert!(!voice_plan(&whole, AudioLanguage::English).any_other());
+}
+
+/// Custom's shortcuts set only the rows they name, and count Genius with
+/// the humans.
+#[test]
+fn custom_shortcuts_set_the_rows_they_name() {
+    use crate::settings_screens::VoiceShortcut;
+    let cast = lycoris_formats::voice_cast::cast();
+    let mut japanese = std::collections::BTreeSet::new();
+    VoiceShortcut::NonhumansJapanese.apply(&mut japanese);
+    assert!(japanese.contains("Zane") && japanese.contains("Blood orc"));
+    assert!(!japanese.contains("Jack") && !japanese.contains("Genius"));
+    assert!(
+        !japanese.contains("Lucian"),
+        "Aphelion's human form is a human"
+    );
+    VoiceShortcut::HumansJapanese.apply(&mut japanese);
+    assert_eq!(japanese.len(), cast.rows().len());
+    VoiceShortcut::HumansEnglish.apply(&mut japanese);
+    assert!(japanese.contains("Zane") && !japanese.contains("Genius"));
+    VoiceShortcut::AllEnglish.apply(&mut japanese);
+    assert!(japanese.is_empty());
+    VoiceShortcut::AllJapanese.apply(&mut japanese);
+    assert_eq!(japanese.len(), cast.rows().len());
+}

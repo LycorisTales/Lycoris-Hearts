@@ -6,7 +6,7 @@ use crate::{
     save_load_surface::SaveLoadSurface,
     settings_screens::{
         COMMENT_LINES, COMMENT_PITCH, FrameWindow, MenuLayout, OPTION_ROWS, ScreenText,
-        SettingsFrame, VALUE_OFFSET, WindowKind,
+        SettingsFrame, WindowKind,
     },
     speaker_room::SpeakerRoom,
 };
@@ -56,6 +56,8 @@ pub(crate) struct SettingsArtwork {
     messages: BTreeMap<u16, MessageAsset>,
     layout: MenuLayout,
     text: Option<BitmapText>,
+    /// The disc's character roster, for [`ScreenText::Name`].
+    roster: Option<lycoris_session_assets::item_window::CharaNameWords>,
     surface: Option<SaveLoadSurface>,
     /// The cut speaker room Speaker Settings stands in; `None` when the
     /// source lacks it, and then the window draws on the parchment.
@@ -103,6 +105,7 @@ impl SettingsArtwork {
             0,
             CONFIG_TEXTURE_MEMBER,
         )?;
+        let roster = lycoris_session_assets::item_window::CharaNameWords::load(source, build).ok();
         // Retail rows use their own packets; a source without them falls
         // back to the USA wording through the port's text.
         let mut messages = BTreeMap::new();
@@ -133,6 +136,7 @@ impl SettingsArtwork {
             messages,
             layout,
             text: None,
+            roster,
             surface: None,
             room,
             glyphs: None,
@@ -164,6 +168,13 @@ impl SettingsArtwork {
     /// disc's own packets are drawn here as ever.
     pub(crate) fn host_latin(&self) -> bool {
         self.font.fixed_pitch()
+    }
+    /// Whether the disc's roster names this character, so a
+    /// [`ScreenText::Name`] is drawn here in the disc's spelling.
+    pub(crate) fn names(&self, character: u16) -> bool {
+        self.roster
+            .as_ref()
+            .is_some_and(|roster| !roster.words(character).is_empty())
     }
     /// The room's listener and Flau's starting place (x, z), when the room
     /// is drawn at all.
@@ -482,7 +493,7 @@ impl SettingsArtwork {
                     1 + row,
                     &ScreenText::Plain(value.clone()),
                     alpha,
-                    [VALUE_OFFSET as i16, 0],
+                    [window.value_offset as i16, 0],
                     false,
                     items,
                     sequence,
@@ -569,6 +580,18 @@ impl SettingsArtwork {
                 items,
                 sequence,
             );
+        }
+        // A character's name in the disc's own spelling and font.
+        if let ScreenText::Name { character, .. } = text
+            && !comment
+            && self.names(*character)
+        {
+            let words = self
+                .roster
+                .as_ref()
+                .map(|roster| roster.words(*character))
+                .unwrap_or_default();
+            return self.words(plate, index, words, alpha, anchor, items, sequence);
         }
         if self.host_latin() {
             return Ok(());

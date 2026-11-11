@@ -166,6 +166,8 @@ struct LaunchDto {
     message_auto_advance: bool,
     #[serde(default)]
     primary_voice_source: Option<PathBuf>,
+    #[serde(default)]
+    primary_voice_plan: lycoris_formats::voice_cast::VoicePlan,
     voice_source_2: Option<PathBuf>,
     dual_voice_wait: bool,
 }
@@ -432,6 +434,7 @@ impl LaunchDto {
             window_auto_confirm: request.window_auto_confirm,
             message_auto_advance: request.message_auto_advance,
             primary_voice_source: request.primary_voice_source.clone(),
+            primary_voice_plan: request.primary_voice_plan.clone(),
             voice_source_2: request.voice_source_2.clone(),
             dual_voice_wait: request.dual_voice_wait,
         })
@@ -479,6 +482,7 @@ impl LaunchDto {
             window_auto_confirm: self.window_auto_confirm,
             message_auto_advance: self.message_auto_advance,
             primary_voice_source: self.primary_voice_source.clone(),
+            primary_voice_plan: self.primary_voice_plan.clone(),
             voice_source_2: self.voice_source_2.clone(),
             dual_voice_wait: self.dual_voice_wait,
         })

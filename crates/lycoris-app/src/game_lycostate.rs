@@ -491,8 +491,11 @@ impl Game {
         let mut audio_options =
             audio_lane::AudioOptions::from_settings(&self.playback_settings.audio);
         audio_options.primary_voice_source = request.primary_voice_source.clone();
+        audio_options.primary_voice_plan = request.primary_voice_plan.clone();
         audio_options.voice_source_2 = request.voice_source_2.clone();
-        let active_language = crate::audio_language::AudioLanguage::from_build(build);
+        let active_language = crate::audio_language::identify_language(&request.game_path)
+            .ok()
+            .or(crate::audio_language::AudioLanguage::from_build(build));
         let restored_language = request
             .primary_voice_source
             .as_deref()

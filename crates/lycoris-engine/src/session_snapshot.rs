@@ -77,6 +77,9 @@ struct SessionCarry {
     held_pad: Option<(crate::pad::Ps2PadState, u64)>,
     /// The spoken-audio source in effect.
     voice_source: Option<std::path::PathBuf>,
+    /// Which speakers take `voice_source`.
+    #[serde(default)]
+    voice_plan: lycoris_formats::voice_cast::VoicePlan,
     visual_map_dependencies: Vec<u32>,
 }
 
@@ -245,6 +248,7 @@ impl PlaybackSession {
                 bgm_last_run_credit: self.bgm_last_run_credit,
                 held_pad: self.held_pad,
                 voice_source: self.voice_source.clone(),
+                voice_plan: self.voice_plan.clone(),
                 visual_map_dependencies: self.visual_map_dependencies.clone(),
             },
             world: WorldCarry::capture(&self.world),
@@ -369,6 +373,7 @@ impl PlaybackSession {
         self.field_active = carry.field_active;
         self.held_pad = carry.held_pad;
         self.voice_source = carry.voice_source;
+        self.voice_plan = carry.voice_plan;
         self.movie_boundaries.clear();
         self.map_readiness.clear();
         self.map_readiness_tip = tick;

@@ -104,6 +104,8 @@ pub struct ResolvedAudioLanguage {
     pub configured: AudioLanguage,
     pub effective: AudioLanguage,
     pub primary_voice_source: Option<PathBuf>,
+    /// Which speakers take `primary_voice_source`.
+    pub plan: lycoris_formats::voice_cast::VoicePlan,
     pub movie_policy: PrimaryMoviePolicy,
     pub alternate: Option<ValidatedAudioSource>,
     pub status: String,
@@ -112,10 +114,163 @@ pub struct ResolvedAudioLanguage {
 pub fn identify_language(path: &Path) -> io::Result<AudioLanguage> {
     let source = open_source(path, DEFAULT_READ_LIMIT)?;
     let identity = build::identify(source.as_ref())?;
-    AudioLanguage::from_build(identity.build).ok_or_else(|| io::Error::new(
+    voice_language(source.as_ref(), identity.build).ok_or_else(|| io::Error::new(
         io::ErrorKind::Unsupported,
         format!("Audio Language supports the English and Japanese releases; this source identifies as {}", identity.product_code),
     ))
+}
+
+/// Story lines the USA release ships as one shared silent body, 30,720 bytes
+/// long, where the Japanese release has speech of other lengths.
+const UNVOICED_IN_ENGLISH: [u32; 8] = [
+    30201025, 31003023, 31101001, 31101002, 31401031, 31601007, 40102028, 60101012,
+];
+const ENGLISH_SILENT_BYTES: u64 = 30_720;
+
+/// The language of the voices a source carries. The Japanese release speaks
+/// Japanese. A USA build speaks English unless its story voices are the
+/// Japanese release's (an "UNDUB" disc: the USA game with the Japanese voice
+/// files): the lines the USA release leaves silent are then spoken, which
+/// their lengths in the sound index show without reading a body.
+pub fn voice_language(source: &dyn AssetSource, build: GameBuild) -> Option<AudioLanguage> {
+    let language = AudioLanguage::from_build(build)?;
+    if language == AudioLanguage::Japanese {
+        return Some(language);
+    }
+    let silent = || -> io::Result<usize> {
+        let index = SoundIndex::load(source, crate::audio_assets::SOUND_INDEX_LIMIT)?;
+        let Some(kind) = SOUND_KINDS.iter().find(|kind| kind.kind == 3) else {
+            return Ok(UNVOICED_IN_ENGLISH.len());
+        };
+        let table = index.table(kind)?;
+        let bytes = source.size(table.disk())?;
+        let mut silent = 0;
+        for alias in UNVOICED_IN_ENGLISH {
+            let length = table
+                .slot_of(alias)
+                .ok()
+                .and_then(|slot| table.span(slot, bytes).ok().flatten())
+                .map(|range| range.end - range.start);
+            if length == Some(ENGLISH_SILENT_BYTES) {
+                silent += 1;
+            }
+        }
+        Ok(silent)
+    };
+    match silent() {
+        // Nearly all spoken: the Japanese voices. A source that cannot be
+        // read here keeps its build's language.
+        Ok(silent) if silent <= UNVOICED_IN_ENGLISH.len() / 4 => Some(AudioLanguage::Japanese),
+        _ => Some(language),
+    }
+}
+
+/// Voice Language's choice beyond one whole language.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VoiceMix {
+    /// Everyone speaks the chosen language.
+    #[default]
+    Whole,
+    /// ReMiX's Mixed: humans English, non-humans Japanese.
+    Mixed,
+    /// The opposite: humans Japanese, non-humans English.
+    MixedInverse,
+    /// Each speaker as the player set them.
+    Custom,
+}
+
+impl VoiceMix {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "whole" => Some(Self::Whole),
+            "mixed" => Some(Self::Mixed),
+            "mixed_inverse" => Some(Self::MixedInverse),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+
+    pub const fn setting(self) -> &'static str {
+        match self {
+            Self::Whole => "whole",
+            Self::Mixed => "mixed",
+            Self::MixedInverse => "mixed_inverse",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Whole => "one language",
+            Self::Mixed => "Mixed",
+            Self::MixedInverse => "Mixed-Inverse",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
+/// The language each voice cast row speaks under `settings`, and the
+/// language of voices with no row, on a game whose own voices are `active`.
+///
+/// - One language: everyone, the rest included.
+/// - Mixed (ReMiX): humans English, non-humans and Genius Japanese; the rest
+///   English. Mixed-Inverse is the opposite on every count.
+/// - Custom: a row is Japanese when the player set it so, else English; the
+///   rest keep the game's own voices.
+pub fn cast_languages(
+    settings: &crate::config::AudioSettings,
+    active: AudioLanguage,
+) -> (Vec<AudioLanguage>, AudioLanguage) {
+    use AudioLanguage::{English, Japanese};
+    let cast = lycoris_formats::voice_cast::cast();
+    let rows = cast.rows();
+    let each = |pick: &dyn Fn(usize) -> AudioLanguage| (0..rows.len()).map(pick).collect();
+    match settings.voice_mix {
+        VoiceMix::Whole => {
+            let language = settings.primary_language.unwrap_or(active);
+            (vec![language; rows.len()], language)
+        }
+        VoiceMix::Mixed => (
+            each(&|row| {
+                if cast.mixed_human(row) {
+                    English
+                } else {
+                    Japanese
+                }
+            }),
+            English,
+        ),
+        VoiceMix::MixedInverse => (
+            each(&|row| {
+                if cast.mixed_human(row) {
+                    Japanese
+                } else {
+                    English
+                }
+            }),
+            Japanese,
+        ),
+        VoiceMix::Custom => (
+            each(&|row| {
+                if settings.voice_custom_japanese.contains(rows[row].name) {
+                    Japanese
+                } else {
+                    English
+                }
+            }),
+            active,
+        ),
+    }
+}
+
+/// [`cast_languages`] as the plan a session routes by: a speaker takes the
+/// other source when their language is not the game's own.
+pub fn voice_plan(
+    settings: &crate::config::AudioSettings,
+    active: AudioLanguage,
+) -> lycoris_formats::voice_cast::VoicePlan {
+    let (rows, rest) = cast_languages(settings, active);
+    lycoris_formats::voice_cast::VoicePlan::new(|row| rows[row] != active, rest != active)
 }
 
 /// Preparation-only policy for a captured request's primary route. Replay and
@@ -158,18 +313,20 @@ pub fn validate_alternate_source(
     }
     let active_identity = build::identify(active_source.as_ref())?;
     let alternate_identity = build::identify(alternate_source.as_ref())?;
-    let active_language = AudioLanguage::from_build(active_identity.build).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "The active game's audio language is unsupported",
-        )
-    })?;
-    let language = AudioLanguage::from_build(alternate_identity.build).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "The supplied source is not a supported English or Japanese Radiata Stories release",
-        )
-    })?;
+    let active_language = voice_language(active_source.as_ref(), active_identity.build)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "The active game's audio language is unsupported",
+            )
+        })?;
+    let language = voice_language(alternate_source.as_ref(), alternate_identity.build)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "The supplied source is not a supported English or Japanese Radiata Stories release",
+            )
+        })?;
     if active_language == language {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -395,17 +552,25 @@ pub fn resolve_primary_source(
 ) -> io::Result<ResolvedAudioLanguage> {
     let active_language = identify_language(active)?;
     let configured = settings.primary_language.unwrap_or(active_language);
+    let plan = voice_plan(settings, active_language);
     let mut result = ResolvedAudioLanguage {
         active: active_language,
         configured,
         effective: active_language,
         primary_voice_source: None,
+        plan: Default::default(),
         movie_policy: PrimaryMoviePolicy::ActiveSource,
         alternate: None,
         status: format!("{} audio from the active game", active_language.label()),
     };
     let Some(path) = settings.alternate_voice_source.as_deref() else {
-        if configured != active_language {
+        if settings.voice_mix != VoiceMix::Whole {
+            result.status = format!(
+                "{} needs both languages; {} remains effective. Locate the other-language game.",
+                settings.voice_mix.label(),
+                active_language.label()
+            );
+        } else if configured != active_language {
             result.status = format!(
                 "{} is configured but its source is unavailable; {} remains effective. Locate the other-language game.",
                 configured.label(),
@@ -416,7 +581,30 @@ pub fn resolve_primary_source(
     };
     match validate_alternate_source(active, path) {
         Ok(source) => {
-            if configured != active_language {
+            if settings.voice_mix != VoiceMix::Whole {
+                if !source.coverage.complete() {
+                    result.status = format!(
+                        "{} is configured; {} remains effective: {}",
+                        settings.voice_mix.label(),
+                        active_language.label(),
+                        source.coverage.unresolved.join("; ")
+                    );
+                } else if plan.any_other() {
+                    // Movies keep the loaded game's own soundtrack.
+                    result.primary_voice_source = Some(source.path.clone());
+                    result.plan = plan;
+                    result.status = format!(
+                        "{} voices: each speaker in their own language.",
+                        settings.voice_mix.label()
+                    );
+                } else {
+                    result.status = format!(
+                        "{} voices: every speaker is {}.",
+                        settings.voice_mix.label(),
+                        active_language.label()
+                    );
+                }
+            } else if configured != active_language {
                 if source.coverage.complete() {
                     result.effective = source.language;
                     result.primary_voice_source = Some(source.path.clone());

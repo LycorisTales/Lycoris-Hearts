@@ -201,6 +201,7 @@ fn play_request() -> PlayRequest {
         // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
         voice_source_2: None,
         primary_voice_source: None,
+        primary_voice_plan: Default::default(),
         dual_voice_wait: false,
         game_path: std::path::PathBuf::new(),
         file: 0,

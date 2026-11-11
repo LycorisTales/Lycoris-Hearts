@@ -3163,6 +3163,9 @@ pub struct ReplayBoundary {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VoiceSourceSwitch {
     pub path: Option<std::path::PathBuf>,
+    /// Which speakers take `path`; the default is every one of them.
+    #[serde(default)]
+    pub plan: lycoris_formats::voice_cast::VoicePlan,
 }
 
 /// Recorded inputs ([`PlaybackSession::take_recorded_inputs`]) that carry a
@@ -3317,6 +3320,8 @@ pub struct PlaybackSession {
     /// The spoken-audio source in effect: the launch source until a Run
     /// boundary applies a live Audio Language change.
     voice_source: Option<std::path::PathBuf>,
+    /// Which speakers take `voice_source` ([`VoiceSourceSwitch::plan`]).
+    voice_plan: lycoris_formats::voice_cast::VoicePlan,
     pending_sound_output: Option<u8>,
     pending_battle_camera_homing: Option<bool>,
     pending_settings_completion: Option<crate::world::game_mode::CampSettingsCompletion>,
@@ -3560,6 +3565,7 @@ impl PlaybackSession {
         world.event_file = Some(prepared.entry.file);
         world.script_files.seed(world.event_file);
         let voice_source = assets.primary_voice_source();
+        let voice_plan = assets.primary_voice_plan();
         let mut session = Self {
             options_rate: rate,
             generation: SessionGeneration(1),
@@ -3591,6 +3597,7 @@ impl PlaybackSession {
             pending_primary_voice_source: None,
             pending_speaker_angles: None,
             voice_source,
+            voice_plan,
             pending_sound_output: None,
             pending_battle_camera_homing: None,
             pending_settings_completion: None,
@@ -4660,8 +4667,12 @@ impl PlaybackSession {
 
     /// A live Audio Language change: the next Run boundary records it and
     /// switches the spoken-audio source whose voice lengths time page waits.
-    pub fn set_primary_voice_source(&mut self, path: Option<std::path::PathBuf>) {
-        self.pending_primary_voice_source = Some(VoiceSourceSwitch { path });
+    pub fn set_primary_voice_source(
+        &mut self,
+        path: Option<std::path::PathBuf>,
+        plan: lycoris_formats::voice_cast::VoicePlan,
+    ) {
+        self.pending_primary_voice_source = Some(VoiceSourceSwitch { path, plan });
     }
 
     /// Speaker Settings: journaled at the next Run boundary like the output
@@ -4690,7 +4701,7 @@ impl PlaybackSession {
     /// or a snapshot install replaced the session's own.
     fn sync_primary_voice_source(&mut self) -> io::Result<()> {
         self.assets
-            .set_primary_voice_source(self.voice_source.as_deref())
+            .set_primary_voice_source(self.voice_source.as_deref(), &self.voice_plan)
     }
 
     /// The native config menu records output changes at Sync. Csm applies
@@ -5881,8 +5892,9 @@ impl PlaybackSession {
                         .and_then(|record| record.primary_voice_source.as_ref())
                     {
                         self.assets
-                            .set_primary_voice_source(switch.path.as_deref())?;
+                            .set_primary_voice_source(switch.path.as_deref(), &switch.plan)?;
                         self.voice_source.clone_from(&switch.path);
+                        self.voice_plan.clone_from(&switch.plan);
                     }
                     if let Some(mode) = boundary.as_ref().and_then(|record| record.sound_output) {
                         self.world.set_sound_output(mode)?;

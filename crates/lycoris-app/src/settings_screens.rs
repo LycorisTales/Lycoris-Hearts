@@ -19,6 +19,13 @@ use crate::{
 pub(crate) enum ScreenText {
     Packet(u16),
     Plain(String),
+    /// A character's name as the loaded disc's roster spells it (Japanese on
+    /// the Japanese disc), with the English name for a host drawing without
+    /// the disc.
+    Name {
+        character: u16,
+        english: String,
+    },
 }
 impl ScreenText {
     pub(crate) fn plain(text: &str) -> Self {
@@ -28,6 +35,7 @@ impl ScreenText {
     pub(crate) fn english(&self) -> &str {
         match self {
             Self::Plain(text) => text,
+            Self::Name { english, .. } => english,
             Self::Packet(packet) => PACKETS.get(usize::from(*packet)).copied().unwrap_or(""),
         }
     }
@@ -89,6 +97,8 @@ pub(crate) const COMMENT_PITCH: f32 = 28.0;
 pub(crate) const COMMENT_LINES: usize = 3;
 /// Where a step row's value starts, right of its label.
 pub(crate) const VALUE_OFFSET: f32 = 170.0;
+/// Custom Voices' value column: past "Light Guardsman".
+pub(crate) const VOICE_VALUE_OFFSET: f32 = 220.0;
 /// The marker's alpha once faded in (PAF 0x1BA: +12 for three frames).
 pub(crate) const MARKER_ALPHA: f32 = 36.0;
 
@@ -205,6 +215,9 @@ pub(crate) struct FrameWindow {
     pub comment: Option<ScreenText>,
     /// Rows hidden above and below the visible ones.
     pub more: [bool; 2],
+    /// Where a row's value starts, right of its label ([`VALUE_OFFSET`];
+    /// further for Custom Voices, whose names are long).
+    pub value_offset: f32,
     /// Speaker Settings draws the speaker room (object 127) behind itself.
     pub room: Option<RoomFrame>,
 }
@@ -263,6 +276,58 @@ impl Category {
     }
 }
 
+/// Custom Voices' shortcuts: a language for everyone, the humans or the
+/// non-humans of the voice cast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VoiceShortcut {
+    AllEnglish,
+    AllJapanese,
+    HumansEnglish,
+    HumansJapanese,
+    NonhumansEnglish,
+    NonhumansJapanese,
+}
+impl VoiceShortcut {
+    pub(crate) const ALL: [(Self, &'static str); 6] = [
+        (Self::AllEnglish, "voice_custom.all_english"),
+        (Self::AllJapanese, "voice_custom.all_japanese"),
+        (Self::HumansEnglish, "voice_custom.humans_english"),
+        (Self::HumansJapanese, "voice_custom.humans_japanese"),
+        (Self::NonhumansEnglish, "voice_custom.nonhumans_english"),
+        (Self::NonhumansJapanese, "voice_custom.nonhumans_japanese"),
+    ];
+    /// Which rows it sets (`None` is all, else humans or non-humans) and
+    /// whether to Japanese.
+    fn target(self) -> (Option<bool>, bool) {
+        match self {
+            Self::AllEnglish => (None, false),
+            Self::AllJapanese => (None, true),
+            Self::HumansEnglish => (Some(true), false),
+            Self::HumansJapanese => (Some(true), true),
+            Self::NonhumansEnglish => (Some(false), false),
+            Self::NonhumansJapanese => (Some(false), true),
+        }
+    }
+    /// Set the rows it names; the others keep their choice. Custom counts
+    /// Genius with the humans.
+    pub(crate) fn apply(self, japanese: &mut std::collections::BTreeSet<String>) {
+        let (humans, to_japanese) = self.target();
+        for row in lycoris_formats::voice_cast::cast().rows() {
+            if humans.is_some_and(|humans| humans != row.human) {
+                continue;
+            }
+            if to_japanese {
+                japanese.insert(row.name.to_owned());
+            } else {
+                japanese.remove(row.name);
+            }
+        }
+    }
+}
+
+/// Rows of the Custom Voices window above the cast: the shortcuts.
+pub(crate) const VOICE_CUSTOM_SHORTCUTS: usize = VoiceShortcut::ALL.len();
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OptionId {
     Screen,
@@ -283,6 +348,10 @@ pub(crate) enum OptionId {
     OutputDevice,
     VoiceMode,
     VoiceLanguage,
+    /// Custom's list: the shortcuts, then every voice cast row.
+    VoiceCustom,
+    /// A shortcut's "are you sure" window.
+    VoiceShortcut(VoiceShortcut),
     Vibration,
     HapticStrength,
     TouchControls,
@@ -317,6 +386,8 @@ impl OptionId {
             Self::OutputDevice => "output_device.title",
             Self::VoiceMode => "voice_mode.title",
             Self::VoiceLanguage => "voice_language.title",
+            Self::VoiceCustom => "voice_custom.title",
+            Self::VoiceShortcut(_) => "voice_shortcut.title",
             Self::HapticStrength => "haptic_strength.title",
             Self::TouchControls => "touch_controls.title",
             Self::Controller => "controller.title",
@@ -924,8 +995,8 @@ pub(crate) fn option_window(
         ),
         OptionId::VoiceLanguage => {
             let language = app.audio.primary_language.or(context.active_audio_language);
-            let status = context.audio_language_status;
             let mut rows = Vec::new();
+            let both = context.english_voice_available && context.japanese_voice_available;
             for (key, available, missing) in [
                 (
                     "voice_language.english",
@@ -937,25 +1008,39 @@ pub(crate) fn option_window(
                     context.japanese_voice_available,
                     "voice_language.japanese_missing",
                 ),
+                ("voice_language.mixed", both, "voice_language.both_missing"),
+                (
+                    "voice_language.mixed_inverse",
+                    both,
+                    "voice_language.both_missing",
+                ),
+                ("voice_language.custom", both, "voice_language.both_missing"),
             ] {
-                let mut row = OptionRow::keyed(key);
-                if let Some(status) = status {
-                    row.comment = ScreenText::plain(status);
-                }
+                let row = OptionRow::keyed(key);
                 rows.push(if available {
                     row
                 } else {
                     row.disabled(Some(missing))
                 });
             }
-            rows.push(OptionRow::keyed_command(
-                "voice_language.locate_iso",
-                RowAction::Picker(NativeSettingsPicker::AlternateAudioIso),
-            ));
-            rows.push(OptionRow::keyed_command(
-                "voice_language.locate_folder",
-                RowAction::Picker(NativeSettingsPicker::AlternateAudioFolder),
-            ));
+            // The other source's state (found, refused and why) shows on the
+            // rows that locate it.
+            for (key, picker) in [
+                (
+                    "voice_language.locate_iso",
+                    NativeSettingsPicker::AlternateAudioIso,
+                ),
+                (
+                    "voice_language.locate_folder",
+                    NativeSettingsPicker::AlternateAudioFolder,
+                ),
+            ] {
+                let mut row = OptionRow::keyed_command(key, RowAction::Picker(picker));
+                if let Some(status) = context.audio_language_status {
+                    row.comment = ScreenText::plain(status);
+                }
+                rows.push(row);
+            }
             let clear =
                 OptionRow::keyed_command("voice_language.clear", RowAction::ClearAlternateSource);
             rows.push(if app.audio.alternate_voice_source.is_some() {
@@ -963,11 +1048,66 @@ pub(crate) fn option_window(
             } else {
                 clear.disabled(None)
             });
-            (
-                rows,
-                language.map(|language| usize::from(language == AudioLanguage::Japanese)),
-            )
+            use crate::audio_language::VoiceMix;
+            let selected = match app.audio.voice_mix {
+                VoiceMix::Whole => {
+                    language.map(|language| usize::from(language == AudioLanguage::Japanese))
+                }
+                VoiceMix::Mixed => Some(2),
+                VoiceMix::MixedInverse => Some(3),
+                VoiceMix::Custom => Some(4),
+            };
+            (rows, selected)
         }
+        OptionId::VoiceCustom => {
+            let mut rows: Vec<OptionRow> = VoiceShortcut::ALL
+                .iter()
+                .map(|(shortcut, key)| {
+                    OptionRow::keyed_command(
+                        key,
+                        RowAction::Page(Page::Option(OptionId::VoiceShortcut(*shortcut))),
+                    )
+                })
+                .collect();
+            let (english, japanese) = (
+                words::text("voice_custom.english"),
+                words::text("voice_custom.japanese"),
+            );
+            for row in lycoris_formats::voice_cast::cast().rows() {
+                let value = if app.audio.voice_custom_japanese.contains(row.name) {
+                    &japanese
+                } else {
+                    &english
+                };
+                // The disc's own name for the row's first character; a
+                // story-only speaker (Lucian) has no roster entry.
+                let label = match row.characters.first() {
+                    Some(character) => ScreenText::Name {
+                        character: *character,
+                        english: row.name.to_owned(),
+                    },
+                    None => ScreenText::plain(row.name),
+                };
+                rows.push(OptionRow {
+                    label,
+                    comment: words::screen("voice_custom.row_help"),
+                    value: Some(value.clone()),
+                    kind: OptionKind::Step,
+                    enabled: true,
+                });
+            }
+            (rows, None)
+        }
+        OptionId::VoiceShortcut(shortcut) => (
+            vec![
+                OptionRow::keyed_command(
+                    "voice_shortcut.apply",
+                    RowAction::ApplyVoiceShortcut(shortcut),
+                ),
+                OptionRow::keyed_command("voice_shortcut.keep", RowAction::KeepPlaying),
+            ],
+            None,
+        ),
         OptionId::Vibration => {
             let dualsense = selected_device(session, devices)
                 .is_some_and(|device| device.kind == lycoris_input_windows::DeviceKind::DualSense)
@@ -1158,7 +1298,7 @@ pub(crate) fn choose(
         audio_lane::AudioOutputMode, audio_language::AudioLanguage, game_settings::AspectRatio,
     };
     let mut edited = Vec::new();
-    let open = None;
+    let mut open = None;
     let mut block_input = false;
     let game = &mut session.draft.game;
     let app = &mut session.draft.app;
@@ -1267,10 +1407,24 @@ pub(crate) fn choose(
             edit(SettingId::DialogueMode);
         }
         OptionId::VoiceLanguage => {
-            if index < 2 {
-                app.audio.primary_language =
-                    Some([AudioLanguage::English, AudioLanguage::Japanese][index]);
-                edit(SettingId::AudioLanguage);
+            use crate::audio_language::VoiceMix;
+            match index {
+                0 | 1 => {
+                    app.audio.primary_language =
+                        Some([AudioLanguage::English, AudioLanguage::Japanese][index]);
+                    app.audio.voice_mix = VoiceMix::Whole;
+                    edit(SettingId::AudioLanguage);
+                }
+                2 | 3 | 4 => {
+                    app.audio.voice_mix =
+                        [VoiceMix::Mixed, VoiceMix::MixedInverse, VoiceMix::Custom][index - 2];
+                    edit(SettingId::AudioLanguage);
+                    // Custom goes on to its list.
+                    if index == 4 {
+                        open = Some(OptionId::VoiceCustom);
+                    }
+                }
+                _ => {}
             }
         }
         OptionId::Vibration => {
@@ -1321,7 +1475,9 @@ pub(crate) fn choose(
         | OptionId::TouchControls
         | OptionId::StickDeadzone
         | OptionId::ChangeGame
-        | OptionId::RestoreDefaults => {}
+        | OptionId::RestoreDefaults
+        | OptionId::VoiceCustom
+        | OptionId::VoiceShortcut(_) => {}
     }
     Applied {
         edited,
@@ -1351,6 +1507,18 @@ pub(crate) fn step(
                 angles[speaker.slot] = stored;
                 SettingId::SpeakerAngles
             })
+        }
+        OptionId::VoiceCustom => {
+            // Either direction is the other language.
+            let _ = direction;
+            let row = lycoris_formats::voice_cast::cast()
+                .rows()
+                .get(index.checked_sub(VOICE_CUSTOM_SHORTCUTS)?)?;
+            let japanese = &mut app.audio.voice_custom_japanese;
+            if !japanese.remove(row.name) {
+                japanese.insert(row.name.to_owned());
+            }
+            Some(SettingId::AudioLanguage)
         }
         OptionId::Volume => {
             let slot = volume_slot(&mut app.audio, index)?;

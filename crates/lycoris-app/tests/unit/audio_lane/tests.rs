@@ -207,6 +207,7 @@ fn audio_off_is_a_named_refusal_not_a_silent_one() {
         // The dual-voice lane is off in these fixtures (disabled by default).
         voice_source_2: None,
         primary_voice_source: None,
+        primary_voice_plan: Default::default(),
         dual_voice_wait: false,
         game_path: PathBuf::from("."),
         file: 757,

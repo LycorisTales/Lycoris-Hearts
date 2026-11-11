@@ -561,6 +561,9 @@ struct Game {
     playback_settings: config::AppSettings,
     /// Fit to window's picture-size follower.
     fit_target: FitTarget,
+    /// The language of the loaded game's own voices, once identified
+    /// (`audio_language::voice_language`): its build's, except an UNDUB disc.
+    active_voice_language: Option<crate::audio_language::AudioLanguage>,
     /// `--window-size`, the first window's client size in points.
     initial_window: Option<(f64, f64)>,
     /// Fit to window's eased event bars.
@@ -856,6 +859,7 @@ impl Game {
             settings,
             playback_settings,
             fit_target: FitTarget::default(),
+            active_voice_language: None,
             initial_window: args.window_size,
             event_bars: EventBars::default(),
             media,
@@ -1181,7 +1185,9 @@ impl Game {
         let configured = service.configured();
         let resolution = crate::audio_language::resolve_primary_source(path, &configured.app.audio)
             .map_err(|error| format!("Could not identify the new game's audio: {error}"))?;
+        self.active_voice_language = Some(resolution.active);
         let service = self.settings_service.as_mut().unwrap();
+        service.set_source_voice_language(Some(resolution.active));
         let normalized = service
             .normalize_for_source(path, build, resolution.alternate.as_ref())
             .map_err(|error| format!("Could not normalize settings for the new game: {error}"))?;
@@ -1226,6 +1232,14 @@ impl Game {
             normalized,
         );
         Ok(())
+    }
+    /// The language of the loaded game's own voices: what its source was
+    /// identified to carry, else its build's.
+    pub(crate) fn loaded_voice_language(&self) -> Option<crate::audio_language::AudioLanguage> {
+        self.normal_save_build.and_then(|build| {
+            self.active_voice_language
+                .or(crate::audio_language::AudioLanguage::from_build(build))
+        })
     }
     fn select_save_store(&mut self, build: lycoris_core::GameBuild) -> std::io::Result<()> {
         self.normal_saves = None;
@@ -1495,6 +1509,7 @@ impl Game {
             window_auto_confirm: None,
             message_auto_advance: false,
             primary_voice_source: None,
+            primary_voice_plan: Default::default(),
             voice_source_2: self.playback_settings.audio.voice_source_2.clone(),
             dual_voice_wait: self.playback_settings.audio.dual_voice_wait,
         };
@@ -1506,9 +1521,12 @@ impl Game {
         ) {
             Ok(language) => {
                 audio_options.primary_voice_source = language.primary_voice_source.clone();
+                audio_options.primary_voice_plan = language.plan.clone();
                 audio_options.primary_movie_policy = language.movie_policy;
                 request.primary_voice_source = language.primary_voice_source.clone();
+                request.primary_voice_plan = language.plan.clone();
                 self.settings_audio_status = Some(language.status.clone());
+                self.active_voice_language = Some(language.active);
                 self.playback_settings.audio.primary_language = Some(language.effective);
                 if let Some(service) = &mut self.settings_service {
                     service.set_effective_primary_language(Some(language.effective));
@@ -2615,15 +2633,11 @@ impl Game {
         } else {
             None
         };
-        let active_audio_language = match self.normal_save_build {
-            Some(lycoris_core::GameBuild::Usa) => {
-                Some(crate::audio_language::AudioLanguage::English)
-            }
-            Some(lycoris_core::GameBuild::Japan) => {
-                Some(crate::audio_language::AudioLanguage::Japanese)
-            }
-            _ => None,
-        };
+        // The loaded game's own voices (an UNDUB disc speaks Japanese).
+        let active_audio_language = self.normal_save_build.and_then(|build| {
+            self.active_voice_language
+                .or(crate::audio_language::AudioLanguage::from_build(build))
+        });
         let mut settings_actions = Vec::new();
         let mut choose = None;
         let mut library_play = None;

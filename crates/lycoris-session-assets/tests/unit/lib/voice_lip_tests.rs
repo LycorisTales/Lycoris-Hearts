@@ -27,7 +27,7 @@ fn primary_voice_duration_follows_selected_release_while_lip_and_recording_stay_
             active_length.samples, selected_length.samples,
             "fixture must exercise different real durations"
         );
-        assets.attach_primary_voice_source(selected)?;
+        assets.attach_primary_voice_source(selected, &Default::default())?;
         assert_eq!(assets.voice_length(alias)?, Some(selected_length));
         assert_eq!(
             assets.voice_lip(alias)?,

@@ -1049,6 +1049,9 @@ pub struct SourceAssets {
     /// Primary spoken source selected before session start; ordinary dialogue
     /// waits use its duration. It never changes active scripts/text/lip data.
     voices_primary: Option<voice_source::SecondaryVoiceSource>,
+    /// Which speakers' lines `voices_primary` answers for; the rest stay
+    /// with the game's own source.
+    voice_plan: lycoris_formats::voice_cast::VoicePlan,
     /// The dual-language recording mode's **second** voice source: the other
     /// release, opened read-only as a folder or an ISO. `None` — the default —
     /// makes [`EventAssets::voice_length_secondary`] answer `Ok(None)` for
@@ -1734,8 +1737,13 @@ impl SourceAssets {
 
     /// Attach a preflight-validated primary spoken source. Primary dialogue
     /// duration follows this source without enabling the recording dual wait.
-    pub fn attach_primary_voice_source(&mut self, path: &Path) -> io::Result<()> {
+    pub fn attach_primary_voice_source(
+        &mut self,
+        path: &Path,
+        plan: &lycoris_formats::voice_cast::VoicePlan,
+    ) -> io::Result<()> {
         self.voices_primary = Some(voice_source::SecondaryVoiceSource::open(path)?);
+        self.voice_plan.clone_from(plan);
         Ok(())
     }
 
@@ -1958,6 +1966,7 @@ impl SourceAssets {
             font: None,
             voices: VoiceLengths::new(),
             voices_primary: None,
+            voice_plan: Default::default(),
             voices_secondary: None,
             build,
             event_script_hits: 0,
@@ -3698,6 +3707,13 @@ impl EventAssets for SourceAssets {
         kind: u8,
         alias: u32,
     ) -> io::Result<Option<lycoris_engine::native_sound::NativeSoundBankAdmission>> {
+        // The other voice source answers only for the speakers the plan
+        // gives it; an event bank's crowd vocals (kind 5) go with the rest.
+        let other = if kind == 5 {
+            self.voice_plan.rest_uses_other()
+        } else {
+            self.voice_plan.uses_other(u32::from(kind), alias)
+        };
         self.native_sound_banks.prepare(
             self.source.as_ref(),
             slot,
@@ -3705,6 +3721,7 @@ impl EventAssets for SourceAssets {
             alias,
             self.voices_primary
                 .as_ref()
+                .filter(|_| other)
                 .map(voice_source::SecondaryVoiceSource::path),
             self.voices_secondary
                 .as_ref()
@@ -7358,7 +7375,10 @@ impl EventAssets for SourceAssets {
         &mut self,
         alias: u32,
     ) -> io::Result<Option<lycoris_engine::world::VoiceLength>> {
-        if let Some(primary) = self.voices_primary.as_mut() {
+        // Story lines are sound kind 3; the plan says whose line this is.
+        if let Some(primary) = self.voices_primary.as_mut()
+            && self.voice_plan.uses_other(3, alias)
+        {
             return primary.length(alias);
         }
         let Self { source, voices, .. } = self;
@@ -7371,7 +7391,16 @@ impl EventAssets for SourceAssets {
             .map(|source| source.path().to_path_buf())
     }
 
-    fn set_primary_voice_source(&mut self, path: Option<&Path>) -> io::Result<()> {
+    fn primary_voice_plan(&self) -> lycoris_formats::voice_cast::VoicePlan {
+        self.voice_plan.clone()
+    }
+
+    fn set_primary_voice_source(
+        &mut self,
+        path: Option<&Path>,
+        plan: &lycoris_formats::voice_cast::VoicePlan,
+    ) -> io::Result<()> {
+        self.voice_plan.clone_from(plan);
         if self
             .voices_primary
             .as_ref()

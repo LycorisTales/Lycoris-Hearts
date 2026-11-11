@@ -1951,19 +1951,26 @@ impl World {
                     .is_some_and(|cursor| cursor.selection_clock() < TOP_CURSOR_MOVE_FRAMES)
             {
             } else if child == CampPage::Status {
+                // The cursor stands on a party card, so the press reaches
+                // CCampCharaStatusWindow::OnPush USA40D620 first. With its
+                // list working and no warning up, Cross (40D670) stops the
+                // card and plays OK (40D6CC, sound table +8), else Circle
+                // (40D6E8) stops it and plays Cancel (40D708, +0xC); then the
+                // press goes on to the list (40D718).
                 // CCampListPartyStatus::OnPush USA404F30 (the list
                 // CCampPartyStatusCtrlBase holds at +0xE4, opened by
-                // BackDataSwitch 40F530): Cross (404F4C) sets result 2 and
-                // ChangeCharaNumInParty, else Circle (404F90) sets result 1.
-                // Neither plays a sound: that OnPush, the Ctrl Work 405100
-                // that reads the result and state_BackDataLoop 40FD60 make no
-                // CCampSound call. Up/Down are CCampCursor moves.
+                // BackDataSwitch 40F530) itself plays nothing: Cross (404F4C)
+                // sets result 2 and ChangeCharaNumInParty, else Circle
+                // (404F90) sets result 1. Up/Down are CCampCursor moves.
                 if let Some((character, facts)) = personal_source {
                     if self.game_mode.menu.begin_status_personal(character) {
                         self.game_mode.menu.personal_facts = Some(facts);
+                        self.play_camp_sound(CampSound::Ok);
                     }
                 } else if pad.pressed & crate::pad::CIRCLE != 0 {
-                    let _ = self.game_mode.menu.begin_status_return();
+                    if self.game_mode.menu.begin_status_return() {
+                        self.play_camp_sound(CampSound::Cancel);
+                    }
                 } else if directions & crate::pad::UP != 0 {
                     if self.game_mode.menu.move_status_party(false) {
                         self.play_camp_sound(CampSound::Cursor);

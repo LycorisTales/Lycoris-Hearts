@@ -639,6 +639,8 @@ impl std::error::Error for SettingsError {}
 struct SourceSettingsContext {
     path: PathBuf,
     build: lycoris_core::GameBuild,
+    /// The language of the source's own voices.
+    language: Option<crate::audio_language::AudioLanguage>,
     attached: bool,
 }
 
@@ -648,6 +650,7 @@ pub(crate) struct SettingsService {
     effective: SettingsBundle,
     overrides: SettingsOverrides,
     source_context: Option<SourceSettingsContext>,
+    source_voice_language: Option<crate::audio_language::AudioLanguage>,
     capabilities: BTreeMap<SettingId, SettingCapability>,
     pending_restart: BTreeSet<SettingId>,
     pub status: String,
@@ -705,6 +708,7 @@ impl SettingsService {
             effective,
             overrides,
             source_context: None,
+            source_voice_language: None,
             capabilities,
             pending_restart: BTreeSet::new(),
             status: String::new(),
@@ -760,11 +764,16 @@ impl SettingsService {
     ) -> Result<Vec<SettingId>, SettingsError> {
         use crate::audio_language::AudioLanguage;
         let active_path = fs::canonicalize(active).unwrap_or_else(|_| active.to_owned());
-        let language = AudioLanguage::from_build(build);
+        // The voices a source carries, not its product code: an UNDUB disc
+        // is a USA build that speaks Japanese (`set_source_voice_language`).
+        let language = self
+            .source_voice_language
+            .take()
+            .or(AudioLanguage::from_build(build));
         let region_changed = self
             .source_context
             .as_ref()
-            .is_some_and(|previous| AudioLanguage::from_build(previous.build) != language);
+            .is_some_and(|previous| previous.language != language);
         let mut requested = self.configured();
         let self_alternate = requested
             .app
@@ -800,6 +809,7 @@ impl SettingsService {
         self.source_context = Some(SourceSettingsContext {
             path: active_path,
             build,
+            language,
             attached: true,
         });
         let configured = self.configured();
@@ -1349,6 +1359,15 @@ impl SettingsService {
         self.effective.game.fullscreen = fullscreen;
     }
 
+    /// The language of the voices the source about to be normalized carries,
+    /// when the host has identified it; otherwise its build's.
+    pub fn set_source_voice_language(
+        &mut self,
+        language: Option<crate::audio_language::AudioLanguage>,
+    ) {
+        self.source_voice_language = language;
+    }
+
     pub fn set_effective_primary_language(
         &mut self,
         language: Option<crate::audio_language::AudioLanguage>,
@@ -1547,7 +1566,13 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
             target.app.audio.speaker_angles = source.app.audio.speaker_angles
         }
         SettingId::AudioLanguage => {
-            target.app.audio.primary_language = source.app.audio.primary_language
+            target.app.audio.primary_language = source.app.audio.primary_language;
+            target.app.audio.voice_mix = source.app.audio.voice_mix;
+            target
+                .app
+                .audio
+                .voice_custom_japanese
+                .clone_from(&source.app.audio.voice_custom_japanese);
         }
         SettingId::AlternateAudioSource => {
             target.app.audio.alternate_voice_source =

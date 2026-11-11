@@ -6,6 +6,7 @@ use lycoris_audio::{
     voice_schedule::VOICE_KIND,
 };
 use lycoris_core::DiskIndex;
+use lycoris_formats::voice_cast::VoicePlan;
 use lycoris_formats::{
     seqw::{KEEP_SE_DISK, MapSlot, SOUND_KINDS, SoundIndex, map_bank},
     source::{AssetSource, DEFAULT_READ_LIMIT, open_source},
@@ -155,9 +156,9 @@ fn prepare_music(
 /// A primary speech source the loader has been asked to read from instead,
 /// waiting for the loader thread to take it. `Some(None)` is a switch back to
 /// the game's own source.
-type PrimarySwitch = Mutex<Option<Option<PathBuf>>>;
+type PrimarySwitch = Mutex<Option<(Option<PathBuf>, VoicePlan)>>;
 
-fn lock_switch(switch: &PrimarySwitch) -> MutexGuard<'_, Option<Option<PathBuf>>> {
+fn lock_switch(switch: &PrimarySwitch) -> MutexGuard<'_, Option<(Option<PathBuf>, VoicePlan)>> {
     switch.lock().unwrap_or_else(|error| error.into_inner())
 }
 
@@ -166,12 +167,15 @@ fn lock_switch(switch: &PrimarySwitch) -> MutexGuard<'_, Option<Option<PathBuf>>
 struct PrimarySpeech {
     /// `None` leaves speech on the game's own source.
     selected: Option<PathBuf>,
+    /// Which speakers' sounds come from `selected`; the rest stay with the
+    /// game's own source.
+    plan: VoicePlan,
     source: Option<Box<dyn AssetSource>>,
     index: Option<SoundIndex>,
 }
 
 impl PrimarySpeech {
-    fn open(selected: Option<PathBuf>, report: &Mutex<LoaderReport>) -> Self {
+    fn open(selected: Option<PathBuf>, plan: VoicePlan, report: &Mutex<LoaderReport>) -> Self {
         let source =
             selected
                 .as_deref()
@@ -203,6 +207,7 @@ impl PrimarySpeech {
         });
         Self {
             selected,
+            plan,
             source,
             index,
         }
@@ -214,6 +219,7 @@ impl PrimarySpeech {
     fn switch(
         &mut self,
         selected: Option<PathBuf>,
+        plan: VoicePlan,
         done: &mut HashSet<(AssetKey, u32)>,
         report: &Mutex<LoaderReport>,
     ) {
@@ -227,7 +233,7 @@ impl PrimarySpeech {
                 .to_owned(),
         };
         amend(report, |held| held.facts.notes.push(note));
-        *self = Self::open(selected, report);
+        *self = Self::open(selected, plan, report);
         done.retain(|(key, _)| !matches!(key, AssetKey::Voice(_)));
     }
 
@@ -237,6 +243,20 @@ impl PrimarySpeech {
         self.selected
             .as_ref()
             .map(|_| (self.source.as_deref(), self.index.as_ref()))
+    }
+
+    /// [`Self::routing`] for one demand: the selected source when the plan
+    /// gives this sound's speaker to it, else the game's own (`None`). An
+    /// event vocal bank's crowd voices have no speaker and go with the rest.
+    fn routing_for(
+        &self,
+        demand: &AssetDemand,
+    ) -> Option<(Option<&dyn AssetSource>, Option<&SoundIndex>)> {
+        let other = match spoken_sound(demand) {
+            Some((kind, alias)) => self.plan.uses_other(kind, alias),
+            None => self.plan.rest_uses_other(),
+        };
+        if other { self.routing() } else { None }
     }
 }
 
@@ -265,7 +285,13 @@ impl AssetLoader {
         voice_source_2: Option<PathBuf>,
         delivery: AssetDelivery,
     ) -> io::Result<Self> {
-        Self::spawn_with_voice_sources(game_path, None, voice_source_2, delivery)
+        Self::spawn_with_voice_sources(
+            game_path,
+            None,
+            VoicePlan::default(),
+            voice_source_2,
+            delivery,
+        )
     }
 
     /// Primary language and explicit recording source have separate routing.
@@ -273,6 +299,7 @@ impl AssetLoader {
     pub fn spawn_with_voice_sources(
         game_path: PathBuf,
         primary_voice_source: Option<PathBuf>,
+        primary_voice_plan: VoicePlan,
         voice_source_2: Option<PathBuf>,
         delivery: AssetDelivery,
     ) -> io::Result<Self> {
@@ -289,6 +316,7 @@ impl AssetLoader {
                 run_loader(
                     &game_path,
                     primary_voice_source,
+                    primary_voice_plan,
                     voice_source_2.as_deref(),
                     &delivery,
                     &demands,
@@ -315,8 +343,8 @@ impl AssetLoader {
     /// read from the old source is never delivered once this has been called;
     /// it is read again from the new one. Music and ordinary effects, and the
     /// second voice lane, are untouched.
-    pub fn switch_primary_voice_source(&self, path: Option<PathBuf>) {
-        *lock_switch(&self.switch) = Some(path);
+    pub fn switch_primary_voice_source(&self, path: Option<PathBuf>, plan: VoicePlan) {
+        *lock_switch(&self.switch) = Some((path, plan));
     }
 
     /// The sending half the publication adapter declares into.
@@ -369,6 +397,7 @@ fn amend(report: &Mutex<LoaderReport>, edit: impl FnOnce(&mut LoaderReport)) {
 fn run_loader(
     game_path: &Path,
     primary_voice_source: Option<PathBuf>,
+    primary_voice_plan: VoicePlan,
     voice_source_2: Option<&Path>,
     delivery: &AssetDelivery,
     demands: &mpsc::Receiver<AssetDemand>,
@@ -402,7 +431,7 @@ fn run_loader(
         },
         None => None,
     };
-    let mut primary = PrimarySpeech::open(primary_voice_source, report);
+    let mut primary = PrimarySpeech::open(primary_voice_source, primary_voice_plan, report);
     // The tables are built in; preparation is cached and shared with movie
     // audio, so callbacks never do this work.
     let tables = match lycoris_audio::sac_tables::tables() {
@@ -444,8 +473,8 @@ fn run_loader(
         // page the switch made fresh again was sent after the switch was
         // stored, so it is always seen here, never skipped as already read.
         let switched = lock_switch(switch).take();
-        if let Some(selected) = switched {
-            primary.switch(selected, &mut done, report);
+        if let Some((selected, plan)) = switched {
+            primary.switch(selected, plan, &mut done, report);
         }
         let demand = match received {
             Ok(demand) => demand,
@@ -500,7 +529,7 @@ fn run_loader(
                 index.as_ref(),
                 tables.as_ref(),
                 &demand,
-                primary.routing(),
+                primary.routing_for(&demand),
             );
             let seconds = started.elapsed().as_secs_f64();
             // The switch lock is held across the delivery. A switch stored
@@ -513,9 +542,9 @@ fn run_loader(
             } else {
                 None
             };
-            if let Some(selected) = switched {
+            if let Some((selected, plan)) = switched {
                 drop(waiting);
-                primary.switch(selected, &mut done, report);
+                primary.switch(selected, plan, &mut done, report);
                 if demand.bank.is_none() {
                     done.insert((demand.key, demand.alias));
                 }
@@ -636,6 +665,21 @@ fn spoken(demand: &AssetDemand) -> bool {
     ) || demand
         .bank
         .is_some_and(|bank| matches!(bank.source, BankSource::Battle { .. }))
+}
+
+/// The sound kind and alias a spoken `demand` reads, which name its speaker
+/// (`lycoris_formats::voice_cast`): a story line (kind 3), a file vocal
+/// (bank -2 is kind 1, -3 kind 2) or a battle voice bank (kind 0 or 4).
+fn spoken_sound(demand: &AssetDemand) -> Option<(u32, u32)> {
+    match demand.key {
+        AssetKey::Voice(alias) => Some((3, alias)),
+        AssetKey::FileSe { bank: -2, alias } => Some((1, alias)),
+        AssetKey::FileSe { bank: -3, alias } => Some((2, alias)),
+        _ => match demand.bank.map(|bank| bank.source) {
+            Some(BankSource::Battle { kind, alias }) => Some((kind, alias)),
+            _ => None,
+        },
+    }
 }
 
 /// Whether the primary speech source decides any of what `demand` reads: the

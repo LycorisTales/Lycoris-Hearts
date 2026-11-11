@@ -189,12 +189,45 @@ english_missing = "English voices need an English game source. Locate one below.
 japanese = "Japanese"
 japanese_help = "Voices change right away. Text and gameplay stay the same."
 japanese_missing = "Japanese voices need a Japanese game source. Locate one below."
+mixed = "Mixed"
+mixed_help = "Humans speak English. Non-humans speak Japanese."
+mixed_inverse = "Mixed-Inverse"
+mixed_inverse_help = "Humans speak Japanese. Non-humans speak English."
+custom = "Custom"
+custom_help = "Choose a language for each character."
+both_missing = "Needs both languages. Locate the other game below."
 locate_iso = "Locate Other ISO"
 locate_iso_help = "Choose the other language's game disc image."
 locate_folder = "Locate Other Folder"
 locate_folder_help = "Choose the other language's extracted game folder."
 clear = "Clear Other Source"
 clear_help = "Forget the other language's game source. Nothing is deleted."
+
+[voice_custom]
+title = "Custom Voices"
+all_english = "All English"
+all_english_help = "Set every character to English."
+all_japanese = "All Japanese"
+all_japanese_help = "Set every character to Japanese."
+humans_english = "Humans English"
+humans_english_help = "Set every human to English."
+humans_japanese = "Humans Japanese"
+humans_japanese_help = "Set every human to Japanese."
+nonhumans_english = "Nonhumans English"
+nonhumans_english_help = "Set every non-human to English."
+nonhumans_japanese = "Nonhumans Japanese"
+nonhumans_japanese_help = "Set every non-human to Japanese."
+# Short, so the longest names leave room for them in 4:3.
+english = "ENG"
+japanese = "JPN"
+row_help = "Press left or right to switch between English and Japanese."
+
+[voice_shortcut]
+title = "Change Voices?"
+apply = "Yes, change them"
+apply_help = "This replaces your current choices."
+keep = "No, go back"
+keep_help = "Keep your current choices."
 
 # ---------------------------------------------------------------- Controls
 

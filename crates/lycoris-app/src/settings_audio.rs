@@ -166,6 +166,7 @@ impl SettingsAudio {
         menu_options.voice_source_2 = None;
         menu_options.device_2 = None;
         menu_options.primary_voice_source = None;
+        menu_options.primary_voice_plan = Default::default();
         let lane = if new_game {
             AudioLane::attach_source_to_output(source, &menu_options, 0, media)
         } else {

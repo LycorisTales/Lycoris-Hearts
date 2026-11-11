@@ -193,6 +193,12 @@ pub struct AudioSettings {
     /// Primary listening language. `None` follows the active game's language.
     /// This never enables the simultaneous recording lane.
     pub primary_language: Option<crate::audio_language::AudioLanguage>,
+    /// Voice Language's mixes: who speaks which language when both sources
+    /// are there. `Whole` is `primary_language` for everyone.
+    pub voice_mix: crate::audio_language::VoiceMix,
+    /// Custom's choices: the voice cast rows (by name) set to Japanese; every
+    /// other row is English.
+    pub voice_custom_japanese: std::collections::BTreeSet<String>,
     /// User-supplied other-language source, revalidated when it is opened.
     pub alternate_voice_source: Option<PathBuf>,
     pub output_mode: crate::audio_lane::AudioOutputMode,
@@ -216,6 +222,8 @@ impl Default for AudioSettings {
             device_2: None,
             dual_voice_wait: false,
             primary_language: None,
+            voice_mix: crate::audio_language::VoiceMix::Whole,
+            voice_custom_japanese: std::collections::BTreeSet::new(),
             alternate_voice_source: None,
             output_mode: crate::audio_lane::AudioOutputMode::Stereo,
             speaker_angles: DEFAULT_SPEAKER_DEGREES,
@@ -740,6 +748,21 @@ impl AppSettings {
                 .primary_language
                 .map_or("auto", |language| language.setting())
         )?;
+        writeln!(
+            handle,
+            "audio_voice_mix = {}",
+            self.audio.voice_mix.setting()
+        )?;
+        writeln!(
+            handle,
+            "audio_voice_custom_japanese = {}",
+            self.audio
+                .voice_custom_japanese
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("|")
+        )?;
         if let Some(path) = &self.audio.alternate_voice_source {
             writeln!(handle, "audio_alternate_voice_source = {}", path.display())?;
         }
@@ -872,6 +895,17 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
             }
             "audio_primary_language" => {
                 audio.primary_language = crate::audio_language::AudioLanguage::parse(value);
+            }
+            "audio_voice_mix" => {
+                audio.voice_mix = crate::audio_language::VoiceMix::parse(value).unwrap_or_default();
+            }
+            "audio_voice_custom_japanese" => {
+                audio.voice_custom_japanese = value
+                    .split('|')
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .collect();
             }
             "audio_alternate_voice_source" => {
                 audio.alternate_voice_source = (!value.is_empty()).then(|| PathBuf::from(value));

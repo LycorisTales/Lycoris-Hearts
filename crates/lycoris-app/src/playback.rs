@@ -194,6 +194,9 @@ pub struct PlayRequest {
     /// Text/scripts/lip data still belong to the active game; primary waits
     /// use this source's duration independently of recording-only dual wait.
     pub primary_voice_source: Option<std::path::PathBuf>,
+    /// Which speakers take `primary_voice_source` (Mixed, Custom); the
+    /// default is every one of them.
+    pub primary_voice_plan: lycoris_formats::voice_cast::VoicePlan,
     /// `--dual-voice-wait` / `audio_dual_voice_wait`
     /// ([`lycoris_engine::world::PlaybackPolicy::dual_voice_wait`]). Off by
     /// default and a stated departure from console timing.
@@ -390,12 +393,14 @@ pub fn start_session_with_preparation(
     };
     mark_phase("field-initializer");
     if let Some(path) = request.primary_voice_source.as_deref() {
-        assets.attach_primary_voice_source(path).map_err(|error| {
-            invalid(format!(
-                "the primary voice source {} could not be opened: {error}",
-                path.display()
-            ))
-        })?;
+        assets
+            .attach_primary_voice_source(path, &request.primary_voice_plan)
+            .map_err(|error| {
+                invalid(format!(
+                    "the primary voice source {} could not be opened: {error}",
+                    path.display()
+                ))
+            })?;
     }
     // The dual-language recording mode's second voice source, attached before
     // the first Run so the first voiced page can already ask it. A source that

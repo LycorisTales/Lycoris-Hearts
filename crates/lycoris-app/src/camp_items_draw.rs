@@ -343,17 +343,33 @@ pub fn draw_ctrl_info(
                 lead = ((edge - start) / speed).max(0.0) as f32;
             }
         }
+        // In a wider picture the bar's whole run is that much longer at both
+        // ends: it comes in from the picture's right edge and, once its
+        // animation is over (its tail just past the console's left edge),
+        // keeps its speed until that tail is past the picture's left edge.
+        // Then nothing is drawn. The last frame's pose is one frame short of
+        // the duration, where the plate's own animation starts over.
+        let end = f32::from(base.duration);
         let shown = window.clock() - lead;
+        let (pose, shift) = if extent_x > 1.0 && speed > 0.0 {
+            if shown >= end + lead {
+                continue;
+            }
+            let last = end - 1.0;
+            if shown < 0.0 {
+                (0.0, speed * f64::from(-shown))
+            } else if shown > last {
+                (last, -speed * f64::from(shown - last))
+            } else {
+                (shown, 0.0)
+            }
+        } else {
+            (window.clock().min(end), 0.0)
+        };
         let start = items.len();
-        draw(
-            items,
-            images,
-            shown.clamp(0.0, f32::from(base.duration)),
-            &mut sequence,
-            diagnostics,
-        )?;
-        if shown < 0.0 {
-            shift_across(&mut items[start..], speed * f64::from(-shown));
+        draw(items, images, pose, &mut sequence, diagnostics)?;
+        if shift != 0.0 {
+            shift_across(&mut items[start..], shift);
         }
     }
     Ok(items.len() - before)

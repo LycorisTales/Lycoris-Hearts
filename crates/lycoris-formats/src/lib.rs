@@ -50,3 +50,4 @@ pub mod vfs;
 pub mod vif;
 
 pub mod uv_shift_modifier;
+pub mod voice_cast;

@@ -83,6 +83,8 @@ pub struct AudioOptions {
     pub output_mode: AudioOutputMode,
     /// Validated primary spoken source. Music/effects remain on game_path.
     pub primary_voice_source: Option<PathBuf>,
+    /// Which speakers take `primary_voice_source`.
+    pub primary_voice_plan: lycoris_formats::voice_cast::VoicePlan,
     pub primary_movie_policy: crate::audio_language::PrimaryMoviePolicy,
     /// Zero every converted block between the converter and the queue. The
     /// timeline, the converter and the device path still do their real work at
@@ -116,6 +118,7 @@ impl Default for AudioOptions {
             live_controls: false,
             output_mode: AudioOutputMode::Stereo,
             primary_voice_source: None,
+            primary_voice_plan: Default::default(),
             primary_movie_policy: crate::audio_language::PrimaryMoviePolicy::ActiveSource,
             mute: false,
             rate: None,
@@ -145,6 +148,7 @@ impl AudioOptions {
             live_controls: true,
             output_mode: settings.output_mode,
             primary_voice_source: None,
+            primary_voice_plan: Default::default(),
             primary_movie_policy: crate::audio_language::PrimaryMoviePolicy::ActiveSource,
             mute: settings.mute,
             rate: None,
@@ -745,6 +749,7 @@ pub struct AudioLane {
     /// The primary speech source the loader reads: the one captured at
     /// attach, then each live [`Self::switch_primary_voice_source`].
     primary_voice_source: Option<PathBuf>,
+    primary_voice_plan: lycoris_formats::voice_cast::VoicePlan,
     notes: Vec<String>,
     samples: Vec<AudioSample>,
     picture_samples: Vec<PictureAudioSample>,
@@ -775,6 +780,7 @@ impl AudioLane {
             assets: AssetFacts::default(),
             loader: None,
             primary_voice_source: None,
+            primary_voice_plan: Default::default(),
             notes: vec![reason],
             samples: Vec::new(),
             picture_samples: Vec::new(),
@@ -809,6 +815,7 @@ impl AudioLane {
         // a live change reaches both through `switch_primary_voice_source`.
         let mut options = options.clone();
         options.primary_voice_source = request.primary_voice_source.clone();
+        options.primary_voice_plan = request.primary_voice_plan.clone();
         Self::attach_source_to_output(&request.game_path, &options, generation, output)
     }
 
@@ -852,6 +859,7 @@ impl AudioLane {
         let loader = match AssetLoader::spawn_with_voice_sources(
             game_path.to_path_buf(),
             options.primary_voice_source.clone(),
+            options.primary_voice_plan.clone(),
             options.voice_source_2.clone(),
             delivery.clone(),
         ) {
@@ -1001,6 +1009,7 @@ impl AudioLane {
             assets: AssetFacts::default(),
             loader,
             primary_voice_source: options.primary_voice_source.clone(),
+            primary_voice_plan: options.primary_voice_plan.clone(),
             notes,
             samples: Vec::new(),
             picture_samples: Vec::new(),
@@ -1205,17 +1214,22 @@ impl AudioLane {
     /// declaration's `Pending` retires the old body at the service; a voice
     /// already started plays out. Music, effects and the second voice lane are
     /// untouched. A lane without a loader or sender only records the choice.
-    pub fn switch_primary_voice_source(&mut self, path: Option<PathBuf>) {
-        if self.primary_voice_source == path {
+    pub fn switch_primary_voice_source(
+        &mut self,
+        path: Option<PathBuf>,
+        plan: lycoris_formats::voice_cast::VoicePlan,
+    ) {
+        if self.primary_voice_source == path && self.primary_voice_plan == plan {
             return;
         }
         if let Some(loader) = self.loader.as_ref() {
-            loader.switch_primary_voice_source(path.clone());
+            loader.switch_primary_voice_source(path.clone(), plan.clone());
         }
         if let Some(sender) = self.sender.as_ref() {
             sender.forget_voice_declarations();
         }
         self.primary_voice_source = path;
+        self.primary_voice_plan = plan;
     }
 
     /// Sample the audio clock against the simulation's executed tick.
