@@ -12,6 +12,7 @@ mod datacenter;
 mod dnal;
 mod evd;
 mod evd_writer;
+mod event_text;
 mod fas;
 mod filter_texture;
 mod fis;

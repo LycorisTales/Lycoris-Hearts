@@ -3,6 +3,7 @@
 //! installed under `lycoris_formats::source::open_source`.
 //!
 //! Design: `docs/development/modding-phase2-3-design.md`.
+pub mod catalog;
 pub mod disc;
 pub mod discover;
 pub mod edits;

@@ -108,7 +108,7 @@ fn bad_targets_and_missing_files_are_skipped() -> TestResult {
     let dir = TempDir::new("resolve-skip")?;
     let replaces = [
         ("1207#0.1/1:0", "x.bin"),
-        ("characters/jack/model-1/package", "x.bin"),
+        ("characters/nobody/model-1/package", "x.bin"),
         ("1207#0.1/1", "missing.bin"),
         ("1207#0", "x.bin"),
         ("12x", "x.bin"),
@@ -122,7 +122,7 @@ fn bad_targets_and_missing_files_are_skipped() -> TestResult {
     let reasons: Vec<&str> = r.skipped.iter().map(|s| s.reason.as_str()).collect();
     assert_eq!(reasons.len(), 5, "{reasons:?}");
     assert!(reasons[0].contains("chain segment"));
-    assert!(reasons[1].contains("catalog"));
+    assert!(reasons[1].contains("nobody"));
     assert!(reasons[2].contains("missing.bin"));
     assert!(reasons[3].contains("kind region"));
     assert!(reasons[4].contains("not a valid address"));
@@ -225,5 +225,26 @@ fn patches_clash_per_field() -> TestResult {
         reasons.iter().any(|r| r.contains("needs language")),
         "{reasons:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn friendly_names_are_the_same_targets_as_their_addresses() -> TestResult {
+    let dir = TempDir::new("resolve-friendly")?;
+    dir.write(
+        "a/mod.toml",
+        manifest("a", &[], &[("characters/jack/model-1/package", "x.bin")]).as_bytes(),
+    )?;
+    dir.write("a/x.bin", b"a")?;
+    dir.write(
+        "b/mod.toml",
+        manifest("b", &[], &[("1207#0.1/1", "x.bin")]).as_bytes(),
+    )?;
+    dir.write("b/x.bin", b"b")?;
+    let r = resolve(discover(dir.path()), &BTreeSet::new());
+    // The same target written two ways is one target: the later mod wins.
+    assert_eq!(r.clashes.len(), 1, "{:?}", r.clashes);
+    assert_eq!(r.operations.len(), 1);
+    assert_eq!(r.operations[0].mod_index, 1);
     Ok(())
 }

@@ -14,6 +14,7 @@ pub mod dnal;
 pub mod embedded;
 pub mod evd;
 pub mod evd_writer;
+pub mod event_text;
 pub mod fas;
 pub mod filter_texture;
 pub mod fis;

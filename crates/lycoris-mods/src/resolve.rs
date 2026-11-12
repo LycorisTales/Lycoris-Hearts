@@ -346,7 +346,9 @@ fn parse_target(target: &str) -> Result<ModTarget, String> {
             });
     }
     if !target.starts_with(|c: char| c.is_ascii_digit()) && !target.starts_with("sound:") {
-        return Err("friendly names need the catalog, which is not built yet; use an exact address such as 1207#0.1/1".to_owned());
+        // A friendly name (`characters/jack/model-1`): its exact address.
+        let address = crate::catalog::resolve(target)?;
+        return parse_target(&address);
     }
     let parsed: Target = target
         .parse()
