@@ -248,3 +248,21 @@ fn friendly_names_are_the_same_targets_as_their_addresses() -> TestResult {
     assert_eq!(r.operations[0].mod_index, 1);
     Ok(())
 }
+
+#[test]
+fn pieces_for_different_releases_do_not_clash() -> TestResult {
+    let dir = TempDir::new("resolve-release")?;
+    dir.write(
+        "m/mod.toml",
+        "id = \"m\"\nname = \"m\"\nversion = \"1\"\n\n\
+         [[replace]]\ntarget = \"189@35\"\nfile = \"usa.bin\"\nrelease = \"usa\"\n\n\
+         [[replace]]\ntarget = \"189@35\"\nfile = \"japan.bin\"\nrelease = \"japan\"\n"
+            .as_bytes(),
+    )?;
+    dir.write("m/usa.bin", b"u")?;
+    dir.write("m/japan.bin", b"j")?;
+    let r = resolve(discover(dir.path()), &BTreeSet::new());
+    assert!(r.clashes.is_empty(), "{:?}", r.clashes);
+    assert_eq!(r.operations.len(), 2);
+    Ok(())
+}

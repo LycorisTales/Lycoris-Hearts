@@ -816,7 +816,7 @@ impl World {
         use crate::message::window_link::LinkStage;
         let menu = &self.game_mode.menu;
         if !menu.active
-            || menu.settings_child_active()
+            || menu.child_owns_screen()
             || !(menu.page == CampPage::Link || (menu.page == CampPage::Top && menu.selection == 3))
         {
             return;

@@ -5,7 +5,7 @@
 //! skipped and reported.
 use crate::{
     discover::FoundMod,
-    manifest::{Addition, Language, PatchEdit},
+    manifest::{Addition, Language, PatchEdit, Release},
     package::{ContentHasher, ModPackage, StreamedFile},
 };
 use lycoris_core::digest::Digest;
@@ -34,6 +34,8 @@ pub struct ModStatus {
     pub author: Option<String>,
     pub description: Option<String>,
     pub requires: Vec<String>,
+    /// Port features the mod switches on (`features`).
+    pub features: Vec<String>,
     /// The user's switch (not in the disabled set).
     pub enabled: bool,
     /// Actually applied.
@@ -139,6 +141,8 @@ pub struct Operation {
     /// For a sound clip: the voice language it is for (kind 5 defaults to
     /// both). `None` for every other target.
     pub language: Option<Language>,
+    /// `release`: the disc this piece is for (`None`: every disc).
+    pub release: Option<Release>,
     /// For a new story line (`[[add]]` of a kind-3 clip): who speaks it, as
     /// the voice cast table names them.
     pub speaker: Option<String>,
@@ -164,6 +168,9 @@ impl Operation {
         match (&self.change, &other.change) {
             (Change::Replace(_), Change::Replace(_)) => {
                 self.language == other.language
+                    && (self.release == other.release
+                        || self.release.is_none()
+                        || other.release.is_none())
                     && self.what != ModTarget::Builtin(Builtin::SettingsText)
             }
             (Change::Patch(a), Change::Patch(b)) => a.part() == b.part(),
@@ -403,26 +410,29 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
     let mut manifest_bytes = Vec::with_capacity(found.len());
 
     for (index, entry) in found.iter().enumerate() {
-        let (id, name, version, author, description, requires, warnings) = match &entry.manifest {
-            Ok(m) => (
-                m.id.clone(),
-                m.name.clone(),
-                m.version.clone(),
-                m.author.clone(),
-                m.description.clone(),
-                m.requires.clone(),
-                m.warnings.clone(),
-            ),
-            Err(_) => (
-                entry.file_name.clone(),
-                entry.file_name.clone(),
-                String::new(),
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-            ),
-        };
+        let (id, name, version, author, description, requires, features, warnings) =
+            match &entry.manifest {
+                Ok(m) => (
+                    m.id.clone(),
+                    m.name.clone(),
+                    m.version.clone(),
+                    m.author.clone(),
+                    m.description.clone(),
+                    m.requires.clone(),
+                    m.features.clone(),
+                    m.warnings.clone(),
+                ),
+                Err(_) => (
+                    entry.file_name.clone(),
+                    entry.file_name.clone(),
+                    String::new(),
+                    None,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            };
         let enabled = !disabled.contains(&id);
         // The raw manifest feeds the content hash.
         let bytes = match (&entry.package, &entry.manifest) {
@@ -461,6 +471,7 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
             author,
             description,
             requires,
+            features,
             enabled,
             active: reason.is_none(),
             reason,
@@ -574,6 +585,7 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
                     keep_pack_variants: replace.keep_pack_variants,
                     language,
                     speaker: None,
+                    release: replace.release,
                 },
             );
         }
@@ -630,6 +642,7 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
                             keep_pack_variants: false,
                             language,
                             speaker: speaker.clone(),
+                            release: None,
                         },
                     ),
                     Err(reason) => skipped.push(Skipped {
@@ -663,6 +676,7 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
                         keep_pack_variants: false,
                         language: None,
                         speaker: None,
+                        release: None,
                     },
                 ),
                 Err(reason) => skipped.push(Skipped {
@@ -716,10 +730,11 @@ fn push_operation(
         });
     }
     if matches!(op.change, Change::Replace(_)) {
-        for earlier in operations
-            .iter()
-            .filter(|earlier| matches!(earlier.change, Change::Replace(_)))
-        {
+        // Pieces for different releases never apply on the same disc.
+        for earlier in operations.iter().filter(|earlier| {
+            matches!(earlier.change, Change::Replace(_))
+                && !matches!((earlier.release, op.release), (Some(a), Some(b)) if a != b)
+        }) {
             let later_is_parent = target_holds(&op.what, &earlier.what);
             if later_is_parent || target_holds(&earlier.what, &op.what) {
                 overlaps.push(Overlap {

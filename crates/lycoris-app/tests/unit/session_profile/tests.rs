@@ -252,6 +252,7 @@ fn native_import_uses_the_matching_regional_layout_and_rejects_other_sources() -
         },
         bgm_bank: u16::MAX,
         bgm_bank2_track: 0,
+        place: None,
     };
     for (build, other) in [
         (GameBuild::Usa, GameBuild::Japan),

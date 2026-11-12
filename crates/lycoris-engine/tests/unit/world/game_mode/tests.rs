@@ -398,3 +398,68 @@ fn world_map_warp_icons_follow_the_records() {
     map.attach_source(&region, 0, None, [0; 4], |flag| flag == 0x63F + 3);
     assert_eq!(&map.warp_icons[..3], &[Some([10, 5]), Some([30, 5]), None]);
 }
+
+/// Mod feature `camp-save`: Load opens the Save/Load choice only when the
+/// switch is on; the choice moves without wrapping, closes, and turns into
+/// the Save or Load request.
+#[test]
+fn camp_save_choice_opens_from_load_only_when_switched_on() {
+    let digest = |menu: &CampMenu| {
+        let mut words = Vec::new();
+        menu.fold_digest(&mut |word| words.push(word));
+        words
+    };
+    let mut menu = CampMenu::default();
+    assert!(menu.start(3));
+    assert!(menu.select_tag(6));
+    let before = digest(&menu);
+    let mut off = menu.clone();
+    assert!(off.confirm_with_camp_save(false));
+    assert_eq!(off.request, Some(CampRequest::Load));
+    assert!(off.save_load_choice.is_none());
+
+    assert!(menu.confirm_with_camp_save(true));
+    assert_eq!(menu.request, None);
+    assert_eq!(menu.save_load_choice, Some(CampSaveLoadChoice::new()));
+    assert_eq!(menu.cursor_point(), Some(CampCursorPoint::TopSaveLoad(1)));
+    assert_ne!(digest(&menu), before);
+    assert!(!menu.confirm_with_camp_save(true), "already open");
+    menu.tick_animation(20.0);
+    assert_eq!(
+        menu.save_load_choice.unwrap().clock(),
+        CAMP_SAVE_LOAD_CHOICE_FRAMES
+    );
+    assert!(!menu.move_save_load_choice(false), "Save is the top");
+    assert!(menu.move_save_load_choice(true));
+    assert!(!menu.move_save_load_choice(true), "Load is the bottom");
+    assert_eq!(menu.cursor_point(), Some(CampCursorPoint::TopSaveLoad(2)));
+    assert!(menu.close_save_load_choice());
+    assert!(!menu.close_save_load_choice());
+    assert_eq!(menu.request, None);
+    assert_eq!(menu.page, CampPage::Top);
+    assert_eq!(menu.cursor_point(), Some(CampCursorPoint::TopTag(6)));
+
+    assert!(menu.confirm_with_camp_save(true));
+    let mut load = menu.clone();
+    assert_eq!(menu.choose_save_load(), Some(CampRequest::Save));
+    assert_eq!(menu.request, Some(CampRequest::Save));
+    assert!(menu.save_load_choice.is_none());
+    assert!(!menu.exit_shortcut(), "no Triangle exit while saving");
+    assert!(load.move_save_load_choice(true));
+    assert_eq!(load.choose_save_load(), Some(CampRequest::Load));
+    assert_eq!(load.request, Some(CampRequest::Load));
+
+    // Circle through `cancel` also closes the choice without leaving.
+    let mut cancelled = CampMenu::default();
+    assert!(cancelled.start(3));
+    assert!(cancelled.select_tag(6));
+    assert!(cancelled.confirm_with_camp_save(true));
+    assert!(cancelled.cancel());
+    assert!(cancelled.save_load_choice.is_none());
+    assert_eq!(cancelled.request, None);
+    // Triangle leaves the camp from the choice, which goes with it.
+    assert!(cancelled.confirm_with_camp_save(true));
+    assert!(cancelled.exit_shortcut());
+    assert!(cancelled.save_load_choice.is_none());
+    assert_eq!(cancelled.request, Some(CampRequest::Exit));
+}

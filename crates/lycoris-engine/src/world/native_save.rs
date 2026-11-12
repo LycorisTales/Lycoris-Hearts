@@ -38,6 +38,8 @@ impl World {
             timestamp: request.timestamp,
             bgm_bank: bank as u16,
             bgm_bank2_track: track,
+            // A camp save (mod feature `camp-save`) lists as "Other".
+            place: self.camp_save_in_progress().then_some(0),
         };
         let mut seed = self.particles.random().parts().0.seed();
         let bytes = normal_save_native::encode_for_build(

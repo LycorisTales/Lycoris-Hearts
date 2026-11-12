@@ -82,21 +82,37 @@ impl World {
             })?;
         let mut state = seed.state.clone();
         state.normalize_normal_save();
-        state.config.set_world_clock(self.map.world_clock);
+        // A save from the camp (mod feature `camp-save`) records the field the
+        // camp returns to. The camp stopped the clock and selected counter 0
+        // (SaveAndHalt), and RestoreField puts back the clock it kept; the
+        // hero pose is the one the camp stored at entry in cfg+810/+820
+        // (USA2C3230..2C32C0), which Exit2 applies again after an armour
+        // change and which `state` already holds.
+        let camp_save = self.camp_save_in_progress();
+        let mut clock = self.map.world_clock;
+        if camp_save && let Some(environment) = self.game_mode.environment.as_ref() {
+            clock.counters = environment.clock.counters;
+            clock.selected = environment.clock.selected;
+            clock.running = environment.clock.running;
+            clock.enabled = environment.clock.enabled;
+        }
+        state.config.set_world_clock(clock);
         // Native cfg+84A names the current field map and entry stand. Host
         // saving resumes the live hero pose through stand zero, which reads
         // cfg+810/+820 on field entry rather than a stale entrance stand.
         state.config.set_field_map_and_stand(map, 0);
 
-        let position = hero.local_position();
-        state
-            .config
-            .set_hero_position([position.x, position.y, position.z, 1.0]);
+        if !camp_save {
+            let position = hero.local_position();
+            state
+                .config
+                .set_hero_position([position.x, position.y, position.z, 1.0]);
 
-        let posture = hero.rotate.target_euler_for_save();
-        state
-            .config
-            .set_hero_posture([posture[0], posture[1], posture[2], 0.0]);
+            let posture = hero.rotate.target_euler_for_save();
+            state
+                .config
+                .set_hero_posture([posture[0], posture[1], posture[2], 0.0]);
+        }
         Ok(SaveGame {
             native_header_crc: None,
             build: self.build,

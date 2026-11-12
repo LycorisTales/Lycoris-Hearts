@@ -67,7 +67,7 @@ impl CampPresentation {
 
 impl super::World {
     pub fn camp_presentation(&self) -> Option<CampPresentation> {
-        if !self.game_mode.menu.active || self.game_mode.menu.settings_child_active() {
+        if !self.game_mode.menu.active || self.game_mode.menu.child_owns_screen() {
             return None;
         }
         self.party_presentation()

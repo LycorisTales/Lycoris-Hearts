@@ -403,6 +403,17 @@ impl CampCursorLayout {
                     [self.alias(86, wide), 0],
                 )
             }
+            CampCursorPoint::TopSaveLoad(selected) => {
+                let choice = menu.save_load_choice?;
+                let mut plate = self.member(86)?.clone();
+                self.replay(&mut plate, 88, choice.clock())?;
+                let shift = super::game_mode::CAMP_SAVE_LOAD_CHOICE_SHIFT;
+                self.object(
+                    &plate,
+                    if selected == 2 { 5 } else { 3 },
+                    [shift[0].wrapping_add(self.alias(86, wide)), shift[1]],
+                )
+            }
             CampCursorPoint::ItemsCount(step) => {
                 let action = menu.items_action?;
                 // USA406AD0 copies the selected list quantity object's Y to

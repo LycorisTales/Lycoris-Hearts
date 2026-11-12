@@ -26,6 +26,22 @@ impl World {
             .set_observed_message_speed(mode.native_bits());
     }
 
+    /// Mod feature `camp-save`: the camp's Load row opens a Save/Load choice.
+    /// Off, the row is retail's Load.
+    pub fn set_camp_save(&mut self, enabled: bool) {
+        self.camp_save = enabled;
+    }
+
+    /// Whether the save screen open now is one the camp opened (mod feature
+    /// `camp-save`): its saves record the place "Other" and the field the
+    /// camp returns to.
+    #[must_use]
+    pub fn camp_save_in_progress(&self) -> bool {
+        self.game_mode.menu.active
+            && self.game_mode.menu.kind == 3
+            && self.game_mode.menu.request == Some(CampRequest::Save)
+    }
+
     /// Radi+0x580 with every window store made so far applied in order.
     /// CRadiPad::ReadPad (USA2BE0F8) and each world-side manager that saves
     /// or writes the byte read it through here, so a window's winFrameIn or
@@ -1071,15 +1087,52 @@ impl World {
         Ok(())
     }
 
-    /// Native Camp Load40F940..FD0C delegates IO and input to Window19.
-    fn run_camp_load(&mut self, sync: f32) -> io::Result<()> {
-        use crate::message::window::{WindowParam, message};
-        if self.game_mode.menu.request != Some(CampRequest::Load) {
-            return Ok(());
+    /// Mod feature `camp-save`: the pad on the Save/Load choice, read as
+    /// `CCampItemActWindow::OnPush` (USA 0x407BF0) reads Use/Discard: Cross
+    /// before Circle, Circle closes with Cancel, Up/Down move without
+    /// wrapping and play Cursor. Cross plays OK and starts the fade the Load
+    /// row starts (TopLoop's), then `run_camp_load` opens the save screen.
+    fn run_camp_save_load_choice(&mut self, pressed: u16, directions: u16) -> io::Result<()> {
+        use super::game_mode::CampSound;
+        if pressed & crate::pad::CROSS != 0 {
+            if self.game_mode.menu.choose_save_load().is_some() {
+                self.play_camp_sound(CampSound::Ok);
+                self.fade
+                    .replace(0, ColorFade::new(0, 0x8000_0000, 20.0, 17, 0)?)?;
+            }
+        } else if pressed & crate::pad::CIRCLE != 0 {
+            if self.game_mode.menu.close_save_load_choice() {
+                self.play_camp_sound(CampSound::Cancel);
+            }
+        } else if directions & (crate::pad::UP | crate::pad::DOWN) != 0
+            && self
+                .game_mode
+                .menu
+                .move_save_load_choice(directions & crate::pad::DOWN != 0)
+        {
+            self.play_camp_sound(CampSound::Cursor);
         }
+        Ok(())
+    }
+
+    /// Native Camp Load40F940..FD0C delegates IO and input to Window19.
+    /// Returns whether Window19 owns the cleared camp after this call.
+    ///
+    /// A Save request (mod feature `camp-save`) follows the debug build's
+    /// cut `CRadiCampBasic::state_SaveLoop` (DEBUG 0x468000): the same fade
+    /// wait and Window19 with `CMemoryCardWindowParam` load byte 0, ending at
+    /// result 1 (or 2, which a Save never gives) back to the rows, which is
+    /// the cancelled Load's return below.
+    fn run_camp_load(&mut self, interpreter: &Interpreter, sync: f32) -> io::Result<bool> {
+        use crate::message::window::{WindowParam, message};
+        let load = match self.game_mode.menu.request {
+            Some(CampRequest::Load) => true,
+            Some(CampRequest::Save) => false,
+            _ => return Ok(false),
+        };
         if !self.game_mode.menu.load_started {
             if self.fade.get(0).is_some_and(|fade| fade.working() == 1) {
-                return Ok(());
+                return Ok(false);
             }
             if !self
                 .messages
@@ -1089,19 +1142,25 @@ impl World {
                     self.tick,
                     19,
                     message::SET_PARAMETER,
-                    Some(&WindowParam::MemoryCard { load: true }),
+                    Some(&WindowParam::MemoryCard { load }),
                 )
             {
-                return Err(io::Error::other(
-                    "Camp Load could not create/configure native Window19",
-                ));
+                return Err(io::Error::other(if load {
+                    "Camp Load could not create/configure native Window19"
+                } else {
+                    "Camp Save could not create/configure native Window19"
+                }));
             }
             self.messages.windows.set_save_load_caller_ready(false)?;
-            self.game_mode.menu.load_started = true;
-            self.game_mode.menu.load_wait_bits = 0.0f32.to_bits();
-            // The Save/Load surface owns its entry/exit fade while active.
-            self.fade.replace(0, ColorFade::new(0, 0, 0.0, 16, 0)?)?;
-            return Ok(());
+            // Clear(false) (USA 0x40F980), run before Window19 opens, empties
+            // the camp.
+            self.game_mode.menu.open_save_screen();
+            // The Load row's held black stays. Window19's own fades, in from
+            // that black as it opens and back to black before it publishes
+            // its result, are the host save screen's, drawn over this
+            // picture: every camp frame under it, and so the last ones shown
+            // when it closes, is black until state_Loading's fade in.
+            return Ok(true);
         }
         let result = self
             .messages
@@ -1109,15 +1168,22 @@ impl World {
             .save_load_snapshot()
             .ok_or_else(|| io::Error::other("Camp Load lost Window19 before result"))?
             .result;
-        if result == 1 {
+        // state_SaveLoop 468128..468174 ends on result 1 or 2 alike.
+        if result == 1 || (!load && result == 2) {
             self.messages
                 .windows
                 .send(self.tick, 19, message::STOP, None);
-            self.game_mode.menu.request = None;
-            self.game_mode.menu.load_started = false;
-            self.game_mode.menu.reset_top_row_points();
+            // state_Init and state_Loading rebuild the camp as ConfigLoop's
+            // return does, and state_Loading's last act is SetColorFade(
+            // 0x80000000, 0, 15, 0x10) (USA 0x4110B0..0x4110F0): the fade
+            // in from the black Window19's exit fade left.
+            self.game_mode
+                .menu
+                .refresh_tag_states(Some(&interpreter.flags));
+            self.game_mode.menu.close_save_screen();
             self.fade
                 .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
+            return Ok(false);
         } else if matches!(result, 2 | 3) {
             // USA40FBD8..FC38 waits60 sync frames for either loaded result.
             let elapsed =
@@ -1127,7 +1193,7 @@ impl World {
                 self.messages.windows.set_save_load_caller_ready(true)?;
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// ConfigLoop shares the dictionary wrapper's Clear(true)/state_Init
@@ -1704,6 +1770,13 @@ impl World {
         if self.run_camp_settings(interpreter)? {
             return Ok(Vec::new());
         }
+        // After LoadLoop's Clear(false) the camp has no cursor or window
+        // manager to run (Run USA 0x41159C skips both): until Window19
+        // returns, LoadLoop is the camp's whole Run. Its return continues
+        // this Run from the rebuilt Top, as ConfigLoop's does.
+        if self.game_mode.menu.load_started && self.run_camp_load(interpreter, sync)? {
+            return Ok(Vec::new());
+        }
         let settings_releasing = self.game_mode.menu.settings_release_pending;
         if settings_releasing {
             if pad.held == 0
@@ -1759,8 +1832,10 @@ impl World {
         }
         let camp_cursor_locked = self.game_mode.menu.active
             && self.game_mode.menu.kind == 3
-            && (self.game_mode.menu.request == Some(CampRequest::Load)
-                || self.game_mode.menu.settings_stage.is_some()
+            && (matches!(
+                self.game_mode.menu.request,
+                Some(CampRequest::Load | CampRequest::Save)
+            ) || self.game_mode.menu.settings_stage.is_some()
                 || settings_releasing
                 || self.fade.get(0).is_some_and(|fade| fade.working() == 1));
         let exit_shortcut = !camp_cursor_locked
@@ -2157,6 +2232,8 @@ impl World {
                     sync,
                 )?;
             } else if child == CampPage::Dictionary {
+            } else if self.game_mode.menu.save_load_choice.is_some() {
+                self.run_camp_save_load_choice(pad.pressed, directions)?;
             } else if self.game_mode.menu.selection_clock() < TOP_CURSOR_MOVE_FRAMES {
             } else if self.game_mode.menu.request.is_none() && pad.pressed & crate::pad::CROSS != 0
             {
@@ -2169,7 +2246,7 @@ impl World {
                     let denied = self.game_mode.menu.selected_tag_state() == Some(2);
                     if denied {
                         self.play_camp_sound(CampSound::Warning);
-                    } else if self.game_mode.menu.confirm() {
+                    } else if self.game_mode.menu.confirm_with_camp_save(self.camp_save) {
                         let settings_entry =
                             self.game_mode.menu.request == Some(CampRequest::Settings);
                         let sound_order = self.audio_requests.len();
@@ -2226,7 +2303,12 @@ impl World {
         if child == CampPage::Dictionary {
             self.run_camp_friends_dictionary()?;
         }
-        self.run_camp_load(sync)?;
+        // LoadLoop's start ends the Run: Clear(false) left no window manager
+        // or cursor to run after it, and the next Run releases the deleted
+        // windows' text before anything else.
+        if self.run_camp_load(interpreter, sync)? {
+            return Ok(Vec::new());
+        }
         if let Some(layout) = &self.camp_cursor_layout
             && !layout.run_top_rows(&mut self.game_mode.menu, sync)
         {

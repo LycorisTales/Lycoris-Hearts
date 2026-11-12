@@ -1084,3 +1084,287 @@ fn map_without_point_records_carries_on() -> io::Result<()> {
     assert!(!world.game_mode.menu.map.as_ref().unwrap().working);
     Ok(())
 }
+
+/// Mod feature `camp-save`: the Load row opens a Save/Load choice read like
+/// the Use/Discard window (Up/Down without wrapping, Circle closes); Save
+/// opens Window19 in Save mode and returns to the rows as a cancelled Load
+/// does. Off, the row is retail's Load.
+#[test]
+fn camp_save_choice_opens_the_save_screen_and_returns_to_the_rows() -> io::Result<()> {
+    use super::super::game_mode::CampCursorPoint;
+    use crate::message::save_load_window::{self as model, Mode, SlotKind};
+    let mut seed = crate::game_state::SessionSeed::blank(
+        GameBuild::Usa,
+        "camp-save".into(),
+        std::sync::Arc::from(vec![0u8; crate::game_state::ITEM_PARAMETER_BYTES]),
+    )?;
+    let ready = seed.ready_mut().unwrap().clone();
+    let pad = |pressed| Ps2PadState {
+        connected: true,
+        pressed,
+        ..Default::default()
+    };
+    let open = |camp_save: bool| -> io::Result<(World, Interpreter)> {
+        let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+        world.install_session_seed(ready.clone());
+        world.set_camp_save(camp_save);
+        world
+            .messages
+            .windows
+            .set_overlay_running(Overlay::Field, true);
+        assert!(world.game_mode.menu.start(3));
+        assert!(world.game_mode.menu.select_tag(6));
+        let mut interpreter = Interpreter::new(
+            ready.state.flags.clone(),
+            crate::rng::EngineRandom::from_seed(1),
+        );
+        for _ in 0..9 {
+            world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+        }
+        Ok((world, interpreter))
+    };
+    let sounds = |world: &World, from: usize| -> Vec<u32> {
+        world.audio_requests[from..]
+            .iter()
+            .filter_map(|request| match &request.kind {
+                super::super::audio::AudioRequestKind::SePlay { bank: 0, id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Off: Cross on Load requests Load, as retail.
+    let (mut world, mut interpreter) = open(false)?;
+    world.run_application_mode(&mut interpreter, pad(crate::pad::CROSS), 1.)?;
+    assert_eq!(world.game_mode.menu.request, Some(CampRequest::Load));
+    assert!(world.game_mode.menu.save_load_choice.is_none());
+    world.fade.stop(0);
+    world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+    assert!(world.game_mode.menu.load_started);
+    assert_eq!(
+        world
+            .messages
+            .windows
+            .save_load_snapshot()
+            .unwrap()
+            .model
+            .mode(),
+        Mode::Load
+    );
+
+    // On: Cross on Load opens the choice on Save.
+    let (mut world, mut interpreter) = open(true)?;
+    let mark = world.audio_requests.len();
+    world.run_application_mode(&mut interpreter, pad(crate::pad::CROSS), 1.)?;
+    assert_eq!(world.game_mode.menu.request, None);
+    assert_eq!(world.game_mode.menu.save_load_choice.unwrap().selected, 1);
+    assert_eq!(
+        world.game_mode.menu.cursor_point(),
+        Some(CampCursorPoint::TopSaveLoad(1))
+    );
+    assert_eq!(sounds(&world, mark), vec![1]);
+    // Down to Load, Down again stays (no wrap), Up back to Save.
+    let mark = world.audio_requests.len();
+    for (press, selected) in [
+        (crate::pad::DOWN, 2),
+        (crate::pad::DOWN, 2),
+        (crate::pad::UP, 1),
+    ] {
+        world.run_application_mode(&mut interpreter, pad(press), 1.)?;
+        assert_eq!(
+            world.game_mode.menu.save_load_choice.unwrap().selected,
+            selected
+        );
+    }
+    assert_eq!(sounds(&world, mark), vec![0, 0]);
+    assert_eq!(world.game_mode.menu.selection, 6, "the rows stay put");
+    // Circle closes the choice and leaves the camp open.
+    let mark = world.audio_requests.len();
+    world.run_application_mode(&mut interpreter, pad(crate::pad::CIRCLE), 1.)?;
+    assert!(world.game_mode.menu.save_load_choice.is_none());
+    assert_eq!(world.game_mode.menu.request, None);
+    assert_eq!(sounds(&world, mark), vec![2]);
+    assert_eq!(
+        world.game_mode.menu.cursor_point(),
+        Some(CampCursorPoint::TopTag(6))
+    );
+
+    // Cross on Load in the choice requests Load.
+    let mut load = world.clone();
+    let mut load_interpreter = interpreter.clone();
+    load.run_application_mode(&mut load_interpreter, pad(crate::pad::CROSS), 1.)?;
+    load.run_application_mode(&mut load_interpreter, pad(crate::pad::DOWN), 1.)?;
+    load.run_application_mode(&mut load_interpreter, pad(crate::pad::CROSS), 1.)?;
+    assert_eq!(load.game_mode.menu.request, Some(CampRequest::Load));
+    assert!(load.game_mode.menu.save_load_choice.is_none());
+
+    // Cross on Save requests Save behind the Load row's fade.
+    world.run_application_mode(&mut interpreter, pad(crate::pad::CROSS), 1.)?;
+    world.run_application_mode(&mut interpreter, pad(crate::pad::CROSS), 1.)?;
+    assert_eq!(world.game_mode.menu.request, Some(CampRequest::Save));
+    assert!(world.game_mode.menu.save_load_choice.is_none());
+    assert!(world.camp_save_in_progress());
+    assert!(
+        !world.game_mode.menu.exit_shortcut(),
+        "Triangle is locked out"
+    );
+    world.fade.stop(0);
+    world.run_application_mode(&mut interpreter, pad(crate::pad::TRIANGLE), 1.)?;
+    assert_eq!(world.game_mode.menu.request, Some(CampRequest::Save));
+    assert!(world.game_mode.menu.load_started);
+    assert_eq!(
+        world
+            .messages
+            .windows
+            .save_load_snapshot()
+            .unwrap()
+            .model
+            .mode(),
+        Mode::Save,
+        "Window19 opened with load byte 0"
+    );
+
+    // Leave the save screen without saving: result 1.
+    let windows = &mut world.messages.windows;
+    let catalog = windows.save_load_request().unwrap();
+    windows.complete_save_load_catalog(catalog.sequence, Ok([SlotKind::Empty; 99]))?;
+    for (tick, pressed) in [
+        (100, model::PAD_CANCEL),
+        (101, model::PAD_UP),
+        (102, model::PAD_CONFIRM),
+        (103, 0),
+    ] {
+        let sequence = windows.save_load_snapshot().unwrap().animation_sequence;
+        windows.set_save_load_animation_settled(sequence, true)?;
+        windows.set_save_load_pad(pressed, 0);
+        windows.run(tick, 1.0, None, None);
+    }
+    let close = windows.save_load_request().unwrap();
+    windows.complete_save_load_close(close.sequence)?;
+    assert_eq!(windows.save_load_snapshot().unwrap().result, 1);
+    world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+    assert_eq!(world.game_mode.menu.request, None);
+    assert!(!world.game_mode.menu.load_started);
+    assert!(!world.camp_save_in_progress());
+    assert_eq!(world.game_mode.menu.page, CampPage::Top);
+    assert_eq!(
+        world.game_mode.menu.cursor_point(),
+        Some(CampCursorPoint::TopTag(6))
+    );
+    Ok(())
+}
+
+/// Camp Load (state_LoadLoop USA 0x40F940): Window19 opens over the camp
+/// Clear(false) emptied, under the Load row's held black, and a cancelled
+/// Load comes back through state_Init with state_Loading's 15-frame fade in
+/// from that black. No camp frame under or after the save screen shows the
+/// camp before that fade in.
+#[test]
+fn camp_load_cancel_returns_from_black_through_state_init() -> io::Result<()> {
+    use super::super::game_mode::{CampCursorPoint, CampRowPhase};
+    use crate::message::save_load_window::{self as model, SlotKind};
+    let mut seed = crate::game_state::SessionSeed::blank(
+        GameBuild::Usa,
+        "camp-load-return".into(),
+        std::sync::Arc::from(vec![0u8; crate::game_state::ITEM_PARAMETER_BYTES]),
+    )?;
+    let ready = seed.ready_mut().unwrap().clone();
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    world.install_session_seed(ready.clone());
+    world
+        .messages
+        .windows
+        .set_overlay_running(Overlay::Field, true);
+    assert!(world.game_mode.menu.start(3));
+    assert!(world.game_mode.menu.select_tag(6));
+    let mut interpreter = Interpreter::new(
+        ready.state.flags.clone(),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let pad = |pressed| Ps2PadState {
+        connected: true,
+        pressed,
+        ..Default::default()
+    };
+    for _ in 0..9 {
+        world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+    }
+    // The fade colour the next picture is drawn with.
+    let frame =
+        |world: &mut World| -> io::Result<Option<[u32; 4]>> { Ok(world.fade.run(1.0, false)?[0]) };
+    let black = Some([0x8000_0000u32; 4]);
+    let row = |world: &World| world.game_mode.menu.row_point(6).unwrap().phase;
+
+    world.run_application_mode(&mut interpreter, pad(crate::pad::CROSS), 1.)?;
+    assert_eq!(world.game_mode.menu.request, Some(CampRequest::Load));
+    // Window19 waits for the Load row's fade to hold black.
+    loop {
+        frame(&mut world)?;
+        if world.fade.get(0).is_some_and(|fade| fade.working() != 1) {
+            break;
+        }
+        world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+        assert!(!world.game_mode.menu.load_started);
+    }
+    assert_eq!(world.fade.get(0).map(|fade| fade.working()), Some(3));
+    world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+    assert!(world.game_mode.menu.load_started);
+    assert!(world.messages.windows.save_load_snapshot().is_some());
+    // Clear(false): the camp has no windows, cursor or presentation.
+    assert!(world.game_mode.menu.child_owns_screen());
+    assert_eq!(world.game_mode.menu.cursor_point(), None);
+    assert!(world.camp_presentation().is_none());
+    assert_eq!(row(&world), CampRowPhase::Unregistered);
+    // Under the save screen every camp frame is black, and nothing rebuilds
+    // the cleared camp.
+    for _ in 0..5 {
+        assert_eq!(frame(&mut world)?, black);
+        world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+        assert_eq!(row(&world), CampRowPhase::Unregistered);
+    }
+
+    // Leave the save screen without loading: result 1.
+    let windows = &mut world.messages.windows;
+    let catalog = windows.save_load_request().unwrap();
+    windows.complete_save_load_catalog(catalog.sequence, Ok([SlotKind::Empty; 99]))?;
+    for (tick, pressed) in [
+        (100, model::PAD_CANCEL),
+        (101, model::PAD_UP),
+        (102, model::PAD_CONFIRM),
+        (103, 0),
+    ] {
+        let sequence = windows.save_load_snapshot().unwrap().animation_sequence;
+        windows.set_save_load_animation_settled(sequence, true)?;
+        windows.set_save_load_pad(pressed, 0);
+        windows.run(tick, 1.0, None, None);
+    }
+    let close = windows.save_load_request().unwrap();
+    windows.complete_save_load_close(close.sequence)?;
+    assert_eq!(windows.save_load_snapshot().unwrap().result, 1);
+    assert_eq!(frame(&mut world)?, black);
+
+    // The camp's own return: state_Init and state_Loading rebuild Top.
+    world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+    assert_eq!(world.game_mode.menu.request, None);
+    assert!(!world.game_mode.menu.load_started);
+    assert!(!world.game_mode.menu.child_owns_screen());
+    assert_eq!(world.game_mode.menu.page, CampPage::Top);
+    assert_eq!(
+        world.game_mode.menu.cursor_point(),
+        Some(CampCursorPoint::TopTag(6))
+    );
+    assert_eq!(row(&world), CampRowPhase::Set);
+    assert!(world.camp_presentation().is_some());
+    // state_Loading's fade in starts at black and clears over 15 frames,
+    // then releases (mode 0x10 does not hold).
+    assert_eq!(world.fade.get(0).map(|fade| fade.working()), Some(1));
+    let mut alphas = Vec::new();
+    while let Some(colors) = frame(&mut world)? {
+        alphas.push(colors[0] >> 24);
+    }
+    assert_eq!(alphas.first(), Some(&0x80));
+    assert!(alphas.windows(2).all(|pair| pair[1] < pair[0]));
+    assert_eq!(alphas.len(), 15);
+    assert_eq!(world.fade.get(0).map(|fade| fade.working()), Some(0));
+    Ok(())
+}

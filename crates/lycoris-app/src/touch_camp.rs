@@ -138,6 +138,7 @@ fn candidates(current: CampCursorPoint) -> Vec<CampCursorPoint> {
         CommandRow(_) => (0..9).map(CommandRow).collect(),
         ItemsRow(_) | ItemsTab(_) => (0..4).map(ItemsTab).chain((0..8).map(ItemsRow)).collect(),
         ItemsAction(_) => (1..=2).map(ItemsAction).collect(),
+        TopSaveLoad(_) => (1..=2).map(TopSaveLoad).collect(),
         ItemsCount(_) => vec![current],
         ItemsAsk(_) => (0..=1).map(ItemsAsk).collect(),
         ItemsUseCard(_) | ItemsUseAll => (0..5).map(ItemsUseCard).collect(),
@@ -294,6 +295,7 @@ fn family(point: CampCursorPoint) -> u8 {
         LinkNavi(_) => 15,
         LinkList(_) => 16,
         LinkRank(_) => 17,
+        TopSaveLoad(_) => 18,
     }
 }
 
@@ -303,7 +305,7 @@ fn index(point: CampCursorPoint) -> Option<u8> {
         TopTag(n) | StatusCard(n) | Personal(n) | Volty(n) | TecRow(n) | EquipmentRow(n)
         | SkillRow(n) | CommandRow(n) | ItemsRow(n) | ItemsTab(n) | ItemsAction(n)
         | ItemsCount(n) | ItemsAsk(n) | ItemsUseCard(n) | ItemsUseAsk(n) | LinkNavi(n)
-        | LinkList(n) | LinkRank(n) => Some(n),
+        | LinkList(n) | LinkRank(n) | TopSaveLoad(n) => Some(n),
         ItemsUseAll => None,
     }
 }

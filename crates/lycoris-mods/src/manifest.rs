@@ -13,6 +13,13 @@ pub const MANIFEST_NAME: &str = "mod.toml";
 /// Longest accepted `id`.
 pub const MAX_ID_LEN: usize = 64;
 
+/// Port features a mod can switch on (`features = [...]`): behaviour built
+/// into Lycoris Tales that stays off unless an active mod asks for it.
+pub const FEATURES: [(&str, &str); 1] = [(
+    "camp-save",
+    "the camp's Load asks Save or Load, so the game can be saved from the camp",
+)];
+
 /// The voice language a sound clip is for (`language`), and the voice
 /// language of a disc (English or Japanese; never `Both`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -21,6 +28,32 @@ pub enum Language {
     English,
     Japanese,
     Both,
+}
+
+/// The release a piece is for (`release`): one zip can carry a piece for each
+/// disc, e.g. a texture with English or Japanese words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Release {
+    Usa,
+    Japan,
+}
+
+impl Release {
+    /// The release a disc's build is, if it is one of these.
+    pub fn of(build: lycoris_core::GameBuild) -> Option<Self> {
+        match build {
+            lycoris_core::GameBuild::Usa => Some(Self::Usa),
+            lycoris_core::GameBuild::Japan => Some(Self::Japan),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Usa => "USA",
+            Self::Japan => "Japanese",
+        }
+    }
 }
 
 impl Language {
@@ -39,6 +72,8 @@ pub struct Replace {
     pub file: String,
     pub keep_pack_variants: bool,
     pub language: Option<Language>,
+    /// `release = "usa"` or `"japan"`: the piece only applies on that disc.
+    pub release: Option<Release>,
 }
 
 /// One `[[patch]]` table: a small edit inside a member, applied to whatever
@@ -109,6 +144,8 @@ pub struct ModManifest {
     pub author: Option<String>,
     pub description: Option<String>,
     pub requires: Vec<String>,
+    /// Port features the mod switches on ([`FEATURES`]).
+    pub features: Vec<String>,
     pub replaces: Vec<Replace>,
     pub patches: Vec<Patch>,
     pub adds: Vec<Add>,
@@ -489,7 +526,10 @@ fn parse_replace(
 ) -> Result<Replace, ManifestError> {
     let at = Some(index);
     for (key, _) in table.iter() {
-        if !matches!(key, "target" | "file" | "keep_pack_variants" | "language") {
+        if !matches!(
+            key,
+            "target" | "file" | "keep_pack_variants" | "language" | "release"
+        ) {
             warnings.push(format!(
                 "[[replace]] #{}: unknown key `{key}` ignored",
                 index + 1
@@ -524,11 +564,26 @@ fn parse_replace(
             }
         }),
     };
+    let release = match table.get("release") {
+        None => None,
+        Some(item) => Some(match string(item, "release", at)?.as_str() {
+            "usa" => Release::Usa,
+            "japan" => Release::Japan,
+            other => {
+                return Err(error(
+                    Some("release"),
+                    at,
+                    format!("`{other}` is not usa or japan"),
+                ));
+            }
+        }),
+    };
     Ok(Replace {
         target,
         file,
         keep_pack_variants,
         language,
+        release,
     })
 }
 
@@ -620,6 +675,35 @@ pub fn parse(text: &str) -> Result<ModManifest, ManifestError> {
         }
     }
 
+    let mut features = Vec::new();
+    if let Some(item) = table.get("features") {
+        let array = item.as_array().ok_or_else(|| {
+            error(
+                Some("features"),
+                None,
+                format!("must be a list of feature names, not {}", item.type_name()),
+            )
+        })?;
+        for value in array {
+            let feature = value.as_str().ok_or_else(|| {
+                error(
+                    Some("features"),
+                    None,
+                    format!("must list strings, not {}", value.type_name()),
+                )
+            })?;
+            if FEATURES.iter().any(|(name, _)| *name == feature) {
+                if !features.iter().any(|known| known == feature) {
+                    features.push(feature.to_owned());
+                }
+            } else {
+                warnings.push(format!(
+                    "`features` lists `{feature}`, which this version of Lycoris Tales does not have; ignored"
+                ));
+            }
+        }
+    }
+
     let mut replaces = Vec::new();
     if let Some(item) = table.get("replace") {
         if let Some(array) = item.as_array_of_tables() {
@@ -666,7 +750,7 @@ pub fn parse(text: &str) -> Result<ModManifest, ManifestError> {
     for (key, _) in table.iter() {
         match key {
             "format" | "id" | "name" | "version" | "author" | "description" | "requires"
-            | "replace" | "patch" | "add" => {}
+            | "features" | "replace" | "patch" | "add" => {}
             _ => warnings.push(format!("unknown key `{key}` ignored")),
         }
     }
@@ -679,6 +763,7 @@ pub fn parse(text: &str) -> Result<ModManifest, ManifestError> {
         author,
         description,
         requires,
+        features,
         replaces,
         patches,
         adds,

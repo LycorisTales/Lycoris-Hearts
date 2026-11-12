@@ -52,3 +52,10 @@ pub fn mods_dir() -> Option<PathBuf> {
 pub fn enabled_path() -> Option<PathBuf> {
     crate::config::config_dir().map(|dir| lycoris_mods::session::enabled_path(&dir))
 }
+
+/// Whether an active mod switches port feature `name` on (`features` in its
+/// `mod.toml`; the names are `lycoris_mods::manifest::FEATURES`). Off when no
+/// game is loaded or mods are off for this launch.
+pub fn feature_enabled(name: &str) -> bool {
+    report().is_some_and(|report| report.features.contains(name))
+}

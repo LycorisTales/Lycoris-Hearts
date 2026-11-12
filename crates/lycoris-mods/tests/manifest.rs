@@ -169,3 +169,35 @@ fn patches_and_additions_parse() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+#[test]
+fn features_are_listed_and_unknown_ones_warn() -> Result<(), Box<dyn std::error::Error>> {
+    let m = parse(
+        "id = \"f\"\nname = \"F\"\nversion = \"1\"\nfeatures = [\"camp-save\", \"camp-save\", \"flying\"]\n",
+    )?;
+    assert_eq!(m.features, ["camp-save"]);
+    assert_eq!(m.warnings.len(), 1, "{:?}", m.warnings);
+    assert!(m.warnings[0].contains("flying"));
+    assert!(
+        parse("id = \"f\"\nname = \"F\"\nversion = \"1\"\nfeatures = \"camp-save\"\n").is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn replacements_can_name_a_release() -> Result<(), Box<dyn std::error::Error>> {
+    use lycoris_mods::manifest::Release;
+    let m = parse(
+        "id = \"r\"\nname = \"R\"\nversion = \"1\"\n\n\
+         [[replace]]\ntarget = \"189@35\"\nfile = \"usa.bin\"\nrelease = \"usa\"\n\n\
+         [[replace]]\ntarget = \"189@35\"\nfile = \"japan.bin\"\nrelease = \"japan\"\n",
+    )?;
+    assert_eq!(m.replaces[0].release, Some(Release::Usa));
+    assert_eq!(m.replaces[1].release, Some(Release::Japan));
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert!(
+        parse("id = \"r\"\nname = \"R\"\nversion = \"1\"\n[[replace]]\ntarget = \"1\"\nfile = \"a\"\nrelease = \"europe\"\n")
+            .is_err()
+    );
+    Ok(())
+}

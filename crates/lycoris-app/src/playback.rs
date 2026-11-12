@@ -644,6 +644,8 @@ pub fn start_session_with_preparation(
     session
         .defer_unread_live_digests(DEFER_LIVE_DIGESTS.load(std::sync::atomic::Ordering::Relaxed));
     session.configure_entry_dialogue_mode(request.dialogue_mode)?;
+    // Mods were resolved at game load, before the session opened.
+    session.configure_camp_save(crate::mods_state::feature_enabled("camp-save"))?;
     session.configure_entry_sound_output(request.sound_output)?;
     if let Some(angles) = request.speaker_angles {
         session.configure_entry_speaker_angles(angles)?;

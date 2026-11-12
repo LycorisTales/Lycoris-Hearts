@@ -108,7 +108,7 @@ pub fn draw(
 
     let working = menu.page == CampPage::Link;
     if !menu.active
-        || menu.settings_child_active()
+        || menu.child_owns_screen()
         || !(working || (menu.page == CampPage::Top && menu.selection == 3))
     {
         return Ok(0);

@@ -3708,6 +3708,44 @@ impl Presenter {
                 }
             }
         }
+        // Mod feature `camp-save`: the Save/Load choice beside the Load row.
+        if let Some(menu) = packet.overlay.camp_menu.as_ref().filter(|menu| {
+            menu.active
+                && book.is_none()
+                && menu.page == lycoris_engine::world::game_mode::CampPage::Top
+                && menu.save_load_choice.is_some()
+        }) {
+            if let (Some(items_page), Some(textures)) =
+                (assets.camp_items.as_ref(), assets.camp_menu.as_ref())
+            {
+                let mark = overlay_mark(&composed);
+                if let Err(error) = crate::camp_items_draw::draw_save_load_choice(
+                    &mut composed.items,
+                    &mut composed.images,
+                    items_page,
+                    textures,
+                    menu,
+                    display,
+                    &assets.font,
+                    assets.glyph_raster().as_ref(),
+                    &mut composed.diagnostics,
+                ) {
+                    self.leave_overlay_step_out(
+                        &mut composed,
+                        mark,
+                        "overlay.camp-save-load-choice-draw-failed",
+                        packet.tick.0,
+                        error,
+                    );
+                }
+            } else {
+                self.require_camp_asset(
+                    packet,
+                    "overlay.camp-save-load-choice-unreadable",
+                    "source Items PAF or Camp texture page unavailable",
+                )?;
+            }
+        }
         if let Some(menu) = packet.overlay.camp_menu.as_ref().filter(|menu| menu.active) {
             if menu.page == lycoris_engine::world::game_mode::CampPage::Link
                 || (menu.page == lycoris_engine::world::game_mode::CampPage::Top

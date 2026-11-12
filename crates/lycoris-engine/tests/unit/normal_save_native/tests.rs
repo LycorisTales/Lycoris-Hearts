@@ -38,6 +38,7 @@ fn native_save_normalizes_copied_bonuses_without_clamping_original_hp() -> io::R
         },
         bgm_bank: 2,
         bgm_bank2_track: 328,
+        place: None,
     };
     let mut random = 0x12345678;
     let encoded = encode(&state, &metadata, &mut random, SaveEncoding::Native)?;
@@ -62,6 +63,45 @@ fn native_save_normalizes_copied_bonuses_without_clamping_original_hp() -> io::R
     assert_eq!(state.people.get(1).unwrap().to_bytes(), before);
     assert_eq!(state.global_values[52], 9);
     assert_eq!(random, 0xc5b96fcb);
+    Ok(())
+}
+
+/// The save list's place (header 0x58) is cfg+0x500 unless the metadata
+/// names one: a camp save (mod feature `camp-save`) names 0, "Other", and
+/// its config keeps event value 60.
+#[test]
+fn place_override_writes_only_the_header() -> io::Result<()> {
+    let mut state = PersistentGameState::blank()?;
+    state.config.set_current_character(1);
+    state.config.set_party([1, 0, 0, 0, 0]);
+    let mut values = state.global_values;
+    values[60] = 0x0002_0011;
+    let flags = state.flags.clone();
+    state.update_script_domains(&flags, values);
+    let mut metadata = NativeSaveMetadata {
+        slot: 1,
+        playtime: 1,
+        timestamp: NativeSaveTimestamp {
+            year: 2026,
+            month: 11,
+            day: 12,
+            hour: 0,
+            minute: 0,
+            second: 0,
+        },
+        bgm_bank: 0xffff,
+        bgm_bank2_track: 0,
+        place: None,
+    };
+    let field = build_decoded_payload(&state, &metadata)?;
+    assert_eq!(&field[0x58..0x5a], &[0x11, 0]);
+    metadata.place = Some(0);
+    let camp = build_decoded_payload(&state, &metadata)?;
+    assert_eq!(&camp[0x58..0x5a], &[0, 0]);
+    let config = save::CONFIG_OFFSET + 0x500;
+    assert_eq!(&camp[config..config + 4], &0x0002_0011u32.to_le_bytes());
+    assert_eq!(camp[..0x58], field[..0x58]);
+    assert_eq!(camp[0x5a..], field[0x5a..]);
     Ok(())
 }
 
@@ -96,6 +136,7 @@ fn japanese_native_writer_preserves_header_config_and_all_personal_records() -> 
         },
         bgm_bank: u16::MAX,
         bgm_bank2_track: 517,
+        place: None,
     };
     let mut random = 0x1234_5678;
     let encoded = encode_for_build(

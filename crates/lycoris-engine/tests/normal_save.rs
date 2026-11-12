@@ -175,6 +175,7 @@ fn regional_native_saves_round_trip_through_storage_and_catalog() -> io::Result<
         },
         bgm_bank: 2,
         bgm_bank2_track: 17,
+        place: None,
     };
     for build in [GameBuild::Usa, GameBuild::Japan] {
         let directory = TestDir::new()?;
@@ -578,5 +579,127 @@ fn live_field_capture_uses_current_map_and_hero_pose() -> io::Result<()> {
     assert_eq!(continue_seed.entry.active_map, Some(366));
     assert_eq!(continue_seed.entry.return_location.unwrap().map, 754);
     assert_eq!(continue_seed.entry.hero_position[0], 12.5f32.to_bits());
+    Ok(())
+}
+
+/// Mod feature `camp-save`: a save made from the camp lists as "Other"
+/// (header 0x58 is 0) and records the field the camp returns to; any other
+/// save keeps event value 60 there and the live clock and hero.
+#[test]
+fn camp_save_lists_other_and_records_the_field_the_camp_returns_to() -> io::Result<()> {
+    use lycoris_engine::{
+        actors::CreateOutcome,
+        game_state::SessionSeed,
+        normal_save_native::{NativeSaveRequest, NativeSaveTimestamp},
+        placement::{Posture, Vector3},
+        playtime::PlayTime,
+        world::application::ProcessTask,
+        world::clock::ClockEnvironment,
+        world::game_mode::{CampEnvironment, CampRequest},
+        world::{PlaybackPolicy, World},
+    };
+    use lycoris_formats::save::{self, SaveEncoding, TitleSave};
+    use std::sync::Arc;
+
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let SessionSeed::Ready(mut seed) =
+        SessionSeed::blank(GameBuild::Usa, "camp-save".into(), Arc::from(vec![0u8; 28]))?
+    else {
+        unreachable!()
+    };
+    seed.state = representative_state()?;
+    // Event value 60 is cfg+0x500, the save list's place.
+    let mut values = seed.state.global_values;
+    values[60] = 23;
+    let flags = seed.state.flags.clone();
+    seed.state.update_script_domains(&flags, values);
+    // The camp stored the hero pose at entry (cfg+810/+820).
+    seed.state.config.set_hero_position([5.0, 0.0, -9.0, 1.0]);
+    seed.state.config.set_hero_posture([0.0, 0.5, 0.0, 0.0]);
+    world.install_session_seed(*seed);
+    world.field_active = true;
+    world.application.installed = true;
+    world.application.records[0] = ProcessTask {
+        status: 7,
+        number: 2,
+        task_present: true,
+        task_ready_byte: 1,
+        flags: 0,
+    };
+    world.map.displayed = Some(366);
+    world.playtime = Some(PlayTime::new(111));
+    let CreateOutcome::Created(hero_id) = world.actors.create(1, 0, None, 0)? else {
+        panic!("hero actor not created")
+    };
+    let hero = world.actors.get_mut(hero_id).unwrap();
+    hero.placement.position = Vector3::new(900.0, 800.0, 700.0);
+    hero.placement.posture = Posture::from_yaw(1.25);
+    hero.rotate
+        .set_chara_posture_smooth(Posture::from_yaw(1.25));
+    world.map.world_clock.counters = [1300, 5];
+    world.map.world_clock.selected = 0;
+    let request = NativeSaveRequest {
+        slot: 4,
+        timestamp: NativeSaveTimestamp {
+            year: 2026,
+            month: 11,
+            day: 12,
+            hour: 10,
+            minute: 0,
+            second: 0,
+        },
+        encoding: SaveEncoding::Native,
+        bgm_state: 0xffff,
+    };
+
+    // An ordinary save: the place is event value 60, the pose the live hero's.
+    let mut field = world.clone();
+    let image = TitleSave::decode(&field.encode_native_save(&request)?)?;
+    assert_eq!(&image.bytes()[0x58..0x5a], &23u16.to_le_bytes());
+    let saved = field.capture_normal_save()?;
+    assert_eq!(saved.state.config.hero_position()[0], 900.0f32.to_bits());
+    assert_eq!(saved.state.config.world_clock().counters, [1300, 5]);
+
+    // The camp is open with its Save request: the camp halted the clock at
+    // [1000, 5] with counter 1 selected, and the field gets that back.
+    assert!(world.game_mode.menu.start(3));
+    world.game_mode.menu.request = Some(CampRequest::Save);
+    world.game_mode.environment = Some(CampEnvironment {
+        clock: ClockEnvironment {
+            counters: [1000, 5],
+            selected: 1,
+            running: [true, false],
+            enabled: true,
+        },
+        map_halt: 0,
+        actor_halts: [0; lycoris_engine::actors::ACTOR_SLOTS],
+        display: None,
+        windows: None,
+        camera: None,
+        camera_halted: false,
+        scripts_halted: false,
+        audio_pushed: false,
+    });
+    assert!(world.camp_save_in_progress());
+    let saved = world.capture_normal_save()?;
+    assert_eq!(saved.state.config.hero_position()[0], 5.0f32.to_bits());
+    assert_eq!(saved.state.config.hero_position()[2], (-9.0f32).to_bits());
+    assert_eq!(saved.state.config.hero_posture()[1], 0.5f32.to_bits());
+    let clock = saved.state.config.world_clock();
+    assert_eq!(clock.counters, [1000, 5]);
+    assert_eq!(clock.selected, 1);
+    assert_eq!(saved.state.config.field_map_and_stand(), (366, 0));
+    let image = TitleSave::decode(&world.encode_native_save(&request)?)?;
+    assert_eq!(&image.bytes()[0x58..0x5a], &[0, 0], "listed as Other");
+    let config = &image.bytes()[save::CONFIG_OFFSET..save::CONFIG_OFFSET + save::CONFIG_SIZE];
+    assert_eq!(
+        &config[0x500..0x504],
+        &23u32.to_le_bytes(),
+        "event value 60 is saved unchanged"
+    );
+    assert_eq!(
+        world.session_seed.as_ref().unwrap().state.global_values[60],
+        23
+    );
     Ok(())
 }

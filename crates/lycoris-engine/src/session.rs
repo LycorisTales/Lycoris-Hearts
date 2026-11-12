@@ -4772,6 +4772,23 @@ impl PlaybackSession {
         Ok(())
     }
 
+    /// Mod feature `camp-save` for this launch: the camp's Load row offers
+    /// Save as well. A host launch choice, like the debug menu, set before the
+    /// first Run; a restored snapshot keeps the live session's choice.
+    pub fn configure_camp_save(&mut self, enabled: bool) -> io::Result<()> {
+        if self.interpreter.tick() != 0
+            || self.transcript_replay
+            || matches!(self.state, SessionState::Closed | SessionState::Failed)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "camp save requires a fresh playback session",
+            ));
+        }
+        self.world.set_camp_save(enabled);
+        Ok(())
+    }
+
     /// Queue one native save-screen admission for the next completed Run.
     pub fn request_prepare_normal_save(&mut self) -> io::Result<()> {
         if self.pending_normal_save || self.normal_save_result.is_some() {

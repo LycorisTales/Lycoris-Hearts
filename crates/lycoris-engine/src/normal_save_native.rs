@@ -36,6 +36,11 @@ pub struct NativeSaveMetadata {
     pub bgm_bank: u16,
     /// Sound manager bank 2 track (+2C), stored at save+8D2/config+852.
     pub bgm_bank2_track: u16,
+    /// The save list's place (header 0x58) when it is not cfg+0x500's: a
+    /// save from the camp (mod feature `camp-save`) writes 0, the list's
+    /// "Other". The saved config keeps its own cfg+0x500.
+    #[serde(default)]
+    pub place: Option<u16>,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -90,8 +95,11 @@ pub fn build_decoded_payload_for_build(
     bytes[save::PLAYTIME_OFFSET..save::PLAYTIME_OFFSET + 4]
         .copy_from_slice(&metadata.playtime.to_le_bytes());
     // Native truncates cfg+500 to u16. This is progress, not current map.
-    bytes[save::SUMMARY_PROGRESS_OFFSET..save::SUMMARY_PROGRESS_OFFSET + 2]
-        .copy_from_slice(&state.config.bytes()[0x500..0x502]);
+    let place = match metadata.place {
+        Some(place) => place.to_le_bytes(),
+        None => [state.config.bytes()[0x500], state.config.bytes()[0x501]],
+    };
+    bytes[save::SUMMARY_PROGRESS_OFFSET..save::SUMMARY_PROGRESS_OFFSET + 2].copy_from_slice(&place);
     let mut summary_flags = 0u8;
     for index in 0..5 {
         if state.flags.get(454 + index) {

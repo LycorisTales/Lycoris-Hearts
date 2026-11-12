@@ -131,6 +131,8 @@ pub struct ModsReport {
     pub turned_off: bool,
     /// The active mod set's fingerprint, when any replacement applied.
     pub fingerprint: Option<[u8; 32]>,
+    /// Port features the active mods switch on (`features` in `mod.toml`).
+    pub features: BTreeSet<String>,
 }
 
 impl ModsReport {
@@ -178,6 +180,12 @@ impl ModsReport {
                 .map(|line| format!("mods: problem: {line}")),
         );
         lines.extend(self.notes.iter().map(|line| format!("mods: note: {line}")));
+        if !self.features.is_empty() {
+            lines.push(format!(
+                "mods: features on: {}",
+                self.features.iter().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
         lines
     }
 }
@@ -327,11 +335,43 @@ pub fn load(
         }
     };
 
+    // Pieces for one release (`release`) apply only on that disc.
+    let disc_release = if resolution
+        .operations
+        .iter()
+        .any(|operation| operation.release.is_some())
+    {
+        open_base_source(game_path, limit as u64)
+            .ok()
+            .and_then(|base| lycoris_formats::build::identify(base.as_ref()).ok())
+            .and_then(|identity| crate::manifest::Release::of(identity.build))
+    } else {
+        None
+    };
+    let for_this_disc = |operation: &resolve::Operation| {
+        operation
+            .release
+            .is_none_or(|release| Some(release) == disc_release)
+    };
+    let other_release = resolution
+        .operations
+        .iter()
+        .filter(|operation| !for_this_disc(operation))
+        .count();
+    if other_release > 0 {
+        report.notes.push(format!(
+            "{other_release} pieces are for another release and are not used on this disc"
+        ));
+    }
+
     // Built-in resources.
     let mut logo_png = None;
     let mut settings_text: BTreeMap<String, String> = BTreeMap::new();
     let mut text_owner: BTreeMap<String, usize> = BTreeMap::new();
     for operation in &resolution.operations {
+        if !for_this_disc(operation) {
+            continue;
+        }
         let ModTarget::Builtin(builtin) = operation.what else {
             continue;
         };
@@ -383,6 +423,9 @@ pub fn load(
     let mut main = Vec::new();
     let mut voice_operations = Vec::new();
     for operation in &resolution.operations {
+        if !for_this_disc(operation) {
+            continue;
+        }
         let target = match &operation.what {
             ModTarget::Disc(target) => target,
             ModTarget::Item(_) => {
@@ -498,7 +541,15 @@ pub fn load(
             )),
         }
     }
-    if layer.is_some() || logo_png.is_some() || !settings_text.is_empty() {
+    // Features of the mods that are part of the set.
+    for status in resolution.mods.iter().filter(|status| status.active) {
+        report.features.extend(status.features.iter().cloned());
+    }
+    if layer.is_some()
+        || logo_png.is_some()
+        || !settings_text.is_empty()
+        || !report.features.is_empty()
+    {
         report.fingerprint = Some(resolution.fingerprint);
     }
     for (index, status) in resolution.mods.iter().enumerate() {

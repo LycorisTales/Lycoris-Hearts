@@ -1004,6 +1004,72 @@ impl CampRowPoint {
     }
 }
 
+/// How far the Save/Load choice draws from PAF5 member 86's authored place
+/// (where Use/Discard opens): straight down, so it overlaps the tag column
+/// as Use/Discard does, its lower option level with the Load row (user,
+/// 2026-11-12: the first placement, 140 further right, was too far out).
+/// The drawing and the cursor stop both add it, before the member's 16:9
+/// alias.
+pub const CAMP_SAVE_LOAD_CHOICE_SHIFT: [i16; 2] = [0, 154];
+
+/// Frames of PAF5 member 88, the choice window's entry.
+pub const CAMP_SAVE_LOAD_CHOICE_FRAMES: f32 = 9.0;
+
+/// Mod feature `camp-save`: the small window the Load row opens, offering
+/// Save and Load. It is the Items page's Use/Discard window (PAF5 member 86
+/// with entry 88) with the save screen's two titles, and reads the pad as
+/// `CCampItemActWindow::OnPush` (USA 0x407BF0) does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CampSaveLoadChoice {
+    /// 1 is Save (object 3), 2 is Load (object 5).
+    pub selected: u8,
+    clock_bits: u32,
+}
+
+impl Default for CampSaveLoadChoice {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CampSaveLoadChoice {
+    /// A new window, its cursor on Save.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            selected: 1,
+            clock_bits: 0.0f32.to_bits(),
+        }
+    }
+
+    /// The entry animation's clock, 0 to 9.
+    #[must_use]
+    pub fn clock(&self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+
+    /// Whether Load is selected.
+    #[must_use]
+    pub fn load(&self) -> bool {
+        self.selected == 2
+    }
+
+    /// Up selects Save and Down selects Load; neither wraps. Returns whether
+    /// the cursor moved.
+    pub fn select(&mut self, load: bool) -> bool {
+        let next = if load { 2 } else { 1 };
+        let moved = self.selected != next;
+        self.selected = next;
+        moved
+    }
+
+    fn tick(&mut self, delta: f32) {
+        self.clock_bits = (self.clock() + delta)
+            .min(CAMP_SAVE_LOAD_CHOICE_FRAMES)
+            .to_bits();
+    }
+}
+
 /// Camp top-menu dispatch maps source-qualified child classes;
 /// Save/load/settings are typed pending requests for their owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1458,6 +1524,8 @@ pub enum CampCursorPoint {
     LinkNavi(u8),
     LinkList(u8),
     LinkRank(u8),
+    /// The Save/Load choice (mod feature `camp-save`): 1 Save, 2 Load.
+    TopSaveLoad(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1506,6 +1574,7 @@ fn cursor_point_word(point: CampCursorPoint) -> u32 {
         CampCursorPoint::ItemsUseCard(value) => (16, value),
         CampCursorPoint::ItemsUseAll => (17, 0),
         CampCursorPoint::ItemsUseAsk(value) => (18, value),
+        CampCursorPoint::TopSaveLoad(value) => (19, value),
     };
     (kind << 8) | u32::from(value)
 }
@@ -1610,10 +1679,13 @@ pub struct CampMenu {
 
     party_back_clock_bits: u32,
     pub request: Option<CampRequest>,
+    /// Mod feature `camp-save`: the Save/Load choice the Load row opened.
+    pub save_load_choice: Option<CampSaveLoadChoice>,
     pub settings_request: Option<CampSettingsRequest>,
     pub settings_stage: Option<CampSettingsStage>,
     settings_sequence: u64,
     pub settings_release_pending: bool,
+    /// Window19 (the save screen) is open over the camp LoadLoop cleared.
     pub load_started: bool,
     pub load_wait_bits: u32,
 
@@ -1947,6 +2019,7 @@ impl CampMenu {
             child_rows_clock_bits: 0.0f32.to_bits(),
             party_back_clock_bits: 0.0f32.to_bits(),
             request: None,
+            save_load_choice: None,
             settings_request: None,
             settings_stage: None,
             settings_sequence: self.settings_sequence,
@@ -2067,7 +2140,7 @@ impl CampMenu {
         if self.active
             && self.page == CampPage::Top
             && !self.row_points_initialized
-            && !self.settings_child_active()
+            && !self.child_owns_screen()
             && flags.is_some()
         {
             self.reset_top_row_points();
@@ -2240,6 +2313,7 @@ impl CampMenu {
             || self.exit_stage != 0
             || self.settings_stage.is_some()
             || self.request == Some(CampRequest::Exit)
+            || self.request == Some(CampRequest::Save)
             || self.request == Some(CampRequest::Load)
             || self.request == Some(CampRequest::Settings)
             || self.dictionary.is_some_and(|wrapper| wrapper.constructed)
@@ -2252,6 +2326,9 @@ impl CampMenu {
         {
             return false;
         }
+        // Triangle leaves the camp from the Save/Load choice as it does from
+        // the Use/Discard window; the choice goes with it.
+        self.save_load_choice = None;
         self.request = Some(CampRequest::Exit);
         true
     }
@@ -2263,8 +2340,15 @@ impl CampMenu {
             .flatten()
     }
     pub fn confirm(&mut self) -> bool {
+        self.confirm_with_camp_save(false)
+    }
+
+    /// [`Self::confirm`] with mod feature `camp-save` given: when it is on,
+    /// the Load row (tag 6) opens the Save/Load choice instead of Load.
+    pub fn confirm_with_camp_save(&mut self, camp_save: bool) -> bool {
         if !self.active
             || self.request.is_some()
+            || self.save_load_choice.is_some()
             || self.settings_stage.is_some()
             || self.selected_tag_state() == Some(2)
             || self.tag_visible(self.selection) == Some(false)
@@ -2298,6 +2382,7 @@ impl CampMenu {
                 self.request = Some(CampRequest::Settings);
                 self.settings_stage = Some(CampSettingsStage::FadingOut);
             }
+            6 if camp_save => self.save_load_choice = Some(CampSaveLoadChoice::new()),
             6 => self.request = Some(CampRequest::Load),
             other => self.request = Some(CampRequest::Tag(other)),
         }
@@ -2313,6 +2398,35 @@ impl CampMenu {
         true
     }
 
+    /// Up/Down on the Save/Load choice. Returns whether the cursor moved.
+    pub fn move_save_load_choice(&mut self, load: bool) -> bool {
+        self.save_load_choice
+            .as_mut()
+            .is_some_and(|choice| choice.select(load))
+    }
+
+    /// Circle on the Save/Load choice: it closes, back to the rows.
+    pub fn close_save_load_choice(&mut self) -> bool {
+        self.save_load_choice.take().is_some()
+    }
+
+    /// Cross on the Save/Load choice: it closes and its selection becomes
+    /// the pending request, Save or Load, which the Load row's own path
+    /// (`run_camp_load`) then serves.
+    pub fn choose_save_load(&mut self) -> Option<CampRequest> {
+        if !self.active || self.request.is_some() || self.settings_stage.is_some() {
+            return None;
+        }
+        let choice = self.save_load_choice.take()?;
+        let request = if choice.load() {
+            CampRequest::Load
+        } else {
+            CampRequest::Save
+        };
+        self.request = Some(request);
+        Some(request)
+    }
+
     /// USA40F818 waits for IsWorkingFade(0)&2 before Clear(true) and child
     /// construction. An in-progress or absent fade cannot publish a request.
     pub fn admit_settings(&mut self, tick: u64, fade_state: u8) -> Option<CampSettingsRequest> {
@@ -2325,8 +2439,37 @@ impl CampMenu {
         if self.settings_stage != Some(CampSettingsStage::FadingOut) || fade_state & 2 == 0 {
             return None;
         }
-        // Clear(true) deletes windows and the cursor, while retaining the
-        // selected tag and party providers for state_Init's return.
+        self.clear_windows();
+        self.settings_sequence = self.settings_sequence.wrapping_add(1).max(1);
+        let request = CampSettingsRequest {
+            sequence: self.settings_sequence,
+            opened_tick: tick,
+        };
+        self.settings_request = Some(request);
+        self.settings_stage = Some(CampSettingsStage::Active);
+        Some(request)
+    }
+
+    /// The cleared Camp window manager has no presentation while the child
+    /// it was cleared for owns the screen: Settings (ConfigLoop's
+    /// Clear(true)), including the return resource-registration boundary,
+    /// or the save screen (LoadLoop's Clear(false)).
+    #[must_use]
+    pub fn child_owns_screen(&self) -> bool {
+        self.load_started
+            || matches!(
+                self.settings_stage,
+                Some(CampSettingsStage::Active | CampSettingsStage::Reinitializing)
+            )
+    }
+
+    /// `CRadiCampBasic::Clear` (USA 0x4116E0), which ConfigLoop (true) and
+    /// LoadLoop (false) run before their child: the window manager goes with
+    /// every camp window, the cursor and any CtrlInfo bar, while the
+    /// selected tag and the party providers stay for state_Init's return.
+    /// Clear(false) also releases the camp's loaded sources; the session
+    /// keeps those prepared, so there is nothing more to release here.
+    fn clear_windows(&mut self) {
         self.ctrl_info = None;
         self.ctrl_info_exit = None;
         self.top_row_windows = Default::default();
@@ -2340,37 +2483,18 @@ impl CampMenu {
         self.native_cursor = Default::default();
         self.cursor_moves = [None; 4];
         self.cursor_frame_bits = 0;
-        self.settings_sequence = self.settings_sequence.wrapping_add(1).max(1);
-        let request = CampSettingsRequest {
-            sequence: self.settings_sequence,
-            opened_tick: tick,
-        };
-        self.settings_request = Some(request);
-        self.settings_stage = Some(CampSettingsStage::Active);
-        Some(request)
     }
 
-    /// The cleared Camp window manager has no presentation while the child
-    /// owns it, including the return resource-registration boundary.
-    #[must_use]
-    pub fn settings_child_active(&self) -> bool {
-        matches!(
-            self.settings_stage,
-            Some(CampSettingsStage::Active | CampSettingsStage::Reinitializing)
-        )
-    }
-
-    /// ConfigLoop returns through state_Init/Loading and TopInit. The prepared
-    /// Camp PAF sources remain owned by the session, so rebuilding these
-    /// windows does not load or replace the field.
-    pub(crate) fn initialize_settings_return(&mut self) -> bool {
-        if self.settings_stage != Some(CampSettingsStage::Reinitializing) {
-            return false;
-        }
+    /// The camp's own return after a child it cleared for: state_Init
+    /// (USA 0x411150) builds a new window manager and party providers, and
+    /// state_Loading (USA 0x410AD0) the windows and the cursor with a fresh
+    /// id bitmap (USA 0x410F34..0x410FE4); TopInit then starts them from
+    /// their entry frames. The prepared Camp PAF sources remain owned by the
+    /// session, so rebuilding these windows does not load or replace the
+    /// field.
+    fn reinitialize_top(&mut self) {
         self.page = CampPage::Top;
         self.recreate_party_cards();
-        // The return runs state_Loading again: a fresh id bitmap
-        // (USA410F34..410FE4).
         self.text.ids = crate::message::text_pool::CampMsgIds::camp();
         self.idle_clock_bits = 0.0f32.to_bits();
         self.entry_clock_bits = 0.0f32.to_bits();
@@ -2378,8 +2502,32 @@ impl CampMenu {
         self.child_rows_clock_bits = 0.0f32.to_bits();
         self.party_back_clock_bits = 0.0f32.to_bits();
         self.reset_top_row_points();
+    }
+
+    /// ConfigLoop returns through state_Init/Loading and TopInit.
+    pub(crate) fn initialize_settings_return(&mut self) -> bool {
+        if self.settings_stage != Some(CampSettingsStage::Reinitializing) {
+            return false;
+        }
+        self.reinitialize_top();
         self.settings_stage = Some(CampSettingsStage::Returning);
         true
+    }
+
+    /// LoadLoop's start (USA 0x40F960..0x40FA08), once the Load row's fade
+    /// holds black: Clear(false), then Window19 opens over the empty camp.
+    pub(crate) fn open_save_screen(&mut self) {
+        self.clear_windows();
+        self.load_started = true;
+        self.load_wait_bits = 0.0f32.to_bits();
+    }
+
+    /// LoadLoop's return on result 1 (USA 0x40FA94..0x40FB68): with Window19
+    /// stopped, the next state is state_Init, the camp's own return.
+    pub(crate) fn close_save_screen(&mut self) {
+        self.request = None;
+        self.load_started = false;
+        self.reinitialize_top();
     }
 
     pub fn complete_settings(
@@ -2832,7 +2980,7 @@ impl CampMenu {
         {
             return false;
         }
-        if self.request.take().is_some() {
+        if self.request.take().is_some() || self.close_save_load_choice() {
             return true;
         }
         if self.page == CampPage::Top {
@@ -3005,6 +3153,9 @@ impl CampMenu {
         }
         if let (Some(action), Some(focus)) = (self.items_action.as_mut(), self.items_focus) {
             action.tick_animation(focus, sync);
+        }
+        if let Some(choice) = self.save_load_choice.as_mut() {
+            choice.tick(delta);
         }
         if self.page == CampPage::Status {
             if let Some(cursor) = self.status_party.as_mut() {
@@ -3280,6 +3431,13 @@ impl CampMenu {
             Some(CampRequest::Settings) => 11,
             Some(CampRequest::Exit) => 12,
         });
+        if let Some(choice) = self.save_load_choice {
+            // Only a camp with mod feature `camp-save` opens the choice, so
+            // other digests are unchanged.
+            fold(0x4353_4C43);
+            fold(u32::from(choice.selected));
+            fold(choice.clock_bits);
+        }
         fold(self.cursor_frame_bits);
         self.native_cursor.fold_digest(fold);
         for moved in &self.cursor_moves {
@@ -3299,12 +3457,15 @@ impl CampMenu {
     /// the ordinary camp owns it (dictionary, exit, map camp).
     #[must_use]
     pub fn cursor_point(&self) -> Option<CampCursorPoint> {
-        if !self.active || self.kind != 3 || self.settings_child_active() {
+        if !self.active || self.kind != 3 || self.child_owns_screen() {
             return None;
         }
         match self.page {
-            CampPage::Top => (self.tag_visible(self.selection) != Some(false))
-                .then_some(CampCursorPoint::TopTag(self.selection)),
+            CampPage::Top => match self.save_load_choice {
+                Some(choice) => Some(CampCursorPoint::TopSaveLoad(choice.selected)),
+                None => (self.tag_visible(self.selection) != Some(false))
+                    .then_some(CampCursorPoint::TopTag(self.selection)),
+            },
             CampPage::Status => self
                 .status_party
                 .map(|cursor| CampCursorPoint::StatusCard(cursor.selected)),

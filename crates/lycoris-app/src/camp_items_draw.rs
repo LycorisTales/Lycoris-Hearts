@@ -27,6 +27,28 @@ use crate::{
 /// Item ids 0x2A1..0x2D2 are kind 4 (books).
 const BOOK_COUNT: u16 = 50;
 
+/// One save screen title packet and the tiles its local glyphs draw from.
+struct SaveLoadTitle {
+    packet: Vec<u8>,
+    tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
+}
+
+/// Message data 4 packets 26 and 27, the save screen's Save and Load titles
+/// (`save_load_draw`).
+fn load_save_load_titles(source: &dyn AssetSource, build: GameBuild) -> Option<[SaveLoadTitle; 2]> {
+    let menu = lycoris_session_assets::item_window::read_message_data(source, 4).ok()?;
+    let title = |packet| {
+        lycoris_session_assets::message_asset_from_rmf(&menu, packet, build)
+            .ok()
+            .flatten()
+            .map(|asset| SaveLoadTitle {
+                packet: asset.packet.to_vec(),
+                tiles: asset.local_tiles.clone(),
+            })
+    };
+    Some([title(26)?, title(27)?])
+}
+
 pub struct CampItemsPage {
     members: BTreeMap<u16, paf::Paf>,
     aliases: Vec<i16>,
@@ -46,6 +68,11 @@ pub struct CampItemsPage {
 
     ctrl_info_text: Vec<u8>,
     ctrl_info_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
+    /// The save screen's titles, message data 4 packets 26 ("Save") and 27
+    /// ("Load") with their local glyph tiles, for the Save/Load choice of mod
+    /// feature `camp-save`. `None` when the feature is off or the disc does
+    /// not give them; only that window goes without.
+    save_load_titles: Option<[SaveLoadTitle; 2]>,
     /// Book message data 10.. (`CCampBookMsg`), indexed by book; one RMF page
     /// per packet. A book whose data is absent or malformed is `None`.
     books: Vec<Option<ItemDescriptions>>,
@@ -151,6 +178,9 @@ impl CampItemsPage {
             label_tiles,
             ctrl_info_text: ctrl_info.packet.to_vec(),
             ctrl_info_tiles: ctrl_info.local_tiles.clone(),
+            save_load_titles: crate::mods_state::feature_enabled("camp-save")
+                .then(|| load_save_load_titles(source, build))
+                .flatten(),
             books: (0..BOOK_COUNT)
                 .map(|book| {
                     lycoris_session_assets::item_window::read_message_data(
@@ -198,6 +228,82 @@ impl CampItemsPage {
             0,
         ]
     }
+}
+
+/// The Save/Load choice of mod feature `camp-save`, open on the Top rows:
+/// the Items page's Use/Discard window (PAF5 member 86 with its entry 88,
+/// the highlight objects 2 and 4 left out) moved beside the Load row by
+/// [`CAMP_SAVE_LOAD_CHOICE_SHIFT`], with the save screen's Save and Load
+/// titles in its text objects 3 and 5. The camp cursor stands on them.
+///
+/// [`CAMP_SAVE_LOAD_CHOICE_SHIFT`]: lycoris_engine::world::game_mode::CAMP_SAVE_LOAD_CHOICE_SHIFT
+#[allow(clippy::too_many_arguments)]
+pub fn draw_save_load_choice(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    menu: &CampMenu,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    use lycoris_engine::world::game_mode::CAMP_SAVE_LOAD_CHOICE_SHIFT as SHIFT;
+    let Some(choice) = menu
+        .save_load_choice
+        .filter(|_| menu.active && menu.page == CampPage::Top)
+    else {
+        return Ok(0);
+    };
+    let before = items.len();
+    let mut sequence = 0x1A800;
+    let member = |id| source.member_for(id, mode).map(|(_, plate)| plate);
+    let mut panel = member(86)?.clone();
+    item_window_draw::replay_paf_animation(&mut panel, member(88)?, choice.clock());
+    camp_menu_draw::emit_source_member(
+        items,
+        images,
+        textures,
+        &panel,
+        86,
+        &mut sequence,
+        55,
+        SHIFT,
+        mode,
+        &[],
+        &[2, 4],
+        diagnostics,
+    )?;
+    let Some(titles) = source.save_load_titles.as_ref() else {
+        return Ok(items.len() - before);
+    };
+    let alias = source.offset(86, mode);
+    let anchor = [
+        alias[0].wrapping_add(SHIFT[0]),
+        alias[1].wrapping_add(SHIFT[1]),
+    ];
+    for ((object, packet), title) in [(3usize, 26u64), (5, 27)].into_iter().zip(titles) {
+        draw_packet_pooled(
+            items,
+            images,
+            font,
+            raster,
+            &panel,
+            object,
+            Some(&title.packet),
+            title.tiles.as_deref(),
+            anchor,
+            0xC51A_5800 + packet,
+            mode,
+            None,
+            None,
+            None,
+            &mut sequence,
+            diagnostics,
+        )?;
+    }
+    Ok(items.len() - before)
 }
 
 /// The idle control bar (CCampCtrlInfoWindow): PAF 350's plate and ticker,
