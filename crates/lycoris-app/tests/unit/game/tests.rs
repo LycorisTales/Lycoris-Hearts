@@ -515,3 +515,229 @@ fn mods_load_for_ordinary_launches_only() {
     ]));
     assert!(!allowed(&["--settings-open"]));
 }
+
+fn assert_rect_close(actual: egui::Rect, expected: egui::Rect) {
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    assert!(
+        close(actual.min.x, expected.min.x)
+            && close(actual.min.y, expected.min.y)
+            && close(actual.max.x, expected.max.x)
+            && close(actual.max.y, expected.max.y),
+        "{actual:?} is not {expected:?}"
+    );
+}
+
+/// A mod's logo is as wide as the disc's (398 of 640 at 448 lines), takes its
+/// height from the PNG's shape, stays centred, and shrinks to fit.
+#[test]
+fn mod_logo_is_as_wide_as_the_disc_logo_and_shrinks_to_fit() {
+    use super::mod_logo_rect;
+    let picture = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 448.0));
+    let centre = picture.center();
+    // The disc logo's own shape at twice its size draws at the disc's size.
+    assert_rect_close(
+        mod_logo_rect(picture, [796, 124]),
+        egui::Rect::from_center_size(centre, egui::vec2(398.0, 62.0)),
+    );
+    // A square fits as is.
+    assert_rect_close(
+        mod_logo_rect(picture, [100, 100]),
+        egui::Rect::from_center_size(centre, egui::vec2(398.0, 398.0)),
+    );
+    // Twice as tall as wide would be 796 lines: shrunk to the picture's 448.
+    assert_rect_close(
+        mod_logo_rect(picture, [100, 200]),
+        egui::Rect::from_center_size(centre, egui::vec2(224.0, 448.0)),
+    );
+    // A doubled picture doubles the logo; an offset picture keeps it centred.
+    let large = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(1280.0, 896.0));
+    assert_rect_close(
+        mod_logo_rect(large, [398, 62]),
+        egui::Rect::from_center_size(large.center(), egui::vec2(796.0, 124.0)),
+    );
+    // A picture narrower than the logo shrinks it to the picture's width.
+    let narrow = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 448.0));
+    assert_rect_close(
+        mod_logo_rect(narrow, [398, 62]),
+        egui::Rect::from_center_size(narrow.center(), egui::vec2(300.0, 62.0 * 300.0 / 398.0)),
+    );
+    // An empty texture or picture draws nothing.
+    assert_eq!(mod_logo_rect(picture, [0, 10]).size(), egui::Vec2::ZERO);
+    let empty = egui::Rect::from_min_size(egui::pos2(5.0, 5.0), egui::Vec2::ZERO);
+    assert_eq!(mod_logo_rect(empty, [398, 62]).size(), egui::Vec2::ZERO);
+}
+
+fn encode_png(
+    size: [u32; 2],
+    color: png::ColorType,
+    depth: png::BitDepth,
+    palette: Option<(Vec<u8>, Option<Vec<u8>>)>,
+    data: &[u8],
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, size[0], size[1]);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        if let Some((palette, trns)) = palette {
+            encoder.set_palette(palette);
+            if let Some(trns) = trns {
+                encoder.set_trns(trns);
+            }
+        }
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(data).unwrap();
+        writer.finish().unwrap();
+    }
+    bytes
+}
+
+fn unmultiplied(pixels: &[[u8; 4]]) -> Vec<egui::Color32> {
+    pixels
+        .iter()
+        .map(|&[red, green, blue, alpha]| {
+            egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha)
+        })
+        .collect()
+}
+
+/// Every PNG colour type and bit depth decodes to the same RGBA picture.
+#[test]
+fn mod_logo_png_decodes_every_color_type_to_rgba() {
+    use crate::game_assets::{MOD_LOGO_MAX_SIDE, decode_logo_png};
+    use png::{BitDepth, ColorType};
+    let decode = |bytes: &[u8]| decode_logo_png(bytes, MOD_LOGO_MAX_SIDE).unwrap();
+    let cases: Vec<(&str, Vec<u8>, Vec<[u8; 4]>)> = vec![
+        (
+            "rgba",
+            encode_png(
+                [2, 1],
+                ColorType::Rgba,
+                BitDepth::Eight,
+                None,
+                &[10, 20, 30, 40, 50, 60, 70, 255],
+            ),
+            vec![[10, 20, 30, 40], [50, 60, 70, 255]],
+        ),
+        (
+            "rgb",
+            encode_png(
+                [2, 1],
+                ColorType::Rgb,
+                BitDepth::Eight,
+                None,
+                &[10, 20, 30, 40, 50, 60],
+            ),
+            vec![[10, 20, 30, 255], [40, 50, 60, 255]],
+        ),
+        (
+            "gray",
+            encode_png(
+                [2, 1],
+                ColorType::Grayscale,
+                BitDepth::Eight,
+                None,
+                &[0, 200],
+            ),
+            vec![[0, 0, 0, 255], [200, 200, 200, 255]],
+        ),
+        (
+            "gray with alpha",
+            encode_png(
+                [2, 1],
+                ColorType::GrayscaleAlpha,
+                BitDepth::Eight,
+                None,
+                &[90, 0, 200, 128],
+            ),
+            vec![[90, 90, 90, 0], [200, 200, 200, 128]],
+        ),
+        (
+            "one-bit gray",
+            encode_png(
+                [8, 1],
+                ColorType::Grayscale,
+                BitDepth::One,
+                None,
+                &[0b1010_0000],
+            ),
+            vec![
+                [255, 255, 255, 255],
+                [0, 0, 0, 255],
+                [255, 255, 255, 255],
+                [0, 0, 0, 255],
+                [0, 0, 0, 255],
+                [0, 0, 0, 255],
+                [0, 0, 0, 255],
+                [0, 0, 0, 255],
+            ],
+        ),
+        (
+            "16-bit rgb",
+            encode_png(
+                [1, 1],
+                ColorType::Rgb,
+                BitDepth::Sixteen,
+                None,
+                &[0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc],
+            ),
+            vec![[0x12, 0x56, 0x9a, 255]],
+        ),
+        (
+            "palette",
+            encode_png(
+                [2, 1],
+                ColorType::Indexed,
+                BitDepth::Eight,
+                Some((vec![1, 2, 3, 4, 5, 6], None)),
+                &[1, 0],
+            ),
+            vec![[4, 5, 6, 255], [1, 2, 3, 255]],
+        ),
+        (
+            "palette with tRNS",
+            encode_png(
+                [2, 1],
+                ColorType::Indexed,
+                BitDepth::Eight,
+                Some((vec![1, 2, 3, 4, 5, 6], Some(vec![0x80]))),
+                &[0, 1],
+            ),
+            vec![[1, 2, 3, 0x80], [4, 5, 6, 255]],
+        ),
+    ];
+    for (name, bytes, expected) in cases {
+        let image = decode(&bytes);
+        assert_eq!(image.size, [expected.len(), 1], "{name}");
+        assert_eq!(image.pixels, unmultiplied(&expected), "{name}");
+    }
+}
+
+/// A PNG wider or taller than allowed, or bytes that are not a PNG, are
+/// refused (the caller then shows the disc's logo).
+#[test]
+fn mod_logo_png_refuses_oversized_or_broken_files() {
+    use crate::game_assets::{MOD_LOGO_MAX_SIDE, decode_logo_png};
+    use png::{BitDepth, ColorType};
+    let wide = vec![0_u8; MOD_LOGO_MAX_SIDE + 1];
+    let wide = encode_png(
+        [u32::try_from(MOD_LOGO_MAX_SIDE + 1).unwrap(), 1],
+        ColorType::Grayscale,
+        BitDepth::Eight,
+        None,
+        &wide,
+    );
+    assert!(decode_logo_png(&wide, MOD_LOGO_MAX_SIDE).is_err());
+    let square = encode_png(
+        [4, 4],
+        ColorType::Grayscale,
+        BitDepth::Eight,
+        None,
+        &[0; 16],
+    );
+    assert!(decode_logo_png(&square, 4).is_ok());
+    assert!(decode_logo_png(&square, 3).is_err());
+    assert!(decode_logo_png(b"not a png", MOD_LOGO_MAX_SIDE).is_err());
+    assert!(decode_logo_png(&square[..square.len() / 2], MOD_LOGO_MAX_SIDE).is_err());
+    assert!(decode_logo_png(&[], MOD_LOGO_MAX_SIDE).is_err());
+}

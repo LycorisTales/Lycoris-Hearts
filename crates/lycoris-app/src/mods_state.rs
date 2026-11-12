@@ -11,6 +11,21 @@ use std::{
 };
 
 static REPORT: RwLock<Option<Arc<ModsReport>>> = RwLock::new(None);
+static LOGO_PNG: RwLock<Option<Arc<[u8]>>> = RwLock::new(None);
+
+/// Record the PNG a mod gives for the boot logo (`builtin/boot/enix-logo`),
+/// or `None` for the disc's own logo.
+pub fn set_logo_png(png: Option<Arc<[u8]>>) {
+    *LOGO_PNG.write().unwrap_or_else(PoisonError::into_inner) = png;
+}
+
+/// The PNG the active mods give for the boot logo, if any.
+pub fn logo_png() -> Option<Arc<[u8]>> {
+    LOGO_PNG
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
 
 /// Record the report of the game load that just happened.
 pub fn set_report(report: Option<ModsReport>) {

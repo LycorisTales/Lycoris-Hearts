@@ -565,3 +565,226 @@ mod phase3 {
         result
     }
 }
+
+mod phase4 {
+    use super::table;
+    use lycoris_core::DiskIndex;
+    use lycoris_formats::{
+        rebuild::{self, ReplaceOptions, Target},
+        seqw::{SOUND_KINDS, SoundIndex},
+        slz,
+        source::AssetSource,
+        spliced::SplicedFile,
+        vfs::Step,
+    };
+    use std::{collections::BTreeMap, io};
+
+    #[derive(Clone)]
+    struct Discs(BTreeMap<u32, Vec<u8>>);
+    impl AssetSource for Discs {
+        fn indices(&self) -> Vec<DiskIndex> {
+            self.0.keys().map(|&disk| DiskIndex(disk)).collect()
+        }
+        fn size(&self, index: DiskIndex) -> io::Result<u64> {
+            self.0
+                .get(&index.0)
+                .map(|bytes| bytes.len() as u64)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing disc"))
+        }
+        fn read_range(&self, index: DiskIndex, offset: u64, length: u64) -> io::Result<Vec<u8>> {
+            let bytes = self
+                .0
+                .get(&index.0)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing disc"))?;
+            Ok(bytes[offset as usize..(offset + length) as usize].to_vec())
+        }
+    }
+
+    /// `source` with `rebuild` applied.
+    fn apply(source: &Discs, rebuild: rebuild::Rebuild) -> io::Result<Discs> {
+        let mut out = source.clone();
+        for change in rebuild.changes {
+            let spliced = SplicedFile::identity(source.size(change.disk)?)
+                .splice(&change.splices, change.contents)?;
+            let len = spliced.len();
+            out.0
+                .insert(change.disk.0, spliced.read(source, change.disk, 0, len)?);
+        }
+        Ok(out)
+    }
+
+    /// An external table (shift 11, alias table) over sector offsets.
+    fn external(offsets: &[u32], aliases: &[u32]) -> Vec<u8> {
+        let mut values = offsets.to_vec();
+        values.extend_from_slice(aliases);
+        let mut out = table(0x200b_0000, &values);
+        // `table` counts every value; the count is the slot count.
+        out[4..8].copy_from_slice(&(0x200b_0000u32 | offsets.len() as u32).to_le_bytes());
+        out
+    }
+
+    /// Disc 5: a root Kods of 32 entries; entry 11 indexes texture bank 0
+    /// (disc 189) and entry 26 sound kind 4 (disc 179).
+    fn discs() -> io::Result<Discs> {
+        let mut members: Vec<Vec<u8>> = (0..32u8).map(|entry| vec![entry; 8]).collect();
+        // Kind 4: alias 100 is sector 0, 200 sectors 1-2, 300 empty, 400
+        // sector 3; 500 repeats 400's alias after it.
+        members[26] = external(&[0, 1, 3, 3, 4, 5], &[100, 200, 300, 400, 400, 0]);
+        // Bank 0: member 0 is sector 0, member 1 is sectors 1-2 (an SLZ page).
+        members[11] = external(&[0, 1, 3], &[0, 0, 0]);
+        let mut values = Vec::new();
+        let mut payload = Vec::new();
+        for member in &members {
+            values.push((payload.len() / 4) as u32);
+            payload.extend_from_slice(member);
+            payload.resize(payload.len().next_multiple_of(4), 0);
+        }
+        let mut disc5 = table(0x0002_0000, &values);
+        disc5.extend(payload);
+        disc5.resize(disc5.len().next_multiple_of(2048), 0);
+
+        let mut sounds = Vec::new();
+        for (fill, sectors) in [(0xa0u8, 1usize), (0xb0, 2), (0xd0, 1), (0xe0, 1)] {
+            sounds.extend(std::iter::repeat_n(fill, sectors * 2048));
+        }
+        let mut bank = vec![0x11u8; 2048];
+        let mut page = slz::encode_block(b"original FIS page", 1, false)?;
+        page.resize(4096, 0);
+        bank.extend(page);
+        Ok(Discs(BTreeMap::from([
+            (5, disc5),
+            (179, sounds),
+            (189, bank),
+            (1207, vec![0; 2048]),
+        ])))
+    }
+
+    fn kind4() -> &'static lycoris_formats::seqw::SoundKind {
+        SOUND_KINDS.iter().find(|kind| kind.kind == 4).unwrap()
+    }
+
+    /// The bytes of alias `alias` of kind 4, read like `GetSoundDatas`.
+    fn clip(source: &Discs, alias: u32) -> io::Result<Vec<u8>> {
+        let index = SoundIndex::load(source, 1 << 20)?;
+        let table = index.table(kind4())?;
+        let size = source.size(table.disk())?;
+        let span = table
+            .span(table.slot_of(alias)?, size)?
+            .ok_or_else(|| io::Error::other("empty"))?;
+        source.read_range(table.disk(), span.start, span.end - span.start)
+    }
+
+    #[test]
+    fn targets_parse_and_print() -> io::Result<()> {
+        for text in ["sound:3/501012", "190@3~0", "190@3", "1207#0.1/1~0", "45"] {
+            let target: Target = text.parse()?;
+            assert_eq!(target.to_string(), text);
+        }
+        assert_eq!(
+            "sound:4/200".parse::<Target>()?,
+            Target::Sound {
+                kind: 4,
+                alias: 200
+            }
+        );
+        assert_eq!(
+            "190@3~0".parse::<Target>()?,
+            Target::External {
+                disk: DiskIndex(190),
+                member: 3,
+                steps: vec![Step::Decompress(0)]
+            }
+        );
+        for bad in ["sound:9/1", "sound:3", "sound:a/1", "@3", "190@", "190@3#0"] {
+            assert!(bad.parse::<Target>().is_err(), "{bad}");
+        }
+        assert_eq!(rebuild::external_table_entry(DiskIndex(179)), Some(26));
+        assert_eq!(rebuild::external_table_entry(DiskIndex(189)), Some(11));
+        assert_eq!(rebuild::external_table_entry(DiskIndex(202)), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_sound_clip_grows_and_later_clips_move() -> io::Result<()> {
+        let source = discs()?;
+        let piece = vec![0x5a; 5000];
+        let target: Target = "sound:4/200".parse()?;
+        let rebuild = rebuild::replace_target(
+            &source,
+            &target,
+            &piece,
+            &ReplaceOptions::default(),
+            1 << 20,
+        )?;
+        let modded = apply(&source, rebuild)?;
+        // Disc 5 keeps its length: only the table's values changed.
+        assert_eq!(modded.0[&5].len(), source.0[&5].len());
+        assert_eq!(modded.0[&179].len(), source.0[&179].len() + 2048);
+        let mut expected = piece.clone();
+        expected.resize(6144, 0);
+        assert_eq!(clip(&modded, 200)?, expected);
+        assert_eq!(clip(&modded, 100)?, clip(&source, 100)?);
+        // The first slot with alias 400 wins, before and after.
+        assert_eq!(clip(&modded, 400)?, vec![0xd0; 2048]);
+        let index = SoundIndex::load(&modded, 1 << 20)?;
+        let table = index.table(kind4())?;
+        let size = modded.size(table.disk())?;
+        // The empty slot stays empty, at its moved place; the last clip ends
+        // at the file's end.
+        assert_eq!(table.span(2, size)?, Some(8192..8192));
+        assert_eq!(table.span(4, size)?, Some(10240..12288));
+        assert_eq!(size, 12288);
+        // The same clip by slot.
+        let by_slot = rebuild::replace_target(
+            &source,
+            &"179@1".parse()?,
+            &piece,
+            &ReplaceOptions::default(),
+            1 << 20,
+        )?;
+        assert_eq!(apply(&source, by_slot)?.0, modded.0);
+        Ok(())
+    }
+
+    #[test]
+    fn empty_missing_and_whole_indexed_files_are_refused() -> io::Result<()> {
+        let source = discs()?;
+        let options = ReplaceOptions::default();
+        for target in ["sound:4/300", "sound:4/999", "179@5", "189@7"] {
+            let target: Target = target.parse()?;
+            assert!(
+                rebuild::replace_target(&source, &target, b"x", &options, 1 << 20).is_err(),
+                "{target}"
+            );
+        }
+        // Disc 5 holds these files' layout: never replaced whole or in place.
+        for target in ["179", "189", "189/1", "1207", "1207/1"] {
+            let target: Target = target.parse()?;
+            let error = rebuild::replace_target(&source, &target, b"x", &options, 1 << 20)
+                .expect_err(target.to_string().as_str());
+            assert!(error.to_string().contains("disc 5"), "{target}: {error}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_texture_bank_member_is_replaced_decompressed() -> io::Result<()> {
+        let source = discs()?;
+        let target: Target = "189@1~0".parse()?;
+        let rebuild = rebuild::replace_target(
+            &source,
+            &target,
+            b"a new FIS page",
+            &ReplaceOptions::default(),
+            1 << 20,
+        )?;
+        let modded = apply(&source, rebuild)?;
+        let bank = &modded.0[&189];
+        assert_eq!(&bank[..2048], &source.0[&189][..2048]);
+        let blocks = slz::decode_chain(&bank[2048..], 1 << 20, 4)?;
+        assert_eq!(blocks, vec![b"a new FIS page".to_vec()]);
+        // Stored (mode 0), never compressed by the port.
+        assert_eq!(slz::Header::parse(&bank[2048..])?.mode, 0);
+        Ok(())
+    }
+}

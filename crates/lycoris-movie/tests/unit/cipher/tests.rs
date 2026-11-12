@@ -114,3 +114,71 @@ fn aligned_random_access_is_explicit() -> Result<(), CipherError> {
     );
     Ok(())
 }
+
+/// `plain` encrypted from absolute offset 0 with `key`, the inverse of
+/// [`MovieCipher::decrypt_aligned_in_place`].
+fn encrypt_from_start(key: MovieCipherKey, plain: &[u8]) -> Vec<u8> {
+    let masks = MovieCipher::new(key).masks;
+    let (qwords, remainder) = plain.as_chunks::<8>();
+    assert!(remainder.is_empty());
+    qwords
+        .iter()
+        .enumerate()
+        .flat_map(|(index, qword)| {
+            let index = index as u64;
+            let counter = (index / 8) & GROUP_COUNTER_MASK;
+            let encrypted = u64::from_le_bytes(*qword)
+                .wrapping_add(57)
+                .wrapping_add(counter)
+                ^ masks[(index & 7) as usize];
+            encrypted.to_le_bytes()
+        })
+        .collect()
+}
+
+#[test]
+fn a_plain_program_stream_passes_through_and_an_encrypted_one_decrypts() -> Result<(), CipherError>
+{
+    // A pack header, a padding packet, and a length that is not a whole qword.
+    let plain: Vec<u8> = vec![
+        0x00, 0x00, 0x01, 0xBA, 0x44, 0x00, 0x04, 0x00, 0x04, 0x01, 0x01, 0x27, 0x03, 0xF8, 0x00,
+        0x00, 0x01, 0xBE, 0x00, 0x03, 0xFF, 0xFF, 0xFF,
+    ];
+    assert!(is_plain_program_stream(&plain));
+    for split in 0..=plain.len() {
+        let mut stream = MovieStream::from_head(SYNTHETIC_KEY, &plain);
+        assert!(stream.is_plain());
+        let mut output = Vec::new();
+        stream.push(&plain[..split], &mut output)?;
+        stream.push(&plain[split..], &mut output)?;
+        stream.finish()?;
+        assert_eq!(output, plain, "plain split {split}");
+    }
+
+    let mut aligned = plain.clone();
+    aligned.resize(64 * 8 + 8, 0xFF);
+    for key in [SYNTHETIC_KEY, MOVIE_CIPHER_KEY] {
+        let encrypted = encrypt_from_start(key, &aligned);
+        assert!(!is_plain_program_stream(&encrypted));
+        let mut stream = MovieStream::from_head(key, &encrypted);
+        assert!(!stream.is_plain());
+        let mut output = Vec::new();
+        let (first, rest) = encrypted.split_at(13);
+        stream.push(first, &mut output)?;
+        stream.push(rest, &mut output)?;
+        stream.finish()?;
+        assert_eq!(output, aligned);
+    }
+
+    // An encrypted file still has to end on a whole qword.
+    let encrypted = encrypt_from_start(SYNTHETIC_KEY, &aligned);
+    let mut stream = MovieStream::from_head(SYNTHETIC_KEY, &encrypted);
+    stream.push(&encrypted[..encrypted.len() - 3], &mut Vec::new())?;
+    assert_eq!(
+        stream.finish(),
+        Err(CipherError::TrailingBytes { count: 5 })
+    );
+    assert!(!is_plain_program_stream(&[0x00, 0x00, 0x01]));
+    assert!(!is_plain_program_stream(&[]));
+    Ok(())
+}

@@ -24,17 +24,25 @@
 //! that hold copies) and answers edits ([`FileChange`]) relative to what its
 //! source served, so the mod layer can compose them without ever holding a
 //! whole rebuilt file.
+//!
+//! Some disc files are indexed from outside: disc 5 holds a Kods table of
+//! their members' spans (the sound discs, the texture banks). A member of
+//! one is named `190@3` and a sound clip by its alias, `sound:3/501012`
+//! ([`Target`]); [`replace_external`] splices the member and moves the later
+//! spans in disc 5. A whole-file or in-file replacement of any file disc 5
+//! indexes (those, and the entity files) is refused, because disc 5 would keep
+//! the old spans.
 use crate::{
     datacenter,
     datacenter_writer::{self, DataCenterWriter},
-    kods::{self, Kods, Splice},
+    kods::{self, Kods, KodsTable, Splice},
     packing::{self, PackIndex},
-    slz,
+    paf, seqw, slz,
     source::AssetSource,
     vfs::{Address, Step},
 };
 use lycoris_core::DiskIndex;
-use std::{collections::BTreeMap, io, sync::Arc};
+use std::{collections::BTreeMap, fmt, io, str::FromStr, sync::Arc};
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
@@ -76,6 +84,329 @@ fn fit_piece(original: &[u8], piece: &[u8]) -> io::Result<Vec<u8>> {
         )));
     }
     slz::encode_block(piece, 0, header.encrypted)
+}
+
+/// What a replacement names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// A [`crate::vfs`] address: a disc file, an entity entry, an internal
+    /// slot, a decompressed block (`1207#0.1/1~0`).
+    Vfs(Address),
+    /// Member `member` of a disc file disc 5 indexes from outside (`190@3`),
+    /// with the steps below it (`190@3~0`).
+    External {
+        disk: DiskIndex,
+        member: usize,
+        steps: Vec<Step>,
+    },
+    /// One sound clip, `sound:<kind>/<alias>`: the first slot of the kind's
+    /// table with that alias, as `GetKodsIndexFromAlias` finds it.
+    Sound { kind: u32, alias: u32 },
+}
+
+impl FromStr for Target {
+    type Err = io::Error;
+    fn from_str(text: &str) -> io::Result<Self> {
+        if let Some(rest) = text.strip_prefix("sound:") {
+            let (kind, alias) = rest
+                .split_once('/')
+                .ok_or_else(|| invalid("a sound clip is named sound:<kind>/<alias>"))?;
+            let number = |text: &str, what: &str| -> io::Result<u32> {
+                if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(invalid(format!("the sound {what} is not a number")));
+                }
+                text.parse()
+                    .map_err(|_| invalid(format!("the sound {what} is too large")))
+            };
+            let kind = number(kind, "kind")?;
+            let alias = number(alias, "alias")?;
+            if sound_kind(kind).is_none() {
+                return Err(invalid(format!(
+                    "sound kind {kind} does not exist; kinds are 0 to {}",
+                    seqw::SOUND_KINDS.len() - 1
+                )));
+            }
+            return Ok(Self::Sound { kind, alias });
+        }
+        if let Some((disk, rest)) = text.split_once('@') {
+            let length = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if length == 0 || disk.is_empty() || !disk.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(invalid("an indexed member is named <disc>@<member>"));
+            }
+            let member = rest[..length]
+                .parse()
+                .map_err(|_| invalid("member index overflow"))?;
+            // The steps below the member use the address grammar.
+            let address: Address = format!("{disk}{}", &rest[length..]).parse()?;
+            if address.region.is_some() {
+                return Err(invalid("an indexed member takes no # part"));
+            }
+            return Ok(Self::External {
+                disk: address.disk,
+                member,
+                steps: address.steps,
+            });
+        }
+        text.parse().map(Self::Vfs)
+    }
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn steps(f: &mut fmt::Formatter<'_>, steps: &[Step]) -> fmt::Result {
+            for step in steps {
+                match step {
+                    Step::Internal(index) => write!(f, "/{index}")?,
+                    Step::Decompress(index) => write!(f, "~{index}")?,
+                    Step::Segment(index) => write!(f, ":{index}")?,
+                }
+            }
+            Ok(())
+        }
+        match self {
+            Self::Vfs(address) => {
+                write!(f, "{}", address.disk.0)?;
+                if let Some((kind, entry)) = address.region {
+                    write!(f, "#{kind}")?;
+                    if let Some(entry) = entry {
+                        write!(f, ".{entry}")?;
+                    }
+                }
+                steps(f, &address.steps)
+            }
+            Self::External {
+                disk,
+                member,
+                steps: below,
+            } => {
+                write!(f, "{}@{member}", disk.0)?;
+                steps(f, below)
+            }
+            Self::Sound { kind, alias } => write!(f, "sound:{kind}/{alias}"),
+        }
+    }
+}
+
+impl Target {
+    /// The disc file whose bytes the replacement changes (disc 5 may change
+    /// too).
+    pub fn disk(&self) -> DiskIndex {
+        match self {
+            Self::Vfs(address) => address.disk,
+            Self::External { disk, .. } => *disk,
+            Self::Sound { kind, .. } => {
+                sound_kind(*kind).map_or(DiskIndex(u32::MAX), |kind| DiskIndex(kind.disk))
+            }
+        }
+    }
+    /// The steps below the named member.
+    pub fn steps(&self) -> &[Step] {
+        match self {
+            Self::Vfs(address) => &address.steps,
+            Self::External { steps, .. } => steps,
+            Self::Sound { .. } => &[],
+        }
+    }
+}
+
+fn sound_kind(kind: u32) -> Option<&'static seqw::SoundKind> {
+    seqw::SOUND_KINDS.iter().find(|entry| entry.kind == kind)
+}
+
+/// The disc-5 root entry holding the external Kods table that indexes
+/// `disk`'s members: the sound discs (`GetSoundDatas`) and the texture banks
+/// (`GetTextureFileDatas`).
+pub fn external_table_entry(disk: DiskIndex) -> Option<usize> {
+    if let Some(kind) = seqw::SOUND_KINDS.iter().find(|kind| kind.disk == disk.0) {
+        return kind.slot.checked_sub(seqw::SOUND_SLOT_BIAS);
+    }
+    disk.0
+        .checked_sub(paf::TEXTURE_DISC_FILE_BASE)
+        .and_then(paf::texture_index_slot)
+}
+
+/// Whether disc 5 holds `disk`'s layout (an entity file, a sound disc or a
+/// texture bank), so the file is only changed member by member.
+pub fn indexed_by_disc5(disk: DiskIndex) -> bool {
+    datacenter::entity_for_disk(disk).is_some() || external_table_entry(disk).is_some()
+}
+
+/// Refuse replacing `disk` whole, or inside without naming an entry, when disc
+/// 5 holds its layout ([`indexed_by_disc5`]).
+pub fn check_whole_file(disk: DiskIndex) -> io::Result<()> {
+    if !indexed_by_disc5(disk) {
+        return Ok(());
+    }
+    Err(invalid(if datacenter::entity_for_disk(disk).is_some() {
+        format!(
+            "disc 5 lists the layout of disc file {}; replace one of its entries \
+             ({}#kind.entry) instead",
+            disk.0, disk.0
+        )
+    } else {
+        format!(
+            "disc 5 indexes disc file {}; replace one of its members ({}@member) or sound \
+             clips (sound:kind/alias) instead",
+            disk.0, disk.0
+        )
+    }))
+}
+
+/// Replace what `target` names; see [`replace_at`] and [`replace_external`].
+pub fn replace_target(
+    source: &dyn AssetSource,
+    target: &Target,
+    piece: &[u8],
+    options: &ReplaceOptions<'_>,
+    limit: usize,
+) -> io::Result<Rebuild> {
+    match target {
+        Target::Vfs(address) => replace_at(source, address, piece, options, limit),
+        Target::External {
+            disk,
+            member,
+            steps,
+        } => replace_external(source, *disk, Member::Slot(*member), steps, piece, limit),
+        Target::Sound { kind, alias } => {
+            let kind = sound_kind(*kind).ok_or_else(|| invalid("no such sound kind"))?;
+            replace_external(
+                source,
+                DiskIndex(kind.disk),
+                Member::Alias(*alias),
+                &[],
+                piece,
+                limit,
+            )
+        }
+    }
+}
+
+/// Which member of an external table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Member {
+    /// The slot itself.
+    Slot(usize),
+    /// The first slot whose alias (second table) matches.
+    Alias(u32),
+}
+
+/// Disc 5 as `source` serves it, within `limit`.
+fn read_disc5(source: &dyn AssetSource, limit: usize) -> io::Result<Vec<u8>> {
+    let size = source.size(DiskIndex(5))?;
+    if size > limit as u64 {
+        return Err(invalid("disc file 5 exceeds the byte budget"));
+    }
+    source.read_range(DiskIndex(5), 0, size)
+}
+
+/// Replace one member of `disk`, a file disc 5 indexes from outside: splice
+/// the member (rebuilt at `steps`, padded to the table's granule) into the
+/// file and move every later span in the table, which is rewritten in place.
+/// An empty member (a sentinel or a zero-length span) is never filled.
+pub fn replace_external(
+    source: &dyn AssetSource,
+    disk: DiskIndex,
+    member: Member,
+    steps: &[Step],
+    piece: &[u8],
+    limit: usize,
+) -> io::Result<Rebuild> {
+    if steps.iter().any(|step| matches!(step, Step::Segment(_))) {
+        return Err(segment_refused());
+    }
+    let table_entry = external_table_entry(disk).ok_or_else(|| {
+        invalid(format!(
+            "disc file {} is not indexed from disc 5; name it as a file or a Kods member",
+            disk.0
+        ))
+    })?;
+    let index = read_disc5(source, limit)?;
+    let base = Kods::parse(&index, 0)?
+        .internal_address(table_entry)?
+        .ok_or_else(|| invalid("the index table is an empty slot of disc 5"))?;
+    let kods = Kods::parse(&index, base)?;
+    let table = KodsTable::read(&index, base)?;
+    let slot = match member {
+        Member::Slot(slot) => slot,
+        Member::Alias(alias) => {
+            let aliases = table
+                .second
+                .as_ref()
+                .ok_or_else(|| invalid("the index table has no alias table"))?;
+            // The terminator slot is not a member.
+            aliases
+                .iter()
+                .take(table.first.len().saturating_sub(1))
+                .position(|&value| value == alias)
+                .ok_or_else(|| invalid(format!("the sound kind has no clip with alias {alias}")))?
+        }
+    };
+    let size = source.size(disk)?;
+    let span = kods
+        .external_span(slot, size)?
+        .filter(|span| !span.is_empty())
+        .ok_or_else(|| invalid("the member is empty; empty members are never filled"))?;
+    if span.end - span.start > limit as u64 {
+        return Err(invalid("member exceeds byte budget"));
+    }
+    let old = source.read_range(disk, span.start, span.end - span.start)?;
+    let mut content = replace_nested(&old, steps, piece, limit)?;
+    let shift = table.shift();
+    let sentinel = table.sentinel();
+    // Keep the alignment every live span shares (sector-aligned files stay
+    // so), at least the table's own unit.
+    let shared = table
+        .first
+        .iter()
+        .filter(|&&value| value != sentinel && value != 0)
+        .map(|&value| (u64::from(value) << shift).trailing_zeros())
+        .min()
+        .unwrap_or(11)
+        .min(11);
+    let granule = 1u64 << shift.max(shared);
+    let padded = (content.len() as u64).div_ceil(granule) * granule;
+    content.resize(
+        usize::try_from(padded).map_err(|_| invalid("member exceeds address space"))?,
+        0,
+    );
+    let splice = Splice {
+        start: span.start,
+        end: span.end,
+        len: padded,
+    };
+    let mut moved = table.clone();
+    for value in &mut moved.first {
+        if *value == sentinel {
+            continue;
+        }
+        let position = u64::from(*value) << shift;
+        let relocated = kods::relocate(position, &[splice]);
+        if relocated == position {
+            continue;
+        }
+        *value = u32::try_from(relocated >> shift)
+            .ok()
+            .filter(|&value| value < sentinel)
+            .ok_or_else(|| invalid("the index table cannot hold the moved offsets"))?;
+    }
+    let table_bytes = moved.to_bytes()?;
+    let table_len = table.byte_len() as u64;
+    let base = base as u64;
+    Ok(Rebuild {
+        changes: vec![
+            FileChange::new(disk, vec![splice], vec![content]),
+            FileChange::new(
+                DiskIndex(5),
+                vec![Splice {
+                    start: base,
+                    end: base + table_len,
+                    len: table_len,
+                }],
+                vec![table_bytes],
+            ),
+        ],
+        notes: Vec::new(),
+    })
 }
 
 /// `data` with the piece at `steps` replaced by `piece`, every container on
@@ -243,6 +574,7 @@ pub fn replace_at(
     let disk = address.disk;
     let size = source.size(disk)?;
     let Some((kind, entry)) = address.region else {
+        check_whole_file(disk)?;
         return replace_file(source, address, piece, size, limit);
     };
     let entry = entry.ok_or_else(|| invalid("a whole kind region cannot be replaced"))?;

@@ -13,13 +13,21 @@ pub const MANIFEST_NAME: &str = "mod.toml";
 /// Longest accepted `id`.
 pub const MAX_ID_LEN: usize = 64;
 
-/// Which voice disc a voice replacement is for (parsed and kept; not used yet).
+/// The voice language a sound clip is for (`language`), and the voice
+/// language of a disc (English or Japanese; never `Both`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
     English,
     Japanese,
     Both,
+}
+
+impl Language {
+    /// Whether a clip tagged `self` applies on a disc that speaks `disc`.
+    pub fn covers(self, disc: Language) -> bool {
+        self == Language::Both || self == disc
+    }
 }
 
 /// One `[[replace]]` table.

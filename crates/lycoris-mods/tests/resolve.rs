@@ -91,7 +91,7 @@ fn same_target_clash_later_wins_and_overlaps_keep_both() -> TestResult {
         ops,
         [(0, "1207#0.2/1"), (1, "1207#0.01/1"), (1, "1207#0.2")]
     );
-    assert_eq!(&*r.operations[1].piece, b"from b");
+    assert_eq!(&*r.operations[1].piece.bytes()?, b"from b");
     assert_eq!(r.clashes.len(), 1);
     assert_eq!((r.clashes[0].winner, r.clashes[0].loser), (1, 0));
     assert_eq!(r.overlaps.len(), 1);
@@ -150,7 +150,8 @@ fn fingerprint_follows_content() -> TestResult {
         "resolver and package agree on the content hash"
     );
 
-    dir.write("m/x.bin", b"two")?;
+    // A whole file counts by its size and time: a new size always shows.
+    dir.write("m/x.bin", b"three")?;
     let changed = resolve(discover(dir.path()), &BTreeSet::new());
     assert_ne!(first.fingerprint, changed.fingerprint);
 

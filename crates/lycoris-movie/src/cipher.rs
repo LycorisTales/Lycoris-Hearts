@@ -230,6 +230,76 @@ impl MovieDecryptor {
     }
 }
 
+/// The MPEG program stream pack start code.
+const PACK_START_CODE: [u8; 4] = [0x00, 0x00, 0x01, 0xBA];
+
+/// Whether a movie file whose first bytes (from offset 0) are `head` is a
+/// plain, unencrypted MPEG program stream: it starts with the pack start code
+/// `00 00 01 BA`. The disc's movies are encrypted; a mod may supply a plain
+/// stream instead, which is demuxed as is.
+pub fn is_plain_program_stream(head: &[u8]) -> bool {
+    head.starts_with(&PACK_START_CODE)
+}
+
+/// The program-stream bytes of one movie file read in order from offset 0:
+/// the disc's encrypted file decrypted, or a plain program stream passed
+/// through untouched.
+#[derive(Debug, Clone)]
+pub enum MovieStream {
+    /// An encrypted movie, decrypted from absolute offset 0.
+    Encrypted(MovieDecryptor),
+    /// A plain program stream, passed through as is.
+    Plain,
+}
+
+impl MovieStream {
+    /// Choose from the file's first bytes (`head`, read at offset 0): a plain
+    /// program stream ([`is_plain_program_stream`]) passes through, anything
+    /// else is decrypted with `key`.
+    pub fn from_head(key: MovieCipherKey, head: &[u8]) -> Self {
+        if is_plain_program_stream(head) {
+            Self::Plain
+        } else {
+            Self::Encrypted(MovieDecryptor {
+                cipher: MovieCipher::new(key),
+                next_qword_offset: 0,
+                pending: [0; QWORD_BYTES],
+                pending_len: 0,
+            })
+        }
+    }
+
+    /// Whether the file is a plain program stream.
+    pub const fn is_plain(&self) -> bool {
+        matches!(self, Self::Plain)
+    }
+
+    /// Append the program-stream bytes for the file's next `input` bytes to
+    /// `output`. An encrypted movie keeps an incomplete qword for the next
+    /// push, as [`MovieDecryptor::push`] does; a plain stream copies `input`.
+    pub fn push(&mut self, input: &[u8], output: &mut Vec<u8>) -> Result<(), CipherError> {
+        match self {
+            Self::Encrypted(decryptor) => decryptor.push(input, output),
+            Self::Plain => {
+                output
+                    .try_reserve(input.len())
+                    .map_err(|_| CipherError::Allocation)?;
+                output.extend_from_slice(input);
+                Ok(())
+            }
+        }
+    }
+
+    /// Check the end of the file: an encrypted movie must end on a whole
+    /// qword; a plain stream may end anywhere.
+    pub fn finish(&self) -> Result<(), CipherError> {
+        match self {
+            Self::Encrypted(decryptor) => decryptor.finish(),
+            Self::Plain => Ok(()),
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/cipher/tests.rs"]
 mod tests;

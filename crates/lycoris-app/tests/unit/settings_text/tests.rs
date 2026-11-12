@@ -1,5 +1,6 @@
-use super::{SOURCE, parse};
-use std::collections::BTreeSet;
+use super::{SOURCE, has_key, lookup, parse, screen_text};
+use crate::settings_screens::ScreenText;
+use std::collections::{BTreeSet, HashMap};
 
 /// String literals outside comments, char literals and lifetimes.
 fn literals(source: &str) -> Vec<String> {
@@ -100,4 +101,64 @@ fn every_settings_text_key_is_in_the_file_and_used() {
             );
         }
     }
+}
+
+fn map(entries: &[(&str, &str)]) -> HashMap<String, String> {
+    entries
+        .iter()
+        .map(|(key, text)| ((*key).to_owned(), (*text).to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_mod_override_wins_its_keys_and_the_table_answers_the_rest() {
+    let base = map(&[("audio.volume", "Volume"), ("audio.title", "@3")]);
+    let overrides = map(&[("audio.title", "Sound"), ("audio.volume_help", "@5")]);
+    assert_eq!(lookup(&base, None, "audio.volume"), Some("Volume"));
+    assert_eq!(lookup(&base, None, "audio.title"), Some("@3"));
+    assert_eq!(lookup(&base, None, "audio.volume_help"), None);
+    assert_eq!(
+        lookup(&base, Some(&overrides), "audio.volume"),
+        Some("Volume")
+    );
+    assert_eq!(
+        lookup(&base, Some(&overrides), "audio.title"),
+        Some("Sound")
+    );
+    assert_eq!(
+        lookup(&base, Some(&overrides), "audio.volume_help"),
+        Some("@5")
+    );
+    assert_eq!(lookup(&base, Some(&overrides), "audio.missing"), None);
+    // An override's "@N" still names a packet; a missing key reads as before.
+    assert_eq!(
+        screen_text(
+            "audio.volume_help",
+            lookup(&base, Some(&overrides), "audio.volume_help")
+        ),
+        ScreenText::Packet(5)
+    );
+    assert_eq!(
+        screen_text(
+            "audio.title",
+            lookup(&base, Some(&overrides), "audio.title")
+        ),
+        ScreenText::Plain("Sound".to_owned())
+    );
+    assert_eq!(
+        screen_text("audio.missing_help", None),
+        ScreenText::Plain(String::new())
+    );
+    assert_eq!(
+        screen_text("audio.missing", None),
+        ScreenText::Plain("audio.missing".to_owned())
+    );
+}
+
+#[test]
+fn has_key_answers_for_the_compiled_in_table() {
+    let table = parse(SOURCE).expect("settings_text.toml parses");
+    let key = table.keys().next().expect("settings_text.toml has keys");
+    assert!(has_key(key));
+    assert!(!has_key("no_such_section.no_such_key"));
 }

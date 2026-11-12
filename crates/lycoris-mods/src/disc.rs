@@ -7,29 +7,59 @@
 //! rebuilt file is held: a [`ModdedSource`] answers a read with the base
 //! file's bytes at their moved offsets plus the replaced ranges it owns.
 //! [`ModLayer`] installs that source under `open_source` for the loaded game's
-//! path only.
+//! path, and gives any other disc opened that way (the other-language voice
+//! disc) the sound clips tagged for its voice language.
+use crate::{manifest::Language, resolve::Piece};
 use lycoris_core::DiskIndex;
 use lycoris_formats::{
     packing::{self, PackIndex},
-    rebuild::{self, ReplaceOptions},
+    rebuild::{self, ReplaceOptions, Target},
     revision::SourceRevision,
+    slz,
     source::{AssetSource, SourceLayer},
-    spliced::SplicedFile,
-    vfs::Address,
+    spliced::{PieceRead, SplicedFile},
 };
 use std::{
     collections::BTreeMap,
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 /// One replacement to apply, in order.
 #[derive(Debug, Clone, Copy)]
 pub struct DiscOperation<'a> {
-    pub address: &'a Address,
-    pub piece: &'a [u8],
+    pub target: &'a Target,
+    pub piece: &'a Piece,
     pub keep_pack_variants: bool,
+}
+
+/// Whether `head` starts a valid SLZ block.
+fn is_slz(head: &[u8]) -> bool {
+    matches!(head.get(..3), Some(b"SLZ") | Some(b"SLE")) && slz::Header::parse(head).is_ok()
+}
+
+/// A whole disc file replaced by a piece read in place, when the piece can
+/// stand as the file as it is (not a raw piece for an SLZ file, which is
+/// stored into a block in memory instead).
+fn streamed_whole_file(
+    view: &dyn AssetSource,
+    operation: &DiscOperation<'_>,
+) -> io::Result<Option<SplicedFile>> {
+    let (Target::Vfs(address), Piece::Stream(file)) = (operation.target, operation.piece) else {
+        return Ok(None);
+    };
+    if address.region.is_some() || !address.steps.is_empty() {
+        return Ok(None);
+    }
+    rebuild::check_whole_file(address.disk)?;
+    let size = view.size(address.disk)?;
+    let base_head = view.read_range(address.disk, 0, size.min(16))?;
+    if is_slz(&base_head) && !is_slz(&file.head(16)?) {
+        return Ok(None);
+    }
+    let piece: Arc<dyn PieceRead> = Arc::clone(file) as Arc<dyn PieceRead>;
+    Ok(Some(SplicedFile::streamed(piece)))
 }
 
 /// What building the modded disc did: per operation, its notes (packed
@@ -138,13 +168,14 @@ impl ModdedDisc {
                     files: &files,
                     read_limit,
                 };
-                let rebuild = rebuild::replace_at(
-                    &view,
-                    operation.address,
-                    operation.piece,
-                    &options,
-                    limit,
-                )?;
+                if let Some(file) = streamed_whole_file(&view, operation)? {
+                    let mut next = files.clone();
+                    next.insert(operation.target.disk(), file);
+                    return Ok((next, Vec::new()));
+                }
+                let piece = operation.piece.bytes()?;
+                let rebuild =
+                    rebuild::replace_target(&view, operation.target, &piece, &options, limit)?;
                 // Apply to a copy so a failure leaves every file as it was.
                 let mut next = files.clone();
                 for change in rebuild.changes {
@@ -246,11 +277,91 @@ impl AssetSource for ModdedSource {
     }
 }
 
+/// The voice language of a disc (English or Japanese), read from the base
+/// disc; `None` when it cannot tell.
+pub type VoiceLanguageOf = Arc<dyn Fn(&dyn AssetSource) -> Option<Language> + Send + Sync>;
+/// Where the layer writes what it finds after the game load (one line each).
+pub type ModLog = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// A sound clip for whichever disc speaks its language.
+#[derive(Debug, Clone)]
+pub struct VoiceOperation {
+    pub target: Target,
+    pub piece: Piece,
+    pub language: Language,
+    /// `mod file: target`, for the log.
+    pub label: String,
+}
+
+/// The sound clips for discs other than the game's own, built the first
+/// time such a disc is opened.
+pub struct OtherDiscs {
+    pub operations: Vec<VoiceOperation>,
+    pub voice_language: VoiceLanguageOf,
+    pub log: ModLog,
+    pub fingerprint: [u8; 32],
+    pub limit: usize,
+}
+
+impl OtherDiscs {
+    /// The clips for `base` (at `path`), or `None` when none apply.
+    fn build(&self, path: &Path, base: &dyn AssetSource) -> Option<Arc<ModdedDisc>> {
+        let language = (self.voice_language)(base)?;
+        let chosen: Vec<&VoiceOperation> = self
+            .operations
+            .iter()
+            .filter(|operation| operation.language.covers(language))
+            .collect();
+        if chosen.is_empty() {
+            return None;
+        }
+        let operations: Vec<DiscOperation<'_>> = chosen
+            .iter()
+            .map(|operation| DiscOperation {
+                target: &operation.target,
+                piece: &operation.piece,
+                keep_pack_variants: false,
+            })
+            .collect();
+        let (disc, report) = ModdedDisc::build(base, &operations, self.fingerprint, self.limit);
+        let mut applied = 0usize;
+        for (operation, outcome) in chosen.iter().zip(report.outcomes) {
+            match outcome {
+                Ok(_) => applied += 1,
+                Err(error) => (self.log)(&format!(
+                    "mods: problem: {}: {error} (on {})",
+                    operation.label,
+                    path.display()
+                )),
+            }
+        }
+        (self.log)(&format!(
+            "mods: {applied} of {} sound clips applied to the {} voice disc {}",
+            chosen.len(),
+            match language {
+                Language::Japanese => "Japanese",
+                _ => "English",
+            },
+            path.display()
+        ));
+        (!disc.is_empty()).then(|| Arc::new(disc))
+    }
+}
+
+/// A disc other than the game's, as the layer last built it.
+struct Built {
+    revision: Option<SourceRevision>,
+    disc: Option<Arc<ModdedDisc>>,
+}
+
 /// The installed mod layer: wraps sources opened from the game path the
-/// [`ModdedDisc`] was built for, and nothing else.
+/// [`ModdedDisc`] was built for, and gives other discs the sound clips for
+/// their voice language ([`ModLayer::with_other_discs`]).
 pub struct ModLayer {
     path: PathBuf,
     disc: Arc<ModdedDisc>,
+    others: Option<OtherDiscs>,
+    built: Mutex<BTreeMap<PathBuf, Built>>,
 }
 
 impl ModLayer {
@@ -258,7 +369,16 @@ impl ModLayer {
         Self {
             path: std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
             disc,
+            others: None,
+            built: Mutex::new(BTreeMap::new()),
         }
+    }
+    /// Also give every other disc opened through `open_source` the sound
+    /// clips tagged for its voice language.
+    #[must_use]
+    pub fn with_other_discs(mut self, others: OtherDiscs) -> Self {
+        self.others = (!others.operations.is_empty()).then_some(others);
+        self
     }
     pub fn disc(&self) -> &Arc<ModdedDisc> {
         &self.disc
@@ -269,6 +389,31 @@ impl SourceLayer for ModLayer {
     fn wrap(&self, path: &Path, base: Box<dyn AssetSource>) -> io::Result<Box<dyn AssetSource>> {
         let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         if canonical != self.path {
+            let Some(others) = &self.others else {
+                return Ok(base);
+            };
+            let revision = base.revision().ok();
+            let mut built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
+            let disc = match built.get(&canonical) {
+                Some(entry) if entry.revision == revision => entry.disc.clone(),
+                _ => {
+                    let disc = others.build(&canonical, base.as_ref());
+                    built.insert(
+                        canonical,
+                        Built {
+                            revision,
+                            disc: disc.clone(),
+                        },
+                    );
+                    disc
+                }
+            };
+            return Ok(match disc {
+                Some(disc) => Box::new(ModdedSource::new(base, disc)),
+                None => base,
+            });
+        }
+        if self.disc.is_empty() {
             return Ok(base);
         }
         // The disc must be the one the mods were built against.

@@ -13,13 +13,20 @@
 //! methods 0 (stored) and 8 (deflate), CRC-32 and size checks. Encrypted
 //! entries, split archives and other methods are refused. A member may hold
 //! at most [`MAX_MEMBER`] bytes, the central directory [`MAX_CENTRAL`].
+//!
+//! A whole disc file a mod supplies (music, a movie) need not sit in memory:
+//! [`ModPackage::stream`] serves a folder file or a stored zip member in
+//! place, reading only the ranges asked for ([`StreamedFile`]). A deflated
+//! member has to be unpacked whole, so media is best stored uncompressed.
 use crate::manifest::{self, MANIFEST_NAME, ModManifest};
 use lycoris_core::digest::Digest;
+use lycoris_formats::spliced::PieceRead;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 /// Largest file a package may serve (uncompressed), and the largest
@@ -83,6 +90,41 @@ impl ModPackage {
         }
     }
 
+    /// `name` served in place, read on demand: a folder file, or a stored
+    /// zip member. `None` for a deflated member, which must be unpacked whole
+    /// ([`ModPackage::read`]).
+    pub fn stream(&self, name: &str) -> io::Result<Option<StreamedFile>> {
+        let name = manifest::normalise_path(name).map_err(invalid)?;
+        match self {
+            Self::Folder(root) => {
+                let path = folder_lookup(root, &name)?
+                    .ok_or_else(|| not_found(format!("`{name}` is not in the mod")))?;
+                let metadata = fs::metadata(&path)?;
+                let len = metadata.len();
+                if len > MAX_MEMBER {
+                    return Err(invalid(format!(
+                        "`{name}` is larger than {} MiB",
+                        MAX_MEMBER >> 20
+                    )));
+                }
+                let modified = metadata.modified().ok();
+                let mut stamp = b"folder".to_vec();
+                stamp.extend_from_slice(&len.to_le_bytes());
+                stamp.extend_from_slice(&time_stamp(modified).to_le_bytes());
+                Ok(Some(StreamedFile {
+                    name,
+                    path,
+                    start: 0,
+                    len,
+                    file_len: len,
+                    modified,
+                    stamp,
+                }))
+            }
+            Self::Zip(zip) => zip.stream(&name),
+        }
+    }
+
     /// Whether the package holds a file by this name.
     pub fn contains(&self, name: &str) -> bool {
         let Ok(name) = manifest::normalise_path(name) else {
@@ -127,7 +169,9 @@ impl ModPackage {
     }
 
     /// The package's content hash: see [`ContentHasher`]. Reads `mod.toml` and
-    /// every file a `[[replace]]` names; a missing file is hashed as missing.
+    /// every file a `[[replace]]` names (a whole disc file read in place
+    /// counts by its stamp); a missing or unreadable file is hashed as
+    /// missing, as the resolver does.
     pub fn content_hash(&self) -> io::Result<[u8; 32]> {
         let bytes = self.read_manifest()?;
         let text =
@@ -135,20 +179,86 @@ impl ModPackage {
         let manifest = manifest::parse(text).map_err(|e| invalid(e.to_string()))?;
         let mut hasher = ContentHasher::new(&bytes);
         for replace in &manifest.replaces {
-            match self.read(&replace.file) {
-                Ok(data) => hasher.file(&replace.file, Some(&data)),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => hasher.file(&replace.file, None),
-                Err(e) => return Err(e),
-            }
+            let what = crate::resolve::target_of(&replace.target);
+            let piece = crate::resolve::load_piece(self, what.as_ref(), &replace.file);
+            crate::resolve::hash_piece(&mut hasher, &replace.file, &piece);
         }
         Ok(hasher.finish())
     }
 }
 
+/// Nanoseconds since the Unix epoch, or 0 when unknown.
+fn time_stamp(time: Option<SystemTime>) -> u128 {
+    time.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos())
+}
+
+/// A package file read in place: `len` bytes of the file at `path` from
+/// `start`. Every read checks the file still has the length and modification
+/// time it had when the mods loaded, so a file replaced mid-session answers
+/// an error instead of mixed bytes.
+#[derive(Debug)]
+pub struct StreamedFile {
+    name: String,
+    path: PathBuf,
+    start: u64,
+    len: u64,
+    file_len: u64,
+    modified: Option<SystemTime>,
+    stamp: Vec<u8>,
+}
+
+impl StreamedFile {
+    /// The file's name inside the mod.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// What identifies this version of the file without reading it, for the
+    /// mod set's fingerprint: its length and modification time (a folder
+    /// file) or its CRC-32 and length (a zip member).
+    pub fn stamp(&self) -> &[u8] {
+        &self.stamp
+    }
+    /// The first `count` bytes (fewer when the file is shorter).
+    pub fn head(&self, count: u64) -> io::Result<Vec<u8>> {
+        self.read(0, count.min(self.len))
+    }
+}
+
+impl PieceRead for StreamedFile {
+    fn len(&self) -> u64 {
+        self.len
+    }
+    fn read(&self, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+        if offset.checked_add(len).is_none_or(|end| end > self.len) {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("read past the end of `{}`", self.name),
+            ));
+        }
+        let mut file = File::open(&self.path)?;
+        let metadata = file.metadata()?;
+        if metadata.len() != self.file_len || metadata.modified().ok() != self.modified {
+            return Err(invalid(format!(
+                "`{}` changed after the mods loaded; restart the game",
+                self.name
+            )));
+        }
+        file.seek(SeekFrom::Start(self.start + offset))?;
+        let capacity = usize::try_from(len).map_err(|_| invalid("read too large"))?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(capacity).map_err(io::Error::other)?;
+        out.resize(capacity, 0);
+        file.read_exact(&mut out)?;
+        Ok(out)
+    }
+}
+
 /// The content hash rule: the raw `mod.toml` bytes, then, for every
 /// `[[replace]]` in order, its file name and the file's bytes (or a "missing"
-/// marker). Files no `[[replace]]` names (read-mes, sources) do not count.
-/// Every field is length-prefixed.
+/// marker), or for a file read in place its [`StreamedFile::stamp`]. Files no
+/// `[[replace]]` names (read-mes, sources) do not count. Every field is
+/// length-prefixed.
 #[derive(Debug)]
 pub struct ContentHasher(Digest);
 
@@ -172,6 +282,15 @@ impl ContentHasher {
             }
             None => self.0.update(&[0]),
         }
+    }
+
+    /// A file read in place, identified by its stamp.
+    pub fn stamp(&mut self, name: &str, stamp: &[u8]) {
+        self.0.update(&(name.len() as u64).to_le_bytes());
+        self.0.update(name.as_bytes());
+        self.0.update(&[2]);
+        self.0.update(&(stamp.len() as u64).to_le_bytes());
+        self.0.update(stamp);
     }
 
     pub fn finish(self) -> [u8; 32] {
@@ -592,6 +711,69 @@ impl ZipPackage {
     /// The zip file.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// A stored member served in place; `None` for a deflated one.
+    fn stream(&self, name: &str) -> io::Result<Option<StreamedFile>> {
+        let entry = self
+            .entries
+            .get(name)
+            .ok_or_else(|| not_found(format!("`{name}` is not in the mod")))?;
+        if entry.encrypted {
+            return Err(invalid(format!(
+                "`{name}` is encrypted; encrypted zips are not supported"
+            )));
+        }
+        if entry.method == 8 {
+            return Ok(None);
+        }
+        if entry.method != 0 {
+            return Err(invalid(format!(
+                "`{name}` uses zip compression method {}; only stored (0) and deflate (8) are supported",
+                entry.method
+            )));
+        }
+        if entry.size > MAX_MEMBER {
+            return Err(invalid(format!(
+                "`{name}` is larger than {} MiB",
+                MAX_MEMBER >> 20
+            )));
+        }
+        if entry.compressed != entry.size {
+            return Err(invalid(format!("`{name}`: stored sizes disagree")));
+        }
+        let mut file = File::open(&self.path)?;
+        let metadata = file.metadata()?;
+        let file_len = metadata.len();
+        let header = read_at(&mut file, entry.local_offset, 30)
+            .map_err(|_| invalid(format!("`{name}`: local header lies outside the file")))?;
+        if u32_at(&header, 0)? != LOCAL_SIG {
+            return Err(invalid(format!("`{name}`: local header is missing")));
+        }
+        let start = entry.local_offset
+            + 30
+            + u64::from(u16_at(&header, 26)?)
+            + u64::from(u16_at(&header, 28)?);
+        if start
+            .checked_add(entry.size)
+            .is_none_or(|end| end > file_len)
+        {
+            return Err(invalid(format!(
+                "`{name}`: data runs past the end of the zip"
+            )));
+        }
+        let mut stamp = b"zip".to_vec();
+        stamp.extend_from_slice(&entry.crc.to_le_bytes());
+        stamp.extend_from_slice(&entry.size.to_le_bytes());
+        Ok(Some(StreamedFile {
+            name: name.to_owned(),
+            path: self.path.clone(),
+            start,
+            len: entry.size,
+            file_len,
+            modified: metadata.modified().ok(),
+            stamp,
+        }))
     }
 
     /// Read a member by its normalised name relative to the manifest.

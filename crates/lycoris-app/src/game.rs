@@ -671,6 +671,9 @@ struct Game {
     pad_delivery: PadDelivery,
     startup_splash: Option<egui::TextureHandle>,
     logo: Option<egui::TextureHandle>,
+    /// `logo` holds a mod's PNG (drawn whole, as wide as the disc's logo)
+    /// rather than the disc's logo texture.
+    logo_from_mod: bool,
     logo_visible: bool,
     fade: Option<(bool, u16, u16)>,
     black: f32,
@@ -991,6 +994,7 @@ impl Game {
             pad_delivery: PadDelivery::default(),
             startup_splash: None,
             logo: None,
+            logo_from_mod: false,
             logo_visible: false,
             fade: None,
             black: 1.0,
@@ -1150,6 +1154,7 @@ impl Game {
         self.presenter = game_presenter(self.settings.aspect_ratio);
         self.boot = BootController::default();
         self.logo = None;
+        self.logo_from_mod = false;
         self.logo_visible = false;
         self.fade = None;
         self.black = 1.0;
@@ -1261,14 +1266,22 @@ impl Game {
             return;
         }
         // A build without the logo at its known address shows none; the boot
-        // controller's fade and hold timing runs exactly as with it.
-        match crate::game_assets::load_logo(&path) {
-            Ok(image) => {
+        // controller's fade and hold timing runs exactly as with it. A mod's
+        // PNG larger than the GPU's textures allow falls back to the disc's.
+        let max_logo_side = self
+            .window
+            .as_ref()
+            .map_or(crate::game_assets::MOD_LOGO_MAX_SIDE, |window| {
+                window.surface.max_texture_side()
+            });
+        match crate::game_assets::load_logo(&path, max_logo_side) {
+            Ok((image, source)) => {
                 self.logo = Some(self.ctx.load_texture(
                     "native boot logo",
                     image,
                     egui::TextureOptions::LINEAR,
-                ))
+                ));
+                self.logo_from_mod = source == crate::game_assets::LogoSource::Mod;
             }
             Err(error) => eprintln!("boot logo not shown: {error}"),
         }
@@ -2965,13 +2978,19 @@ impl Game {
                         }
                     }
                     if self.logo_visible && let Some(logo) = &self.logo {
-                        let scale = picture.height() / 448.0;
-                        let rect = egui::Rect::from_center_size(picture.center(), egui::vec2(398.0, 62.0) * scale);
                         let texture_size = logo.size();
-                        let uv = egui::Rect::from_min_max(
-                            egui::pos2(1.0 / texture_size[0] as f32, 1.0 / texture_size[1] as f32),
-                            egui::pos2(399.0 / texture_size[0] as f32, 63.0 / texture_size[1] as f32),
-                        );
+                        let (rect, uv) = if self.logo_from_mod {
+                            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                            (mod_logo_rect(picture, texture_size), uv)
+                        } else {
+                            let scale = picture.height() / 448.0;
+                            let rect = egui::Rect::from_center_size(picture.center(), egui::vec2(398.0, 62.0) * scale);
+                            let uv = egui::Rect::from_min_max(
+                                egui::pos2(1.0 / texture_size[0] as f32, 1.0 / texture_size[1] as f32),
+                                egui::pos2(399.0 / texture_size[0] as f32, 63.0 / texture_size[1] as f32),
+                            );
+                            (rect, uv)
+                        };
                         ui.painter().image(logo.id(), rect, uv, egui::Color32::WHITE);
                     }
                     // The host fade covers the native picture too when its
@@ -5302,4 +5321,24 @@ fn event_bar_rects(
         ));
     }
     bars
+}
+
+/// Where a mod's boot logo of `texture_size` texels is drawn in `picture`:
+/// as wide as the disc's logo (398 of 640 PS2 pixels, scaled by the
+/// picture's height over 448 lines like the disc's logo), as tall as the
+/// image's shape gives, centred, and shrunk uniformly when it would be wider
+/// or taller than `picture`.
+fn mod_logo_rect(picture: egui::Rect, texture_size: [usize; 2]) -> egui::Rect {
+    let [texture_width, texture_height] = texture_size;
+    if texture_width == 0 || texture_height == 0 {
+        return egui::Rect::from_center_size(picture.center(), egui::Vec2::ZERO);
+    }
+    let scale = picture.height() / 448.0;
+    let width = 398.0 * scale;
+    let mut size = egui::vec2(width, width * texture_height as f32 / texture_width as f32);
+    let fit = (picture.width() / size.x).min(picture.height() / size.y);
+    if fit.is_finite() && fit < 1.0 {
+        size *= fit.max(0.0);
+    }
+    egui::Rect::from_center_size(picture.center(), size)
 }

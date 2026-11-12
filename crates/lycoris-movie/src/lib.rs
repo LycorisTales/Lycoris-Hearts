@@ -10,7 +10,10 @@ pub mod cipher;
 pub mod pss;
 
 pub use catalog::{MovieDescriptor, MovieIdError, MovieSelection, resolve_movie};
-pub use cipher::{CipherError, MOVIE_CIPHER_KEY, MovieCipher, MovieCipherKey, MovieDecryptor};
+pub use cipher::{
+    CipherError, MOVIE_CIPHER_KEY, MovieCipher, MovieCipherKey, MovieDecryptor, MovieStream,
+    is_plain_program_stream,
+};
 pub use pss::{
     AudioPacket, DemuxError, DemuxEvent, DemuxLimits, FrameRate, Mpeg2SequenceHeader, PacketTiming,
     PssDemuxer, Timestamp90Khz, VideoPacket,

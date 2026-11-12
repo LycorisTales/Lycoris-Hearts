@@ -16,8 +16,8 @@ use lycoris_formats::{
     source::{AssetSource, DEFAULT_READ_LIMIT, open_source},
 };
 use lycoris_movie::{
-    AudioPacket, DemuxEvent, FrameRate, MOVIE_CIPHER_KEY, MovieDecryptor, MovieDescriptor,
-    MovieSelection, PssDemuxer, Timestamp90Khz, resolve_movie,
+    AudioPacket, DemuxEvent, FrameRate, MOVIE_CIPHER_KEY, MovieDescriptor, MovieSelection,
+    MovieStream, PssDemuxer, Timestamp90Khz, resolve_movie,
 };
 use std::{
     collections::VecDeque,
@@ -1382,10 +1382,9 @@ fn run_source(
                 descriptor.movie_id, descriptor.disk_index.0
             ),
         })?;
-    let mut decryptor = MovieDecryptor::new(MOVIE_CIPHER_KEY, 0).map_err(|error| MovieFailure {
-        stage: MovieFailureStage::Decrypt,
-        message: error.to_string(),
-    })?;
+    // The first chunk (offset 0) tells the disc's encrypted movie from a
+    // plain program stream a mod supplies, which is demuxed as is.
+    let mut movie_stream: Option<MovieStream> = None;
     let mut demux = PssDemuxer::retail();
     let mut audio = MovieAudioDecoder::new(epoch, seek_target, audio_sender)?;
     let mut pictures = PictureStartCounter::default();
@@ -1393,7 +1392,7 @@ fn run_source(
     while offset < size && !demux.has_program_end() {
         wait_until_running(cancel, paused)?;
         let length = MOVIE_SOURCE_CHUNK_BYTES.min(size - offset);
-        let encrypted = source
+        let chunk = source
             .read_range(descriptor.disk_index, offset, length)
             .map_err(|error| MovieFailure {
                 stage: MovieFailureStage::Source,
@@ -1402,9 +1401,11 @@ fn run_source(
                     descriptor.disk_index.0
                 ),
             })?;
-        let mut decrypted = Vec::with_capacity(encrypted.len());
-        decryptor
-            .push(&encrypted, &mut decrypted)
+        let stream =
+            movie_stream.get_or_insert_with(|| MovieStream::from_head(MOVIE_CIPHER_KEY, &chunk));
+        let mut decrypted = Vec::with_capacity(chunk.len());
+        stream
+            .push(&chunk, &mut decrypted)
             .map_err(|error| MovieFailure {
                 stage: MovieFailureStage::Decrypt,
                 message: error.to_string(),
@@ -1474,10 +1475,12 @@ fn run_source(
             }
         }
     }
-    decryptor.finish().map_err(|error| MovieFailure {
-        stage: MovieFailureStage::Decrypt,
-        message: error.to_string(),
-    })?;
+    if let Some(stream) = &movie_stream {
+        stream.finish().map_err(|error| MovieFailure {
+            stage: MovieFailureStage::Decrypt,
+            message: error.to_string(),
+        })?;
+    }
     demux.finish().map_err(|error| MovieFailure {
         stage: MovieFailureStage::Demux,
         message: error.to_string(),

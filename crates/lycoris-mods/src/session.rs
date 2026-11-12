@@ -1,12 +1,16 @@
 //! What the game calls: find, resolve and build the mod set for a game load,
 //! and the plain report the Settings → Mods page and the log show.
 use crate::{
-    disc::{DiscOperation, ModLayer, ModdedDisc},
-    discover, resolve,
+    disc::{
+        DiscOperation, ModLayer, ModLog, ModdedDisc, OtherDiscs, VoiceLanguageOf, VoiceOperation,
+    },
+    discover,
+    manifest::Language,
+    resolve::{self, Builtin, ModTarget},
 };
 use lycoris_formats::source::open_base_source;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
@@ -182,6 +186,32 @@ pub struct LoadedMods {
     /// Install with `lycoris_formats::source::install_layer` when present.
     pub layer: Option<Arc<ModLayer>>,
     pub report: ModsReport,
+    /// `builtin/boot/enix-logo`: the PNG to draw as the boot logo.
+    pub logo_png: Option<Arc<[u8]>>,
+    /// `builtin/ui/settings-text`: `section.key` to text, merged in mod order.
+    pub settings_text: BTreeMap<String, String>,
+}
+
+/// What the game tells the loader about voice discs.
+#[derive(Clone)]
+pub struct VoiceDiscs {
+    /// A disc's voice language (English or Japanese) from its base data:
+    /// the loaded game gets the clips for its language, and any other disc
+    /// opened through `open_source` the clips for its own.
+    pub language_of: VoiceLanguageOf,
+    /// Where problems found after the load (another disc's clips) go.
+    pub log: ModLog,
+}
+
+impl VoiceDiscs {
+    /// No disc's voice language is known (only clips tagged `both` apply);
+    /// lines go to standard error.
+    pub fn unknown() -> Self {
+        Self {
+            language_of: Arc::new(|_| None),
+            log: Arc::new(|line| eprintln!("{line}")),
+        }
+    }
 }
 
 /// A report for a launch that does not look at mods.
@@ -193,17 +223,45 @@ pub fn turned_off(mods_dir: &Path) -> LoadedMods {
             turned_off: true,
             ..ModsReport::default()
         },
+        logo_png: None,
+        settings_text: BTreeMap::new(),
     }
+}
+
+/// `section.key` to text from a `settings_text.toml`-shaped file.
+fn parse_settings_text(bytes: &[u8]) -> Result<BTreeMap<String, String>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "the file is not UTF-8 text".to_owned())?;
+    let document: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|error| format!("not valid TOML ({error})"))?;
+    let mut lines = BTreeMap::new();
+    for (section, item) in document.iter() {
+        let entries = item
+            .as_table_like()
+            .ok_or_else(|| format!("`{section}` is not a [section]"))?;
+        for (key, value) in entries.iter() {
+            let text = value
+                .as_str()
+                .ok_or_else(|| format!("`{section}.{key}` is not text in quotes"))?;
+            lines.insert(format!("{section}.{key}"), text.to_owned());
+        }
+    }
+    Ok(lines)
 }
 
 /// Find, resolve and build the mods in `mods_dir` for the game at
 /// `game_path`, applying only the mods whose keys are in `enabled` (every
 /// other mod is off). Never fails: problems are in the report and the rest
 /// applies. `limit` bounds each disc read.
+///
+/// The game disc gets every disc replacement except sound clips tagged for
+/// the other voice language; those wait in the layer for a disc that speaks
+/// it ([`VoiceDiscs`]).
 pub fn load(
     game_path: &Path,
     mods_dir: &Path,
     enabled: &BTreeSet<String>,
+    voices: &VoiceDiscs,
     limit: usize,
 ) -> LoadedMods {
     let found = discover::discover(mods_dir);
@@ -254,51 +312,138 @@ pub fn load(
     }
     let mut applied = vec![0usize; resolution.mods.len()];
     let mut attempted = vec![0usize; resolution.mods.len()];
+    let mut count = |index: usize, ok: bool| {
+        if let Some(value) = attempted.get_mut(index) {
+            *value += 1;
+        }
+        if ok && let Some(value) = applied.get_mut(index) {
+            *value += 1;
+        }
+    };
+
+    // Built-in resources.
+    let mut logo_png = None;
+    let mut settings_text: BTreeMap<String, String> = BTreeMap::new();
+    let mut text_owner: BTreeMap<String, usize> = BTreeMap::new();
+    for operation in &resolution.operations {
+        let ModTarget::Builtin(builtin) = operation.what else {
+            continue;
+        };
+        let owner = file(operation.mod_index);
+        let outcome = operation.piece.bytes().map_err(|error| error.to_string());
+        let outcome = match builtin {
+            Builtin::EnixLogo => outcome.map(|png| {
+                logo_png = Some(png);
+            }),
+            Builtin::SettingsText => {
+                outcome
+                    .and_then(|bytes| parse_settings_text(&bytes))
+                    .map(|lines| {
+                        for (key, text) in lines {
+                            if let Some(&earlier) = text_owner.get(&key)
+                                && earlier != operation.mod_index
+                            {
+                                report.clashes.push(format!(
+                                    "{}: {key}: {owner} wins over {}",
+                                    operation.target,
+                                    file(earlier)
+                                ));
+                            }
+                            text_owner.insert(key.clone(), operation.mod_index);
+                            settings_text.insert(key, text);
+                        }
+                    })
+            }
+        };
+        if let Err(error) = &outcome {
+            report
+                .problems
+                .push(format!("{owner}: {}: {error}", operation.target));
+        }
+        count(operation.mod_index, outcome.is_ok());
+    }
+
+    // Disc replacements: the game disc's now, other voice discs' later.
+    let main_language = if resolution.operations.is_empty() {
+        None
+    } else {
+        open_base_source(game_path, limit as u64)
+            .ok()
+            .and_then(|base| (voices.language_of)(base.as_ref()))
+    };
+    let mut main = Vec::new();
+    let mut voice_operations = Vec::new();
+    for operation in &resolution.operations {
+        let ModTarget::Disc(target) = &operation.what else {
+            continue;
+        };
+        match operation.language {
+            None => main.push(operation),
+            Some(language) => {
+                if main_language.is_some_and(|disc| language.covers(disc))
+                    || (main_language.is_none() && language == Language::Both)
+                {
+                    main.push(operation);
+                }
+                voice_operations.push(VoiceOperation {
+                    target: target.clone(),
+                    piece: operation.piece.clone(),
+                    language,
+                    label: format!("{}: {}", file(operation.mod_index), operation.target),
+                });
+            }
+        }
+    }
     let mut layer = None;
-    if !resolution.operations.is_empty() {
+    if !main.is_empty() || !voice_operations.is_empty() {
         match open_base_source(game_path, limit as u64) {
             Ok(base) => {
-                let operations: Vec<DiscOperation<'_>> = resolution
-                    .operations
+                let operations: Vec<DiscOperation<'_>> = main
                     .iter()
-                    .map(|operation| DiscOperation {
-                        address: &operation.address,
-                        piece: &operation.piece,
-                        keep_pack_variants: operation.keep_pack_variants,
+                    .filter_map(|operation| match &operation.what {
+                        ModTarget::Disc(target) => Some(DiscOperation {
+                            target,
+                            piece: &operation.piece,
+                            keep_pack_variants: operation.keep_pack_variants,
+                        }),
+                        ModTarget::Builtin(_) => None,
                     })
                     .collect();
                 let (disc, build) =
                     ModdedDisc::build(base.as_ref(), &operations, resolution.fingerprint, limit);
-                for (operation, outcome) in resolution.operations.iter().zip(build.outcomes) {
+                for (operation, outcome) in main.iter().zip(build.outcomes) {
                     let owner = file(operation.mod_index);
-                    if let Some(count) = attempted.get_mut(operation.mod_index) {
-                        *count += 1;
-                    }
+                    count(operation.mod_index, outcome.is_ok());
                     match outcome {
-                        Ok(notes) => {
-                            if let Some(count) = applied.get_mut(operation.mod_index) {
-                                *count += 1;
-                            }
-                            report.notes.extend(
-                                notes
-                                    .into_iter()
-                                    .map(|note| format!("{owner}: {}: {note}", operation.target)),
-                            );
-                        }
+                        Ok(notes) => report.notes.extend(
+                            notes
+                                .into_iter()
+                                .map(|note| format!("{owner}: {}: {note}", operation.target)),
+                        ),
                         Err(error) => report
                             .problems
                             .push(format!("{owner}: {}: {error}", operation.target)),
                     }
                 }
-                if !disc.is_empty() {
-                    report.fingerprint = Some(resolution.fingerprint);
-                    layer = Some(Arc::new(ModLayer::new(game_path, Arc::new(disc))));
+                if !disc.is_empty() || !voice_operations.is_empty() {
+                    layer = Some(Arc::new(
+                        ModLayer::new(game_path, Arc::new(disc)).with_other_discs(OtherDiscs {
+                            operations: voice_operations,
+                            voice_language: Arc::clone(&voices.language_of),
+                            log: Arc::clone(&voices.log),
+                            fingerprint: resolution.fingerprint,
+                            limit,
+                        }),
+                    ));
                 }
             }
             Err(error) => report.problems.push(format!(
                 "the game disc could not be opened for mods: {error}"
             )),
         }
+    }
+    if layer.is_some() || logo_png.is_some() || !settings_text.is_empty() {
+        report.fingerprint = Some(resolution.fingerprint);
     }
     for (index, status) in resolution.mods.iter().enumerate() {
         let state = if !status.enabled {
@@ -337,5 +482,10 @@ pub fn load(
             state,
         });
     }
-    LoadedMods { layer, report }
+    LoadedMods {
+        layer,
+        report,
+        logo_png,
+        settings_text,
+    }
 }

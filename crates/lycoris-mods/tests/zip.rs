@@ -2,7 +2,7 @@ mod common;
 use common::{Member, TempDir, TestResult, build_zip};
 use lycoris_mods::package::{ModPackage, crc32};
 
-const MANIFEST: &[u8] = b"id = \"z\"\nname = \"Z\"\nversion = \"1\"\n[[replace]]\ntarget = \"1207\"\nfile = \"data/a.bin\"\n";
+const MANIFEST: &[u8] = b"id = \"z\"\nname = \"Z\"\nversion = \"1\"\n[[replace]]\ntarget = \"1207#0.1\"\nfile = \"data/a.bin\"\n";
 
 #[test]
 fn crc32_matches_the_standard_check_value() {
@@ -103,5 +103,45 @@ fn folder_and_zip_hash_alike() -> TestResult {
     );
     dir.write("f/data/a.bin", b"abd")?;
     assert_ne!(folder.content_hash()?, zipped.content_hash()?);
+    Ok(())
+}
+
+#[test]
+fn stored_members_stream_in_place_and_deflated_ones_do_not() -> TestResult {
+    use lycoris_formats::spliced::PieceRead;
+    let dir = TempDir::new("zip-stream")?;
+    let big: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+    let zip = build_zip(&[
+        Member::stored("mod.toml", MANIFEST),
+        Member::deflated("data/a.bin", &big),
+        Member::stored("data/b.bin", &big),
+    ])?;
+    let path = dir.write("s.zip", &zip)?;
+    let package = ModPackage::open(&path)?;
+    assert!(package.stream("data/a.bin")?.is_none());
+    let streamed = package
+        .stream("data/b.bin")?
+        .ok_or("a stored member streams")?;
+    assert_eq!(streamed.len(), big.len() as u64);
+    assert_eq!(streamed.read(19_990, 10)?, big[19_990..]);
+    assert!(streamed.read(19_995, 10).is_err());
+    // The stamp names the member's CRC-32 and size, not the zip's time.
+    assert!(streamed.stamp().starts_with(b"zip"));
+    // A file folder streams too.
+    let folder = dir.write("f/data/c.bin", &big)?;
+    dir.write("f/mod.toml", MANIFEST)?;
+    let package = ModPackage::open(
+        folder
+            .parent()
+            .and_then(|p| p.parent())
+            .ok_or("no parent")?,
+    )?;
+    let streamed = package
+        .stream("data/c.bin")?
+        .ok_or("a folder file streams")?;
+    assert_eq!(streamed.read(0, 4)?, big[..4]);
+    // A file changed after the load is refused, not mixed.
+    std::fs::write(&folder, b"changed")?;
+    assert!(streamed.read(0, 4).is_err());
     Ok(())
 }

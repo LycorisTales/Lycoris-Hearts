@@ -55,8 +55,8 @@ use lycoris_formats::{
     source::{AssetSource, DEFAULT_READ_LIMIT, open_source},
 };
 use lycoris_movie::{
-    AudioPacket, DemuxEvent, FrameRate, MOVIE_CIPHER_KEY, MovieDecryptor, MovieDescriptor,
-    MovieSelection, PssDemuxer, resolve_movie,
+    AudioPacket, DemuxEvent, FrameRate, MOVIE_CIPHER_KEY, MovieDescriptor, MovieSelection,
+    MovieStream, PssDemuxer, resolve_movie,
 };
 use std::{
     path::{Path, PathBuf},
@@ -2658,8 +2658,9 @@ fn scan_metadata(
     if bytes == 0 {
         return Err("the selected movie is unavailable in this source".to_owned());
     }
-    let mut decryptor =
-        MovieDecryptor::new(MOVIE_CIPHER_KEY, 0).map_err(|error| error.to_string())?;
+    // The first read (offset 0) tells the disc's encrypted movie from a plain
+    // program stream a mod supplies, which is demuxed as is.
+    let mut movie_stream: Option<MovieStream> = None;
     let mut demuxer = PssDemuxer::retail();
     let scan_limit = bytes.min(METADATA_SCAN_BYTES);
     let mut offset = 0_u64;
@@ -2670,15 +2671,17 @@ fn scan_metadata(
             return Err("movie metadata read cancelled".to_owned());
         }
         let length = metadata_read_length(scan_limit - offset);
-        let encrypted = source
+        let chunk = source
             .read_range(descriptor.disk_index, offset, length)
             .map_err(|error| error.to_string())?;
-        if encrypted.len() != usize::try_from(length).map_err(|_| "movie read length overflow")? {
+        if chunk.len() != usize::try_from(length).map_err(|_| "movie read length overflow")? {
             return Err("movie source returned a short metadata read".to_owned());
         }
-        let mut decrypted = Vec::with_capacity(encrypted.len());
-        decryptor
-            .push(&encrypted, &mut decrypted)
+        let stream =
+            movie_stream.get_or_insert_with(|| MovieStream::from_head(MOVIE_CIPHER_KEY, &chunk));
+        let mut decrypted = Vec::with_capacity(chunk.len());
+        stream
+            .push(&chunk, &mut decrypted)
             .map_err(|error| error.to_string())?;
         for event in demuxer
             .push(&decrypted)

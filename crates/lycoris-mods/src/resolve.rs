@@ -5,10 +5,15 @@
 //! skipped and reported.
 use crate::{
     discover::FoundMod,
-    package::{ContentHasher, ModPackage},
+    manifest::Language,
+    package::{ContentHasher, ModPackage, StreamedFile},
 };
 use lycoris_core::digest::Digest;
-use lycoris_formats::vfs::{Address, Step};
+use lycoris_formats::{
+    rebuild::Target,
+    spliced::PieceRead,
+    vfs::{Address, Step},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -41,6 +46,60 @@ pub struct ModStatus {
     pub content_hash: Option<[u8; 32]>,
 }
 
+/// A resource compiled into the port (or read from code) that a mod can
+/// replace under a `builtin/` name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Builtin {
+    /// `builtin/boot/enix-logo`: a PNG drawn in place of the boot logo.
+    EnixLogo,
+    /// `builtin/ui/settings-text`: lines of `settings_text.toml`.
+    SettingsText,
+}
+
+impl Builtin {
+    /// Every built-in target and its name.
+    pub const ALL: [(&'static str, Builtin); 2] = [
+        ("builtin/boot/enix-logo", Builtin::EnixLogo),
+        ("builtin/ui/settings-text", Builtin::SettingsText),
+    ];
+}
+
+/// What an operation replaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModTarget {
+    /// Data on the disc.
+    Disc(Target),
+    /// A built-in resource.
+    Builtin(Builtin),
+}
+
+/// The bytes an operation supplies: held, or read in place when asked for
+/// (a whole disc file from a folder file or a stored zip member).
+#[derive(Clone, Debug)]
+pub enum Piece {
+    Bytes(Arc<[u8]>),
+    Stream(Arc<StreamedFile>),
+}
+
+impl Piece {
+    pub fn len(&self) -> u64 {
+        match self {
+            Self::Bytes(bytes) => bytes.len() as u64,
+            Self::Stream(file) => file.len(),
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// The whole piece in memory (a streamed piece is read now).
+    pub fn bytes(&self) -> io::Result<Arc<[u8]>> {
+        match self {
+            Self::Bytes(bytes) => Ok(Arc::clone(bytes)),
+            Self::Stream(file) => Ok(file.read(0, file.len())?.into()),
+        }
+    }
+}
+
 /// One replacement to apply.
 #[derive(Clone, Debug)]
 pub struct Operation {
@@ -50,16 +109,19 @@ pub struct Operation {
     pub replace_index: usize,
     /// The target as written.
     pub target: String,
-    pub address: Address,
-    pub piece: Arc<[u8]>,
+    /// The target, parsed.
+    pub what: ModTarget,
+    pub piece: Piece,
     pub keep_pack_variants: bool,
+    /// For a sound clip: the voice language it is for (kind 5 defaults to
+    /// both). `None` for every other target.
+    pub language: Option<Language>,
 }
 
-/// Two operations on the same address: the later mod's wins, the earlier one
-/// is dropped.
+/// Two operations on the same target (for a sound clip, also the same
+/// language): the later mod's wins, the earlier one is dropped.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Clash {
-    pub address: Address,
     pub winner: usize,
     pub winner_target: String,
     pub loser: usize,
@@ -174,6 +236,26 @@ impl Resolution {
     }
 }
 
+/// Whether `a` holds `b` (or is it), for disc targets.
+fn target_holds(a: &ModTarget, b: &ModTarget) -> bool {
+    match (a, b) {
+        (ModTarget::Disc(Target::Vfs(a)), ModTarget::Disc(Target::Vfs(b))) => holds(a, b),
+        (
+            ModTarget::Disc(Target::External {
+                disk,
+                member,
+                steps,
+            }),
+            ModTarget::Disc(Target::External {
+                disk: other_disk,
+                member: other_member,
+                steps: other_steps,
+            }),
+        ) => disk == other_disk && member == other_member && other_steps.starts_with(steps),
+        _ => false,
+    }
+}
+
 /// Whether `a` holds `b` (or is it): the same file, and `a`'s region and steps
 /// lead to `b`'s.
 fn holds(a: &Address, b: &Address) -> bool {
@@ -188,20 +270,65 @@ fn holds(a: &Address, b: &Address) -> bool {
 }
 
 /// Parse and check a target. `Err` is the reason it is skipped.
-fn parse_target(target: &str) -> Result<Address, String> {
-    if !target.starts_with(|c: char| c.is_ascii_digit()) {
+fn parse_target(target: &str) -> Result<ModTarget, String> {
+    if target.starts_with("builtin/") {
+        return Builtin::ALL
+            .iter()
+            .find(|(name, _)| *name == target)
+            .map(|&(_, builtin)| ModTarget::Builtin(builtin))
+            .ok_or_else(|| {
+                format!(
+                    "unknown built-in target; the built-in targets are {}",
+                    Builtin::ALL.map(|(name, _)| name).join(", ")
+                )
+            });
+    }
+    if !target.starts_with(|c: char| c.is_ascii_digit()) && !target.starts_with("sound:") {
         return Err("friendly names need the catalog, which is not built yet; use an exact address such as 1207#0.1/1".to_owned());
     }
-    let address: Address = target
+    let parsed: Target = target
         .parse()
         .map_err(|e: io::Error| format!("not a valid address ({e})"))?;
-    if address.steps.iter().any(|s| matches!(s, Step::Segment(_))) {
+    if parsed.steps().iter().any(|s| matches!(s, Step::Segment(_))) {
         return Err("a chain segment is not replaced on its own; replace the Kods member that holds the chain".to_owned());
     }
-    if let Some((_, None)) = address.region {
+    if let Target::Vfs(address) = &parsed
+        && let Some((_, None)) = address.region
+    {
         return Err("a whole kind region is not a target; name an entry (1207#0.1) or the whole file (1207)".to_owned());
     }
-    Ok(address)
+    Ok(ModTarget::Disc(parsed))
+}
+
+/// The language an operation on `what` carries, from the manifest's
+/// `language`. `Err` is the reason it is skipped.
+fn operation_language(
+    what: &ModTarget,
+    language: Option<Language>,
+) -> Result<Option<Language>, String> {
+    match what {
+        // Kinds 0 to 4 are voices; kind 5 is the event sound banks.
+        ModTarget::Disc(Target::Sound { kind, .. }) => match language {
+            Some(language) => Ok(Some(language)),
+            None if *kind <= 4 => Err(
+                "a voice clip needs language = \"english\", \"japanese\" or \"both\"".to_owned(),
+            ),
+            None => Ok(Some(Language::Both)),
+        },
+        _ => match language {
+            Some(_) => Err("language is only for sound clips (sound:kind/alias)".to_owned()),
+            None => Ok(None),
+        },
+    }
+}
+
+/// Whether `what` replaces a whole disc file, whose piece can be read in
+/// place.
+fn is_whole_file(what: &ModTarget) -> bool {
+    matches!(
+        what,
+        ModTarget::Disc(Target::Vfs(Address { region: None, steps, .. })) if steps.is_empty()
+    )
 }
 
 /// Work out which mods apply and the operations they make.
@@ -332,8 +459,9 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
         };
         let mut hasher = ContentHasher::new(bytes);
         for (replace_index, replace) in manifest.replaces.iter().enumerate() {
-            let piece = read_piece(package, &replace.file);
-            hasher.file(&replace.file, piece.as_ref().ok().map(|p| &p[..]));
+            let parsed = parse_target(&replace.target);
+            let piece = load_piece(package, parsed.as_ref().ok(), &replace.file);
+            hash_piece(&mut hasher, &replace.file, &piece);
             let mut skip = |reason: String| {
                 skipped.push(Skipped {
                     mod_index: Some(index),
@@ -341,8 +469,15 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
                     reason,
                 });
             };
-            let address = match parse_target(&replace.target) {
-                Ok(address) => address,
+            let what = match parsed {
+                Ok(what) => what,
+                Err(reason) => {
+                    skip(reason);
+                    continue;
+                }
+            };
+            let language = match operation_language(&what, replace.language) {
+                Ok(language) => language,
                 Err(reason) => {
                     skip(reason);
                     continue;
@@ -359,14 +494,21 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
                 mod_index: index,
                 replace_index,
                 target: replace.target.clone(),
-                address,
+                what,
                 piece,
                 keep_pack_variants: replace.keep_pack_variants,
+                language,
             };
-            if let Some(at) = operations.iter().position(|o| o.address == op.address) {
+            // Settings text merges line by line (the session reports lines
+            // two mods both set); everything else clashes whole.
+            let merges = op.what == ModTarget::Builtin(Builtin::SettingsText);
+            if !merges
+                && let Some(at) = operations
+                    .iter()
+                    .position(|o| o.what == op.what && o.language == op.language)
+            {
                 let lost = operations.remove(at);
                 clashes.push(Clash {
-                    address: op.address.clone(),
                     winner: index,
                     winner_target: op.target.clone(),
                     loser: lost.mod_index,
@@ -374,8 +516,8 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
                 });
             }
             for earlier in &operations {
-                let later_is_parent = holds(&op.address, &earlier.address);
-                if later_is_parent || holds(&earlier.address, &op.address) {
+                let later_is_parent = target_holds(&op.what, &earlier.what);
+                if later_is_parent || target_holds(&earlier.what, &op.what) {
                     overlaps.push(Overlap {
                         earlier: earlier.mod_index,
                         earlier_target: earlier.target.clone(),
@@ -409,12 +551,54 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
     }
 }
 
-fn read_piece(package: &ModPackage, file: &str) -> Result<Arc<[u8]>, String> {
+/// A `[[replace]]`'s piece: read in place for a whole-file target when the
+/// package can serve it so, otherwise held.
+pub(crate) fn load_piece(
+    package: &ModPackage,
+    what: Option<&ModTarget>,
+    file: &str,
+) -> Result<Piece, String> {
+    match what {
+        Some(what) if is_whole_file(what) => stream_piece(package, file),
+        _ => read_piece(package, file),
+    }
+}
+
+/// Add a piece to a content hash: its bytes, its stamp when read in place,
+/// or "missing".
+pub(crate) fn hash_piece(hasher: &mut ContentHasher, file: &str, piece: &Result<Piece, String>) {
+    match piece {
+        Ok(Piece::Bytes(data)) => hasher.file(file, Some(data)),
+        Ok(Piece::Stream(streamed)) => hasher.stamp(file, streamed.stamp()),
+        Err(_) => hasher.file(file, None),
+    }
+}
+
+/// [`parse_target`] for the package's own content hash.
+pub(crate) fn target_of(target: &str) -> Option<ModTarget> {
+    parse_target(target).ok()
+}
+
+fn read_piece(package: &ModPackage, file: &str) -> Result<Piece, String> {
     match package.read(file) {
-        Ok(data) => Ok(data.into()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            Err(format!("the file `{file}` is not in the mod"))
-        }
-        Err(e) => Err(format!("the file `{file}` cannot be read: {e}")),
+        Ok(data) => Ok(Piece::Bytes(data.into())),
+        Err(e) => Err(piece_error(file, &e)),
+    }
+}
+
+/// The piece read in place when the package can serve it so, else held.
+fn stream_piece(package: &ModPackage, file: &str) -> Result<Piece, String> {
+    match package.stream(file) {
+        Ok(Some(streamed)) => Ok(Piece::Stream(Arc::new(streamed))),
+        Ok(None) => read_piece(package, file),
+        Err(e) => Err(piece_error(file, &e)),
+    }
+}
+
+fn piece_error(file: &str, error: &io::Error) -> String {
+    if error.kind() == io::ErrorKind::NotFound {
+        format!("the file `{file}` is not in the mod")
+    } else {
+        format!("the file `{file}` cannot be read: {error}")
     }
 }

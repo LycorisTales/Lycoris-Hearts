@@ -240,6 +240,14 @@ fn pcm_block(left: i16, right: i16) -> Vec<u8> {
 /// stream) in video PES packets that all start at PTS 9000, then two PCM
 /// audio packets.
 fn encrypted_fixture(video: &[u8]) -> io::Result<Arc<[u8]>> {
+    let mut plain = program_stream_fixture(video)?;
+    encrypt_retail(&mut plain)?;
+    Ok(Arc::from(plain))
+}
+
+/// [`encrypted_fixture`]'s program stream before encryption, as a mod may
+/// supply a movie.
+fn program_stream_fixture(video: &[u8]) -> io::Result<Vec<u8>> {
     let mut plain = vec![0, 0, 1, 0xba, 0x44, 0, 4, 0, 4, 1, 1, 0x27, 3, 0xf8];
     for chunk in video.chunks(4096) {
         plain.extend_from_slice(&pes(0xe0, 9_000, chunk)?);
@@ -264,8 +272,7 @@ fn encrypted_fixture(video: &[u8]) -> io::Result<Arc<[u8]>> {
     plain.resize(plain.len() + remainder - 6, 0);
     plain.extend_from_slice(&[0, 0, 1, 0xb9]);
     plain.resize(plain.len() + 0x800 - 4, 0);
-    encrypt_retail(&mut plain)?;
-    Ok(Arc::from(plain))
+    Ok(plain)
 }
 
 fn encrypt_retail(bytes: &mut [u8]) -> io::Result<()> {
@@ -778,6 +785,53 @@ fn a_full_audio_queue_does_not_stop_the_source_while_the_decoder_needs_pictures(
     assert!(
         waited.is_err(),
         "a decoder with pictures in hand must not let audio pile up"
+    );
+    Ok(())
+}
+
+/// A plain program stream (a mod's movie) plays as is, with the same pictures
+/// and sound as the disc's encrypted file of the same stream.
+#[test]
+fn a_plain_program_stream_plays_as_is_and_the_encrypted_file_still_decrypts()
+-> Result<(), Box<dyn Error>> {
+    let Some(bytes) = builtin_fixture() else {
+        return Ok(());
+    };
+    let plain = program_stream_fixture(&bytes)?;
+    let encrypted = encrypted_fixture(&bytes)?;
+    assert!(lycoris_movie::is_plain_program_stream(&plain));
+    assert!(!lycoris_movie::is_plain_program_stream(&encrypted));
+    let MovieSelection::File(descriptor) = resolve_movie(5)? else {
+        return Err("movie 5 unexpectedly resolved as no-op".into());
+    };
+    let mut played = Vec::new();
+    for file in [Arc::<[u8]>::from(plain), encrypted] {
+        let factory: Arc<dyn MovieSourceFactory> = Arc::new(BytesFactory {
+            disk: descriptor.disk_index,
+            bytes: file,
+        });
+        let mut service = MovieService::new();
+        service.start(MovieStartRequest::new(
+            MovieOwner::Script(ScriptOwnerToken {
+                session_generation: 7,
+                request_serial: 11,
+            }),
+            5,
+            factory,
+        ))?;
+        let (video, audio, _) = drain_until_terminal(&mut service, Duration::from_secs(20))?;
+        let pictures: Vec<_> = video
+            .into_iter()
+            .map(|frame| (frame.index, frame.pts, frame.pixels))
+            .collect();
+        let sound: Vec<_> = audio.into_iter().map(|block| block.frames).collect();
+        played.push((pictures, sound));
+    }
+    assert_eq!(played[0].0.len() as u64, BUILTIN_FIXTURE_PICTURES);
+    assert_eq!(played[0].1.len(), 1);
+    assert!(
+        played[0] == played[1],
+        "the plain and encrypted files play differently"
     );
     Ok(())
 }

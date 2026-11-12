@@ -11,8 +11,11 @@
 //! active when the slot was written; loading a slot whose mods are not active
 //! now shows a warning and loads anyway.
 use crate::mods_state;
-use lycoris_formats::source::{DEFAULT_READ_LIMIT, SourceLayer, install_layer, installed_layer};
-use lycoris_mods::session;
+use lycoris_formats::{
+    build,
+    source::{AssetSource, DEFAULT_READ_LIMIT, SourceLayer, install_layer, installed_layer},
+};
+use lycoris_mods::{manifest::Language, session};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Write},
@@ -44,27 +47,82 @@ pub fn load_for_game(game_path: &Path, enabled: bool) {
             .map(|path| session::read_enabled(&path))
             .unwrap_or_default();
         let limit = usize::try_from(DEFAULT_READ_LIMIT).unwrap_or(usize::MAX);
-        session::load(game_path, &mods_dir, &enabled, limit)
+        let voices = session::VoiceDiscs {
+            language_of: Arc::new(disc_voice_language),
+            log: Arc::new(append_log),
+        };
+        session::load(game_path, &mods_dir, &enabled, &voices, limit)
     } else {
         session::turned_off(&mods_dir)
     };
+    let mut report = loaded.report;
+    // Program text: only lines the port has.
+    let mut text = std::collections::HashMap::new();
+    for (key, line) in loaded.settings_text {
+        if crate::settings_text::has_key(&key) {
+            text.insert(key, line);
+        } else {
+            report.problems.push(format!(
+                "builtin/ui/settings-text: `{key}` is not a line of the port's text"
+            ));
+        }
+    }
+    crate::settings_text::set_overrides((!text.is_empty()).then_some(text));
+    mods_state::set_logo_png(loaded.logo_png);
     install_layer(
         loaded
             .layer
             .map(|layer| layer as Arc<dyn SourceLayer + 'static>),
     );
-    let lines = loaded.report.summary();
+    let lines = report.summary();
     for line in &lines {
         eprintln!("{line}");
     }
     write_log(&lines);
-    mods_state::set_report(Some(loaded.report));
+    mods_state::set_report(Some(report));
 }
 
-/// Remove the mods layer when the game unloads. The report stays for the
-/// Settings → Mods page; the next game load resolves the mods again.
+/// The voice language of a disc's base data: what `audio_language` reads for
+/// Voice Language (USA English, Japan Japanese, an UNDUB disc Japanese).
+fn disc_voice_language(source: &dyn AssetSource) -> Option<Language> {
+    let identity = build::identify(source).ok()?;
+    match crate::audio_language::voice_language(source, identity.build)? {
+        crate::audio_language::AudioLanguage::English => Some(Language::English),
+        crate::audio_language::AudioLanguage::Japanese => Some(Language::Japanese),
+    }
+}
+
+/// Remove the mods layer and the built-in replacements when the game
+/// unloads. The report stays for the Settings → Mods page; the next game load
+/// resolves the mods again.
 pub fn unload() {
     install_layer(None);
+    crate::settings_text::set_overrides(None);
+    mods_state::set_logo_png(None);
+}
+
+/// Add a line to `diagnostics/mods.log` (and standard error): what the mods
+/// layer finds after the game load, such as the other voice disc's clips.
+pub(crate) fn append_log(line: &str) {
+    eprintln!("{line}");
+    let Some(path) =
+        crate::config::config_dir().map(|dir| dir.join("diagnostics").join("mods.log"))
+    else {
+        return;
+    };
+    let result = (|| -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        writeln!(file, "{line}")
+    })();
+    if let Err(error) = result {
+        eprintln!("mods: could not write {}: {error}", path.display());
+    }
 }
 
 /// `config_dir()/diagnostics/mods.log`, rewritten at every game load.

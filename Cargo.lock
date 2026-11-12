@@ -1667,6 +1667,7 @@ dependencies = [
  "flate2",
  "lycoris-core",
  "lycoris-formats",
+ "lycoris-movie",
  "lycoris-session-assets",
  "serde",
  "toml_edit",

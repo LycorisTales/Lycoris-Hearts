@@ -5,16 +5,33 @@
 //! byte is the base file's, at a moved offset. [`SplicedFile`] records that,
 //! composes further edits on top ([`SplicedFile::splice`]) and serves reads by
 //! fetching only the base ranges a read touches ([`SplicedFile::read`]).
+//!
+//! A whole file a mod supplies (music, a movie) is not held either: a
+//! [`Part::Stream`] reads the ranges asked for from the mod's own file through
+//! a [`PieceRead`].
 use crate::{kods::Splice, source::AssetSource};
 use lycoris_core::DiskIndex;
-use std::{io, sync::Arc};
+use std::{fmt, io, sync::Arc};
+
+/// Bytes a spliced file reads on demand from outside the base disc (a file
+/// in a mod).
+pub trait PieceRead: Send + Sync + fmt::Debug {
+    /// The piece's length in bytes.
+    fn len(&self) -> u64;
+    /// Whether the piece is empty.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// `len` bytes from `offset` (inside the piece).
+    fn read(&self, offset: u64, len: u64) -> io::Result<Vec<u8>>;
+}
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
 /// One run of a spliced file's content.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Part {
     /// `len` bytes of the base file starting at `offset`.
     Base { offset: u64, len: u64 },
@@ -24,12 +41,51 @@ pub enum Part {
         start: usize,
         len: usize,
     },
+    /// `len` bytes of `piece` starting at `offset`, read when asked for.
+    Stream {
+        piece: Arc<dyn PieceRead>,
+        offset: u64,
+        len: u64,
+    },
 }
+
+impl PartialEq for Part {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Base { offset, len },
+                Self::Base {
+                    offset: other_offset,
+                    len: other_len,
+                },
+            ) => offset == other_offset && len == other_len,
+            (
+                Self::Bytes { data, start, len },
+                Self::Bytes {
+                    data: other_data,
+                    start: other_start,
+                    len: other_len,
+                },
+            ) => data == other_data && start == other_start && len == other_len,
+            (
+                Self::Stream { piece, offset, len },
+                Self::Stream {
+                    piece: other_piece,
+                    offset: other_offset,
+                    len: other_len,
+                },
+            ) => Arc::ptr_eq(piece, other_piece) && offset == other_offset && len == other_len,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Part {}
 
 impl Part {
     pub fn len(&self) -> u64 {
         match self {
-            Self::Base { len, .. } => *len,
+            Self::Base { len, .. } | Self::Stream { len, .. } => *len,
             Self::Bytes { len, .. } => *len as u64,
         }
     }
@@ -47,6 +103,11 @@ impl Part {
                 data: Arc::clone(data),
                 start: start + from as usize,
                 len: len as usize,
+            },
+            Self::Stream { piece, offset, .. } => Self::Stream {
+                piece: Arc::clone(piece),
+                offset: offset + from,
+                len,
             },
         }
     }
@@ -74,6 +135,21 @@ impl SplicedFile {
             parts,
             len: base_len,
         }
+    }
+
+    /// A whole file read from `piece` on demand.
+    pub fn streamed(piece: Arc<dyn PieceRead>) -> Self {
+        let len = piece.len();
+        let parts = if len == 0 {
+            Vec::new()
+        } else {
+            vec![Part::Stream {
+                piece,
+                offset: 0,
+                len,
+            }]
+        };
+        Self { parts, len }
     }
 
     pub fn len(&self) -> u64 {
@@ -194,6 +270,16 @@ impl SplicedFile {
                 Part::Base { offset, len } => out.extend(base.read_range(disk, offset, len)?),
                 Part::Bytes { data, start, len } => {
                     out.extend_from_slice(&data[start..start + len]);
+                }
+                Part::Stream { piece, offset, len } => {
+                    let bytes = piece.read(offset, len)?;
+                    if bytes.len() as u64 != len {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "a mod file returned fewer bytes than asked for",
+                        ));
+                    }
+                    out.extend(bytes);
                 }
             }
         }

@@ -98,6 +98,9 @@ fn write_mod(mods: &Path, folder: &str, id: &str, target: &str, piece: &[u8]) ->
     std::fs::write(dir.join("piece.bin"), piece)
 }
 
+/// The installed layer is process-wide: tests that install one take turns.
+static LAYER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct Fixture {
     root: PathBuf,
 }
@@ -129,7 +132,13 @@ fn a_mod_set_loads_clashes_reports_and_serves_the_modded_disc() -> io::Result<()
     // "off" is not switched on, so it stays off (a new mod starts off).
     let enabled = BTreeSet::from(["first".to_owned(), "second".to_owned(), "broken".to_owned()]);
 
-    let loaded = session::load(&game, &mods, &enabled, 64 << 20);
+    let loaded = session::load(
+        &game,
+        &mods,
+        &enabled,
+        &session::VoiceDiscs::unknown(),
+        64 << 20,
+    );
     let report = &loaded.report;
     let states: Vec<(&str, &ModState)> = report
         .mods
@@ -147,6 +156,9 @@ fn a_mod_set_loads_clashes_reports_and_serves_the_modded_disc() -> io::Result<()
     assert_eq!(report.active_mods().len(), 2);
     let layer = loaded.layer.ok_or_else(|| io::Error::other("no layer"))?;
 
+    let _turn = LAYER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let previous = source::install_layer(Some(Arc::clone(&layer) as Arc<dyn source::SourceLayer>));
     let result = (|| -> io::Result<()> {
         let modded = source::open_source(&game, 64 << 20)?;
@@ -181,7 +193,13 @@ fn a_mod_set_loads_clashes_reports_and_serves_the_modded_disc() -> io::Result<()
 
     // Nothing to apply: no layer, and the report says so.
     let empty = fixture.root.join("no-mods");
-    let nothing = session::load(&game, &empty, &BTreeSet::new(), 64 << 20);
+    let nothing = session::load(
+        &game,
+        &empty,
+        &BTreeSet::new(),
+        &session::VoiceDiscs::unknown(),
+        64 << 20,
+    );
     assert!(nothing.layer.is_none());
     assert!(nothing.report.mods.is_empty());
     // The on/off list round-trips.
@@ -192,6 +210,249 @@ fn a_mod_set_loads_clashes_reports_and_serves_the_modded_disc() -> io::Result<()
     assert_eq!(
         session::read_enabled(&list),
         BTreeSet::from(["third".to_owned()])
+    );
+    Ok(())
+}
+
+/// Disc 5 with a root Kods of 32 entries; entry 26 indexes sound kind 4
+/// (disc 179): alias 100 is sector 0, 200 sector 1, 400 sector 2.
+fn voice_disc5() -> Vec<u8> {
+    let mut members: Vec<Vec<u8>> = (0..32u8).map(|entry| vec![entry; 8]).collect();
+    let offsets = [0u32, 1, 2, 3];
+    let aliases = [100u32, 200, 400, 0];
+    let mut values = offsets.to_vec();
+    values.extend_from_slice(&aliases);
+    let mut sound = table(0x200b_0000, &values);
+    sound[4..8].copy_from_slice(&(0x200b_0000u32 | offsets.len() as u32).to_le_bytes());
+    members[26] = sound;
+    let mut values = Vec::new();
+    let mut payload = Vec::new();
+    for member in &members {
+        values.push((payload.len() / 4) as u32);
+        payload.extend_from_slice(member);
+        payload.resize(payload.len().next_multiple_of(4), 0);
+    }
+    let mut out = table(0x0002_0000, &values);
+    out.extend(payload);
+    out.resize(out.len().next_multiple_of(2048), 0);
+    out
+}
+
+fn write_manifest(
+    mods: &Path,
+    folder: &str,
+    body: &str,
+    files: &[(&str, &[u8])],
+) -> io::Result<()> {
+    let dir = mods.join(folder);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join("mod.toml"),
+        format!("id = \"{folder}\"\nname = \"{folder}\"\nversion = \"1.0\"\n\n{body}"),
+    )?;
+    for (name, bytes) in files {
+        std::fs::write(dir.join(name), bytes)?;
+    }
+    Ok(())
+}
+
+/// The bytes of kind 4's clip `alias`, as `GetSoundDatas` reads them.
+fn clip(source: &dyn AssetSource, alias: u32) -> io::Result<Vec<u8>> {
+    let index = lycoris_formats::seqw::SoundIndex::load(source, 1 << 20)?;
+    let kind = lycoris_formats::seqw::SOUND_KINDS
+        .iter()
+        .find(|kind| kind.kind == 4)
+        .ok_or_else(|| io::Error::other("no kind 4"))?;
+    let table = index.table(kind)?;
+    let size = source.size(table.disk())?;
+    let span = table
+        .span(table.slot_of(alias)?, size)?
+        .ok_or_else(|| io::Error::other("empty clip"))?;
+    source.read_range(table.disk(), span.start, span.end - span.start)
+}
+
+fn padded(fill: u8, len: usize) -> Vec<u8> {
+    let mut out = vec![fill; len];
+    out.resize(len.next_multiple_of(2048), 0);
+    out
+}
+
+#[test]
+fn voices_follow_each_discs_language_and_builtins_and_streams_load() -> io::Result<()> {
+    let fixture = Fixture {
+        root: std::env::temp_dir().join(format!("lycoris-mods-voices-{}", std::process::id())),
+    };
+    let game = fixture.root.join("game");
+    let other = fixture.root.join("other");
+    let mods = fixture.root.join("mods");
+    let sounds: Vec<u8> = [0xa0u8, 0xb0, 0xc0]
+        .iter()
+        .flat_map(|&fill| std::iter::repeat_n(fill, 2048))
+        .collect();
+    for (folder, marker) in [(&game, true), (&other, false)] {
+        std::fs::create_dir_all(folder)?;
+        std::fs::write(folder.join("5"), voice_disc5())?;
+        std::fs::write(folder.join("179"), &sounds)?;
+        std::fs::write(folder.join("45"), vec![0x45u8; 4096])?;
+        if marker {
+            // The game disc speaks English, the other disc Japanese.
+            std::fs::write(folder.join("999"), b"en")?;
+        }
+    }
+    let replace = |target: &str, language: Option<&str>| {
+        let language = language.map_or_else(String::new, |language| {
+            format!("language = \"{language}\"\n")
+        });
+        format!("[[replace]]\ntarget = \"{target}\"\nfile = \"piece.bin\"\n{language}\n")
+    };
+    write_manifest(
+        &mods,
+        "a-en",
+        &replace("sound:4/200", Some("english")),
+        &[("piece.bin", &[0x11; 100])],
+    )?;
+    write_manifest(
+        &mods,
+        "b-ja",
+        &replace("sound:4/400", Some("japanese")),
+        &[("piece.bin", &[0x22; 100])],
+    )?;
+    write_manifest(
+        &mods,
+        "c-both",
+        &replace("sound:4/100", Some("both")),
+        &[("piece.bin", &[0x33; 3000])],
+    )?;
+    write_manifest(
+        &mods,
+        "d-untagged",
+        &replace("sound:4/100", None),
+        &[("piece.bin", &[0x44; 10])],
+    )?;
+    write_manifest(
+        &mods,
+        "e-whole-voice-disc",
+        &replace("179", None),
+        &[("piece.bin", &[0x55; 10])],
+    )?;
+    write_manifest(
+        &mods,
+        "f-music",
+        &replace("45", None),
+        &[("piece.bin", &[0x66; 10_000])],
+    )?;
+    write_manifest(
+        &mods,
+        "g-text",
+        "[[replace]]\ntarget = \"builtin/ui/settings-text\"\nfile = \"text.toml\"\n",
+        &[(
+            "text.toml",
+            b"[menu]\ntitle = \"Mod title\"\nquit = \"Leave\"\n",
+        )],
+    )?;
+    write_manifest(
+        &mods,
+        "h-text",
+        "[[replace]]\ntarget = \"builtin/ui/settings-text\"\nfile = \"text.toml\"\n\n[[replace]]\ntarget = \"builtin/boot/enix-logo\"\nfile = \"logo.png\"\n",
+        &[
+            ("text.toml", b"[menu]\nquit = \"Exit\"\n"),
+            ("logo.png", b"not checked here"),
+        ],
+    )?;
+    let enabled: BTreeSet<String> = [
+        "a-en",
+        "b-ja",
+        "c-both",
+        "d-untagged",
+        "e-whole-voice-disc",
+        "f-music",
+        "g-text",
+        "h-text",
+    ]
+    .iter()
+    .map(|key| (*key).to_owned())
+    .collect();
+    let log = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&log);
+    let voices = session::VoiceDiscs {
+        language_of: Arc::new(|source: &dyn AssetSource| {
+            Some(if source.size(DiskIndex(999)).is_ok() {
+                lycoris_mods::manifest::Language::English
+            } else {
+                lycoris_mods::manifest::Language::Japanese
+            })
+        }),
+        log: Arc::new(move |line: &str| sink.lock().unwrap().push(line.to_owned())),
+    };
+
+    let loaded = session::load(&game, &mods, &enabled, &voices, 64 << 20);
+    let report = &loaded.report;
+    let problems = report.problems.join("\n");
+    assert!(
+        problems.contains("d-untagged") && problems.contains("needs language"),
+        "{problems}"
+    );
+    assert!(
+        problems.contains("e-whole-voice-disc") && problems.contains("disc 5"),
+        "{problems}"
+    );
+    assert_eq!(report.problems.len(), 2, "{problems}");
+    assert_eq!(
+        loaded.settings_text.get("menu.title").map(String::as_str),
+        Some("Mod title")
+    );
+    assert_eq!(
+        loaded.settings_text.get("menu.quit").map(String::as_str),
+        Some("Exit")
+    );
+    assert!(
+        report
+            .clashes
+            .iter()
+            .any(|line| line.contains("menu.quit") && line.contains("h-text")),
+        "{:?}",
+        report.clashes
+    );
+    assert_eq!(loaded.logo_png.as_deref(), Some(&b"not checked here"[..]));
+    let layer = loaded.layer.ok_or_else(|| io::Error::other("no layer"))?;
+    // The music is read from the mod's file, not held.
+    assert!(layer.disc().owned_bytes() < 10_000);
+
+    let _turn = LAYER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let previous = source::install_layer(Some(Arc::clone(&layer) as Arc<dyn source::SourceLayer>));
+    let result = (|| -> io::Result<()> {
+        let english = source::open_source(&game, 64 << 20)?;
+        assert_eq!(clip(english.as_ref(), 200)?, padded(0x11, 100));
+        assert_eq!(clip(english.as_ref(), 400)?, vec![0xc0; 2048]);
+        assert_eq!(clip(english.as_ref(), 100)?, padded(0x33, 3000));
+        assert_eq!(english.size(DiskIndex(45))?, 10_000);
+        assert_eq!(
+            english.read_range(DiskIndex(45), 9_990, 10)?,
+            vec![0x66; 10]
+        );
+        let japanese = source::open_source(&other, 64 << 20)?;
+        assert_eq!(clip(japanese.as_ref(), 400)?, padded(0x22, 100));
+        assert_eq!(clip(japanese.as_ref(), 200)?, vec![0xb0; 2048]);
+        assert_eq!(clip(japanese.as_ref(), 100)?, padded(0x33, 3000));
+        // Only sound clips reach the other disc.
+        assert_eq!(japanese.size(DiskIndex(45))?, 4096);
+        // Opened again: the same edits, built once.
+        let again = source::open_source(&other, 64 << 20)?;
+        assert_eq!(clip(again.as_ref(), 400)?, padded(0x22, 100));
+        Ok(())
+    })();
+    source::install_layer(previous);
+    result?;
+    let lines = log.lock().unwrap().clone();
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.contains("Japanese voice disc"))
+            .count(),
+        1,
+        "{lines:?}"
     );
     Ok(())
 }
