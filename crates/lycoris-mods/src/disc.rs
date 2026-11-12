@@ -13,11 +13,12 @@ use crate::{manifest::Language, resolve::Piece};
 use lycoris_core::DiskIndex;
 use lycoris_formats::{
     packing::{self, PackIndex},
-    rebuild::{self, ReplaceOptions, Target},
+    rebuild::{self, Rebuild, ReplaceOptions, Target},
     revision::SourceRevision,
     slz,
     source::{AssetSource, SourceLayer},
     spliced::{PieceRead, SplicedFile},
+    vfs::Step,
 };
 use std::{
     collections::BTreeMap,
@@ -26,12 +27,79 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-/// One replacement to apply, in order.
-#[derive(Debug, Clone, Copy)]
+/// An edit of the bytes a target holds: the bytes in, the edited bytes out.
+pub type Edit = dyn Fn(&[u8]) -> io::Result<Vec<u8>> + Send + Sync;
+
+/// What one operation does to its target.
+#[derive(Clone, Copy)]
+pub enum DiscChange<'a> {
+    /// The piece takes the target's place.
+    Replace(&'a Piece),
+    /// The target's bytes (decoded when they are a one-block SLZ chain)
+    /// are edited and stored back.
+    Edit(&'a Edit),
+    /// The piece is added under the target (a new sound clip's alias).
+    Add(&'a Piece),
+}
+
+/// One replacement or edit to apply, in order.
+#[derive(Clone, Copy)]
 pub struct DiscOperation<'a> {
     pub target: &'a Target,
-    pub piece: &'a Piece,
+    pub change: DiscChange<'a>,
     pub keep_pack_variants: bool,
+}
+
+/// `target` with one more step below it.
+fn with_step(target: &Target, step: Step) -> io::Result<Target> {
+    let mut target = target.clone();
+    match &mut target {
+        Target::Vfs(address) => address.steps.push(step),
+        Target::External { steps, .. } => steps.push(step),
+        Target::Sound { .. } => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a sound clip has no compressed block to edit",
+            ));
+        }
+    }
+    Ok(target)
+}
+
+/// Apply `edit` to what `target` holds in `view` and rebuild around it. A
+/// one-block SLZ chain is edited decoded and stored back as a stored block,
+/// never compressed by the port.
+fn apply_edit(
+    view: &dyn AssetSource,
+    target: &Target,
+    edit: &Edit,
+    options: &ReplaceOptions<'_>,
+    limit: usize,
+) -> io::Result<Rebuild> {
+    let current = rebuild::read_target(view, target, limit)?;
+    if !is_slz(&current) {
+        let edited = edit(&current)?;
+        return rebuild::replace_target(view, target, &edited, options, limit);
+    }
+    let blocks = slz::decode_chain(&current, limit, 1024)?;
+    let [decoded] = blocks.as_slice() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "the target holds {} SLZ blocks; name the one to edit (~0 to ~{})",
+                blocks.len(),
+                blocks.len().saturating_sub(1)
+            ),
+        ));
+    };
+    let edited = edit(decoded)?;
+    rebuild::replace_target(
+        view,
+        &with_step(target, Step::Decompress(0))?,
+        &edited,
+        options,
+        limit,
+    )
 }
 
 /// Whether `head` starts a valid SLZ block.
@@ -46,7 +114,9 @@ fn streamed_whole_file(
     view: &dyn AssetSource,
     operation: &DiscOperation<'_>,
 ) -> io::Result<Option<SplicedFile>> {
-    let (Target::Vfs(address), Piece::Stream(file)) = (operation.target, operation.piece) else {
+    let (Target::Vfs(address), DiscChange::Replace(Piece::Stream(file))) =
+        (operation.target, operation.change)
+    else {
         return Ok(None);
     };
     if address.region.is_some() || !address.steps.is_empty() {
@@ -173,9 +243,29 @@ impl ModdedDisc {
                     next.insert(operation.target.disk(), file);
                     return Ok((next, Vec::new()));
                 }
-                let piece = operation.piece.bytes()?;
-                let rebuild =
-                    rebuild::replace_target(&view, operation.target, &piece, &options, limit)?;
+                let rebuild = match operation.change {
+                    DiscChange::Replace(piece) => rebuild::replace_target(
+                        &view,
+                        operation.target,
+                        &piece.bytes()?,
+                        &options,
+                        limit,
+                    )?,
+                    DiscChange::Edit(edit) => {
+                        apply_edit(&view, operation.target, edit, &options, limit)?
+                    }
+                    DiscChange::Add(piece) => match operation.target {
+                        Target::Sound { kind, alias } => {
+                            rebuild::add_sound(&view, *kind, *alias, &piece.bytes()?, limit)?
+                        }
+                        _ => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "only sound clips can be added this way",
+                            ));
+                        }
+                    },
+                };
                 // Apply to a copy so a failure leaves every file as it was.
                 let mut next = files.clone();
                 for change in rebuild.changes {
@@ -288,6 +378,8 @@ pub type ModLog = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct VoiceOperation {
     pub target: Target,
     pub piece: Piece,
+    /// A new clip rather than a replacement.
+    pub add: bool,
     pub language: Language,
     /// `mod file: target`, for the log.
     pub label: String,
@@ -319,7 +411,11 @@ impl OtherDiscs {
             .iter()
             .map(|operation| DiscOperation {
                 target: &operation.target,
-                piece: &operation.piece,
+                change: if operation.add {
+                    DiscChange::Add(&operation.piece)
+                } else {
+                    DiscChange::Replace(&operation.piece)
+                },
                 keep_pack_variants: false,
             })
             .collect();

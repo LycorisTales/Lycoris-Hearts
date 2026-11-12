@@ -5,6 +5,7 @@
 //! Design: `docs/development/modding-phase2-3-design.md`.
 pub mod disc;
 pub mod discover;
+pub mod edits;
 pub mod manifest;
 pub mod package;
 pub mod resolve;

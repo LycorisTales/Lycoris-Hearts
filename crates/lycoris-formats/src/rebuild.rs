@@ -213,10 +213,27 @@ fn sound_kind(kind: u32) -> Option<&'static seqw::SoundKind> {
     seqw::SOUND_KINDS.iter().find(|entry| entry.kind == kind)
 }
 
+/// Disc 5 root entries that index another disc file from outside, beyond the
+/// sound and texture tables: the event files (186 low ids, 187 high ids),
+/// the PAF archive (203) and the other-data file (206).
+const OTHER_EXTERNAL_TABLES: [(u32, usize); 4] = [
+    (186, 0),
+    (187, 9),
+    (paf::PAF_DISC_FILE, paf::PAF_INDEX_SLOT),
+    (206, 25),
+];
+
 /// The disc-5 root entry holding the external Kods table that indexes
-/// `disk`'s members: the sound discs (`GetSoundDatas`) and the texture banks
-/// (`GetTextureFileDatas`).
+/// `disk`'s members: the event files, the sound discs (`GetSoundDatas`), the
+/// texture banks (`GetTextureFileDatas`), the PAF archive and the other-data
+/// file.
 pub fn external_table_entry(disk: DiskIndex) -> Option<usize> {
+    if let Some(&(_, entry)) = OTHER_EXTERNAL_TABLES
+        .iter()
+        .find(|(file, _)| *file == disk.0)
+    {
+        return Some(entry);
+    }
     if let Some(kind) = seqw::SOUND_KINDS.iter().find(|kind| kind.disk == disk.0) {
         return kind.slot.checked_sub(seqw::SOUND_SLOT_BIAS);
     }
@@ -299,6 +316,124 @@ fn read_disc5(source: &dyn AssetSource, limit: usize) -> io::Result<Vec<u8>> {
     source.read_range(DiskIndex(5), 0, size)
 }
 
+/// Where one member of an externally indexed file is: disc 5's bytes, the
+/// table's offset in them and the member's span in `disk`.
+struct ExternalMember {
+    index: Vec<u8>,
+    base: usize,
+    span: std::ops::Range<u64>,
+}
+
+fn locate_external(
+    source: &dyn AssetSource,
+    disk: DiskIndex,
+    member: Member,
+    limit: usize,
+) -> io::Result<ExternalMember> {
+    let table_entry = external_table_entry(disk).ok_or_else(|| {
+        invalid(format!(
+            "disc file {} is not indexed from disc 5; name it as a file or a Kods member",
+            disk.0
+        ))
+    })?;
+    let index = read_disc5(source, limit)?;
+    let base = Kods::parse(&index, 0)?
+        .internal_address(table_entry)?
+        .ok_or_else(|| invalid("the index table is an empty slot of disc 5"))?;
+    let kods = Kods::parse(&index, base)?;
+    let slot = match member {
+        Member::Slot(slot) => slot,
+        Member::Alias(alias) => {
+            if !kods.has_second_table {
+                return Err(invalid("the index table has no alias table"));
+            }
+            // The terminator slot is not a member; the first match wins.
+            (0..kods.count.saturating_sub(1))
+                .find(|&slot| kods.raw(slot, true).is_ok_and(|value| value == alias))
+                .ok_or_else(|| invalid(format!("the sound kind has no clip with alias {alias}")))?
+        }
+    };
+    let size = source.size(disk)?;
+    let span = kods
+        .external_span(slot, size)?
+        .filter(|span| !span.is_empty())
+        .ok_or_else(|| invalid("the member is empty; empty members are never filled"))?;
+    if span.end - span.start > limit as u64 {
+        return Err(invalid("member exceeds byte budget"));
+    }
+    Ok(ExternalMember { index, base, span })
+}
+
+/// The span of entity entry `kind.entry` in `disk`, from disc 5's tables.
+fn entity_entry_span(
+    source: &dyn AssetSource,
+    disk: DiskIndex,
+    kind: usize,
+    entry: usize,
+    limit: usize,
+) -> io::Result<std::ops::Range<u64>> {
+    let entity = datacenter::entity_for_disk(disk)
+        .ok_or_else(|| invalid("disk file is not an entity archive"))?;
+    let mut center = DataCenterWriter::new(read_disc5(source, limit)?, limit)?;
+    let tables = center
+        .entity_tables(entity)?
+        .ok_or_else(|| invalid("missing datacenter region"))?;
+    let (_, spans) = datacenter_writer::spans(&tables, source.size(disk)?)?;
+    let span = spans
+        .iter()
+        .find(|span| span.kind == kind && span.entry == entry)
+        .ok_or_else(|| invalid("missing datacenter entry"))?;
+    if span.end - span.start > limit as u64 {
+        return Err(invalid("entry exceeds byte budget"));
+    }
+    Ok(span.start..span.end)
+}
+
+/// The bytes `target` names, as [`replace_target`] takes a piece for it: a
+/// whole file, an entity entry, an indexed member or clip, with the steps
+/// below it read like [`read_nested`].
+pub fn read_target(source: &dyn AssetSource, target: &Target, limit: usize) -> io::Result<Vec<u8>> {
+    let (disk, span, steps) = match target {
+        Target::Vfs(address) => {
+            let span = match address.region {
+                None => {
+                    let size = source.size(address.disk)?;
+                    if size > limit as u64 {
+                        return Err(invalid("disc file exceeds byte budget"));
+                    }
+                    0..size
+                }
+                Some((kind, entry)) => {
+                    let entry =
+                        entry.ok_or_else(|| invalid("a whole kind region is not one member"))?;
+                    entity_entry_span(source, address.disk, kind, entry, limit)?
+                }
+            };
+            (address.disk, span, address.steps.as_slice())
+        }
+        Target::External {
+            disk,
+            member,
+            steps,
+        } => (
+            *disk,
+            locate_external(source, *disk, Member::Slot(*member), limit)?.span,
+            steps.as_slice(),
+        ),
+        Target::Sound { kind, alias } => {
+            let kind = sound_kind(*kind).ok_or_else(|| invalid("no such sound kind"))?;
+            let disk = DiskIndex(kind.disk);
+            (
+                disk,
+                locate_external(source, disk, Member::Alias(*alias), limit)?.span,
+                &[][..],
+            )
+        }
+    };
+    let bytes = source.read_range(disk, span.start, span.end - span.start)?;
+    read_nested(&bytes, steps, limit)
+}
+
 /// Replace one member of `disk`, a file disc 5 indexes from outside: splice
 /// the member (rebuilt at `steps`, padded to the table's granule) into the
 /// file and move every later span in the table, which is rewritten in place.
@@ -314,41 +449,8 @@ pub fn replace_external(
     if steps.iter().any(|step| matches!(step, Step::Segment(_))) {
         return Err(segment_refused());
     }
-    let table_entry = external_table_entry(disk).ok_or_else(|| {
-        invalid(format!(
-            "disc file {} is not indexed from disc 5; name it as a file or a Kods member",
-            disk.0
-        ))
-    })?;
-    let index = read_disc5(source, limit)?;
-    let base = Kods::parse(&index, 0)?
-        .internal_address(table_entry)?
-        .ok_or_else(|| invalid("the index table is an empty slot of disc 5"))?;
-    let kods = Kods::parse(&index, base)?;
+    let ExternalMember { index, base, span } = locate_external(source, disk, member, limit)?;
     let table = KodsTable::read(&index, base)?;
-    let slot = match member {
-        Member::Slot(slot) => slot,
-        Member::Alias(alias) => {
-            let aliases = table
-                .second
-                .as_ref()
-                .ok_or_else(|| invalid("the index table has no alias table"))?;
-            // The terminator slot is not a member.
-            aliases
-                .iter()
-                .take(table.first.len().saturating_sub(1))
-                .position(|&value| value == alias)
-                .ok_or_else(|| invalid(format!("the sound kind has no clip with alias {alias}")))?
-        }
-    };
-    let size = source.size(disk)?;
-    let span = kods
-        .external_span(slot, size)?
-        .filter(|span| !span.is_empty())
-        .ok_or_else(|| invalid("the member is empty; empty members are never filled"))?;
-    if span.end - span.start > limit as u64 {
-        return Err(invalid("member exceeds byte budget"));
-    }
     let old = source.read_range(disk, span.start, span.end - span.start)?;
     let mut content = replace_nested(&old, steps, piece, limit)?;
     let shift = table.shift();
@@ -404,6 +506,112 @@ pub fn replace_external(
                 }],
                 vec![table_bytes],
             ),
+        ],
+        notes: Vec::new(),
+    })
+}
+
+/// Add a new clip `alias` to sound kind `kind`: the clip goes at the end of
+/// the kind's data (where the terminator slot points, padded to the table's
+/// granule), and the kind's table gains a slot before its terminator with
+/// that offset and alias. The table grows in disc 5, so disc 5's root Kods
+/// moves every member after it ([`kods::replace_members_splices`]). An alias
+/// the kind already has is refused: that is a replacement.
+pub fn add_sound(
+    source: &dyn AssetSource,
+    kind: u32,
+    alias: u32,
+    piece: &[u8],
+    limit: usize,
+) -> io::Result<Rebuild> {
+    let kind = sound_kind(kind).ok_or_else(|| invalid("no such sound kind"))?;
+    let disk = DiskIndex(kind.disk);
+    let entry = kind
+        .slot
+        .checked_sub(seqw::SOUND_SLOT_BIAS)
+        .ok_or_else(|| invalid("sound kind slot below the entry bias"))?;
+    let index = read_disc5(source, limit)?;
+    let root = Kods::parse(&index, 0)?;
+    let base = root
+        .internal_address(entry)?
+        .ok_or_else(|| invalid("the sound table is an empty slot of disc 5"))?;
+    let table = KodsTable::read(&index, base)?;
+    let aliases = table
+        .second
+        .as_ref()
+        .ok_or_else(|| invalid("the sound table has no alias table"))?;
+    let terminator = table
+        .first
+        .len()
+        .checked_sub(1)
+        .ok_or_else(|| invalid("the sound table has no terminator slot"))?;
+    if aliases[..terminator].contains(&alias) {
+        return Err(invalid(format!(
+            "sound kind {} already has a clip with alias {alias}; replace it instead",
+            kind.kind
+        )));
+    }
+    let shift = table.shift();
+    let sentinel = table.sentinel();
+    let end_value = table.first[terminator];
+    if end_value == sentinel {
+        return Err(invalid("the sound table's terminator is a sentinel"));
+    }
+    let start = u64::from(end_value) << shift;
+    let size = source.size(disk)?;
+    if start > size {
+        return Err(invalid("the sound table ends past its disc file"));
+    }
+    if piece.is_empty() || piece.len() > limit {
+        return Err(invalid("a sound clip must be 1 byte to the byte budget"));
+    }
+    let shared = table
+        .first
+        .iter()
+        .filter(|&&value| value != sentinel && value != 0)
+        .map(|&value| (u64::from(value) << shift).trailing_zeros())
+        .min()
+        .unwrap_or(11)
+        .min(11);
+    let granule = 1u64 << shift.max(shared);
+    let padded = (piece.len() as u64).div_ceil(granule) * granule;
+    let mut content = piece.to_vec();
+    content.resize(
+        usize::try_from(padded).map_err(|_| invalid("clip exceeds address space"))?,
+        0,
+    );
+    let new_end = u32::try_from((start + padded) >> shift)
+        .ok()
+        .filter(|&value| value < sentinel)
+        .ok_or_else(|| invalid("the sound table cannot hold the new end offset"))?;
+    let mut grown = table.clone();
+    grown.first.insert(terminator, end_value);
+    grown.first[terminator + 1] = new_end;
+    if let Some(second) = &mut grown.second {
+        second.insert(terminator, alias);
+    }
+    // The table's member in disc 5, with whatever followed the table kept.
+    let member = root
+        .internal_slices()?
+        .into_iter()
+        .find(|slice| slice.slot == entry)
+        .ok_or_else(|| invalid("the sound table's slot is absent"))?;
+    let old_member = &index[member.offset..member.offset + member.bytes];
+    let mut new_member = grown.to_bytes()?;
+    new_member.extend_from_slice(old_member.get(table.byte_len()..).unwrap_or(&[]));
+    let (splices, contents) = kods::replace_members_splices(&index, &[(entry, new_member)])?;
+    Ok(Rebuild {
+        changes: vec![
+            FileChange::new(
+                disk,
+                vec![Splice {
+                    start,
+                    end: start,
+                    len: padded,
+                }],
+                vec![content],
+            ),
+            FileChange::new(DiskIndex(5), splices, contents),
         ],
         notes: Vec::new(),
     })

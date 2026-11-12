@@ -51,7 +51,7 @@ fn format_numbers_are_checked() {
 #[test]
 fn unknown_keys_become_warnings() -> Result<(), Box<dyn std::error::Error>> {
     let m = parse(
-        "id = \"x\"\nname = \"x\"\nversion = \"1\"\ncolour = 3\n[[patch]]\nfield = \"a\"\n\
+        "id = \"x\"\nname = \"x\"\nversion = \"1\"\ncolour = 3\n[[extra]]\nfield = \"a\"\n\
          [[replace]]\ntarget = \"1\"\nfile = \"a\"\nspeed = 2\n",
     )?;
     assert_eq!(m.warnings.len(), 3, "{:?}", m.warnings);
@@ -99,4 +99,71 @@ fn bad_paths_and_ids_are_refused() {
         .is_err()
     );
     assert!(parse("not toml at all = = =").is_err());
+}
+
+#[test]
+fn patches_and_additions_parse() -> Result<(), Box<dyn std::error::Error>> {
+    use lycoris_mods::manifest::{Addition, PatchEdit};
+    let m = parse(
+        "id = \"p\"\nname = \"P\"\nversion = \"1\"\n\n\
+         [[patch]]\ntarget = \"item:41\"\nfield = \"model\"\nvalue = 31\n\n\
+         [[patch]]\ntarget = \"item:41\"\nat = 12\nu16 = 300\n\n\
+         [[add]]\ntarget = \"sound:3/99000001\"\nfile = \"line.seqw\"\nlanguage = \"english\"\n",
+    )?;
+    assert_eq!(m.patches.len(), 2);
+    assert_eq!(
+        m.patches[0].edit,
+        PatchEdit::Field {
+            field: "model".into(),
+            value: 31
+        }
+    );
+    assert_eq!(
+        m.patches[1].edit,
+        PatchEdit::Raw {
+            at: 12,
+            width: 2,
+            value: 300
+        }
+    );
+    assert_eq!(
+        m.adds[0].addition,
+        Addition::Sound {
+            file: "line.seqw".into(),
+            language: Some(Language::English),
+            speaker: None
+        }
+    );
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    for bad in [
+        "[[patch]]\ntarget = \"item:1\"\nfield = \"model\"\n",
+        "[[patch]]\ntarget = \"item:1\"\nat = 0\nu8 = 1\nu16 = 2\n",
+        "[[patch]]\ntarget = \"item:1\"\nat = 0\n",
+        "[[patch]]\ntarget = \"item:1\"\nvalue = -1\nfield = \"model\"\n",
+        "[[add]]\ntarget = \"sound:3/1\"\n",
+        "[[add]]\ntarget = \"sound:3/1\"\nfile = \"a\"\nlanguage = \"french\"\n",
+    ] {
+        let text = format!("id = \"p\"\nname = \"P\"\nversion = \"1\"\n{bad}");
+        let Err(e) = parse(&text) else {
+            panic!("accepted: {bad}");
+        };
+        assert!(
+            e.to_string().starts_with("[[patch]]") || e.to_string().starts_with("[[add]]"),
+            "{e}"
+        );
+    }
+    // Events, scripts and their messages are edited in an editor and replaced
+    // whole; the old keys say so.
+    for event in [
+        "[[patch]]\ntarget = \"186@500/13~0/1\"\nmessage = 5\ntext = \"x\"\n",
+        "[[patch]]\ntarget = \"186@500/13~0/0\"\ninsert = \"at start\"\nfile = \"a\"\n",
+        "[[add]]\ntarget = \"186@500/13~0/1\"\ntext = \"x\"\n",
+    ] {
+        let text = format!("id = \"p\"\nname = \"P\"\nversion = \"1\"\n{event}");
+        let Err(e) = parse(&text) else {
+            panic!("accepted: {event}");
+        };
+        assert!(e.to_string().contains("replace it whole"), "{e}");
+    }
+    Ok(())
 }

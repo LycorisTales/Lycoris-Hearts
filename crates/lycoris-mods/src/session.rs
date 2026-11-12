@@ -2,11 +2,12 @@
 //! and the plain report the Settings → Mods page and the log show.
 use crate::{
     disc::{
-        DiscOperation, ModLayer, ModLog, ModdedDisc, OtherDiscs, VoiceLanguageOf, VoiceOperation,
+        DiscChange, DiscOperation, Edit, ModLayer, ModLog, ModdedDisc, OtherDiscs, VoiceLanguageOf,
+        VoiceOperation,
     },
-    discover,
+    discover, edits,
     manifest::Language,
-    resolve::{self, Builtin, ModTarget},
+    resolve::{self, Builtin, Change, ModTarget},
 };
 use lycoris_formats::source::open_base_source;
 use std::{
@@ -330,7 +331,10 @@ pub fn load(
             continue;
         };
         let owner = file(operation.mod_index);
-        let outcome = operation.piece.bytes().map_err(|error| error.to_string());
+        let outcome = operation
+            .piece()
+            .ok_or_else(|| "a built-in target takes a [[replace]]".to_owned())
+            .and_then(|piece| piece.bytes().map_err(|error| error.to_string()));
         let outcome = match builtin {
             Builtin::EnixLogo => outcome.map(|png| {
                 logo_png = Some(png);
@@ -374,8 +378,13 @@ pub fn load(
     let mut main = Vec::new();
     let mut voice_operations = Vec::new();
     for operation in &resolution.operations {
-        let ModTarget::Disc(target) = &operation.what else {
-            continue;
+        let target = match &operation.what {
+            ModTarget::Disc(target) => target,
+            ModTarget::Item(_) => {
+                main.push(operation);
+                continue;
+            }
+            ModTarget::Builtin(_) => continue,
         };
         match operation.language {
             None => main.push(operation),
@@ -385,12 +394,15 @@ pub fn load(
                 {
                     main.push(operation);
                 }
-                voice_operations.push(VoiceOperation {
-                    target: target.clone(),
-                    piece: operation.piece.clone(),
-                    language,
-                    label: format!("{}: {}", file(operation.mod_index), operation.target),
-                });
+                if let Some(piece) = operation.piece() {
+                    voice_operations.push(VoiceOperation {
+                        target: target.clone(),
+                        piece: piece.clone(),
+                        add: matches!(operation.change, Change::AddSound(_)),
+                        language,
+                        label: format!("{}: {}", file(operation.mod_index), operation.target),
+                    });
+                }
             }
         }
     }
@@ -398,15 +410,37 @@ pub fn load(
     if !main.is_empty() || !voice_operations.is_empty() {
         match open_base_source(game_path, limit as u64) {
             Ok(base) => {
+                // Item patches become edits of the table they name.
+                let edits: Vec<Option<(lycoris_formats::rebuild::Target, Box<Edit>)>> = main
+                    .iter()
+                    .map(|operation| edits::edit_for(operation))
+                    .collect();
                 let operations: Vec<DiscOperation<'_>> = main
                     .iter()
-                    .filter_map(|operation| match &operation.what {
-                        ModTarget::Disc(target) => Some(DiscOperation {
-                            target,
-                            piece: &operation.piece,
-                            keep_pack_variants: operation.keep_pack_variants,
-                        }),
-                        ModTarget::Builtin(_) => None,
+                    .zip(&edits)
+                    .filter_map(|(operation, edit)| {
+                        match (edit, &operation.what, &operation.change) {
+                            (Some((target, edit)), _, _) => Some(DiscOperation {
+                                target,
+                                change: DiscChange::Edit(edit.as_ref()),
+                                keep_pack_variants: false,
+                            }),
+                            (None, ModTarget::Disc(target), Change::Replace(piece)) => {
+                                Some(DiscOperation {
+                                    target,
+                                    change: DiscChange::Replace(piece),
+                                    keep_pack_variants: operation.keep_pack_variants,
+                                })
+                            }
+                            (None, ModTarget::Disc(target), Change::AddSound(piece)) => {
+                                Some(DiscOperation {
+                                    target,
+                                    change: DiscChange::Add(piece),
+                                    keep_pack_variants: false,
+                                })
+                            }
+                            _ => None,
+                        }
                     })
                     .collect();
                 let (disc, build) =

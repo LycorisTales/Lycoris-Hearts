@@ -5,7 +5,7 @@
 //! skipped and reported.
 use crate::{
     discover::FoundMod,
-    manifest::Language,
+    manifest::{Addition, Language, PatchEdit},
     package::{ContentHasher, ModPackage, StreamedFile},
 };
 use lycoris_core::digest::Digest;
@@ -71,6 +71,8 @@ pub enum ModTarget {
     Disc(Target),
     /// A built-in resource.
     Builtin(Builtin),
+    /// `item:<number>`: one record of the item parameter table.
+    Item(u32),
 }
 
 /// The bytes an operation supplies: held, or read in place when asked for
@@ -100,22 +102,61 @@ impl Piece {
     }
 }
 
-/// One replacement to apply.
+/// What an operation does to its target.
+#[derive(Clone, Debug)]
+pub enum Change {
+    /// `[[replace]]`: the piece takes the target's place.
+    Replace(Piece),
+    /// `[[patch]]`: an edit of what the target holds.
+    Patch(PatchEdit),
+    /// `[[add]]` of a sound clip: the piece under a new alias.
+    AddSound(Piece),
+}
+
+/// One replacement, patch or addition to apply.
 #[derive(Clone, Debug)]
 pub struct Operation {
     /// Index into [`Resolution::mods`].
     pub mod_index: usize,
-    /// 0-based index of the `[[replace]]` in that mod's manifest.
+    /// 0-based index of the entry in its list (`[[replace]]`, `[[patch]]` or
+    /// `[[add]]`) of that mod's manifest.
     pub replace_index: usize,
     /// The target as written.
     pub target: String,
     /// The target, parsed.
     pub what: ModTarget,
-    pub piece: Piece,
+    pub change: Change,
     pub keep_pack_variants: bool,
     /// For a sound clip: the voice language it is for (kind 5 defaults to
     /// both). `None` for every other target.
     pub language: Option<Language>,
+}
+
+impl Operation {
+    /// The piece of a `[[replace]]`.
+    pub fn piece(&self) -> Option<&Piece> {
+        match &self.change {
+            Change::Replace(piece) | Change::AddSound(piece) => Some(piece),
+            _ => None,
+        }
+    }
+    /// Whether `self` and a later `other` change the same thing, so only the
+    /// later applies: replacements of one target (for a sound clip, in one
+    /// language), or patches of one field, byte range or message.
+    fn clashes_with(&self, other: &Operation) -> bool {
+        if self.what != other.what {
+            return false;
+        }
+        match (&self.change, &other.change) {
+            (Change::Replace(_), Change::Replace(_)) => {
+                self.language == other.language
+                    && self.what != ModTarget::Builtin(Builtin::SettingsText)
+            }
+            (Change::Patch(a), Change::Patch(b)) => a.part() == b.part(),
+            (Change::AddSound(_), Change::AddSound(_)) => self.language == other.language,
+            _ => false,
+        }
+    }
 }
 
 /// Two operations on the same target (for a sound clip, also the same
@@ -271,6 +312,12 @@ fn holds(a: &Address, b: &Address) -> bool {
 
 /// Parse and check a target. `Err` is the reason it is skipped.
 fn parse_target(target: &str) -> Result<ModTarget, String> {
+    if let Some(record) = target.strip_prefix("item:") {
+        return record
+            .parse()
+            .map(ModTarget::Item)
+            .map_err(|_| format!("`{record}` is not an item number"));
+    }
     if target.starts_with("builtin/") {
         return Builtin::ALL
             .iter()
@@ -490,44 +537,96 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
                     continue;
                 }
             };
-            let op = Operation {
-                mod_index: index,
-                replace_index,
-                target: replace.target.clone(),
-                what,
-                piece,
-                keep_pack_variants: replace.keep_pack_variants,
-                language,
-            };
-            // Settings text merges line by line (the session reports lines
-            // two mods both set); everything else clashes whole.
-            let merges = op.what == ModTarget::Builtin(Builtin::SettingsText);
-            if !merges
-                && let Some(at) = operations
-                    .iter()
-                    .position(|o| o.what == op.what && o.language == op.language)
-            {
-                let lost = operations.remove(at);
-                clashes.push(Clash {
-                    winner: index,
-                    winner_target: op.target.clone(),
-                    loser: lost.mod_index,
-                    loser_target: lost.target,
-                });
+            if matches!(what, ModTarget::Item(_)) {
+                skip(
+                    "an item record is changed with [[patch]]; replace the whole table as `23`"
+                        .to_owned(),
+                );
+                continue;
             }
-            for earlier in &operations {
-                let later_is_parent = target_holds(&op.what, &earlier.what);
-                if later_is_parent || target_holds(&earlier.what, &op.what) {
-                    overlaps.push(Overlap {
-                        earlier: earlier.mod_index,
-                        earlier_target: earlier.target.clone(),
-                        later: index,
-                        later_target: op.target.clone(),
-                        later_is_parent,
-                    });
+            push_operation(
+                &mut operations,
+                &mut clashes,
+                &mut overlaps,
+                Operation {
+                    mod_index: index,
+                    replace_index,
+                    target: replace.target.clone(),
+                    what,
+                    change: Change::Replace(piece),
+                    keep_pack_variants: replace.keep_pack_variants,
+                    language,
+                },
+            );
+        }
+        for (add_index, add) in manifest.adds.iter().enumerate() {
+            {
+                let Addition::Sound { file, language, .. } = &add.addition;
+                let piece = read_piece(package, file);
+                hash_piece(&mut hasher, file, &piece);
+                let outcome = parse_target(&add.target).and_then(|what| {
+                    if !matches!(what, ModTarget::Disc(Target::Sound { .. })) {
+                        return Err(
+                            "a new sound clip names its kind and alias (sound:<kind>/<alias>)"
+                                .to_owned(),
+                        );
+                    }
+                    let language = operation_language(&what, *language)?;
+                    Ok((what, language, piece?))
+                });
+                match outcome {
+                    Ok((what, language, piece)) => push_operation(
+                        &mut operations,
+                        &mut clashes,
+                        &mut overlaps,
+                        Operation {
+                            mod_index: index,
+                            replace_index: add_index,
+                            target: add.target.clone(),
+                            what,
+                            change: Change::AddSound(piece),
+                            keep_pack_variants: false,
+                            language,
+                        },
+                    ),
+                    Err(reason) => skipped.push(Skipped {
+                        mod_index: Some(index),
+                        target: Some(add.target.clone()),
+                        reason,
+                    }),
                 }
             }
-            operations.push(op);
+        }
+        for (patch_index, patch) in manifest.patches.iter().enumerate() {
+            let what = parse_target(&patch.target).and_then(|what| {
+                if matches!(what, ModTarget::Item(_)) {
+                    Ok(what)
+                } else {
+                    Err("a field patch names an item record (item:<number>)".to_owned())
+                }
+            });
+            let change: Result<Change, String> = Ok(Change::Patch(patch.edit.clone()));
+            match what.and_then(|what| change.map(|change| (what, change))) {
+                Ok((what, change)) => push_operation(
+                    &mut operations,
+                    &mut clashes,
+                    &mut overlaps,
+                    Operation {
+                        mod_index: index,
+                        replace_index: patch_index,
+                        target: patch.target.clone(),
+                        what,
+                        change,
+                        keep_pack_variants: false,
+                        language: None,
+                    },
+                ),
+                Err(reason) => skipped.push(Skipped {
+                    mod_index: Some(index),
+                    target: Some(patch.target.clone()),
+                    reason,
+                }),
+            }
         }
         mods[index].content_hash = Some(hasher.finish());
     }
@@ -549,6 +648,47 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
         skipped,
         fingerprint: digest.finish(),
     }
+}
+
+/// Add `op` after the operations so far: an earlier operation it clashes with
+/// is dropped (the later mod wins), and replacements where one holds the
+/// other are noted as overlaps (both apply, in order).
+fn push_operation(
+    operations: &mut Vec<Operation>,
+    clashes: &mut Vec<Clash>,
+    overlaps: &mut Vec<Overlap>,
+    op: Operation,
+) {
+    if let Some(at) = operations
+        .iter()
+        .position(|earlier| earlier.clashes_with(&op))
+    {
+        let lost = operations.remove(at);
+        clashes.push(Clash {
+            winner: op.mod_index,
+            winner_target: op.target.clone(),
+            loser: lost.mod_index,
+            loser_target: lost.target,
+        });
+    }
+    if matches!(op.change, Change::Replace(_)) {
+        for earlier in operations
+            .iter()
+            .filter(|earlier| matches!(earlier.change, Change::Replace(_)))
+        {
+            let later_is_parent = target_holds(&op.what, &earlier.what);
+            if later_is_parent || target_holds(&earlier.what, &op.what) {
+                overlaps.push(Overlap {
+                    earlier: earlier.mod_index,
+                    earlier_target: earlier.target.clone(),
+                    later: op.mod_index,
+                    later_target: op.target.clone(),
+                    later_is_parent,
+                });
+            }
+        }
+    }
+    operations.push(op);
 }
 
 /// A `[[replace]]`'s piece: read in place for a whole-file target when the

@@ -41,6 +41,57 @@ pub struct Replace {
     pub language: Option<Language>,
 }
 
+/// One `[[patch]]` table: a small edit inside a member, applied to whatever
+/// the member holds at that point (earlier mods' changes included).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Patch {
+    /// As written: `item:<number>`, or an address holding a message container.
+    pub target: String,
+    pub edit: PatchEdit,
+}
+
+/// What a `[[patch]]` changes.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PatchEdit {
+    /// `field = "model"`, `value = 31`: a named field.
+    Field { field: String, value: u32 },
+    /// `at = 12` and one of `u8`, `u16`, `u32` holding the value: raw bytes.
+    Raw { at: u32, width: u8, value: u32 },
+}
+
+impl PatchEdit {
+    /// What two patches on one target must share to clash: the same field or
+    /// bytes.
+    pub fn part(&self) -> String {
+        match self {
+            Self::Field { field, .. } => format!("field {field}"),
+            Self::Raw { at, width, .. } => format!("bytes {at}+{width}"),
+        }
+    }
+}
+
+/// One `[[add]]` table: something new.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Add {
+    /// As written: `sound:<kind>/<alias>`.
+    pub target: String,
+    pub addition: Addition,
+}
+
+/// What an `[[add]]` adds.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Addition {
+    /// `file`, `language` and an optional `speaker`: a new sound clip under
+    /// the target's alias (`sound:<kind>/<alias>`).
+    Sound {
+        file: String,
+        language: Option<Language>,
+        speaker: Option<String>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ModManifest {
     pub format: u32,
@@ -51,6 +102,8 @@ pub struct ModManifest {
     pub description: Option<String>,
     pub requires: Vec<String>,
     pub replaces: Vec<Replace>,
+    pub patches: Vec<Patch>,
+    pub adds: Vec<Add>,
     /// Keys this port does not know, and other things worth telling the author.
     pub warnings: Vec<String>,
 }
@@ -60,15 +113,17 @@ pub struct ModManifest {
 pub struct ManifestError {
     /// The key at fault, when there is one.
     pub key: Option<String>,
-    /// 0-based index of the `[[replace]]` at fault (shown 1-based).
+    /// 0-based index of the table at fault (shown 1-based).
     pub replace: Option<usize>,
+    /// Which list that table is in: `replace`, `patch` or `add`.
+    pub table: &'static str,
     pub message: String,
 }
 
 impl fmt::Display for ManifestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(index) = self.replace {
-            write!(f, "[[replace]] #{}: ", index + 1)?;
+            write!(f, "[[{}]] #{}: ", self.table, index + 1)?;
         }
         if let Some(key) = &self.key {
             write!(f, "`{key}`: ")?;
@@ -80,11 +135,247 @@ impl fmt::Display for ManifestError {
 impl std::error::Error for ManifestError {}
 
 fn error(key: Option<&str>, replace: Option<usize>, message: impl Into<String>) -> ManifestError {
+    error_in("replace", key, replace, message)
+}
+
+fn error_in(
+    table: &'static str,
+    key: Option<&str>,
+    index: Option<usize>,
+    message: impl Into<String>,
+) -> ManifestError {
     ManifestError {
         key: key.map(str::to_owned),
-        replace,
+        replace: index,
+        table,
         message: message.into(),
     }
+}
+
+/// The tables of a `[[name]]` list, written as tables or inline.
+fn list_tables<'a>(
+    item: &'a Item,
+    name: &'static str,
+) -> Result<Vec<&'a dyn TableLike>, ManifestError> {
+    if let Some(array) = item.as_array_of_tables() {
+        return Ok(array.iter().map(|table| table as &dyn TableLike).collect());
+    }
+    if let Some(array) = item.as_array() {
+        return array
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                value
+                    .as_inline_table()
+                    .map(|table| table as &dyn TableLike)
+                    .ok_or_else(|| {
+                        error_in(
+                            name,
+                            Some(name),
+                            Some(index),
+                            format!("must be a table, not {}", value.type_name()),
+                        )
+                    })
+            })
+            .collect();
+    }
+    Err(error_in(
+        name,
+        Some(name),
+        None,
+        format!(
+            "must be written as [[{name}]] tables, not {}",
+            item.type_name()
+        ),
+    ))
+}
+
+/// A whole number from 0 to `u32::MAX`.
+fn number(
+    table: &dyn TableLike,
+    key: &str,
+    list: &'static str,
+    index: usize,
+) -> Result<Option<u32>, ManifestError> {
+    let Some(item) = table.get(key) else {
+        return Ok(None);
+    };
+    let value = item.as_integer().ok_or_else(|| {
+        error_in(
+            list,
+            Some(key),
+            Some(index),
+            format!("must be a whole number, not {}", item.type_name()),
+        )
+    })?;
+    u32::try_from(value).map(Some).map_err(|_| {
+        error_in(
+            list,
+            Some(key),
+            Some(index),
+            format!("{value} is outside 0 to {}", u32::MAX),
+        )
+    })
+}
+
+fn text_value(
+    table: &dyn TableLike,
+    key: &str,
+    list: &'static str,
+    index: usize,
+) -> Result<Option<String>, ManifestError> {
+    table
+        .get(key)
+        .map(|item| {
+            item.as_str().map(str::to_owned).ok_or_else(|| {
+                error_in(
+                    list,
+                    Some(key),
+                    Some(index),
+                    format!("must be a string, not {}", item.type_name()),
+                )
+            })
+        })
+        .transpose()
+}
+
+fn parse_patch(
+    table: &dyn TableLike,
+    index: usize,
+    warnings: &mut Vec<String>,
+) -> Result<Patch, ManifestError> {
+    const LIST: &str = "patch";
+    for (key, _) in table.iter() {
+        if !matches!(
+            key,
+            "target"
+                | "field"
+                | "value"
+                | "at"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "message"
+                | "text"
+                | "insert"
+                | "file"
+        ) {
+            warnings.push(format!(
+                "[[patch]] #{}: unknown key `{key}` ignored",
+                index + 1
+            ));
+        }
+    }
+    let target = text_value(table, "target", LIST, index)?
+        .map(|target| target.trim().to_owned())
+        .filter(|target| !target.is_empty())
+        .ok_or_else(|| error_in(LIST, Some("target"), Some(index), "is required"))?;
+    let edit = if let Some(field) = text_value(table, "field", LIST, index)? {
+        let value = number(table, "value", LIST, index)?.ok_or_else(|| {
+            error_in(LIST, Some("value"), Some(index), "is required with `field`")
+        })?;
+        PatchEdit::Field { field, value }
+    } else if let Some(at) = number(table, "at", LIST, index)? {
+        let widths: Vec<(u8, u32)> = [("u8", 1u8), ("u16", 2), ("u32", 4)]
+            .into_iter()
+            .filter_map(|(key, width)| {
+                number(table, key, LIST, index)
+                    .transpose()
+                    .map(|value| value.map(|value| (width, value)))
+            })
+            .collect::<Result<_, _>>()?;
+        let [(width, value)] = widths[..] else {
+            return Err(error_in(
+                LIST,
+                Some("at"),
+                Some(index),
+                "needs exactly one of `u8`, `u16` or `u32` with the value",
+            ));
+        };
+        PatchEdit::Raw { at, width, value }
+    } else if table.contains_key("message") || table.contains_key("insert") {
+        return Err(error_in(
+            LIST,
+            None,
+            Some(index),
+            "message and script edits are not part of mod.toml: edit the event in an editor and replace it whole ([[replace]] target = \"186@<event>/<script>\")",
+        ));
+    } else {
+        return Err(error_in(
+            LIST,
+            None,
+            Some(index),
+            "needs `field` and `value`, or `at` and one of `u8`, `u16`, `u32`",
+        ));
+    };
+    Ok(Patch { target, edit })
+}
+
+fn parse_add(
+    table: &dyn TableLike,
+    index: usize,
+    warnings: &mut Vec<String>,
+) -> Result<Add, ManifestError> {
+    const LIST: &str = "add";
+    for (key, _) in table.iter() {
+        if !matches!(key, "target" | "text" | "file" | "language" | "speaker") {
+            warnings.push(format!(
+                "[[add]] #{}: unknown key `{key}` ignored",
+                index + 1
+            ));
+        }
+    }
+    let target = text_value(table, "target", LIST, index)?
+        .map(|target| target.trim().to_owned())
+        .filter(|target| !target.is_empty())
+        .ok_or_else(|| error_in(LIST, Some("target"), Some(index), "is required"))?;
+    if let Some(file) = text_value(table, "file", LIST, index)? {
+        let file = normalise_path(&file)
+            .map_err(|message| error_in(LIST, Some("file"), Some(index), message))?;
+        let language = match text_value(table, "language", LIST, index)?.as_deref() {
+            None => None,
+            Some("english") => Some(Language::English),
+            Some("japanese") => Some(Language::Japanese),
+            Some("both") => Some(Language::Both),
+            Some(other) => {
+                return Err(error_in(
+                    LIST,
+                    Some("language"),
+                    Some(index),
+                    format!("`{other}` is not english, japanese or both"),
+                ));
+            }
+        };
+        let speaker = text_value(table, "speaker", LIST, index)?;
+        if speaker.is_some() {
+            warnings.push(format!(
+                "[[add]] #{}: `speaker` is kept but not used yet; the line follows the voice language",
+                index + 1
+            ));
+        }
+        return Ok(Add {
+            target,
+            addition: Addition::Sound {
+                file,
+                language,
+                speaker,
+            },
+        });
+    }
+    if table.contains_key("text") {
+        return Err(error_in(
+            LIST,
+            None,
+            Some(index),
+            "message and script edits are not part of mod.toml: edit the event in an editor and replace it whole ([[replace]] target = \"186@<event>/<script>\")",
+        ));
+    }
+    Err(error_in(
+        LIST,
+        Some("file"),
+        Some(index),
+        "is required: an [[add]] adds a sound clip (target = \"sound:<kind>/<alias>\", file, language)",
+    ))
 }
 
 /// Whether `id` is a valid mod id: 1 to 64 characters from `a-z 0-9 - _ .`,
@@ -340,11 +631,23 @@ pub fn parse(text: &str) -> Result<ModManifest, ManifestError> {
         }
     }
 
+    let mut patches = Vec::new();
+    if let Some(item) = table.get("patch") {
+        for (index, entry) in list_tables(item, "patch")?.into_iter().enumerate() {
+            patches.push(parse_patch(entry, index, &mut warnings)?);
+        }
+    }
+    let mut adds = Vec::new();
+    if let Some(item) = table.get("add") {
+        for (index, entry) in list_tables(item, "add")?.into_iter().enumerate() {
+            adds.push(parse_add(entry, index, &mut warnings)?);
+        }
+    }
+
     for (key, _) in table.iter() {
         match key {
             "format" | "id" | "name" | "version" | "author" | "description" | "requires"
-            | "replace" => {}
-            "add" | "patch" => warnings.push(format!("[[{key}]] is not supported yet; ignored")),
+            | "replace" | "patch" | "add" => {}
             _ => warnings.push(format!("unknown key `{key}` ignored")),
         }
     }
@@ -358,6 +661,8 @@ pub fn parse(text: &str) -> Result<ModManifest, ManifestError> {
         description,
         requires,
         replaces,
+        patches,
+        adds,
         warnings,
     })
 }

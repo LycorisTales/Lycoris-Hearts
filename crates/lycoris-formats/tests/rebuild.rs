@@ -768,6 +768,37 @@ mod phase4 {
     }
 
     #[test]
+    fn a_new_sound_clip_is_added_before_the_terminator() -> io::Result<()> {
+        let source = discs()?;
+        let piece = vec![0x77; 3000];
+        let rebuild = rebuild::add_sound(&source, 4, 777, &piece, 1 << 20)?;
+        let modded = apply(&source, rebuild)?;
+        let mut expected = piece.clone();
+        expected.resize(4096, 0);
+        assert_eq!(clip(&modded, 777)?, expected);
+        for alias in [100, 200, 400] {
+            assert_eq!(
+                clip(&modded, alias)?,
+                clip(&source, alias)?,
+                "alias {alias}"
+            );
+        }
+        // Disc 5 grew by the slot (offset and alias words); the texture
+        // table after it still reads.
+        assert_eq!(modded.0[&5].len(), source.0[&5].len() + 8);
+        let index = &modded.0[&5];
+        let top = lycoris_formats::kods::Kods::parse(index, 0)?;
+        let bank = lycoris_formats::kods::Kods::parse(index, top.internal_address(11)?.unwrap())?;
+        assert_eq!(
+            bank.external_span(1, modded.size(DiskIndex(189))?)?,
+            Some(2048..6144)
+        );
+        // An alias the kind has is a replacement, not an addition.
+        assert!(rebuild::add_sound(&source, 4, 200, &piece, 1 << 20).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn a_texture_bank_member_is_replaced_decompressed() -> io::Result<()> {
         let source = discs()?;
         let target: Target = "189@1~0".parse()?;

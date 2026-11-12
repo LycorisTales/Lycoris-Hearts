@@ -91,7 +91,10 @@ fn same_target_clash_later_wins_and_overlaps_keep_both() -> TestResult {
         ops,
         [(0, "1207#0.2/1"), (1, "1207#0.01/1"), (1, "1207#0.2")]
     );
-    assert_eq!(&*r.operations[1].piece.bytes()?, b"from b");
+    assert_eq!(
+        &*r.operations[1].piece().ok_or("no piece")?.bytes()?,
+        b"from b"
+    );
     assert_eq!(r.clashes.len(), 1);
     assert_eq!((r.clashes[0].winner, r.clashes[0].loser), (1, 0));
     assert_eq!(r.overlaps.len(), 1);
@@ -159,5 +162,68 @@ fn fingerprint_follows_content() -> TestResult {
     let switched_off = resolve(discover(dir.path()), &off(&["m"]));
     assert!(none.is_empty() && switched_off.is_empty());
     assert_eq!(none.fingerprint, switched_off.fingerprint);
+    Ok(())
+}
+
+#[test]
+fn patches_clash_per_field() -> TestResult {
+    use lycoris_mods::resolve::{Change, ModTarget};
+    let dir = TempDir::new("resolve-patch")?;
+    let head = |id: &str| format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1\"\n");
+    dir.write(
+        "a/mod.toml",
+        format!(
+            "{}\n[[patch]]\ntarget = \"item:5\"\nfield = \"model\"\nvalue = 1\n\n\
+             [[patch]]\ntarget = \"item:5\"\nfield = \"kind\"\nvalue = 2\n\n\
+             [[add]]\ntarget = \"sound:3/99000001\"\nfile = \"a.seqw\"\nlanguage = \"english\"\n",
+            head("a")
+        )
+        .as_bytes(),
+    )?;
+    dir.write("a/a.seqw", b"a")?;
+    dir.write(
+        "b/mod.toml",
+        format!(
+            "{}\n[[patch]]\ntarget = \"item:5\"\nfield = \"model\"\nvalue = 9\n\n\
+             [[add]]\ntarget = \"sound:3/99000001\"\nfile = \"b.seqw\"\nlanguage = \"japanese\"\n\n\
+             [[patch]]\ntarget = \"1207#0.1\"\nfield = \"model\"\nvalue = 1\n\n\
+             [[replace]]\ntarget = \"item:5\"\nfile = \"x.bin\"\n\n\
+             [[add]]\ntarget = \"sound:3/99000002\"\nfile = \"b.seqw\"\n",
+            head("b")
+        )
+        .as_bytes(),
+    )?;
+    dir.write("b/b.seqw", b"b")?;
+    dir.write("b/x.bin", b"x")?;
+    let r = resolve(discover(dir.path()), &BTreeSet::new());
+    // a's model patch loses to b's; a's kind patch stays; the same new alias
+    // in two languages is two clips.
+    assert_eq!(r.clashes.len(), 1, "{:?}", r.clashes);
+    assert_eq!((r.clashes[0].winner, r.clashes[0].loser), (1, 0));
+    assert_eq!(r.operations.len(), 4, "{:?}", r.operations);
+    assert!(r.operations.iter().any(|o| o.what == ModTarget::Item(5)
+        && matches!(&o.change, Change::Patch(edit) if edit.part() == "field kind")));
+    assert_eq!(
+        r.operations
+            .iter()
+            .filter(|o| matches!(o.change, Change::AddSound(_)))
+            .count(),
+        2
+    );
+    // Skipped: a field patch on a non-item target, a [[replace]] of one item
+    // record, and a new voice clip without a language.
+    let reasons: Vec<&str> = r.skipped.iter().map(|s| s.reason.as_str()).collect();
+    assert!(
+        reasons.iter().any(|r| r.contains("item record (item:")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons.iter().any(|r| r.contains("[[patch]]")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons.iter().any(|r| r.contains("needs language")),
+        "{reasons:?}"
+    );
     Ok(())
 }
