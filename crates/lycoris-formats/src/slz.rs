@@ -649,6 +649,26 @@ pub fn rebuild_chain(
     replacements: &[(usize, Vec<u8>)],
     max_blocks: usize,
 ) -> io::Result<Vec<u8>> {
+    rebuild_chain_as(data, replacements, max_blocks, None)
+}
+
+/// [`rebuild_chain`] with the replaced blocks stored (mode 0) instead of
+/// re-encoded: no compression work. Each keeps its block's encryption. The
+/// mod layer uses this, since compressing is the mod author's job.
+pub fn rebuild_chain_stored(
+    data: &[u8],
+    replacements: &[(usize, Vec<u8>)],
+    max_blocks: usize,
+) -> io::Result<Vec<u8>> {
+    rebuild_chain_as(data, replacements, max_blocks, Some(0))
+}
+
+fn rebuild_chain_as(
+    data: &[u8],
+    replacements: &[(usize, Vec<u8>)],
+    max_blocks: usize,
+    mode: Option<u8>,
+) -> io::Result<Vec<u8>> {
     let blocks = chain_blocks(data, max_blocks)?;
     if let Some((index, _)) = replacements
         .iter()
@@ -672,7 +692,7 @@ pub fn rebuild_chain(
         let start = out.len();
         out.extend_from_slice(&encode_block(
             raw,
-            block.header.mode,
+            mode.unwrap_or(block.header.mode),
             block.header.encrypted,
         )?);
         if next.is_some() {

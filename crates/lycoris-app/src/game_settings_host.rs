@@ -841,6 +841,35 @@ impl Game {
             }
             return;
         }
+        if matches!(action, A::OpenModsFolder) {
+            if let Err(error) = crate::mods_page::open_folder() {
+                eprintln!("settings.mods stage=open-folder error={error}");
+                if let Some(session) = self.settings_session.as_mut() {
+                    session.error = format!("The mods folder could not be opened: {error}");
+                }
+            }
+            self.ui_redraw_pending = true;
+            return;
+        }
+        if matches!(action, A::RestartForMods) {
+            // The switches are written first: a failed write keeps Settings
+            // open on the prompt. Then Settings closes as for Change Game
+            // and, once it has, the current game loads again from the
+            // beginning (`Game::follow_change_game`), its mods resolved anew.
+            if let Err(error) = crate::mods_page::apply_pending() {
+                eprintln!("settings.mods stage=apply error={error}");
+                if let Some(session) = self.settings_session.as_mut() {
+                    session.error = format!("The mod changes could not be saved: {error}");
+                }
+                self.ui_redraw_pending = true;
+                return;
+            }
+            self.handle_settings_action(A::Close(CloseIntent::Back));
+            self.restart_game_requested = self.settings_session.is_none()
+                || self.settings_finishing.is_some()
+                || self.settings_completion.is_some();
+            return;
+        }
         if matches!(action, A::BlockInputUntilRelease) {
             self.input_release_gate.block();
             return;

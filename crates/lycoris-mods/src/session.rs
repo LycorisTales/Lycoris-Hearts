@@ -1,0 +1,341 @@
+//! What the game calls: find, resolve and build the mod set for a game load,
+//! and the plain report the Settings → Mods page and the log show.
+use crate::{
+    disc::{DiscOperation, ModLayer, ModdedDisc},
+    discover, resolve,
+};
+use lycoris_formats::source::open_base_source;
+use std::{
+    collections::BTreeSet,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// The `mods` folder inside the player's documents folder
+/// (`config::documents_dir()` in the app).
+pub fn mods_dir(documents_dir: &Path) -> PathBuf {
+    documents_dir.join("mods")
+}
+
+/// The file listing the mods switched on in Settings → Mods, one mod key
+/// per line, inside the app's config folder. A mod not listed is off, so a
+/// newly added mod starts off until the player switches it on.
+pub fn enabled_path(config_dir: &Path) -> PathBuf {
+    config_dir.join("mods-enabled.txt")
+}
+
+/// The switched-on mod keys. A missing or unreadable file is an empty set.
+pub fn read_enabled(path: &Path) -> BTreeSet<String> {
+    std::fs::read_to_string(path)
+        .map(|text| {
+            text.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Write the switched-on mod keys (through a temporary file, so a crash
+/// leaves the old list).
+pub fn write_enabled(path: &Path, enabled: &BTreeSet<String>) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("txt.tmp");
+    {
+        let mut file = std::fs::File::create(&temporary)?;
+        writeln!(
+            file,
+            "# Mods switched on in Settings -> Mods, one mod id per line."
+        )?;
+        for key in enabled {
+            writeln!(file, "{key}")?;
+        }
+        file.sync_all()?;
+    }
+    std::fs::rename(&temporary, path)
+}
+
+/// Switch one mod on or off in the list at `path`.
+pub fn set_enabled(path: &Path, key: &str, enabled: bool) -> io::Result<()> {
+    let mut list = read_enabled(path);
+    if enabled {
+        list.insert(key.to_owned());
+    } else {
+        list.remove(key);
+    }
+    write_enabled(path, &list)
+}
+
+/// The key the on/off list uses for a found mod: its `id`, or its file name
+/// when its `mod.toml` could not be read.
+pub fn mod_key(found: &discover::FoundMod) -> String {
+    match &found.manifest {
+        Ok(manifest) => manifest.id.clone(),
+        Err(_) => found.file_name.clone(),
+    }
+}
+
+/// One mod as the Settings → Mods page lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModEntry {
+    /// The key the on/off list uses: the mod's `id`, or its file name when
+    /// its `mod.toml` could not be read.
+    pub key: String,
+    /// The folder or `.zip` name, which sets the order.
+    pub file_name: String,
+    pub name: String,
+    pub version: String,
+    pub author: Option<String>,
+    pub description: Option<String>,
+    /// The player's switch.
+    pub enabled: bool,
+    pub state: ModState,
+}
+
+/// What happened to a mod at the last game load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModState {
+    /// Applied; `pieces` of its replacements took effect.
+    Applied { pieces: usize },
+    /// Switched off by the player.
+    Disabled,
+    /// Not applied, with the reason (unreadable package, bad `mod.toml`,
+    /// missing requirement, duplicate id, …).
+    Skipped(String),
+}
+
+/// What the last game load did with the mods, for the Settings → Mods page,
+/// the log and saved states.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModsReport {
+    pub mods_dir: PathBuf,
+    /// Every mod found, in the order they apply.
+    pub mods: Vec<ModEntry>,
+    /// Two mods replacing the same thing: which won (one line each).
+    pub clashes: Vec<String>,
+    /// Pieces that could not apply, and why (one line each).
+    pub problems: Vec<String>,
+    /// Other things worth knowing: packed copies overwritten or kept,
+    /// overlapping replacements (one line each).
+    pub notes: Vec<String>,
+    /// Mods were not looked at: `--no-mods`, or a verification or capture run.
+    pub turned_off: bool,
+    /// The active mod set's fingerprint, when any replacement applied.
+    pub fingerprint: Option<[u8; 32]>,
+}
+
+impl ModsReport {
+    /// `(key, version)` of every applied mod, in order: what a saved state
+    /// or a save-slot sidecar records.
+    pub fn active_mods(&self) -> Vec<(String, String)> {
+        self.mods
+            .iter()
+            .filter(|entry| matches!(entry.state, ModState::Applied { .. }))
+            .map(|entry| (entry.key.clone(), entry.version.clone()))
+            .collect()
+    }
+
+    /// Lines for the log.
+    pub fn summary(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.turned_off {
+            lines.push("mods: off for this launch".to_owned());
+            return lines;
+        }
+        lines.push(format!(
+            "mods: {} found in {}",
+            self.mods.len(),
+            self.mods_dir.display()
+        ));
+        for entry in &self.mods {
+            let state = match &entry.state {
+                ModState::Applied { pieces } => format!("applied ({pieces} pieces)"),
+                ModState::Disabled => "switched off".to_owned(),
+                ModState::Skipped(reason) => format!("skipped: {reason}"),
+            };
+            lines.push(format!(
+                "mods: {} ({} {}): {state}",
+                entry.file_name, entry.key, entry.version
+            ));
+        }
+        lines.extend(
+            self.clashes
+                .iter()
+                .map(|line| format!("mods: clash: {line}")),
+        );
+        lines.extend(
+            self.problems
+                .iter()
+                .map(|line| format!("mods: problem: {line}")),
+        );
+        lines.extend(self.notes.iter().map(|line| format!("mods: note: {line}")));
+        lines
+    }
+}
+
+/// The result of preparing mods for one game load.
+pub struct LoadedMods {
+    /// Install with `lycoris_formats::source::install_layer` when present.
+    pub layer: Option<Arc<ModLayer>>,
+    pub report: ModsReport,
+}
+
+/// A report for a launch that does not look at mods.
+pub fn turned_off(mods_dir: &Path) -> LoadedMods {
+    LoadedMods {
+        layer: None,
+        report: ModsReport {
+            mods_dir: mods_dir.to_path_buf(),
+            turned_off: true,
+            ..ModsReport::default()
+        },
+    }
+}
+
+/// Find, resolve and build the mods in `mods_dir` for the game at
+/// `game_path`, applying only the mods whose keys are in `enabled` (every
+/// other mod is off). Never fails: problems are in the report and the rest
+/// applies. `limit` bounds each disc read.
+pub fn load(
+    game_path: &Path,
+    mods_dir: &Path,
+    enabled: &BTreeSet<String>,
+    limit: usize,
+) -> LoadedMods {
+    let found = discover::discover(mods_dir);
+    let disabled: BTreeSet<String> = found
+        .iter()
+        .map(mod_key)
+        .filter(|key| !enabled.contains(key))
+        .collect();
+    let resolution = resolve::resolve(found, &disabled);
+    let file = |index: usize| {
+        resolution
+            .mods
+            .get(index)
+            .map_or_else(String::new, |status| status.file_name.clone())
+    };
+    let mut report = ModsReport {
+        mods_dir: mods_dir.to_path_buf(),
+        ..ModsReport::default()
+    };
+    for clash in &resolution.clashes {
+        report.clashes.push(format!(
+            "{}: {} wins over {}",
+            clash.winner_target,
+            file(clash.winner),
+            file(clash.loser)
+        ));
+    }
+    for overlap in &resolution.overlaps {
+        report.notes.push(format!(
+            "{} ({}) applies after {} ({}){}",
+            file(overlap.later),
+            overlap.later_target,
+            file(overlap.earlier),
+            overlap.earlier_target,
+            if overlap.later_is_parent {
+                " and replaces it"
+            } else {
+                ""
+            }
+        ));
+    }
+    for skipped in &resolution.skipped {
+        let owner = skipped.mod_index.map_or_else(String::new, file);
+        report.problems.push(match &skipped.target {
+            Some(target) => format!("{owner}: {target}: {}", skipped.reason),
+            None => format!("{owner}: {}", skipped.reason),
+        });
+    }
+    let mut applied = vec![0usize; resolution.mods.len()];
+    let mut attempted = vec![0usize; resolution.mods.len()];
+    let mut layer = None;
+    if !resolution.operations.is_empty() {
+        match open_base_source(game_path, limit as u64) {
+            Ok(base) => {
+                let operations: Vec<DiscOperation<'_>> = resolution
+                    .operations
+                    .iter()
+                    .map(|operation| DiscOperation {
+                        address: &operation.address,
+                        piece: &operation.piece,
+                        keep_pack_variants: operation.keep_pack_variants,
+                    })
+                    .collect();
+                let (disc, build) =
+                    ModdedDisc::build(base.as_ref(), &operations, resolution.fingerprint, limit);
+                for (operation, outcome) in resolution.operations.iter().zip(build.outcomes) {
+                    let owner = file(operation.mod_index);
+                    if let Some(count) = attempted.get_mut(operation.mod_index) {
+                        *count += 1;
+                    }
+                    match outcome {
+                        Ok(notes) => {
+                            if let Some(count) = applied.get_mut(operation.mod_index) {
+                                *count += 1;
+                            }
+                            report.notes.extend(
+                                notes
+                                    .into_iter()
+                                    .map(|note| format!("{owner}: {}: {note}", operation.target)),
+                            );
+                        }
+                        Err(error) => report
+                            .problems
+                            .push(format!("{owner}: {}: {error}", operation.target)),
+                    }
+                }
+                if !disc.is_empty() {
+                    report.fingerprint = Some(resolution.fingerprint);
+                    layer = Some(Arc::new(ModLayer::new(game_path, Arc::new(disc))));
+                }
+            }
+            Err(error) => report.problems.push(format!(
+                "the game disc could not be opened for mods: {error}"
+            )),
+        }
+    }
+    for (index, status) in resolution.mods.iter().enumerate() {
+        let state = if !status.enabled {
+            ModState::Disabled
+        } else if !status.active {
+            ModState::Skipped(
+                status
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| "not applied".to_owned()),
+            )
+        } else if attempted[index] > 0 && applied[index] == 0 {
+            ModState::Skipped("none of its pieces could apply".to_owned())
+        } else {
+            // Still part of the mod set (and its fingerprint) when a later mod
+            // replaced every piece it has; say so.
+            if attempted[index] == 0 && resolution.clashes.iter().any(|clash| clash.loser == index)
+            {
+                report.notes.push(format!(
+                    "{}: every piece is replaced by a later mod",
+                    status.file_name
+                ));
+            }
+            ModState::Applied {
+                pieces: applied[index],
+            }
+        };
+        report.mods.push(ModEntry {
+            key: status.id.clone(),
+            file_name: status.file_name.clone(),
+            name: status.name.clone(),
+            version: status.version.clone(),
+            author: status.author.clone(),
+            description: status.description.clone(),
+            enabled: status.enabled,
+            state,
+        });
+    }
+    LoadedMods { layer, report }
+}

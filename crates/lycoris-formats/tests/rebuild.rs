@@ -278,15 +278,290 @@ fn nested_replacement_swaps_whole_members_and_refuses_segments() -> io::Result<(
     );
     assert_eq!(rebuild::read_nested(&out, &decompressed, 1 << 20)?, donor);
     others(&out)?;
-    // The same member supplied decompressed: re-encoded in the stored block's mode.
+    // The same member supplied decompressed: stored (mode 0), never compressed.
     let out = rebuild::replace_nested(&entry, &decompressed, &donor, 1 << 20)?;
     assert_eq!(rebuild::read_nested(&out, &decompressed, 1 << 20)?, donor);
     let stored = rebuild::read_nested(&out, &member, 1 << 20)?;
-    assert_eq!(slz::Header::parse(&stored)?.mode, 3);
+    assert_eq!(slz::Header::parse(&stored)?.mode, 0);
     others(&out)?;
     // Nothing inside a member is replaced on its own.
     let segment_step = [Step::Internal(1), Step::Decompress(0), Step::Segment(0)];
     assert!(rebuild::replace_nested(&entry, &segment_step, &donor[..116], 1 << 20).is_err());
     assert!(rebuild::read_nested(&entry, &segment_step, 1 << 20).is_err());
     Ok(())
+}
+
+mod phase3 {
+    use super::{disc5, empty_group, internal, jack_file, jack_group};
+    use lycoris_core::DiskIndex;
+    use lycoris_formats::{
+        kods::{self, Kods},
+        packing::{self, PackIndex},
+        rebuild::{self, ReplaceOptions},
+        source::{self, AssetSource, SourceLayer},
+        spliced::SplicedFile,
+    };
+    use std::{collections::BTreeMap, io, path::Path, sync::Arc};
+
+    struct Discs(BTreeMap<u32, Vec<u8>>);
+    impl AssetSource for Discs {
+        fn indices(&self) -> Vec<DiskIndex> {
+            self.0.keys().map(|&disk| DiskIndex(disk)).collect()
+        }
+        fn size(&self, index: DiskIndex) -> io::Result<u64> {
+            self.0
+                .get(&index.0)
+                .map(|bytes| bytes.len() as u64)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing disc"))
+        }
+        fn read_range(&self, index: DiskIndex, offset: u64, length: u64) -> io::Result<Vec<u8>> {
+            let bytes = self
+                .0
+                .get(&index.0)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing disc"))?;
+            Ok(bytes[offset as usize..(offset + length) as usize].to_vec())
+        }
+    }
+
+    /// A pack holding one member (`member`) under `alias`.
+    fn pack(alias: u32, member: &[u8]) -> Vec<u8> {
+        let mut out = b"Kods".to_vec();
+        out.extend_from_slice(&0x2002_0002u32.to_le_bytes());
+        for value in [0, (member.len() / 4) as u32, alias, 0] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out.extend_from_slice(member);
+        out
+    }
+
+    fn discs() -> io::Result<Discs> {
+        let groups = [
+            jack_group(),
+            empty_group(),
+            empty_group(),
+            empty_group(),
+            empty_group(),
+        ];
+        let alias = packing::alias(0, 0, 1);
+        Ok(Discs(BTreeMap::from([
+            (5, disc5(&groups)?),
+            (1207, jack_file()),
+            // An exact copy of entity 1 entry 0.0, and a variant of it.
+            (2426, pack(alias, &[1; 2048])),
+            (2427, pack(alias, &[9; 2048])),
+        ])))
+    }
+
+    fn apply(source: &Discs, rebuild: rebuild::Rebuild) -> io::Result<BTreeMap<u32, Vec<u8>>> {
+        let mut files = BTreeMap::new();
+        for change in rebuild.changes {
+            let spliced = SplicedFile::identity(source.size(change.disk)?)
+                .splice(&change.splices, change.contents)?;
+            let len = spliced.len();
+            files.insert(change.disk.0, spliced.read(source, change.disk, 0, len)?);
+        }
+        Ok(files)
+    }
+
+    fn member(file: &[u8], slot: usize) -> io::Result<Vec<u8>> {
+        let found = packing::members(file)?
+            .into_iter()
+            .find(|member| member.slot == slot)
+            .ok_or_else(|| io::Error::other("no member"))?;
+        Ok(file[found.start..found.end].to_vec())
+    }
+
+    #[test]
+    fn spliced_files_compose_and_read_across_parts() -> io::Result<()> {
+        let base = Discs(BTreeMap::from([(7, (0u8..100).collect::<Vec<_>>())]));
+        let identity = SplicedFile::identity(100);
+        assert_eq!(
+            identity.read(&base, DiskIndex(7), 10, 5)?,
+            [10, 11, 12, 13, 14]
+        );
+        let splice = |start, end, len| kods::Splice { start, end, len };
+        let once = identity.splice(&[splice(20, 30, 3)], vec![Arc::from(vec![200, 201, 202])])?;
+        assert_eq!(once.len(), 93);
+        assert_eq!(
+            once.read(&base, DiskIndex(7), 18, 6)?,
+            [18, 19, 200, 201, 202, 30]
+        );
+        // A second edit inside the bytes the first one added, and one in the base after it.
+        let twice = once.splice(
+            &[splice(21, 22, 2), splice(40, 41, 0)],
+            vec![Arc::from(vec![7, 7]), Arc::from(Vec::new())],
+        )?;
+        assert_eq!(twice.len(), 93);
+        assert_eq!(
+            twice.read(&base, DiskIndex(7), 19, 6)?,
+            [19, 200, 7, 7, 202, 30]
+        );
+        assert_eq!(twice.read(&base, DiskIndex(7), 39, 3)?, [45, 46, 48]);
+        assert_eq!(twice.owned_bytes(), 4);
+        assert!(twice.read(&base, DiskIndex(7), 90, 4).is_err());
+        assert!(
+            once.splice(&[splice(5, 4, 0)], vec![Arc::from(Vec::new())])
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_shared_slot_gets_its_own_copy() -> io::Result<()> {
+        // Slots 1 and 2 share "BBBB"; slot 4 points at the end (an empty member).
+        let mut bytes = internal(&[
+            Some(b"AAAA".to_vec()),
+            Some(b"BBBB".to_vec()),
+            None,
+            Some(b"CCCC".to_vec()),
+            None,
+        ]);
+        let table_len = 8 + 5 * 2;
+        for (slot, value) in [0u16, 1, 1, 2, 3].iter().enumerate() {
+            bytes[8 + slot * 2..10 + slot * 2].copy_from_slice(&value.to_le_bytes());
+        }
+        assert_eq!(bytes.len(), table_len + 12);
+        let (splices, contents) = kods::replace_slot_splices(&bytes, 1, b"XXXXXX".to_vec())?;
+        let contents: Vec<&[u8]> = contents.iter().map(Vec::as_slice).collect();
+        let out = kods::apply_splices(&bytes, &splices, &contents)?;
+        let kods = Kods::parse(&out, 0)?;
+        let read = |slot: usize| -> io::Result<Vec<u8>> {
+            let offset = kods
+                .internal_address(slot)?
+                .ok_or_else(|| io::Error::other("absent"))?;
+            Ok(out[offset..].to_vec())
+        };
+        assert_eq!(read(0)?[..4], *b"AAAA");
+        assert_eq!(read(2)?[..4], *b"BBBB");
+        assert_eq!(read(3)?[..4], *b"CCCC");
+        assert_eq!(read(1)?, b"XXXXXX\0\0");
+        assert!(read(4)?.is_empty(), "the end pointer moves to the new end");
+        // An unshared slot is replaced in place.
+        let (splices, contents) = kods::replace_slot_splices(&bytes, 0, b"ZZZZ".to_vec())?;
+        let contents: Vec<&[u8]> = contents.iter().map(Vec::as_slice).collect();
+        let out = kods::apply_splices(&bytes, &splices, &contents)?;
+        assert_eq!(out.len(), bytes.len());
+        assert_eq!(&out[table_len..table_len + 4], b"ZZZZ");
+        Ok(())
+    }
+
+    #[test]
+    fn packed_copies_follow_the_entry_unless_variants_are_kept() -> io::Result<()> {
+        let source = discs()?;
+        let packs = PackIndex::build(&source)?;
+        let alias = packing::alias(0, 0, 1);
+        assert_eq!(
+            packs.copies(alias),
+            [(DiskIndex(2426), 0), (DiskIndex(2427), 0)]
+        );
+        let address = "1207#0.0".parse()?;
+        let piece = vec![7u8; 3000];
+        let mut new_entry = piece.clone();
+        new_entry.resize(4096, 0);
+        let rebuild = rebuild::replace_at(
+            &source,
+            &address,
+            &piece,
+            &ReplaceOptions {
+                keep_pack_variants: false,
+                packs: Some(&packs),
+            },
+            1 << 20,
+        )?;
+        assert!(
+            rebuild
+                .notes
+                .iter()
+                .any(|note| note.contains("overwrote pack disc 2427"))
+        );
+        let files = apply(&source, rebuild)?;
+        assert_eq!(&files[&1207][..4096], new_entry.as_slice());
+        assert!(files.contains_key(&5), "the layout moved");
+        assert_eq!(member(&files[&2426], 0)?, new_entry);
+        assert_eq!(member(&files[&2427], 0)?, new_entry);
+        // Keeping variants leaves the differing copy alone.
+        let rebuild = rebuild::replace_at(
+            &source,
+            &address,
+            &piece,
+            &ReplaceOptions {
+                keep_pack_variants: true,
+                packs: Some(&packs),
+            },
+            1 << 20,
+        )?;
+        assert!(
+            rebuild
+                .notes
+                .iter()
+                .any(|note| note.contains("kept pack disc 2427"))
+        );
+        let files = apply(&source, rebuild)?;
+        assert_eq!(member(&files[&2426], 0)?, new_entry);
+        assert!(!files.contains_key(&2427));
+        Ok(())
+    }
+
+    #[test]
+    fn raw_pieces_for_slz_members_are_stored_not_compressed() -> io::Result<()> {
+        let raw: Vec<u8> = (0..200u8).collect();
+        let original = lycoris_formats::slz::encode_block(&[5; 64], 3, true)?;
+        let entry = internal(&[Some(b"RCAD".to_vec()), Some(original)]);
+        let steps = [lycoris_formats::vfs::Step::Internal(1)];
+        let out = rebuild::replace_nested(&entry, &steps, &raw, 1 << 20)?;
+        let stored = rebuild::read_nested(&out, &steps, 1 << 20)?;
+        let header = lycoris_formats::slz::Header::parse(&stored)?;
+        assert_eq!((header.mode, header.encrypted), (0, true));
+        assert_eq!(
+            lycoris_formats::slz::decode_chain(&stored, 1 << 20, 4)?,
+            vec![raw]
+        );
+        Ok(())
+    }
+
+    struct Marker;
+    struct MarkedSource;
+    impl AssetSource for MarkedSource {
+        fn indices(&self) -> Vec<DiskIndex> {
+            Vec::new()
+        }
+        fn size(&self, _: DiskIndex) -> io::Result<u64> {
+            Ok(4242)
+        }
+        fn read_range(&self, _: DiskIndex, _: u64, _: u64) -> io::Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+    }
+    impl SourceLayer for Marker {
+        fn wrap(
+            &self,
+            path: &Path,
+            base: Box<dyn AssetSource>,
+        ) -> io::Result<Box<dyn AssetSource>> {
+            if path.ends_with("lycoris-layer-test-wrapped") {
+                Ok(Box::new(MarkedSource))
+            } else {
+                Ok(base)
+            }
+        }
+    }
+
+    #[test]
+    fn the_layer_wraps_open_source_but_not_open_base_source() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("lycoris-layer-test-{}", std::process::id()));
+        let wrapped = root.join("lycoris-layer-test-wrapped");
+        std::fs::create_dir_all(&wrapped)?;
+        std::fs::write(wrapped.join("5"), [1, 2, 3])?;
+        let previous = source::install_layer(Some(Arc::new(Marker)));
+        let result = (|| -> io::Result<()> {
+            let modded = source::open_source(&wrapped, 1 << 20)?;
+            assert_eq!(modded.size(DiskIndex(5))?, 4242);
+            let base = source::open_base_source(&wrapped, 1 << 20)?;
+            assert_eq!(base.size(DiskIndex(5))?, 3);
+            Ok(())
+        })();
+        source::install_layer(previous);
+        std::fs::remove_dir_all(&root)?;
+        result
+    }
 }

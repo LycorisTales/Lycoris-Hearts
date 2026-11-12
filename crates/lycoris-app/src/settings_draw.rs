@@ -435,6 +435,8 @@ impl SettingsArtwork {
                 sequence,
             )?;
         }
+        // Mods' rows stand further left than the window's own (row_shift).
+        let shift = window.row_shift as i16;
         if option {
             // Objects 11..15: the stored value's brush underline.
             for (row, alpha) in window
@@ -451,7 +453,7 @@ impl SettingsArtwork {
                         &mut self.images,
                         items,
                         10 + row,
-                        [0, 0],
+                        [shift, 0],
                         Some(fade(u32::from(*alpha))),
                         sequence,
                     )?;
@@ -482,7 +484,7 @@ impl SettingsArtwork {
                 1 + row,
                 &entry.text,
                 alpha,
-                [0, 0],
+                [shift, 0],
                 false,
                 items,
                 sequence,
@@ -493,7 +495,7 @@ impl SettingsArtwork {
                     1 + row,
                     &ScreenText::Plain(value.clone()),
                     alpha,
-                    [window.value_offset as i16, 0],
+                    [(window.value_offset as i16).saturating_add(shift), 0],
                     false,
                     items,
                     sequence,
@@ -512,7 +514,7 @@ impl SettingsArtwork {
                     1 + row,
                     vec![word],
                     fade(128),
-                    [-26, 0],
+                    [shift - 26, 0],
                     items,
                     sequence,
                 )?;

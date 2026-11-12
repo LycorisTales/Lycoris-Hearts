@@ -39,6 +39,12 @@ pub(crate) enum NativeSettingsAction {
     ResetAll,
     /// Close Settings and unload the game for the startup screen's list.
     ChangeGame,
+    /// Mods: create the mods folder and show it in Explorer or Finder (on
+    /// iOS only create it, for the Files app).
+    OpenModsFolder,
+    /// Mods' restart prompt, Yes: write the switches, close Settings and
+    /// load the current game again from the beginning.
+    RestartForMods,
     Pick(NativeSettingsPicker),
     RefreshAudioOutputs,
     BlockInputUntilRelease,
@@ -192,6 +198,8 @@ impl PageFocus {
 }
 
 const PAGE_ROWS: usize = 6;
+/// How often Mods looks at the mods folder again while it is up.
+const MODS_REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 /// Speaker Settings' four speakers; the row after them is Default Positions.
 const ROOM_ROWS: usize = 4;
 /// Mouse wheel travel (egui points) that moves a list one row: one notch.
@@ -284,6 +292,7 @@ impl NativeSettings {
         }
     }
     pub(crate) fn open(&mut self) {
+        crate::mods_page::discard_pending();
         self.nested.clear();
         self.root = PageFocus::root();
         self.input_armed = false;
@@ -407,6 +416,12 @@ impl NativeSettings {
         devices: &[ControllerDeviceView],
         context: &NativeSettingsContext<'_>,
     ) {
+        // Mods: look at the folder as the window opens, with nothing
+        // switched yet.
+        if option == OptionId::Mods {
+            crate::mods_page::discard_pending();
+            crate::mods_page::refresh();
+        }
         let row = screens::option_window(option, session, devices, context)
             .selected
             .unwrap_or(0);
@@ -525,7 +540,9 @@ impl NativeSettings {
                 layout.cursor_point(WindowKind::Top, row.saturating_sub(page.first_row))
             }
             (Focus::Row(row), Page::Option(_)) => {
-                layout.cursor_point(WindowKind::Option, row.saturating_sub(page.first_row))
+                let [x, y] =
+                    layout.cursor_point(WindowKind::Option, row.saturating_sub(page.first_row));
+                [x + row_shift(&page.page), y]
             }
             (Focus::Row(row), list) => {
                 return Some([
@@ -695,6 +712,7 @@ impl NativeSettings {
                     .collect(),
                 end: view.end,
                 value_offset: value_offset(&page.page),
+                row_shift: row_shift(&page.page),
                 markers,
                 // Over the room the floor's own prompts stand in for it.
                 comment: focused
@@ -765,6 +783,12 @@ pub(crate) enum RowAction {
     ClearFont,
     /// Change Game's window: unload the game, or go back to Settings.
     ChangeGame,
+    /// Mods' Open Mods Folder.
+    OpenModsFolder,
+    /// Mods' restart prompt: Yes restarts the game with the switches.
+    RestartForMods,
+    /// Mods' restart prompt: No drops the switches.
+    DiscardMods,
     /// Restore Defaults' window: every setting back to its default.
     RestoreAll,
     /// Either window's No: back to the category.
@@ -1289,10 +1313,19 @@ impl MenuInput {
 }
 /// Where a page's rows put their values ([`screens::VALUE_OFFSET`]).
 fn value_offset(page: &Page) -> f32 {
-    if *page == Page::Option(OptionId::VoiceCustom) {
-        screens::VOICE_VALUE_OFFSET
+    match page {
+        Page::Option(OptionId::VoiceCustom) => screens::VOICE_VALUE_OFFSET,
+        Page::Option(OptionId::Mods) => screens::MODS_VALUE_OFFSET,
+        _ => screens::VALUE_OFFSET,
+    }
+}
+/// How far a page's rows move across from the window's own place
+/// ([`screens::MODS_ROW_SHIFT`]): only Mods' do.
+fn row_shift(page: &Page) -> f32 {
+    if *page == Page::Option(OptionId::Mods) {
+        screens::MODS_ROW_SHIFT
     } else {
-        screens::VALUE_OFFSET
+        0.0
     }
 }
 #[derive(Clone, Copy)]
@@ -1528,6 +1561,36 @@ impl NativeSettings {
         ui.interact(target, ui.id().with("touch back"), egui::Sense::click())
             .clicked()
     }
+    /// Back, with Mods' switches settled first. Leaving Mods with switches
+    /// changed asks to restart the game while one is loaded (the prompt
+    /// takes Mods' place); with none loaded they are written now. Back on
+    /// the prompt is its No.
+    fn leave(
+        &mut self,
+        session: &mut SettingsSession,
+        devices: &[ControllerDeviceView],
+        context: &NativeSettingsContext<'_>,
+        actions: &mut Vec<NativeSettingsAction>,
+    ) {
+        match self.current().page {
+            Page::Option(OptionId::Mods) if crate::mods_page::has_pending() => {
+                if context.source.is_some() {
+                    self.nested.pop();
+                    self.push_option(OptionId::ModsRestart, session, devices, context);
+                    actions.push(NativeSettingsAction::BlockInputUntilRelease);
+                    sound(actions, crate::settings_audio::MenuSound::Cancel);
+                    return;
+                }
+                if let Err(error) = crate::mods_page::apply_pending() {
+                    eprintln!("settings.mods stage=apply error={error}");
+                    session.error = format!("The mod changes could not be saved: {error}");
+                }
+            }
+            Page::Option(OptionId::ModsRestart) => crate::mods_page::discard_pending(),
+            _ => {}
+        }
+        self.back(actions);
+    }
     fn back(&mut self, actions: &mut Vec<NativeSettingsAction>) {
         if self.nested.pop().is_none() {
             actions.push(NativeSettingsAction::Close(CloseIntent::Back));
@@ -1654,7 +1717,7 @@ impl NativeSettings {
             sound(&mut actions, crate::settings_audio::MenuSound::Cancel);
         }
         if input.back {
-            self.back(&mut actions);
+            self.leave(session, devices, context, &mut actions);
         }
         if self.current().page.native() {
             self.native_page(
@@ -1711,6 +1774,10 @@ impl NativeSettings {
     ) {
         use crate::settings_audio::MenuSound;
         let page = self.current().page.clone();
+        // Mods added to or taken from the folder while the window is up show.
+        if page == Page::Option(OptionId::Mods) {
+            crate::mods_page::refresh_if_older(MODS_REFRESH);
+        }
         let view = self.native_view(&page, session, devices, context);
         let count = view.rows.len();
         if let Focus::Row(index) = self.current().focus
@@ -1786,10 +1853,11 @@ impl NativeSettings {
                 WindowKind::Option => 30.0,
             };
             let [_, top] = layout.row(view.kind, 0);
+            let shift = row_shift(&self.current().page);
             let area = map.rect(
-                wide(300.0),
+                wide(300.0 + shift),
                 top + 2.0,
-                300.0 * squeeze,
+                (300.0 - shift) * squeeze,
                 pitch * shown as f32,
             );
             let drag = ui.interact(
@@ -1823,15 +1891,22 @@ impl NativeSettings {
         let mouse_moved = ui.input(|input| input.pointer.delta().length_sq() > 0.0)
             && !ui.input(|input| input.pointer.is_decidedly_dragging());
         let visible = focus.first_row..count.min(focus.first_row + focus.page.visible_rows());
+        let shift = row_shift(&focus.page);
         for index in visible {
             let [row_x, top] = layout.row(view.kind, index - focus.first_row);
+            let row_x = row_x + shift;
             let pitch = match view.kind {
                 WindowKind::Top => 40.0,
                 WindowKind::Option => 30.0,
             };
             let row = &view.rows[index];
             let response = ui.interact(
-                map.rect(wide(300.0), top + 2.0, 300.0 * squeeze, pitch),
+                map.rect(
+                    wide(300.0 + shift),
+                    top + 2.0,
+                    (300.0 - shift) * squeeze,
+                    pitch,
+                ),
                 ui.id().with(("settings-native-row", index)),
                 egui::Sense::click(),
             );
@@ -2079,6 +2154,20 @@ impl NativeSettings {
                     return;
                 }
                 match &row.kind {
+                    // A mod's switch: pending until the page closes (not
+                    // part of the settings draft; see `leave`).
+                    OptionKind::Step if *option == OptionId::Mods => {
+                        if screens::toggle_mod(index) {
+                            sound(
+                                actions,
+                                if confirm {
+                                    MenuSound::Confirm
+                                } else {
+                                    MenuSound::Cursor
+                                },
+                            );
+                        }
+                    }
                     OptionKind::Step if !confirm => {
                         if let Some(id) =
                             screens::step(*option, index, direction, session, controls)
@@ -2210,7 +2299,8 @@ impl NativeSettings {
             (WindowKind::Top, layout.top_slots(), 31.0)
         };
         for (slot, row) in window.rows.iter().take(limit).enumerate() {
-            let at = layout.row(kind, slot);
+            let [x, y] = layout.row(kind, slot);
+            let at = [x + window.row_shift, y];
             let alpha = if row.dim { 105.0 } else { 245.0 };
             // A character the disc's roster does not name falls to its
             // English name here.
@@ -2294,20 +2384,21 @@ impl NativeSettings {
             };
             let alpha = if row.dim { 105 } else { 245 };
             let size = if option { 27.0 } else { 31.0 };
+            let row_x = screens::ROW_X + window.row_shift;
             self.paint(
                 ui,
                 map,
-                [screens::ROW_X, top],
+                [row_x, top],
                 row.text.english().trim(),
                 size,
-                165.0,
+                165.0 - window.row_shift,
                 alpha,
             );
             if let Some(value) = &row.value {
                 self.paint(
                     ui,
                     map,
-                    [screens::ROW_X + window.value_offset, top],
+                    [row_x + window.value_offset, top],
                     value,
                     size,
                     150.0,
@@ -2317,8 +2408,8 @@ impl NativeSettings {
             if option && window.markers.get(slot).is_some_and(|alpha| *alpha > 0) {
                 ui.painter().line_segment(
                     [
-                        map.point(screens::ROW_X - 7.0, top + 30.0),
-                        map.point(screens::ROW_X + 160.0, top + 30.0),
+                        map.point(row_x - 7.0, top + 30.0),
+                        map.point(row_x + 160.0, top + 30.0),
                     ],
                     egui::Stroke::new(map.height(2.0), egui::Color32::from_rgb(140, 70, 30)),
                 );
@@ -2882,6 +2973,18 @@ impl NativeSettings {
                 actions.push(NativeSettingsAction::ChangeGame);
                 sound(actions, MenuSound::Confirm);
             }
+            RowAction::OpenModsFolder if confirm => {
+                actions.push(NativeSettingsAction::OpenModsFolder);
+                sound(actions, MenuSound::Confirm);
+            }
+            RowAction::RestartForMods if confirm => {
+                actions.push(NativeSettingsAction::RestartForMods);
+                sound(actions, MenuSound::Confirm);
+            }
+            RowAction::DiscardMods if confirm => {
+                crate::mods_page::discard_pending();
+                self.back(actions);
+            }
             RowAction::RestoreAll if confirm => {
                 actions.push(NativeSettingsAction::ResetAll);
                 sound(actions, MenuSound::Confirm);
@@ -3254,6 +3357,54 @@ mod tests {
         ));
         assert!(
             window
+                .rows
+                .iter()
+                .all(|row| !row.comment.english().is_empty())
+        );
+    }
+    /// Mods is in Game with or without a game loaded, and its window starts
+    /// with Open Mods Folder, which explains itself only on iOS. Only Mods'
+    /// rows move left. The restart prompt is Yes then No, each with its line.
+    #[test]
+    fn mods_shows_with_or_without_a_game() {
+        let session = session();
+        for loaded in [false, true] {
+            assert!(
+                screens::category_rows(screens::Category::Game, &session, &[], loaded)
+                    .iter()
+                    .any(|row| matches!(row.entry, screens::Entry::Option(OptionId::Mods)))
+            );
+        }
+        let context = NativeSettingsContext::default();
+        let window = screens::option_window(OptionId::Mods, &session, &[], &context);
+        assert!(matches!(
+            window.rows[0].kind,
+            OptionKind::Command(RowAction::OpenModsFolder)
+        ));
+        assert_eq!(
+            window.rows[0].comment.english().is_empty(),
+            !cfg!(target_os = "ios") && crate::mods_page::view().dir.is_some()
+        );
+        assert!(row_shift(&Page::Option(OptionId::Mods)) < 0.0);
+        assert_eq!(row_shift(&Page::Option(OptionId::TextFont)), 0.0);
+        assert_eq!(row_shift(&Page::Option(OptionId::ModsRestart)), 0.0);
+
+        let prompt = screens::option_window(OptionId::ModsRestart, &session, &[], &context);
+        assert!(matches!(
+            prompt.rows[..],
+            [
+                screens::OptionRow {
+                    kind: OptionKind::Command(RowAction::RestartForMods),
+                    ..
+                },
+                screens::OptionRow {
+                    kind: OptionKind::Command(RowAction::DiscardMods),
+                    ..
+                },
+            ]
+        ));
+        assert!(
+            prompt
                 .rows
                 .iter()
                 .all(|row| !row.comment.english().is_empty())

@@ -294,6 +294,9 @@ fn revision_bytes(revision: &SourceRevision) -> usize {
                     .map(|(_, file)| file.path.capacity())
                     .sum::<usize>(),
             ),
+        SourceRevision::Modded { base, mods } => {
+            revision_bytes(base).saturating_add(std::mem::size_of_val(mods))
+        }
     }
 }
 

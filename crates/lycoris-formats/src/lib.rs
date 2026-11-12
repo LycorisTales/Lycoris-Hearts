@@ -44,6 +44,7 @@ pub mod schedule;
 pub mod seqw;
 pub mod slz;
 pub mod source;
+pub mod spliced;
 pub mod ssf;
 pub mod texture;
 pub mod texture_order;

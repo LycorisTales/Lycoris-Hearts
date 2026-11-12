@@ -18,7 +18,8 @@
 //! ```
 //!
 //! The MessagePack body is [`LycoState`]: the envelope (application build,
-//! source identity, launch, saved tick/digest/generation), the host media as
+//! source identity, active mod set, launch, saved tick/digest/generation),
+//! the host media as
 //! JSON values, and two raw binary fields: the engine snapshot and the host AA
 //! history's pixels (moved out of the media, where they would otherwise be a
 //! long array of numbers). gzip's CRC32 and length trailer cover the body.
@@ -104,6 +105,10 @@ pub struct LycoState {
     format_version: u32,
     application_build: String,
     source: SourceIdentity,
+    /// The mods the session ran with (none when absent). A state loads only
+    /// with the same mod set active.
+    #[serde(default)]
+    mods: crate::mods_load::ModSet,
     launch: LaunchDto,
     saved_tick: u64,
     saved_digest: String,
@@ -231,6 +236,7 @@ impl LycoState {
             format_version: FORMAT_VERSION,
             application_build: executable_identity()?,
             source,
+            mods: crate::mods_load::active_mod_set(),
             launch,
             saved_tick: session.tick,
             saved_digest: session.digest,
@@ -253,6 +259,13 @@ impl LycoState {
         source_override: Option<&Path>,
     ) -> io::Result<(PlayRequest, GameBuild)> {
         self.validate_envelope()?;
+        // Before the source checks: a modded disc also changes the content
+        // fingerprint, and this message names the mods.
+        if let Some(difference) =
+            crate::mods_load::mod_set_difference(&self.mods, &crate::mods_load::active_mod_set())
+        {
+            return Err(invalid(difference));
+        }
         let source_path = self.resolve_source(source_override)?;
         let (assets, build, revision) = SourceAssets::open(&source_path)?;
         if build != self.source.build {

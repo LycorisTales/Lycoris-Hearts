@@ -197,6 +197,54 @@ struct Args {
     /// Enable the development Select debug menu and its processing-status overlay.
     #[arg(long)]
     debug_menu: bool,
+    /// Ignore the mods folder for this launch (the disc as released).
+    #[arg(long)]
+    no_mods: bool,
+}
+
+impl Args {
+    /// Whether this launch loads mods. Off for `--no-mods` and for every
+    /// verification, capture or scripted run, so golden hashes and accuracy
+    /// checks see the disc as released:
+    /// - smoke runs: `--smoke-field` (and its `--smoke-field-*` options),
+    ///   `--smoke-frames`, `--smoke-cycles`;
+    /// - captures: `--capture-*`, `--load-menu-capture-*`,
+    ///   `--settings-capture-*`;
+    /// - scripted input: `--field-pad`, `--title-pad`, `--load-menu-pad`,
+    ///   `--settings-pad`, `--settings-open*`, `--settings-exit-after-return`,
+    ///   `--cross-tick`/`--cross-release-tick`;
+    /// - states and inspection saves: `--save-state*`, `--load-state`,
+    ///   `--resume-state`, `--save-game-slot`/`--save-game-tick`;
+    /// - playtest verification marks: `--playtest-mark-ticks`,
+    ///   `--playtest-mark-movie-frames`.
+    ///
+    /// Mods stay on for ordinary launches and for `--playtest`,
+    /// `--continue-slot`, `--debug-menu`, `--game-path`, `--window-size` and
+    /// the display, save-folder and preload options.
+    fn mods_allowed(&self) -> bool {
+        let verification = self.smoke_field
+            || self.smoke_frames.is_some()
+            || self.smoke_cycles.is_some()
+            || !self.capture_ticks.is_empty()
+            || self.capture_dir.is_some()
+            || !self.load_menu_capture_ticks.is_empty()
+            || self.load_menu_capture_dir.is_some()
+            || !self.settings_capture_ticks.is_empty()
+            || self.settings_capture_dir.is_some()
+            || !self.field_pad.is_empty()
+            || !self.title_pad.is_empty()
+            || !self.load_menu_pad.is_empty()
+            || !self.settings_pad.is_empty()
+            || self.settings_open
+            || self.settings_exit_after_return
+            || self.cross_tick.is_some()
+            || self.save_state.is_some()
+            || self.load_state.is_some()
+            || self.save_game_slot.is_some()
+            || !self.playtest_mark_ticks.is_empty()
+            || !self.playtest_mark_movie_frames.is_empty();
+        !self.no_mods && !verification
+    }
 }
 fn parse_field_event(value: &str) -> Result<(u16, u16), String> {
     let (file, script) = value
@@ -538,6 +586,9 @@ struct Game {
     /// Settings' Change Game… was confirmed: unload once Settings has
     /// finished closing ([`Game::follow_change_game`]).
     change_game_requested: bool,
+    /// Settings → Mods' restart was confirmed: load the current game again
+    /// once Settings has finished closing ([`Game::follow_change_game`]).
+    restart_game_requested: bool,
     settings: GameSettings,
     controls_editor: ControlsEditor,
     settings_service: Option<SettingsService>,
@@ -679,6 +730,10 @@ struct Game {
     suppress_resume: bool,
     blocked_held: u16,
     persist_boot_source: bool,
+    /// Load the mods folder at game load (see `Args::mods_allowed`).
+    mods_enabled: bool,
+    /// A mods warning (a save slot's mods not active now) and when it hides.
+    mods_notice: Option<(String, Instant)>,
     present_pacer: crate::frame_pacing::AudioPresentPacer,
     ui_redraw_pending: bool,
     /// Windows runs its own message loop while the window is dragged or
@@ -754,6 +809,7 @@ impl Game {
     }
 
     fn with_settings(args: Args, mut settings_service: SettingsService) -> Self {
+        let mods_enabled = args.mods_allowed();
         for id in [
             crate::settings_service::SettingId::MessageFont,
             crate::settings_service::SettingId::MessageFontCut,
@@ -853,6 +909,7 @@ impl Game {
             library: None,
             library_remove: None,
             change_game_requested: false,
+            restart_game_requested: false,
             controls_editor: ControlsEditor::default(),
             settings_service: Some(settings_service),
             settings_session: None,
@@ -984,6 +1041,8 @@ impl Game {
             editor_held: 0,
             editor_repeat: Default::default(),
             persist_boot_source: args.smoke_frames.is_none() && args.smoke_cycles.is_none(),
+            mods_enabled,
+            mods_notice: None,
             present_pacer: crate::frame_pacing::AudioPresentPacer::default(),
             ui_redraw_pending: true,
             window_interacting: false,
@@ -1026,6 +1085,9 @@ impl Game {
     }
     fn reset_source_session(&mut self) {
         self.stop_motor_output(true);
+        // The next game load resolves the mods again (changed files and
+        // Settings → Mods switches apply then); the report stays for Settings.
+        crate::mods_load::unload();
         self.window_icon
             .detach(self.window.as_ref().map(|state| state.window.as_ref()));
         self.touch_bar.detach();
@@ -1122,15 +1184,34 @@ impl Game {
         self.library_remove = None;
     }
 
-    /// Settings' Change Game…, once Settings has finished closing.
+    /// Load the current game again from the beginning (Settings → Mods'
+    /// restart), as an unload and a load of the same disc would: the load
+    /// resolves the mods again with the switches just written.
+    fn restart_game(&mut self) {
+        let Some(path) = self.source.clone() else {
+            return;
+        };
+        eprintln!(
+            "game.restart: loading {} again for the mods",
+            path.display()
+        );
+        self.attach(path);
+    }
+
+    /// Settings' Change Game… or Mods' restart, once Settings has finished
+    /// closing.
     fn follow_change_game(&mut self) {
-        if self.change_game_requested
-            && self.settings_session.is_none()
+        let closed = self.settings_session.is_none()
             && self.settings_finishing.is_none()
-            && self.settings_completion.is_none()
-        {
+            && self.settings_completion.is_none();
+        if self.change_game_requested && closed {
             self.change_game_requested = false;
+            self.restart_game_requested = false;
             self.change_game();
+        }
+        if self.restart_game_requested && closed {
+            self.restart_game_requested = false;
+            self.restart_game();
         }
     }
 
@@ -1156,7 +1237,8 @@ impl Game {
     fn finish_source_setup(&mut self, path: PathBuf) {
         self.normal_saves = None;
         self.normal_save_build = None;
-        let storage = lycoris_formats::source::open_source(
+        // Identify the disc as released, before the mods layer exists.
+        let storage = lycoris_formats::source::open_base_source(
             &path,
             lycoris_formats::source::DEFAULT_READ_LIMIT,
         )
@@ -1167,6 +1249,10 @@ impl Game {
             self.recover_failed_startup();
             return;
         }
+        // Mods install under `open_source` here, before any reader of this
+        // game's session (settings, logo, movies, icons, session assets,
+        // picture and audio workers) opens the disc.
+        crate::mods_load::load_for_game(&path, self.mods_enabled);
         if let Some(build) = self.normal_save_build
             && let Err(error) = self.normalize_source_settings(&path, build)
         {
@@ -1751,7 +1837,15 @@ impl Game {
     /// screen is implemented, only --continue-slot chooses a slot.
     fn enter_continue(&mut self, slot: u8) {
         match self.normal_save_store().and_then(|store| store.load(slot)) {
-            Ok(save) => self.enter_loaded_save(save),
+            Ok(save) => {
+                if let Ok(path) = self
+                    .normal_save_store()
+                    .and_then(|store| store.slot_path(slot))
+                {
+                    crate::mods_load::check_sidecar(slot, &path);
+                }
+                self.enter_loaded_save(save)
+            }
             Err(error) => self.error = Some(format!("Could not continue slot {slot}: {error}")),
         }
     }
@@ -2097,6 +2191,12 @@ impl Game {
                     .map_err(|error| error.to_string())
             }) {
                 Ok(lycoris_engine::normal_save::SaveOutcome::Saved) => {
+                    if let Ok(path) = self
+                        .normal_save_store()
+                        .and_then(|store| store.slot_path(slot))
+                    {
+                        crate::mods_load::record_sidecar(&path);
+                    }
                     eprintln!("NORMAL_SAVE slot={slot} result=saved path={}", self.normal_save_store().and_then(|store| store.slot_path(slot)).map_or_else(
                         |_| "<invalid>".into(),
                         |path| path.display().to_string(),
@@ -2974,6 +3074,22 @@ impl Game {
                 egui::Area::new(egui::Id::new("lycostate-status"))
                     .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 12.0))
                     .show(&ctx, |ui| { egui::Frame::popup(ui.style()).show(ui, |ui| { ui.label(message); }); });
+            }
+            // A mods warning (a loaded slot's mods are not active) shows for
+            // a few seconds and never stops play.
+            if let Some(message) = crate::mods_load::take_notice() {
+                self.mods_notice = Some((message, Instant::now() + Duration::from_secs(10)));
+            }
+            if self.mods_notice.as_ref().is_some_and(|(_, until)| Instant::now() >= *until) {
+                self.mods_notice = None;
+            }
+            if let Some((message, _)) = &self.mods_notice {
+                egui::Area::new(egui::Id::new("mods-notice"))
+                    .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0))
+                    .show(&ctx, |ui| { egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_max_width(560.0);
+                        ui.label(egui::RichText::new(message).color(egui::Color32::YELLOW));
+                    }); });
             }
             // Like the console, ordinary play shows nothing when it skips
             // behavior this port has not implemented; the accuracy log keeps

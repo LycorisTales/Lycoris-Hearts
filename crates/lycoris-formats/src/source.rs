@@ -32,7 +32,51 @@ pub trait AssetSource {
     fn read_range(&self, index: DiskIndex, offset: u64, length: u64) -> io::Result<Vec<u8>>;
 }
 
+/// Something that wraps every source [`open_source`] opens: the mod layer
+/// (`lycoris-mods`). Installed when a game loads with mods and removed when it
+/// unloads, so every reader of the disc (session assets, the picture worker,
+/// audio, movies, saved-state readback) sees the same modded files.
+pub trait SourceLayer: Send + Sync {
+    /// Wrap the base source just opened from `path`, or hand it back
+    /// unchanged (a path the layer was not built for).
+    fn wrap(&self, path: &Path, base: Box<dyn AssetSource>) -> io::Result<Box<dyn AssetSource>>;
+}
+
+static LAYER: std::sync::RwLock<Option<std::sync::Arc<dyn SourceLayer>>> =
+    std::sync::RwLock::new(None);
+
+/// Install (or with `None`, remove) the layer [`open_source`] applies, and
+/// return the previous one. Sources opened earlier keep what they had.
+pub fn install_layer(
+    layer: Option<std::sync::Arc<dyn SourceLayer>>,
+) -> Option<std::sync::Arc<dyn SourceLayer>> {
+    let mut slot = LAYER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::replace(&mut *slot, layer)
+}
+
+/// The layer [`open_source`] currently applies.
+pub fn installed_layer() -> Option<std::sync::Arc<dyn SourceLayer>> {
+    LAYER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// Open the game disc at `path` as the game reads it: the files on disk, with
+/// the installed [`SourceLayer`] (the active mods) applied.
 pub fn open_source(path: &Path, read_limit: u64) -> io::Result<Box<dyn AssetSource>> {
+    let base = open_base_source(path, read_limit)?;
+    match installed_layer() {
+        Some(layer) => layer.wrap(path, base),
+        None => Ok(base),
+    }
+}
+
+/// Open the files on disk with no layer: for readers that must see the
+/// unmodded disc (UNDUB detection, the mod layer itself).
+pub fn open_base_source(path: &Path, read_limit: u64) -> io::Result<Box<dyn AssetSource>> {
     if path.is_dir() {
         Ok(Box::new(FolderSource::open(path, read_limit)?))
     } else {

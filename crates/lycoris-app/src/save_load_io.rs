@@ -91,12 +91,28 @@ impl SaveLoadIo {
             .spawn(move || {
                 let result = match operation {
                     Operation::Catalog => store.list_slots().map(Output::Catalog),
-                    Operation::Load { slot } => store.load(slot).map(Output::Loaded),
+                    Operation::Load { slot } => store.load(slot).map(|save| {
+                        // The slot's mod list (beside it) warns about mods
+                        // that are not active now; the load continues.
+                        if let Ok(path) = store.slot_path(slot) {
+                            crate::mods_load::check_sidecar(slot, &path);
+                        }
+                        Output::Loaded(save)
+                    }),
                     Operation::SaveNative {
                         slot,
                         bytes,
                         decision,
-                    } => store.save_native(slot, &bytes, decision).map(Output::Saved),
+                    } => store.save_native(slot, &bytes, decision).map(|outcome| {
+                        // The save file stays as a PS2 writes it; the active
+                        // mods are listed beside it.
+                        if outcome == SaveOutcome::Saved
+                            && let Ok(path) = store.slot_path(slot)
+                        {
+                            crate::mods_load::record_sidecar(&path);
+                        }
+                        Output::Saved(outcome)
+                    }),
                 };
                 // A closed UI has no receiver. The completed write retains its
                 // normal atomic outcome and is not repeated to deliver a reply.

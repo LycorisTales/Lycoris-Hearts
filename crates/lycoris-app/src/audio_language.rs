@@ -4,7 +4,7 @@ use lycoris_core::GameBuild;
 use lycoris_formats::{
     build,
     seqw::{SOUND_KINDS, Seqw, SoundIndex},
-    source::{AssetSource, DEFAULT_READ_LIMIT, open_source},
+    source::{AssetSource, DEFAULT_READ_LIMIT, open_base_source},
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -111,8 +111,10 @@ pub struct ResolvedAudioLanguage {
     pub status: String,
 }
 
+/// Reads the base disc, never the mods layer: a mod must not change which
+/// language (or UNDUB) the game is identified as.
 pub fn identify_language(path: &Path) -> io::Result<AudioLanguage> {
-    let source = open_source(path, DEFAULT_READ_LIMIT)?;
+    let source = open_base_source(path, DEFAULT_READ_LIMIT)?;
     let identity = build::identify(source.as_ref())?;
     voice_language(source.as_ref(), identity.build).ok_or_else(|| io::Error::new(
         io::ErrorKind::Unsupported,
@@ -299,8 +301,10 @@ pub fn validate_alternate_source(
     active: &Path,
     alternate: &Path,
 ) -> io::Result<ValidatedAudioSource> {
-    let active_source = open_source(active, DEFAULT_READ_LIMIT)?;
-    let alternate_source = open_source(alternate, DEFAULT_READ_LIMIT)?;
+    // Base discs: identity and voice language come from the discs as
+    // released, whatever mods are installed for the loaded game.
+    let active_source = open_base_source(active, DEFAULT_READ_LIMIT)?;
+    let alternate_source = open_base_source(alternate, DEFAULT_READ_LIMIT)?;
     let revision = (active_source.revision()?, alternate_source.revision()?);
     // All full scans are preparation work. Serialize duplicate in-flight
     // validation, then reuse the verified pair until either revision changes.

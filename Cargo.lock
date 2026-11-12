@@ -1580,6 +1580,7 @@ dependencies = [
  "lycoris-engine",
  "lycoris-formats",
  "lycoris-input-windows",
+ "lycoris-mods",
  "lycoris-movie",
  "lycoris-mpeg2",
  "lycoris-platform",
@@ -1657,6 +1658,18 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-game-controller",
  "windows",
+]
+
+[[package]]
+name = "lycoris-mods"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "lycoris-core",
+ "lycoris-formats",
+ "lycoris-session-assets",
+ "serde",
+ "toml_edit",
 ]
 
 [[package]]

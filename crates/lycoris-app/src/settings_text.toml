@@ -304,6 +304,19 @@ unavailable_help = "Only available on the English version."
 missing_help = "Tekton Pro Bold is required to be installed for this feature."
 missing_ios_help = "Copy the Tekton Pro font files into the Fonts folder of Lycoris Tales in the Files app."
 
+# A mod's description is its own (the `description` in its mod.toml).
+[mods]
+title = "Mods"
+folder = "Open Mods Folder"
+folder_ios = "Mods Folder"
+folder_ios_help = "Files app > Lycoris Tales > mods"
+no_folder_help = "The mods folder is unavailable."
+on = "On"
+off = "Off"
+unreadable = "Cannot be read: {error}"
+not_applied = "Not applied: {reason}"
+none = "No Mods Found"
+
 # ---------------------------------------------------------------- Prompts
 
 [change_game]
@@ -312,6 +325,14 @@ change = "Yes"
 change_help = "Unload the currently loaded game. Any unsaved progress will be lost."
 keep = "No"
 keep_help = "Keep the current game loaded."
+
+# Leaving Mods with switches changed while a game is loaded.
+[mods_restart]
+title = "Restart Game"
+restart = "Yes"
+restart_help = "Restart the game to apply the mod changes. Any unsaved progress will be lost."
+keep = "No"
+keep_help = "Undo the mod changes."
 
 [restore_defaults]
 title = "Restore Defaults"

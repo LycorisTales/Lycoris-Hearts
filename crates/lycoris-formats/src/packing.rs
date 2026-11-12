@@ -7,8 +7,12 @@
 //! exactly, and a packed member wins over the entity file's own entry
 //! (`lycoris-engine` `world::packing_files`). On the shipped discs a member is
 //! normally a byte copy of the entity entry its alias names; some are not.
-use crate::kods::{self, Kods};
-use std::io;
+use crate::{
+    kods::{self, Kods, KodsTable, Splice},
+    source::AssetSource,
+};
+use lycoris_core::DiskIndex;
+use std::{collections::BTreeMap, io};
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -91,6 +95,17 @@ pub fn find(file: &[u8], alias: u32) -> io::Result<Option<Member>> {
 /// member whose span is not its own (an empty member before it shares its
 /// start, so the bytes would belong to both).
 pub fn replace_members(file: &[u8], replacements: &[(usize, Vec<u8>)]) -> io::Result<Vec<u8>> {
+    let (splices, contents) = replace_members_splices(file, replacements)?;
+    let contents: Vec<&[u8]> = contents.iter().map(Vec::as_slice).collect();
+    kods::apply_splices(file, &splices, &contents)
+}
+
+/// [`replace_members`] as edits relative to `file` (see
+/// [`kods::replace_members_splices`]).
+pub fn replace_members_splices(
+    file: &[u8],
+    replacements: &[(usize, Vec<u8>)],
+) -> io::Result<(Vec<Splice>, Vec<Vec<u8>>)> {
     let list = members(file)?;
     let slices = Kods::parse(file, 0)?.internal_slices()?;
     for (slot, _) in replacements {
@@ -104,14 +119,88 @@ pub fn replace_members(file: &[u8], replacements: &[(usize, Vec<u8>)]) -> io::Re
             .is_some_and(|slice| {
                 slice.offset == member.start && slice.offset + slice.bytes == member.end
             });
-        let shared = list
-            .iter()
-            .any(|other| other.slot != *slot && other.start == member.start);
+        // Another slot starting at the same bytes would change too, unless
+        // it is being replaced with the same bytes.
+        let shared = list.iter().any(|other| {
+            other.slot != *slot
+                && other.start == member.start
+                && !replacements.iter().any(|(s, c)| {
+                    *s == other.slot
+                        && Some(c) == replacements.iter().find(|(r, _)| r == slot).map(|(_, c)| c)
+                })
+        });
         if !own || shared {
             return Err(invalid(format!(
                 "pack slot {slot} shares its bytes with another slot"
             )));
         }
     }
-    kods::replace_members(file, replacements)
+    kods::replace_members_splices(file, replacements)
+}
+
+/// Every pack slot by alias, read from the packs' tables alone (no member
+/// bytes): where the copies of an entity entry are.
+#[derive(Debug, Clone, Default)]
+pub struct PackIndex {
+    copies: BTreeMap<u32, Vec<(DiskIndex, usize)>>,
+}
+
+/// The last disc a pack can be (the TOC holds 0x1200 files).
+const LAST_DISK: u32 = 0x1200;
+
+impl PackIndex {
+    /// Read every pack's table through `source`. Discs that are missing,
+    /// empty or not a Kods with an alias table are not packs.
+    pub fn build(source: &dyn AssetSource) -> io::Result<Self> {
+        let mut copies: BTreeMap<u32, Vec<(DiskIndex, usize)>> = BTreeMap::new();
+        for number in DISK_BASE + 1..LAST_DISK {
+            let disk = DiskIndex(number);
+            let Ok(size) = source.size(disk) else {
+                continue;
+            };
+            if size < 8 {
+                continue;
+            }
+            let head = source.read_range(disk, 0, 8)?;
+            if head.get(..4) != Some(b"Kods") {
+                continue;
+            }
+            let control = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+            let count = u64::from(control & 0xffff);
+            let width = if (control >> 20) & 3 == 1 { 2 } else { 4 };
+            if control & 0x2000_0000 == 0 || control & 0x8000_0000 != 0 {
+                continue;
+            }
+            let table_len = 8 + count * width * 2;
+            if table_len > size {
+                continue;
+            }
+            let table_bytes = source.read_range(disk, 0, table_len)?;
+            let Ok(table) = KodsTable::read(&table_bytes, 0) else {
+                continue;
+            };
+            let Some(aliases) = &table.second else {
+                continue;
+            };
+            for (slot, alias) in aliases
+                .iter()
+                .enumerate()
+                .take(aliases.len().saturating_sub(1))
+            {
+                copies.entry(*alias).or_default().push((disk, slot));
+            }
+        }
+        Ok(Self { copies })
+    }
+
+    /// Every `(pack disc, slot)` whose alias is `alias`, in disc then slot
+    /// order.
+    pub fn copies(&self, alias: u32) -> &[(DiskIndex, usize)] {
+        self.copies.get(&alias).map_or(&[], Vec::as_slice)
+    }
+
+    /// Packs indexed.
+    pub fn is_empty(&self) -> bool {
+        self.copies.is_empty()
+    }
 }

@@ -174,14 +174,38 @@ pub struct EntityRebuild {
 /// do not load, an empty entry (it shares its position with the next entry,
 /// so new bytes there would belong to both), and an entry another entry or
 /// region starts or ends strictly inside (overlapping spans; none occur on the
-/// USA, Japan or ReMiX discs). Entries with the identical span (aliases) share the new
-/// bytes. Tables of kinds the decoders never read are kept as they are.
+/// USA, Japan or ReMiX discs), and an entry another entry shares exactly (only
+/// the named entry may change; none occur on the three discs either). Tables
+/// of kinds the decoders never read are kept as they are.
 pub fn replace_entries(
     file: &[u8],
     tables: &EntityTables,
     replacements: &[(usize, usize, Vec<u8>)],
 ) -> io::Result<EntityRebuild> {
-    let file_bytes = file.len() as u64;
+    let plan = plan_entries(file.len() as u64, tables, replacements)?;
+    let contents: Vec<&[u8]> = plan.contents.iter().map(Vec::as_slice).collect();
+    Ok(EntityRebuild {
+        file: kods::apply_splices(file, &plan.splices, &contents)?,
+        tables: plan.tables,
+    })
+}
+
+/// [`replace_entries`] as edits: the splices (relative to the entity file),
+/// their sector-padded contents and the new tables. Needs only the file's
+/// length, so a caller can rebuild an entity file without reading it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityPlan {
+    pub splices: Vec<Splice>,
+    pub contents: Vec<Vec<u8>>,
+    pub tables: EntityTables,
+}
+
+/// See [`EntityPlan`] and [`replace_entries`].
+pub fn plan_entries(
+    file_bytes: u64,
+    tables: &EntityTables,
+    replacements: &[(usize, usize, Vec<u8>)],
+) -> io::Result<EntityPlan> {
     let (regions, entries) = spans(tables, file_bytes)?;
     let mut boundaries: Vec<u64> = regions
         .iter()
@@ -207,6 +231,15 @@ pub fn replace_entries(
         {
             return Err(invalid(format!(
                 "entry {kind}.{entry} overlaps another entry or region"
+            )));
+        }
+        if let Some(other) = entries.iter().find(|other| {
+            (other.kind, other.entry) != (*kind, *entry)
+                && (other.start, other.end) == (span.start, span.end)
+        }) {
+            return Err(invalid(format!(
+                "entry {kind}.{entry} shares its bytes with entry {}.{}; only one may change",
+                other.kind, other.entry
             )));
         }
         match edits.iter().find(|edit| edit.0 == span.start) {
@@ -247,9 +280,9 @@ pub fn replace_entries(
             relocate_table(table, region.start, new_base, &splices)?;
         }
     }
-    let contents: Vec<&[u8]> = padded.iter().map(Vec::as_slice).collect();
-    Ok(EntityRebuild {
-        file: kods::apply_splices(file, &splices, &contents)?,
+    Ok(EntityPlan {
+        splices,
+        contents: padded,
         tables: rebuilt,
     })
 }

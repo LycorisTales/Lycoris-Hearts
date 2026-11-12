@@ -475,3 +475,43 @@ fn title_bars_hold_at_once_and_ease_out_after() {
     assert!(easing > 0.0 && easing < 1.0, "{easing}");
     assert_eq!(bars.follow(false, start + Duration::from_millis(700)), 0.0);
 }
+
+#[test]
+fn mods_load_for_ordinary_launches_only() {
+    use clap::Parser;
+    let allowed = |flags: &[&str]| {
+        let mut args = vec!["LycorisTales"];
+        args.extend_from_slice(flags);
+        super::Args::try_parse_from(args).unwrap().mods_allowed()
+    };
+    assert!(allowed(&[]));
+    assert!(allowed(&[
+        "--playtest",
+        "--debug-menu",
+        "--continue-slot",
+        "3"
+    ]));
+    assert!(allowed(&[
+        "--game-path",
+        "game.iso",
+        "--window-size",
+        "800x600"
+    ]));
+    assert!(!allowed(&["--no-mods"]));
+    assert!(!allowed(&["--smoke-frames", "1"]));
+    assert!(!allowed(&["--capture-ticks", "5", "--capture-dir", "out"]));
+    assert!(!allowed(&[
+        "--game-path",
+        "game.iso",
+        "--field-pad",
+        "5:16"
+    ]));
+    assert!(!allowed(&["--load-state", "a.lycostate"]));
+    assert!(!allowed(&[
+        "--save-state",
+        "a.lycostate",
+        "--save-state-tick",
+        "9"
+    ]));
+    assert!(!allowed(&["--settings-open"]));
+}

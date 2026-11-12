@@ -52,6 +52,23 @@ pub enum SourceRevision {
         root: PathBuf,
         files: Vec<(DiskIndex, FileRevision)>,
     },
+    /// A base source with mods applied (`lycoris-mods`): the base's revision
+    /// and the active mod set's fingerprint, so preparation caches drop when
+    /// the mods change.
+    Modded {
+        base: Box<SourceRevision>,
+        mods: [u8; 32],
+    },
+}
+
+impl SourceRevision {
+    /// The revision of the files on disk, below any mod layer.
+    pub fn base(&self) -> &SourceRevision {
+        match self {
+            Self::Modded { base, .. } => base.base(),
+            other => other,
+        }
+    }
 }
 
 /// Every semantic or compiler/layout change must invalidate prepared data.

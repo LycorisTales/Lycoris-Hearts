@@ -73,6 +73,9 @@ pub mod materials;
 pub mod media_output;
 pub mod metrics;
 pub mod mission_window_draw;
+pub mod mods_load;
+pub mod mods_page;
+pub mod mods_state;
 #[allow(dead_code)]
 pub mod movie_service;
 pub mod movie_view;

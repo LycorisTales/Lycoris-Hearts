@@ -60,6 +60,7 @@ fn fixture(snapshot: Vec<u8>) -> io::Result<LycoState> {
             original_hint: PathBuf::from("fixture"),
             leaf_hint: Some(PathBuf::from("fixture")),
         },
+        mods: crate::mods_load::ModSet::default(),
         launch: launch(),
         saved_tick: 12,
         saved_digest: "ab".repeat(32),
@@ -362,5 +363,27 @@ fn snapshot_round_trip_continues_like_an_uninterrupted_run() -> io::Result<()> {
             "{name}: the restored session diverged"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_state_saved_with_other_mods_is_refused_naming_them() -> io::Result<()> {
+    let mut state = fixture(vec![1, 2, 3])?;
+    state.mods = crate::mods_load::ModSet {
+        mods: vec![crate::mods_load::ModRecord {
+            key: "X".to_owned(),
+            version: "1.0".to_owned(),
+        }],
+        fingerprint: Some("ab".repeat(32)),
+    };
+    let error = state
+        .restore_request(None)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert_eq!(
+        error,
+        "This state was saved with mods X 1.0; now active: none."
+    );
     Ok(())
 }

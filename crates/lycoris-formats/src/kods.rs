@@ -411,6 +411,18 @@ fn pad_member(member: &[u8], original: u64, granule: u64) -> io::Result<Vec<u8>>
 /// kept. Replacing an absent slot is refused: adding members is not a
 /// replacement.
 pub fn replace_members(bytes: &[u8], replacements: &[(usize, Vec<u8>)]) -> io::Result<Vec<u8>> {
+    let (splices, contents) = replace_members_splices(bytes, replacements)?;
+    let contents: Vec<&[u8]> = contents.iter().map(Vec::as_slice).collect();
+    apply_splices(bytes, &splices, &contents)
+}
+
+/// [`replace_members`] as edits instead of a new buffer: the rewritten table
+/// (`0..table length`) and each changed member, sorted, relative to `bytes`.
+/// With nothing replaced the list is empty.
+pub fn replace_members_splices(
+    bytes: &[u8],
+    replacements: &[(usize, Vec<u8>)],
+) -> io::Result<(Vec<Splice>, Vec<Vec<u8>>)> {
     let kods = Kods::parse(bytes, 0)?;
     let mut table = KodsTable::read(bytes, 0)?;
     let slices = kods.internal_slices()?;
@@ -431,7 +443,7 @@ pub fn replace_members(bytes: &[u8], replacements: &[(usize, Vec<u8>)]) -> io::R
     }
     edits.sort_by_key(|edit| edit.0);
     if edits.is_empty() {
-        return Ok(bytes.to_vec());
+        return Ok((Vec::new(), Vec::new()));
     }
     // `GetKodsAddress` can only address `value << shift`, so the table's unit
     // is the one hard rule. Beyond it, moved members keep the alignment every
@@ -474,8 +486,98 @@ pub fn replace_members(bytes: &[u8], replacements: &[(usize, Vec<u8>)]) -> io::R
     if header.len() != kods.payload_offset {
         return Err(invalid("rebuilt Kods table changed length"));
     }
-    let contents: Vec<&[u8]> = padded.iter().map(Vec::as_slice).collect();
-    let mut out = apply_splices(bytes, &splices, &contents)?;
-    out[..header.len()].copy_from_slice(&header);
-    Ok(out)
+    let mut all_splices = vec![Splice {
+        start: 0,
+        end: header.len() as u64,
+        len: header.len() as u64,
+    }];
+    let mut contents = vec![header];
+    all_splices.extend(splices);
+    contents.extend(padded);
+    Ok((all_splices, contents))
+}
+
+/// Replace the member of internal slot `slot` for that slot alone.
+///
+/// When other live slots share the slot's payload (an aliased run), the new
+/// member is appended after the buffer's last byte (zero-padded to the
+/// members' alignment) and only `slot` is pointed at it; the shared payload
+/// and the other slots stay as they were, and a slot that pointed at the
+/// buffer's end (an empty member) is moved to the new end. Otherwise this is
+/// [`replace_members_splices`] for the one slot. Edits are relative to
+/// `bytes`.
+pub fn replace_slot_splices(
+    bytes: &[u8],
+    slot: usize,
+    content: Vec<u8>,
+) -> io::Result<(Vec<Splice>, Vec<Vec<u8>>)> {
+    let kods = Kods::parse(bytes, 0)?;
+    let slices = kods.internal_slices()?;
+    let target = slices
+        .iter()
+        .find(|slice| slice.slot == slot)
+        .ok_or_else(|| invalid("replaced Kods slot is absent"))?;
+    let shared = target.bytes > 0
+        && slices
+            .iter()
+            .any(|other| other.slot != slot && other.offset == target.offset);
+    if !shared {
+        return replace_members_splices(bytes, &[(slot, content)]);
+    }
+    let mut table = KodsTable::read(bytes, 0)?;
+    let (shift, sentinel) = (table.shift(), table.sentinel());
+    let unit = 1u64 << shift;
+    let granule = slices
+        .iter()
+        .map(|slice| alignment_of(slice.offset as u64, 64))
+        .min()
+        .map_or(unit, |alignment| alignment.max(unit));
+    let payload = kods.payload_offset as u64;
+    let end = bytes.len() as u64;
+    let relative_start = (end - payload).div_ceil(granule) * granule;
+    let start = payload + relative_start;
+    let pad = (start - end) as usize;
+    // The new end is padded too, so a slot pointing at the end stays
+    // representable.
+    let content_len = (content.len() as u64).div_ceil(granule) * granule;
+    let new_end = start + content_len;
+    for (index, value) in table.first.iter_mut().enumerate() {
+        if *value == sentinel {
+            continue;
+        }
+        let position = payload + (u64::from(*value) << shift);
+        let moved = if index == slot {
+            relative_start
+        } else if position == end {
+            new_end - payload
+        } else {
+            continue;
+        };
+        if moved & (unit - 1) != 0 {
+            return Err(invalid("appended Kods member is not representable"));
+        }
+        *value = u32::try_from(moved >> shift)
+            .ok()
+            .filter(|&value| value != sentinel)
+            .ok_or_else(|| invalid("appended Kods offset overflows its table"))?;
+    }
+    let header = table.to_bytes()?;
+    let mut appended = vec![0u8; pad];
+    appended.extend(content);
+    appended.resize(pad + content_len as usize, 0);
+    Ok((
+        vec![
+            Splice {
+                start: 0,
+                end: header.len() as u64,
+                len: header.len() as u64,
+            },
+            Splice {
+                start: end,
+                end,
+                len: appended.len() as u64,
+            },
+        ],
+        vec![header, appended],
+    ))
 }

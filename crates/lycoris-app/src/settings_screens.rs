@@ -99,6 +99,12 @@ pub(crate) const COMMENT_LINES: usize = 3;
 pub(crate) const VALUE_OFFSET: f32 = 170.0;
 /// Custom Voices' value column: past "Light Guardsman".
 pub(crate) const VOICE_VALUE_OFFSET: f32 = 220.0;
+/// Mods is the port's own window: its rows start this much further left
+/// (near the comment's left edge) so longer mod names fit. Every other
+/// window keeps the original layout.
+pub(crate) const MODS_ROW_SHIFT: f32 = -140.0;
+/// Mods' value column, from the shifted label: where Custom Voices' stands.
+pub(crate) const MODS_VALUE_OFFSET: f32 = VOICE_VALUE_OFFSET - MODS_ROW_SHIFT;
 /// The marker's alpha once faded in (PAF 0x1BA: +12 for three frames).
 pub(crate) const MARKER_ALPHA: f32 = 36.0;
 
@@ -218,6 +224,9 @@ pub(crate) struct FrameWindow {
     /// Where a row's value starts, right of its label ([`VALUE_OFFSET`];
     /// further for Custom Voices, whose names are long).
     pub value_offset: f32,
+    /// How far the rows (labels, values, markers) move across from the
+    /// window's own place: 0, or [`MODS_ROW_SHIFT`] for Mods.
+    pub row_shift: f32,
     /// Speaker Settings draws the speaker room (object 127) behind itself.
     pub room: Option<RoomFrame>,
 }
@@ -359,6 +368,11 @@ pub(crate) enum OptionId {
     StickDeadzone,
     BattleCamera,
     TextFont,
+    /// The mods in the mods folder, each with its switch.
+    Mods,
+    /// Leaving Mods with switches changed while a game is loaded: restart
+    /// the game to apply them, or drop them.
+    ModsRestart,
     /// Unload the game for the startup screen's list, or keep playing.
     ChangeGame,
     /// Every setting back to its default, or keep them.
@@ -393,6 +407,8 @@ impl OptionId {
             Self::BackgroundInput => "background_input.title",
             Self::StickDeadzone => "stick_deadzone.title",
             Self::TextFont => "text_font.title",
+            Self::Mods => "mods.title",
+            Self::ModsRestart => "mods_restart.title",
             Self::ChangeGame => "change_game.title",
             Self::RestoreDefaults => "restore_defaults.title",
         })
@@ -507,6 +523,8 @@ pub(crate) fn category_rows(
             let mut rows = vec![
                 CategoryRow::option(OptionId::BattleCamera),
                 CategoryRow::option(OptionId::TextFont),
+                // With a game or without one: changes apply at the next load.
+                CategoryRow::option(OptionId::Mods),
             ];
             // Back to the startup screen's game list, while a game is up.
             if game_loaded {
@@ -1254,6 +1272,14 @@ pub(crate) fn option_window(
                 )),
             )
         }
+        OptionId::Mods => (mods_rows(&crate::mods_page::view()), None),
+        OptionId::ModsRestart => (
+            vec![
+                OptionRow::keyed_command("mods_restart.restart", RowAction::RestartForMods),
+                OptionRow::keyed_command("mods_restart.keep", RowAction::DiscardMods),
+            ],
+            None,
+        ),
         // Commands, not a stored value: each row says what it does below.
         OptionId::ChangeGame => (
             vec![
@@ -1275,6 +1301,87 @@ pub(crate) fn option_window(
         rows,
         selected,
     }
+}
+
+/// Mods' rows above the mods: Open Mods Folder.
+const MODS_FIRST_ROW: usize = 1;
+/// A mod's name as a row label: longer names are cut short of the value
+/// column ([`MODS_VALUE_OFFSET`]).
+const MOD_LABEL_CHARS: usize = 26;
+
+/// Mods: Open Mods Folder, then each mod in the folder (in the order they
+/// apply) with its switch, or No Mods Found. A mod's description is its
+/// manifest's own `description`; the comment shows three lines of it, about
+/// 100 characters (roughly 35 to 40 a line), and cuts the rest. A mod that
+/// cannot be read says why instead, and a switched-on mod the last game
+/// load could not apply says so above its description.
+fn mods_rows(view: &crate::mods_page::ModsView) -> Vec<OptionRow> {
+    let mut rows = Vec::new();
+    // iOS cannot open a Files folder: the row creates it and says where it is.
+    let folder = if cfg!(target_os = "ios") {
+        OptionRow::keyed_command("mods.folder_ios", RowAction::OpenModsFolder)
+    } else {
+        OptionRow::keyed_command("mods.folder", RowAction::OpenModsFolder)
+    };
+    rows.push(if view.dir.is_some() {
+        folder
+    } else {
+        folder.disabled(Some("mods.no_folder_help"))
+    });
+    let (on, off) = (words::text("mods.on"), words::text("mods.off"));
+    for row in &view.mods {
+        let comment = match (&row.error, &row.not_applied) {
+            (Some(error), _) => words::fill("mods.unreadable", &[("error", error)]),
+            (None, Some(reason)) => [
+                Some(words::fill("mods.not_applied", &[("reason", reason)])),
+                row.description.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n"),
+            (None, None) => row.description.clone().unwrap_or_default(),
+        };
+        rows.push(OptionRow {
+            label: ScreenText::Plain(mod_label(&row.name)),
+            comment: ScreenText::Plain(comment),
+            value: Some(if row.enabled { on.clone() } else { off.clone() }),
+            kind: OptionKind::Step,
+            enabled: true,
+        });
+    }
+    if view.mods.is_empty() {
+        rows.push(OptionRow {
+            kind: OptionKind::Command(RowAction::Unsupported),
+            ..OptionRow::keyed("mods.none")
+        });
+    }
+    rows
+}
+
+/// A mod's name cut to [`MOD_LABEL_CHARS`], ending in "..." when cut.
+fn mod_label(name: &str) -> String {
+    let name = name.trim();
+    if name.chars().count() > MOD_LABEL_CHARS {
+        let cut: String = name.chars().take(MOD_LABEL_CHARS - 3).collect();
+        format!("{}...", cut.trim_end())
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Left, right or Confirm on a Mods row: switch that mod on the page (it is
+/// pending until the page closes). False when the row is not a mod.
+pub(crate) fn toggle_mod(index: usize) -> bool {
+    let view = crate::mods_page::view();
+    let Some(row) = index
+        .checked_sub(MODS_FIRST_ROW)
+        .and_then(|at| view.mods.get(at))
+    else {
+        return false;
+    };
+    crate::mods_page::switch(&row.key);
+    true
 }
 
 /// What applying a row changed.
@@ -1478,6 +1585,8 @@ pub(crate) fn choose(
         | OptionId::StickDeadzone
         | OptionId::ChangeGame
         | OptionId::RestoreDefaults
+        | OptionId::Mods
+        | OptionId::ModsRestart
         | OptionId::VoiceCustom
         | OptionId::VoiceShortcut(_) => {}
     }

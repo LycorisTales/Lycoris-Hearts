@@ -1121,7 +1121,8 @@ impl LoadingService {
         let map = job.map();
         let outcome = (|| -> io::Result<_> {
             let validate = || -> io::Result<()> {
-                match revision {
+                // A modded source's files on disk are its base's.
+                match revision.base() {
                     lycoris_formats::revision::SourceRevision::Iso(file) => file.validate(),
                     lycoris_formats::revision::SourceRevision::Folder { files, .. } => {
                         for (_, file) in files
@@ -1132,6 +1133,8 @@ impl LoadingService {
                         }
                         Ok(())
                     }
+                    // `base()` never answers a modded revision.
+                    lycoris_formats::revision::SourceRevision::Modded { .. } => Ok(()),
                 }
             };
             validate()?;
