@@ -191,6 +191,10 @@ pub struct LoadedMods {
     pub logo_png: Option<Arc<[u8]>>,
     /// `builtin/ui/settings-text`: `section.key` to text, merged in mod order.
     pub settings_text: BTreeMap<String, String>,
+    /// New story lines' speakers (`[[add]]` of a kind-3 clip with
+    /// `speaker`), by alias: for `voice_cast::set_mod_story_speakers`. Only
+    /// aliases the game disc does not have.
+    pub story_speakers: BTreeMap<u32, String>,
 }
 
 /// What the game tells the loader about voice discs.
@@ -226,6 +230,7 @@ pub fn turned_off(mods_dir: &Path) -> LoadedMods {
         },
         logo_png: None,
         settings_text: BTreeMap::new(),
+        story_speakers: BTreeMap::new(),
     }
 }
 
@@ -398,7 +403,7 @@ pub fn load(
                     voice_operations.push(VoiceOperation {
                         target: target.clone(),
                         piece: piece.clone(),
-                        add: matches!(operation.change, Change::AddSound(_)),
+                        add: matches!(operation.change, Change::Add(_)),
                         language,
                         label: format!("{}: {}", file(operation.mod_index), operation.target),
                     });
@@ -432,7 +437,24 @@ pub fn load(
                                     keep_pack_variants: operation.keep_pack_variants,
                                 })
                             }
-                            (None, ModTarget::Disc(target), Change::AddSound(piece)) => {
+                            (
+                                None,
+                                ModTarget::Disc(target),
+                                Change::AddModel {
+                                    piece,
+                                    from,
+                                    battle,
+                                },
+                            ) => Some(DiscOperation {
+                                target,
+                                change: DiscChange::AddModel {
+                                    piece,
+                                    from: *from as usize,
+                                    battle: *battle,
+                                },
+                                keep_pack_variants: false,
+                            }),
+                            (None, ModTarget::Disc(target), Change::Add(piece)) => {
                                 Some(DiscOperation {
                                     target,
                                     change: DiscChange::Add(piece),
@@ -516,10 +538,61 @@ pub fn load(
             state,
         });
     }
+    // Speakers of new story lines: only for kind 3, and only for aliases the
+    // base disc does not have (shipped lines keep their cast row).
+    let mut story_speakers = BTreeMap::new();
+    let mut shipped: Option<Option<Vec<u32>>> = None;
+    for operation in &resolution.operations {
+        let (Change::Add(_), Some(speaker)) = (&operation.change, &operation.speaker) else {
+            continue;
+        };
+        let owner = file(operation.mod_index);
+        let ModTarget::Disc(lycoris_formats::rebuild::Target::Sound { kind, alias }) =
+            operation.what
+        else {
+            continue;
+        };
+        if kind != 3 {
+            report.notes.push(format!(
+                "{owner}: {}: `speaker` is only used for story lines (kind 3); kind {kind} clips \
+                 name their character in the alias",
+                operation.target
+            ));
+            continue;
+        }
+        let aliases = shipped.get_or_insert_with(|| story_aliases(game_path, limit));
+        if aliases
+            .as_ref()
+            .is_some_and(|aliases| aliases.binary_search(&alias).is_ok())
+        {
+            report.notes.push(format!(
+                "{owner}: {}: the disc already has this story line; `speaker` is not used",
+                operation.target
+            ));
+            continue;
+        }
+        story_speakers.insert(alias, speaker.clone());
+    }
     LoadedMods {
         layer,
         report,
         logo_png,
         settings_text,
+        story_speakers,
     }
+}
+
+/// The game disc's own story-line aliases (sound kind 3), sorted; `None` when
+/// they cannot be read.
+fn story_aliases(game_path: &Path, limit: usize) -> Option<Vec<u32>> {
+    use lycoris_formats::seqw::{SOUND_KINDS, SoundIndex};
+    let base = open_base_source(game_path, limit as u64).ok()?;
+    let index = SoundIndex::load(base.as_ref(), 8 << 20).ok()?;
+    let kind = SOUND_KINDS.iter().find(|kind| kind.kind == 3)?;
+    let table = index.table(kind).ok()?;
+    let mut aliases: Vec<u32> = (0..table.len())
+        .filter_map(|slot| table.alias(slot).ok())
+        .collect();
+    aliases.sort_unstable();
+    Some(aliases)
 }

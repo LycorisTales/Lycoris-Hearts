@@ -83,12 +83,20 @@ pub struct Add {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Addition {
-    /// `file`, `language` and an optional `speaker`: a new sound clip under
-    /// the target's alias (`sound:<kind>/<alias>`).
-    Sound {
+    /// `file`: a new sound clip under the target's alias
+    /// (`sound:<kind>/<alias>`, with `language` and an optional `speaker`),
+    /// or a new entity entry under the target's number
+    /// (`<disc>#<kind>.<number>`).
+    File {
         file: String,
         language: Option<Language>,
         speaker: Option<String>,
+        /// For a new model (`<disc>#0.<number>`): the model whose animations,
+        /// attributes and collision it copies (default 1).
+        animations: Option<u32>,
+        /// For a new model: also copy that model's battle sets (`battle =
+        /// true`; characters other than Jack).
+        battle: bool,
     },
 }
 
@@ -318,7 +326,10 @@ fn parse_add(
 ) -> Result<Add, ManifestError> {
     const LIST: &str = "add";
     for (key, _) in table.iter() {
-        if !matches!(key, "target" | "text" | "file" | "language" | "speaker") {
+        if !matches!(
+            key,
+            "target" | "text" | "file" | "language" | "speaker" | "animations" | "battle"
+        ) {
             warnings.push(format!(
                 "[[add]] #{}: unknown key `{key}` ignored",
                 index + 1
@@ -347,18 +358,26 @@ fn parse_add(
             }
         };
         let speaker = text_value(table, "speaker", LIST, index)?;
-        if speaker.is_some() {
-            warnings.push(format!(
-                "[[add]] #{}: `speaker` is kept but not used yet; the line follows the voice language",
-                index + 1
-            ));
-        }
+        let animations = number(table, "animations", LIST, index)?;
+        let battle = match table.get("battle") {
+            None => false,
+            Some(item) => item.as_bool().ok_or_else(|| {
+                error_in(
+                    LIST,
+                    Some("battle"),
+                    Some(index),
+                    format!("must be true or false, not {}", item.type_name()),
+                )
+            })?,
+        };
         return Ok(Add {
             target,
-            addition: Addition::Sound {
+            addition: Addition::File {
                 file,
                 language,
                 speaker,
+                animations,
+                battle,
             },
         });
     }
@@ -374,7 +393,7 @@ fn parse_add(
         LIST,
         Some("file"),
         Some(index),
-        "is required: an [[add]] adds a sound clip (target = \"sound:<kind>/<alias>\", file, language)",
+        "is required: an [[add]] adds a sound clip (target = \"sound:<kind>/<alias>\", file, language) or an entity entry (target = \"<disc>#<kind>.<number>\", file)",
     ))
 }
 

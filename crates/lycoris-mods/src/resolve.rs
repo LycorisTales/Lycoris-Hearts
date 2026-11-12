@@ -109,8 +109,17 @@ pub enum Change {
     Replace(Piece),
     /// `[[patch]]`: an edit of what the target holds.
     Patch(PatchEdit),
-    /// `[[add]]` of a sound clip: the piece under a new alias.
-    AddSound(Piece),
+    /// `[[add]]`: the piece under a new name: a sound clip's alias
+    /// (`sound:<kind>/<alias>`) or an entity entry's number
+    /// (`<disc>#<kind>.<number>`).
+    Add(Piece),
+    /// `[[add]]` of a model (`<disc>#0.<number>`): the package (or a whole
+    /// model entry), with model `from`'s animations, attributes and collision.
+    AddModel {
+        piece: Piece,
+        from: u32,
+        battle: bool,
+    },
 }
 
 /// One replacement, patch or addition to apply.
@@ -130,13 +139,18 @@ pub struct Operation {
     /// For a sound clip: the voice language it is for (kind 5 defaults to
     /// both). `None` for every other target.
     pub language: Option<Language>,
+    /// For a new story line (`[[add]]` of a kind-3 clip): who speaks it, as
+    /// the voice cast table names them.
+    pub speaker: Option<String>,
 }
 
 impl Operation {
     /// The piece of a `[[replace]]`.
     pub fn piece(&self) -> Option<&Piece> {
         match &self.change {
-            Change::Replace(piece) | Change::AddSound(piece) => Some(piece),
+            Change::Replace(piece) | Change::Add(piece) | Change::AddModel { piece, .. } => {
+                Some(piece)
+            }
             _ => None,
         }
     }
@@ -153,7 +167,8 @@ impl Operation {
                     && self.what != ModTarget::Builtin(Builtin::SettingsText)
             }
             (Change::Patch(a), Change::Patch(b)) => a.part() == b.part(),
-            (Change::AddSound(_), Change::AddSound(_)) => self.language == other.language,
+            (Change::Add(_), Change::Add(_)) => self.language == other.language,
+            (Change::AddModel { .. }, Change::AddModel { .. }) => true,
             _ => false,
         }
     }
@@ -556,18 +571,33 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
                     change: Change::Replace(piece),
                     keep_pack_variants: replace.keep_pack_variants,
                     language,
+                    speaker: None,
                 },
             );
         }
         for (add_index, add) in manifest.adds.iter().enumerate() {
             {
-                let Addition::Sound { file, language, .. } = &add.addition;
+                let Addition::File {
+                    file,
+                    language,
+                    speaker,
+                    animations,
+                    battle,
+                } = &add.addition;
                 let piece = read_piece(package, file);
                 hash_piece(&mut hasher, file, &piece);
                 let outcome = parse_target(&add.target).and_then(|what| {
-                    if !matches!(what, ModTarget::Disc(Target::Sound { .. })) {
+                    let fits = match &what {
+                        ModTarget::Disc(Target::Sound { .. }) => true,
+                        ModTarget::Disc(Target::Vfs(address)) => {
+                            matches!(address.region, Some((_, Some(_)))) && address.steps.is_empty()
+                        }
+                        _ => false,
+                    };
+                    if !fits {
                         return Err(
-                            "a new sound clip names its kind and alias (sound:<kind>/<alias>)"
+                            "an [[add]] names a new sound clip (sound:<kind>/<alias>) or a new \
+                             entity entry (<disc>#<kind>.<number>)"
                                 .to_owned(),
                         );
                     }
@@ -583,10 +613,21 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
                             mod_index: index,
                             replace_index: add_index,
                             target: add.target.clone(),
+                            change: match &what {
+                                ModTarget::Disc(Target::Vfs(Address {
+                                    region: Some((0, _)),
+                                    ..
+                                })) => Change::AddModel {
+                                    piece,
+                                    from: animations.unwrap_or(1),
+                                    battle: *battle,
+                                },
+                                _ => Change::Add(piece),
+                            },
                             what,
-                            change: Change::AddSound(piece),
                             keep_pack_variants: false,
                             language,
+                            speaker: speaker.clone(),
                         },
                     ),
                     Err(reason) => skipped.push(Skipped {
@@ -619,6 +660,7 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
                         change,
                         keep_pack_variants: false,
                         language: None,
+                        speaker: None,
                     },
                 ),
                 Err(reason) => skipped.push(Skipped {

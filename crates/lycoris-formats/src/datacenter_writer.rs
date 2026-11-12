@@ -287,6 +287,194 @@ pub fn plan_entries(
     })
 }
 
+/// One entry to add to an entity file ([`plan_add_entries`]).
+#[derive(Debug, Clone, Copy)]
+pub struct NewEntry<'a> {
+    pub kind: usize,
+    /// The new entry's number, below 256: past the kind's last slot, or one
+    /// of the empty slots at the table's end (every slot from it to the
+    /// terminator empty), which battle sets need because their search stops
+    /// at the first empty slot.
+    pub entry: usize,
+    pub content: &'a [u8],
+    /// Also add an empty slot after the entry (the shape kind 0's tables have:
+    /// every character's model table ends with an empty slot).
+    pub trailing_empty: bool,
+    /// The new slot's alias, for a table with an alias table (battle sets).
+    pub alias: Option<u32>,
+}
+
+/// Add entry `entry` to kind `kind` (see [`plan_add_entries`]).
+pub fn plan_add_entry(
+    file_bytes: u64,
+    tables: &EntityTables,
+    kind: usize,
+    entry: usize,
+    content: &[u8],
+) -> io::Result<EntityPlan> {
+    plan_add_entries(
+        file_bytes,
+        tables,
+        &[NewEntry {
+            kind,
+            entry,
+            content,
+            trailing_empty: false,
+            alias: None,
+        }],
+    )
+}
+
+/// Add entries to an entity file. Each goes at the end of its kind's region
+/// (zero-padded to whole sectors), in order: its slot comes after the kind's
+/// last one (with empty slots for any numbers between, zero-length spans as
+/// the numbering gaps already are) or is one of the empty slots at the end
+/// of the table. Every region after a grown kind moves; the other kinds' entry
+/// tables are relative to their regions and do not change. Needs only the
+/// file's length. Refused: a kind with no region or no entry table, a number
+/// that holds bytes or has bytes after it, a number above 255, and two
+/// entries with one number.
+pub fn plan_add_entries(
+    file_bytes: u64,
+    tables: &EntityTables,
+    adds: &[NewEntry<'_>],
+) -> io::Result<EntityPlan> {
+    let (regions, _) = spans(tables, file_bytes)?;
+    let mut rebuilt = tables.clone();
+    // Per kind: where its bytes go in the original file and the bytes.
+    let mut inserts: Vec<(usize, u64, Vec<u8>)> = Vec::new();
+    for add in adds {
+        let NewEntry {
+            kind,
+            entry,
+            content,
+            trailing_empty,
+            alias,
+        } = *add;
+        if content.is_empty() {
+            return Err(invalid("a new entry needs at least one byte"));
+        }
+        if entry > 255 {
+            return Err(invalid(
+                "entry numbers above 255 cannot be named (one byte)",
+            ));
+        }
+        let region = regions
+            .iter()
+            .find(|region| region.kind == kind)
+            .ok_or_else(|| invalid(format!("the entity has no kind {kind} region")))?;
+        let table = rebuilt
+            .kinds
+            .get_mut(kind)
+            .and_then(Option::as_mut)
+            .ok_or_else(|| invalid(format!("the entity has no kind {kind} entry table")))?;
+        let terminator = table
+            .first
+            .len()
+            .checked_sub(1)
+            .ok_or_else(|| invalid("the entry table has no terminator"))?;
+        let shift = table.shift();
+        let end_value = table.first[terminator];
+        if end_value == table.sentinel() {
+            return Err(invalid("the entry table's terminator is a sentinel"));
+        }
+        // The kind's bytes so far: the region's own plus earlier additions.
+        let grown = inserts
+            .iter()
+            .find(|(other, _, _)| *other == kind)
+            .map_or(0, |(_, _, bytes)| bytes.len() as u64);
+        if (u64::from(end_value) << shift) != region.end - region.start + grown {
+            return Err(invalid(
+                "the entry table does not end where its region ends; nothing can be appended",
+            ));
+        }
+        if entry < terminator
+            && table.first[entry..=terminator]
+                .iter()
+                .any(|&value| value != end_value)
+        {
+            return Err(invalid(format!(
+                "kind {kind} entry {entry} holds bytes or has bytes after it; replace it instead"
+            )));
+        }
+        let padded = (content.len() as u64).div_ceil(SECTOR) * SECTOR;
+        if padded % (1u64 << shift) != 0 {
+            return Err(invalid("the entry table's unit is larger than a sector"));
+        }
+        let limit = if table.width() == 2 { 0xffff } else { u32::MAX };
+        let new_end = u32::try_from(((u64::from(end_value) << shift) + padded) >> shift)
+            .ok()
+            .filter(|&value| value < limit)
+            .ok_or_else(|| invalid("the entry table cannot hold the new end"))?;
+        // Slots up to the new entry (empty), the entry, an optional empty
+        // slot, then the terminator.
+        let wanted = entry + 1 + usize::from(trailing_empty) + 1;
+        let fill = table.second.as_ref().map_or(0, |second| second[terminator]);
+        while table.first.len() < wanted {
+            table.first.insert(terminator, end_value);
+            if let Some(second) = &mut table.second {
+                second.insert(terminator, fill);
+            }
+        }
+        for value in &mut table.first[entry + 1..] {
+            *value = new_end;
+        }
+        if let (Some(alias), Some(second)) = (alias, &mut table.second) {
+            second[entry] = alias;
+        }
+        let mut member = content.to_vec();
+        member.resize(
+            usize::try_from(padded).map_err(|_| invalid("entry length overflow"))?,
+            0,
+        );
+        match inserts.iter_mut().find(|(other, _, _)| *other == kind) {
+            Some((_, _, bytes)) => bytes.extend(member),
+            None => inserts.push((kind, region.end, member)),
+        }
+    }
+    // Every region after a grown kind moves by that kind's bytes.
+    let shift = rebuilt.regions.shift();
+    let sentinel = rebuilt.regions.sentinel();
+    let limit = if rebuilt.regions.width() == 2 {
+        0xffff
+    } else {
+        u32::MAX
+    };
+    for slot in 1..rebuilt.regions.first.len() {
+        let value = tables.regions.first[slot];
+        if value == sentinel {
+            continue;
+        }
+        let position = u64::from(value) << shift;
+        let growth: u64 = inserts
+            .iter()
+            .filter(|(kind, at, _)| *kind < slot && position >= *at)
+            .map(|(_, _, bytes)| bytes.len() as u64)
+            .sum();
+        if growth == 0 {
+            continue;
+        }
+        rebuilt.regions.first[slot] = u32::try_from((position + growth) >> shift)
+            .ok()
+            .filter(|&value| value < limit)
+            .ok_or_else(|| invalid("the region table cannot hold the moved regions"))?;
+    }
+    inserts.sort_by_key(|(kind, at, _)| (*at, *kind));
+    let splices = inserts
+        .iter()
+        .map(|(_, at, bytes)| Splice {
+            start: *at,
+            end: *at,
+            len: bytes.len() as u64,
+        })
+        .collect();
+    Ok(EntityPlan {
+        splices,
+        contents: inserts.into_iter().map(|(_, _, bytes)| bytes).collect(),
+        tables: rebuilt,
+    })
+}
+
 /// A decoded group table and the stored SLZ header it came from.
 struct Group {
     header: slz::Header,

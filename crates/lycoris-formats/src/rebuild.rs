@@ -511,6 +511,254 @@ pub fn replace_external(
     })
 }
 
+/// Add entry `entry` to kind `kind` of entity file `disk` (see
+/// [`datacenter_writer::plan_add_entry`]): the file grows at the end of the
+/// kind's region and disc 5's tables for the entity are rewritten. No packed
+/// copy exists for a new entry, so no pack changes.
+pub fn add_entity_entry(
+    source: &dyn AssetSource,
+    disk: DiskIndex,
+    kind: usize,
+    entry: usize,
+    piece: &[u8],
+    limit: usize,
+) -> io::Result<Rebuild> {
+    let entity = datacenter::entity_for_disk(disk)
+        .ok_or_else(|| invalid("disk file is not an entity archive"))?;
+    if piece.len() > limit {
+        return Err(invalid("entry exceeds byte budget"));
+    }
+    let size = source.size(disk)?;
+    let index_size = source.size(DiskIndex(5))?;
+    let mut center = DataCenterWriter::new(read_disc5(source, limit)?, limit)?;
+    let tables = center
+        .entity_tables(entity)?
+        .ok_or_else(|| invalid("missing datacenter region"))?;
+    let plan = datacenter_writer::plan_add_entry(size, &tables, kind, entry, piece)?;
+    center.set_entity_tables(entity, &plan.tables)?;
+    Ok(Rebuild {
+        changes: vec![
+            FileChange::new(disk, plan.splices, plan.contents),
+            FileChange::whole(DiskIndex(5), index_size, center.to_bytes()?),
+        ],
+        notes: Vec::new(),
+    })
+}
+
+/// Add model `number` to entity file `disk`, built from model `from`: the new
+/// kind-0 entry is model `from`'s entry with its package (member 1) replaced
+/// by `package` (or `package` itself when it is a whole model entry, a Kods),
+/// so attributes, collision and the embedded animations are `from`'s; the
+/// field animations (kind 1) and the ambient set (kind 6) get copies of
+/// `from`'s entries under the same number, which loading model `number`
+/// needs. `number` must be odd (even numbers are battle variants), past every
+/// slot of those kinds (empty entries are never filled) and at most 254; no
+/// pack may already name it.
+///
+/// With `battle`, model `from`'s battle sets are copied too (characters other
+/// than Jack, whose sets follow his weapon class). A battle looks a model's
+/// sets up in kind 3 by alias (bits 6-11 the model), walking entries 1, 2, …
+/// and stopping at the first empty one, so the copies go into the empty slots
+/// at the end of the list (the one place the "never filled" rule gives way,
+/// as an option), with the alias naming `number`; kind 4 gets the matching
+/// entries at the same numbers. `number` must then be at most 63.
+#[allow(clippy::too_many_arguments)]
+pub fn add_entity_model(
+    source: &dyn AssetSource,
+    disk: DiskIndex,
+    number: usize,
+    from: usize,
+    package: &[u8],
+    battle: bool,
+    packs: Option<&PackIndex>,
+    limit: usize,
+) -> io::Result<Rebuild> {
+    let entity = datacenter::entity_for_disk(disk)
+        .ok_or_else(|| invalid("disk file is not an entity archive"))?;
+    if number % 2 == 0 || number > 254 {
+        return Err(invalid(format!(
+            "model {number}: a new model number is odd (even numbers are battle variants) and at \
+             most 254"
+        )));
+    }
+    let size = source.size(disk)?;
+    let index_size = source.size(DiskIndex(5))?;
+    let mut center = DataCenterWriter::new(read_disc5(source, limit)?, limit)?;
+    let tables = center
+        .entity_tables(entity)?
+        .ok_or_else(|| invalid("missing datacenter region"))?;
+    let (_, spans) = datacenter_writer::spans(&tables, size)?;
+    let entry_of = |kind: usize, entry: usize| -> io::Result<Option<Vec<u8>>> {
+        match spans
+            .iter()
+            .find(|span| span.kind == kind && span.entry == entry && span.end > span.start)
+        {
+            Some(span) => {
+                if span.end - span.start > limit as u64 {
+                    return Err(invalid("entry exceeds byte budget"));
+                }
+                source
+                    .read_range(disk, span.start, span.end - span.start)
+                    .map(Some)
+            }
+            None => Ok(None),
+        }
+    };
+    let model = entry_of(0, from)?
+        .ok_or_else(|| invalid(format!("the character has no model {from} to copy")))?;
+    let entry = if package.starts_with(b"Kods") {
+        package.to_vec()
+    } else {
+        replace_nested(&model, &[Step::Internal(1)], package, limit)?
+    };
+    let mut copies: Vec<(usize, Vec<u8>)> = Vec::new();
+    for kind in [1usize, 6] {
+        if tables.kinds.get(kind).is_some_and(Option::is_some)
+            && let Some(bytes) = entry_of(kind, from)?
+        {
+            copies.push((kind, bytes));
+        }
+    }
+    if let Some(packs) = packs {
+        let (Ok(number8), Ok(entity16)) = (u8::try_from(number), u16::try_from(entity)) else {
+            return Err(invalid("the model number does not fit a pack alias"));
+        };
+        for kind in [0u8, 1, 6] {
+            if !packs
+                .copies(packing::alias(kind, number8, entity16))
+                .is_empty()
+            {
+                return Err(invalid(format!(
+                    "a packing file already holds entry {kind}.{number} of this character"
+                )));
+            }
+        }
+    }
+    let mut notes = Vec::new();
+    // Battle sets: (kind, number, bytes, alias).
+    let mut battle_sets: Vec<(usize, usize, Vec<u8>, Option<u32>)> = Vec::new();
+    if battle && entity == 1 {
+        notes.push(
+            "Jack's battle sets follow his weapon class; `battle` is not used for him".to_owned(),
+        );
+    } else if battle {
+        if number > 63 {
+            return Err(invalid(format!(
+                "model {number}: a battle set's alias names models up to 63"
+            )));
+        }
+        let sets = tables
+            .kinds
+            .get(3)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| invalid("the character has no battle sets (kind 3) to copy"))?;
+        let aliases = sets
+            .second
+            .as_ref()
+            .ok_or_else(|| invalid("the battle sets have no alias table"))?;
+        let terminator = sets.first.len().saturating_sub(1);
+        let filled = |kind: usize, entry: usize| {
+            spans
+                .iter()
+                .any(|span| span.kind == kind && span.entry == entry && span.end > span.start)
+        };
+        // The search walks entries 1, 2, … and stops at the first empty one.
+        let first_empty = (1..terminator)
+            .find(|&entry| !filled(3, entry))
+            .unwrap_or(terminator);
+        if (first_empty..terminator).any(|entry| filled(3, entry)) {
+            return Err(invalid(
+                "the battle list has an empty entry before its last set; a new set there could \
+                 not be reached",
+            ));
+        }
+        let matches: Vec<(usize, u32)> = (1..first_empty)
+            .filter(|&entry| (aliases[entry] >> 6) & 0x3f == from as u32)
+            .map(|entry| (entry, aliases[entry]))
+            .collect();
+        if matches.is_empty() {
+            notes.push(format!(
+                "model {from} has no battle sets of its own; battles use the field animations"
+            ));
+        }
+        let with_model = |alias: u32| (alias & !(0x3f << 6)) | ((number as u32) << 6);
+        let sub_aliases = tables
+            .kinds
+            .get(4)
+            .and_then(Option::as_ref)
+            .and_then(|table| table.second.clone());
+        for (index, (entry, alias)) in matches.into_iter().enumerate() {
+            let at = first_empty + index;
+            if let Some(bytes) = entry_of(3, entry)? {
+                battle_sets.push((3, at, bytes, Some(with_model(alias))));
+            }
+            if tables.kinds.get(4).is_some_and(Option::is_some)
+                && let Some(bytes) = entry_of(4, entry)?
+            {
+                let alias = sub_aliases
+                    .as_ref()
+                    .and_then(|aliases| aliases.get(entry).copied())
+                    .map(with_model);
+                battle_sets.push((4, at, bytes, alias));
+            }
+        }
+    }
+    let mut adds = vec![datacenter_writer::NewEntry {
+        kind: 0,
+        entry: number,
+        content: &entry,
+        trailing_empty: true,
+        alias: None,
+    }];
+    for (kind, bytes) in &copies {
+        adds.push(datacenter_writer::NewEntry {
+            kind: *kind,
+            entry: number,
+            content: bytes,
+            trailing_empty: false,
+            alias: None,
+        });
+    }
+    for (kind, at, bytes, alias) in &battle_sets {
+        adds.push(datacenter_writer::NewEntry {
+            kind: *kind,
+            entry: *at,
+            content: bytes,
+            trailing_empty: false,
+            alias: *alias,
+        });
+    }
+    let plan = datacenter_writer::plan_add_entries(size, &tables, &adds)?;
+    center.set_entity_tables(entity, &plan.tables)?;
+    notes.insert(
+        0,
+        format!(
+            "model {number} added from model {from} (kind 0{}{})",
+            copies
+                .iter()
+                .map(|(kind, _)| format!(", kind {kind}"))
+                .collect::<String>(),
+            if battle_sets.is_empty() {
+                String::new()
+            } else {
+                format!(", {} battle set entries", battle_sets.len())
+            }
+        ),
+    );
+    if entity != 1 && number > 63 {
+        notes.push(format!(
+            "model {number} is above 63: battles cannot name it in a battle set alias"
+        ));
+    }
+    Ok(Rebuild {
+        changes: vec![
+            FileChange::new(disk, plan.splices, plan.contents),
+            FileChange::whole(DiskIndex(5), index_size, center.to_bytes()?),
+        ],
+        notes,
+    })
+}
+
 /// Add a new clip `alias` to sound kind `kind`: the clip goes at the end of
 /// the kind's data (where the terminator slot points, padded to the table's
 /// granule), and the kind's table gains a slot before its terminator with

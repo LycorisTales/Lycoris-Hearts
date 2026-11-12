@@ -128,10 +128,12 @@ fn patches_and_additions_parse() -> Result<(), Box<dyn std::error::Error>> {
     );
     assert_eq!(
         m.adds[0].addition,
-        Addition::Sound {
+        Addition::File {
             file: "line.seqw".into(),
             language: Some(Language::English),
-            speaker: None
+            speaker: None,
+            animations: None,
+            battle: false
         }
     );
     assert!(m.warnings.is_empty(), "{:?}", m.warnings);

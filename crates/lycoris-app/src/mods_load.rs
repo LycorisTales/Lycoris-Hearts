@@ -30,6 +30,7 @@ use std::{
 pub fn load_for_game(game_path: &Path, enabled: bool) {
     let Some(mods_dir) = mods_state::mods_dir() else {
         install_layer(None);
+        lycoris_formats::voice_cast::set_mod_story_speakers(Default::default());
         mods_state::set_report(None);
         eprintln!("mods: no documents folder; mods are not loaded");
         return;
@@ -69,6 +70,10 @@ pub fn load_for_game(game_path: &Path, enabled: bool) {
     }
     crate::settings_text::set_overrides((!text.is_empty()).then_some(text));
     mods_state::set_logo_png(loaded.logo_png);
+    // Who speaks new story lines, for Voice Language's per-speaker choices.
+    for refusal in lycoris_formats::voice_cast::set_mod_story_speakers(loaded.story_speakers) {
+        report.problems.push(refusal.to_string());
+    }
     install_layer(
         loaded
             .layer
@@ -99,6 +104,7 @@ pub fn unload() {
     install_layer(None);
     crate::settings_text::set_overrides(None);
     mods_state::set_logo_png(None);
+    lycoris_formats::voice_cast::set_mod_story_speakers(Default::default());
 }
 
 /// Add a line to `diagnostics/mods.log` (and standard error): what the mods

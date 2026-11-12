@@ -38,8 +38,16 @@ pub enum DiscChange<'a> {
     /// The target's bytes (decoded when they are a one-block SLZ chain)
     /// are edited and stored back.
     Edit(&'a Edit),
-    /// The piece is added under the target (a new sound clip's alias).
+    /// The piece is added under the target (a new sound clip's alias, a new
+    /// entity entry's number).
     Add(&'a Piece),
+    /// A new model under the target's number, built from model `from`, with
+    /// its battle sets when `battle`.
+    AddModel {
+        piece: &'a Piece,
+        from: usize,
+        battle: bool,
+    },
 }
 
 /// One replacement or edit to apply, in order.
@@ -254,14 +262,60 @@ impl ModdedDisc {
                     DiscChange::Edit(edit) => {
                         apply_edit(&view, operation.target, edit, &options, limit)?
                     }
-                    DiscChange::Add(piece) => match operation.target {
-                        Target::Sound { kind, alias } => {
-                            rebuild::add_sound(&view, *kind, *alias, &piece.bytes()?, limit)?
+                    DiscChange::AddModel {
+                        piece,
+                        from,
+                        battle,
+                    } => match operation.target {
+                        Target::Vfs(address) => {
+                            let Some((0, Some(number))) = address.region else {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::InvalidInput,
+                                    "a new model is named <disc>#0.<number>",
+                                ));
+                            };
+                            rebuild::add_entity_model(
+                                &view,
+                                address.disk,
+                                number,
+                                from,
+                                &piece.bytes()?,
+                                battle,
+                                options.packs,
+                                limit,
+                            )?
                         }
                         _ => {
                             return Err(io::Error::new(
                                 io::ErrorKind::InvalidInput,
-                                "only sound clips can be added this way",
+                                "a new model is named <disc>#0.<number>",
+                            ));
+                        }
+                    },
+                    DiscChange::Add(piece) => match operation.target {
+                        Target::Sound { kind, alias } => {
+                            rebuild::add_sound(&view, *kind, *alias, &piece.bytes()?, limit)?
+                        }
+                        Target::Vfs(address) if address.steps.is_empty() => {
+                            let Some((kind, Some(entry))) = address.region else {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::InvalidInput,
+                                    "a new entity entry is named <disc>#<kind>.<number>",
+                                ));
+                            };
+                            rebuild::add_entity_entry(
+                                &view,
+                                address.disk,
+                                kind,
+                                entry,
+                                &piece.bytes()?,
+                                limit,
+                            )?
+                        }
+                        _ => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "only sound clips and entity entries can be added",
                             ));
                         }
                     },

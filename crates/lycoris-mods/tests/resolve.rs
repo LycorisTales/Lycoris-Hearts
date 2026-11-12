@@ -206,7 +206,7 @@ fn patches_clash_per_field() -> TestResult {
     assert_eq!(
         r.operations
             .iter()
-            .filter(|o| matches!(o.change, Change::AddSound(_)))
+            .filter(|o| matches!(o.change, Change::Add(_)))
             .count(),
         2
     );

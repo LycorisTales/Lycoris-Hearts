@@ -140,6 +140,43 @@ fn entity_entry_grows_and_later_spans_move() -> io::Result<()> {
 }
 
 #[test]
+fn a_new_entity_entry_goes_at_the_end_of_its_kind() -> io::Result<()> {
+    use lycoris_formats::datacenter_writer::plan_add_entry;
+    let group = jack_group();
+    let tables = EntityTables::read(&group, 1)?.ok_or_else(|| io::Error::other("no tables"))?;
+    let file = jack_file();
+    // Kind 0 has entries 0 and 1; add entry 3 (2 becomes an empty gap).
+    let plan = plan_add_entry(file.len() as u64, &tables, 0, 3, &[9; 3000])?;
+    let contents: Vec<&[u8]> = plan.contents.iter().map(Vec::as_slice).collect();
+    let rebuilt = lycoris_formats::kods::apply_splices(&file, &plan.splices, &contents)?;
+    assert_eq!(rebuilt.len(), file.len() + 4096);
+    let (_, spans) = datacenter_writer::spans(&plan.tables, rebuilt.len() as u64)?;
+    let find = |kind: usize, entry: usize| {
+        spans
+            .iter()
+            .find(|s| s.kind == kind && s.entry == entry)
+            .copied()
+    };
+    let new = find(0, 3).ok_or_else(|| io::Error::other("no entry 3"))?;
+    assert_eq!((new.start, new.end), (4096, 8192));
+    assert_eq!(&rebuilt[4096..7096], &[9u8; 3000][..]);
+    let gap = find(0, 2).ok_or_else(|| io::Error::other("no entry 2"))?;
+    assert_eq!(gap.start, gap.end, "the gap is empty");
+    // Entries 0 and 1 stay; kind 7 moved after the new entry with its bytes.
+    assert_eq!(find(0, 0).map(|s| (s.start, s.end)), Some((0, 2048)));
+    assert_eq!(find(0, 1).map(|s| (s.start, s.end)), Some((2048, 4096)));
+    let seven = find(7, 0).ok_or_else(|| io::Error::other("no kind 7"))?;
+    assert_eq!(
+        &rebuilt[seven.start as usize..seven.end as usize],
+        &[7u8; 2048][..]
+    );
+    // Refused: a number the kind has, and a kind with no region.
+    assert!(plan_add_entry(file.len() as u64, &tables, 0, 1, b"x").is_err());
+    assert!(plan_add_entry(file.len() as u64, &tables, 1, 0, b"x").is_err());
+    Ok(())
+}
+
+#[test]
 fn entity_refuses_absent_empty_and_overlapping_entries() -> io::Result<()> {
     let group = jack_group();
     let tables = EntityTables::read(&group, 1)?.ok_or_else(|| io::Error::other("no tables"))?;
